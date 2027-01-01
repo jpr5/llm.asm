@@ -1,0 +1,112 @@
+# Who has which part of the card's memory and address space in the no-OS NVIDIA drivers (tests/security/card_plan.py checks it).
+
+# --- A10G, L4, L40S: the card's addresses.  The computer's pool lies at its own physical addresses, which can be anywhere: gmmu_map
+# gives no place away that is taken, in either order, so that a start ends there and nothing is mapped over
+space ga10x.va 1<<47
+ga10x.va | the compute channel's queue | M2_VA_GPFIFO_COMP | 8*4096
+ga10x.va | the copy channel's queue | M2_VA_GPFIFO_COPY | 8*4096
+ga10x.va | pushbuffers and semaphores | M2_VA_PB | 16*4096
+ga10x.va | launch descriptors | M2_VA_QMD | 16*4096
+ga10x.va | the test kernel | M2_VA_CODE | 16*4096
+ga10x.va | the shaders' local memory | M2_VA_LMEM | 16*4096
+ga10x.va | graphics context: 11 buffers, each on 16 MiB | 0x1800000000 | 64*1024*1024+11*0x1000000
+ga10x.va | the test page of the card's memory | M2_VA_SMOKE_VRAM | 0x200000
+ga10x.va | the card's memory, as it is given out (1 TiB at most: nv_checks.py) | VRAM_VA_BASE | 1<<40
+ga10x.va | the windows of shared and local memory | M2_GPU_LOCAL_MEM_WINDOW | M2_GPU_SHARED_MEM_WINDOW+(1<<32)-M2_GPU_LOCAL_MEM_WINDOW
+maps ga10x 00-engine/baremetal/drivers/nvidia_ga10x/ga10x_m2.inc
+= ga10x | a queue's entries | M2_GPFIFO_ENTRIES*8 | m2_gpfifo_comp
+= ga10x | the page tables, 512 of them (m2_gmmu_ctx) | m2_gmmu_arena | 512*4096
+names 00-engine/baremetal/drivers/nvidia_ga10x/ga10x_m2.inc M2_VA_
+
+# --- Blackwell: the card's addresses
+space gb20x.va 0x4000000000
+gb20x.va | the pool of the computer's memory, below 4 GiB (eh_pool_alloc, cc_tables) | 0 | EH_GSP_VA
+gb20x.va | the firmware's | M2_VBASE | 1<<32
+gb20x.va | the arena | M2_AVA | M2_MAX
+gb20x.va | the card's memory (eh_init and cc_tables hold it against the end) | EH_VRAM_VA | 0x4000000000-EH_VRAM_VA
+= gb20x | the firmware's range | M2_VBASE | EH_GSP_VA
+= gb20x | the arena's directory entry | M2_AVA>>29 | M2_PD1_ARENA
+
+# the arena: the computer's memory (in confidential mode shared)
+space gb20x.arena A_CTX
+gb20x.arena | directories | A_PD4 | 0x1000
+gb20x.arena | directories | A_PD3 | 0x1000
+gb20x.arena | directories | A_PD2 | 0x1000
+gb20x.arena | directories | A_PD1 | 0x1000
+gb20x.arena | directories | A_PD0 | 0x1000
+gb20x.arena | the firmware's directory | A_RPD0 | 0x1000
+gb20x.arena | page tables | A_PT | (M2_MAX>>21)*0x1000
+gb20x.arena | first context: queue | A_GRING | 0x1000
+gb20x.arena | first context: instance block | A_GINST | 0x1000
+gb20x.arena | first context: method buffer | A_GMTHD | M2_MTHD
+gb20x.arena | compute: queue | A_CRING | 0x1000
+gb20x.arena | compute: end of the queue | A_CUSERD | 0x1000
+gb20x.arena | compute: instance block | A_CINST | 0x1000
+gb20x.arena | compute: method buffer | A_CMTHD | M2_MTHD
+gb20x.arena | copy: queue | A_ERING | 0x1000
+gb20x.arena | copy: end of the queue | A_EUSERD | 0x1000
+gb20x.arena | copy: instance block | A_EINST | 0x1000
+gb20x.arena | copy: method buffer | A_EMTHD | M2_MTHD
+gb20x.arena | compute: pushbuffers | A_CPB | 0x1000
+gb20x.arena | copy: pushbuffers | A_EPB | 0x1000
+gb20x.arena | semaphores | A_SEM | 0x1000
+gb20x.arena | launch descriptor | A_QMD | 0x1000
+gb20x.arena | the test kernel | A_CODE | 0x1000
+gb20x.arena | what it writes | A_OUT | 0x1000
+gb20x.arena | what is copied back | A_OUT2 | 0x1000
+gb20x.arena | the engine's pushbuffers, two channels | EH_A_PB | 2*EH_SLOTS*EH_SLOT
+gb20x.arena | the engine's counts | EH_A_DONE | 0x1000
+gb20x.arena | confidential mode | CC_AREA | CC_AREA_BYTES
+names 00-engine/baremetal/drivers/nvidia_gb20x/bmb_m2.inc A_ F_
+names 00-engine/baremetal/drivers/nvidia_gb20x/gb20x_eh.inc EH_A_
+
+# the slab: the card's own memory
+space gb20x.slab M2_FB_BYTES
+gb20x.slab | first context: instance block | F_GINST | 0x1000
+gb20x.slab | first context: end of the queue | F_GUSERD | 0x1000
+gb20x.slab | first context: method buffer | F_GMTHD | M2_MTHD
+gb20x.slab | compute: instance and method buffer | F_CINST | 0x1000+M2_MTHD
+gb20x.slab | copy: instance and method buffer | F_EINST | 0x1000+M2_MTHD
+gb20x.slab | security engine: instance and method buffer | F_SINST | 0x1000+M2_MTHD
+gb20x.slab | confidential copies: instance and method buffer | F_AINST | 0x1000+M2_MTHD
+gb20x.slab | page tables (bmb_gb20x.py: up to the context buffers) | F_PT | A_CTX-F_PT
+gb20x.slab | context buffers, by the firmware's sizes (m2_sizes holds them against the end) | A_CTX | M2_FB_BYTES-A_CTX
+
+# confidential mode: its part of the arena
+space gb20x.ccarea CC_AREA+CC_AREA_BYTES
+gb20x.ccarea | security engine: queue | S_RING | 0x1000
+gb20x.ccarea | security engine: end of the queue | S_USERD | 0x1000
+gb20x.ccarea | security engine: 4 pushbuffers | S_PB | 4*1024
+gb20x.ccarea | 128 signatures | S_SIGN | 128*32
+gb20x.ccarea | semaphore | S_SEM | 0x100
+gb20x.ccarea | 128 tags | S_TAG | 128*16
+gb20x.ccarea | our number | S_NOTE | 4
+gb20x.ccarea | our number, back | S_DONE | 4
+gb20x.ccarea | a page out: tag and IV | S_OTAG | 0x20+12
+gb20x.ccarea | a page in: tag | S_ITAG | 16
+gb20x.ccarea | the state block is in | S_TAKEN | 4
+gb20x.ccarea | what the security engine opens | S_DATA | S_DATA_BYTES
+gb20x.ccarea | a page out | S_OUT | 0x1000
+gb20x.ccarea | a page in | S_IN | 0x1000
+names gpu/bm/gb20x/cc/gb20x_cc.inc S_ P_ F_
+
+# confidential mode: its part of the card's memory
+space gb20x.ccown M2_SFB_REGION
+gb20x.ccown | two pages for the test | P_PAGE | 0x2000
+gb20x.ccown | copies: queue | P_RING | 0x1000
+gb20x.ccown | copies: end of the queue | P_USERD | 0x1000
+gb20x.ccown | copies: 16 pushbuffers | P_PB | 16*1024
+gb20x.ccown | launches: queue | P_RING+P_NEXT | 0x1000
+gb20x.ccown | launches: end of the queue | P_USERD+P_NEXT | 0x1000
+gb20x.ccown | launches: 16 pushbuffers | P_PB+P_NEXT | 16*1024
+gb20x.ccown | semaphores | P_SEM | 0x1000
+gb20x.ccown | the test kernel | P_CODE | 0x1000
+gb20x.ccown | launch descriptor | P_QMD | 0x1000
+gb20x.ccown | what it writes | P_OUT | 0x1000
+gb20x.ccown | the security engine's context | P_CTX | CC_CTX_BYTES
+
+# confidential mode: half of the staging, for what goes in; the other half is the same for what comes out
+space gb20x.stage CC_HALF
+gb20x.stage | the pieces | 0 | ST_TAGS
+gb20x.stage | their tags | ST_TAGS | 64*W_PIECES
+= gb20x | two halves | 2*CC_HALF | CC_STAGE_BYTES

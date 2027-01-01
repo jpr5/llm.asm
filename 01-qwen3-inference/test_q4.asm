@@ -10,7 +10,7 @@
 ;         M f32 out (two calls: rows 0..split, split..M)
 ;         K/32 f32 activation scales, K/32 f32 xsum (AVX2 only), K int8 activation codes
 ;         M*K f32 dequantized rows (Q4_0 only)
-; Limits: K <= 16384, M*K <= 2^22.
+; Limits: K <= 16384, in blocks of 32, M <= 65536, M*K <= 2^22; outside of them it ends with status 3.
 ; ============================================================================
 
 bits 64
@@ -20,6 +20,9 @@ default rel
 %include "isa.inc"
 
 %define MAX_ELEMS (1 << 22)
+%define MAX_K     16384
+%define MAX_M     65536
+%define MAX_W     ((MAX_ELEMS / 16) * 9)
 
 extern sys_write_all
 extern sys_exit_group
@@ -37,37 +40,15 @@ extern q8_xsum_ptr
 section .text
 global _start
 
-; read_all(buf=rdi, len=rsi) from stdin
-read_all:
-    push    rbx
-    push    r12
-    mov     rbx, rdi
-    mov     r12, rsi
-.lp:
-    test    r12, r12
-    jz      .done
-    xor     edi, edi
-    mov     rsi, rbx
-    mov     rdx, r12
-    mov     eax, SYS_read
-    syscall
-    cmp     rax, -4
-    je      .lp
-    test    rax, rax
-    jle     .done
-    add     rbx, rax
-    sub     r12, rax
-    jmp     .lp
-.done:
-    pop     r12
-    pop     rbx
-    ret
+%include "test_in.inc"
 
 _start:
     and     rsp, -16
     lea     rdi, [rel hdr]
     mov     esi, 32
-    call    read_all
+    lea     rdx, [rel hdr + 32]
+    mov     ecx, TEST_SHORT
+    call    test_in
 %if AVX1
     cmp     qword [rel hdr + 24], 1
     je      .format_ok
@@ -78,10 +59,22 @@ _start:
     mov     r12, [rel hdr]              ; M
     mov     r13, [rel hdr + 8]          ; K
     mov     r14, [rel hdr + 16]         ; split
+    FITS    r12, MAX_M
+    FITS    r13, MAX_K
+    test    r13, r13
+    jz      test_large
+    test    r13d, 31                    ; blocks of 32
+    jnz     test_large
+    FITS    r14, r12
+    mov     rax, r12
+    imul    rax, r13
+    FITS    rax, MAX_ELEMS
 
     lea     rdi, [rel xbuf]
     lea     rsi, [r13 * 4]
-    call    read_all
+    lea     rdx, [rel xbuf + MAX_K * 4]
+    mov     ecx, TEST_SHORT
+    call    test_in
 
     mov     rax, r13
     shr     rax, 1
@@ -91,7 +84,9 @@ _start:
     mov     rsi, r15
     imul    rsi, r12
     lea     rdi, [rel wbuf]
-    call    read_all
+    lea     rdx, [rel wbuf + MAX_W]
+    mov     ecx, TEST_SHORT
+    call    test_in
 
     mov     edi, 1
     call    matmul_set_fp16
@@ -189,11 +184,11 @@ section .bss
 alignb 64
 hdr:    resq 4
 alignb 64
-xbuf:   resd 16384
+xbuf:   resd MAX_K
 alignb 64
-out1:   resd 65536
-out2:   resd 65536
+out1:   resd MAX_M
+out2:   resd MAX_M
 alignb 64
-wbuf:   resb (MAX_ELEMS / 16) * 9
+wbuf:   resb MAX_W
 alignb 64
 dqbuf:  resd MAX_ELEMS

@@ -1,0 +1,46 @@
+# The switches of the CPU engines: which make them go another way (rules/second_way.py).  FILE, FILE | SWITCH, .. | way: .. or else: ..
+01-qwen3-inference/main.asm, aarch64/main.s | --no-batch, --no-batch-prompt | way: a prompt one token at a time, not in chunks
+01-qwen3-inference/main.asm, aarch64/main.s | -t | way: the same bytes with any number of threads
+01-qwen3-inference/main.asm, aarch64/main.s | --slots | way: several requests in one pass
+01-qwen3-inference/main.asm, aarch64/main.s | --guess | way: tokens that are guessed and looked at together
+01-qwen3-inference/main.asm, aarch64/main.s | --exact, --exact-q6, --fast, --fast-prompt, --fast-native | else: exact mode and the fast ones; each has its own answers
+01-qwen3-inference/main.asm, aarch64/main.s | --kv | else: how the cache's numbers are kept: other answers but in exact mode, where one kind is allowed
+01-qwen3-inference/main.asm, aarch64/main.s | -m, -p, -n, -c, --tokens, --chat, --raw, --think, --no-think, --temp, --topp, --seed, --ple, --mtp, --worker, --embed, -h, --help | else: what to run: the model, the prompt, its length and the sampling
+01-qwen3-inference/main.asm, aarch64/main.s | --print-tokens, --dump-logits, --dump-all-logits, --cpu-info | else: what to print or write down
+01-qwen3-inference/main.asm, aarch64/main.s | --mem-share, --no-mem-check, --ctx-least, --cgroup-root, --proc-cgroup | else: how much memory may be taken, and where the machine says it
+01-qwen3-inference/main.asm, aarch64/main.s | --cpus, --numa-online, --numa-interleave=0, --numa-interleave=1 | else: where threads and pages lie, not what is computed
+01-qwen3-inference/main.asm | --placement-test, --sysfs-cpu | else: tests of where threads are put; the engine ends after printing it
+aarch64/main.s | --kernel, --q4-kernel | way: kernels by name
+aarch64/main.s | --no-q4k-batch | way: the Q4_K kernels for several tokens, or rows of Q8_0
+aarch64/main.s | --midr | else: another processor's name, which chooses the kernels; the engine's first line says which
+aarch64/main.s | --batch | else: several answers at once from the command line, a measurement
+aarch64/main.s | --print-prompt-chunks, --trace-phase-pairs | else: what to print or write down
+01-qwen3-inference/main.asm | --kernel, --q4-kernel | else: kernels by name; the engine's first line says which it took, and aarch64/tests/cpu_line_test.py holds that to the switch
+01-qwen3-inference/main.asm | --no-q4k-batch | way: Q4_K kernels for several tokens in the fast modes, or exact mode's
+01-qwen3-inference/main.asm, aarch64/main.s | --no-pretok | way: a text cut by the tokenizer's own slow rules and not by the table
+01-qwen3-inference/main.asm, aarch64/main.s | --pretok | else: what the table cuts a text into, printed
+01-qwen3-inference/main.asm | 2 x --dump-experts | else: what to print or write down, in each of its two builds
+aarch64/main.s | --dump-experts | else: what to print or write down
+01-qwen3-inference/main.asm, aarch64/main.s | --steer | else: a direction that is added on the way; the answers are others
+01-qwen3-inference/main.asm, aarch64/main.s | --max-request, --chat-form | else: how large a request may be, and which form of its chat a file has
+shared/keep_calls.inc, aarch64/keep_calls.inc | --keep-mem, --keep-shares, --keep-idle | else: how much room kept prompts may take, whose, and how long they stay; aarch64/tests/keep_many_test.py holds their answers, and how many tokens were kept, to a prompt read whole
+01-qwen3-inference/main.asm, aarch64/main.s | --any-weights | else: whether a file with a number that is not finite is refused at the start (only tests of what happens later turn it off)
+# The GPU engines' test program, and tie-metal
+gpu/bm/linux/main.asm | TIE_CHUNK | way: a prompt in smaller chunks
+gpu/bm/linux/main.asm | TIE_SMS | way: the work divided for another number of the card's cores
+gpu/bm/linux/main.asm | TIE_SLOTS | way: so many requests in one pass
+gpu/bm/linux/main.asm | TIE_GUESS, TIE_PIECE | way: more rows of a request in one pass
+gpu/bm/linux/main.asm | TIE_STEP | way: from which place on a kept prompt is continued
+gpu/bm/linux/main.asm | TIE_LANES, TIE_PARTS | way: which launches run side by side, and which part of a graph goes first
+gpu/bm/linux/main.asm | TIE_LISTS | way: a mixture's experts by lists or row by row
+gpu/bm/linux/main.asm | TIE_DRAFT, TIE_DRAFT_ROWS | way: tokens that are drafted and looked at together
+gpu/bm/linux/main.asm | TIE_KEEP_MB | way: the experts' rows kept on the card, or made again
+gpu/bm/linux/main.asm | TIE_DRAFT_MISS, TIE_EVERY, TIE_FAMILY, TIE_XSTOP, TIE_XN, TIE_FILL | else: tests that spoil something, stop early or look at more: nothing is compared by them with a run without them
+gpu/bm/linux/main.asm | TIE_EXACT, TIE_FAST | else: exact mode and the fast one; each has its own answers
+gpu/bm/linux/main.asm | TIE_MAX_SEQ, TIE_CTX_LEN, TIE_FREE_MB, TIE_PICK, TIE_PLE_PATH, TIE_STEER_PLAN, TIE_STEER_SETS, TIE_EMBED, TIE_ANY_WEIGHTS | else: what to run: the context, the memory, the second file, steering, which ids
+gpu/bm/linux/main.asm | TIE_DUMP_LOGITS, TIE_DUMP_STEPS, TIE_PROF, TIE_ALLOC_LOG, TIE_CARD | else: what to print or write down
+gpu/bm/linux/main.asm | TIE_CACHED, TIE_CC_FD | else: what memory the driver is asked for; the launches are the same
+gpu/metal/args.s | -m, -c, --max-request, --ple, --mtp, --chat-form, --steer, --any-weights, --worker | else: what to run
+gpu/metal/args.s | --fast, --exact, --kv | else: exact mode and the fast one; each has its own answers
+gpu/metal/args.s | -t, --slots | else: taken for the server's sake; the engine has one queue and one request at a time
+01-qwen3-inference/main.asm, aarch64/main.s | --guess-layer | way: tokens that the model's own guessing layer guesses, and that are looked at together

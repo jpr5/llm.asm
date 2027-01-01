@@ -16,7 +16,7 @@ rm -rf "$out"
 mkdir -p "$out"
 make -s synth-models
 model=build/synth/synth-s1-v2.asmbin
-printf 'mode=console\nmodel=MODEL.BIN\nthreads=2\nprompt=hello\nmax_tokens=4\n' > "$out/LLM.CFG"
+printf 'mode=console\nmodel_path=MODEL.BIN\nthreads=2\nprompt=hello\ndefault_max_tokens=4\n' > "$out/LLM.CFG"
 first() { for f in "$@"; do [ -f "$f" ] && { echo "$f"; return 0; }; done; return 1; }
 fail=0
 for a in $archs; do
@@ -41,11 +41,12 @@ for a in $archs; do
 	*) echo "test_usb_images: x86 or arm64, not $a"; exit 2 ;;
 	esac
 	cp "$vars" "$out/$a-vars.fd"
+	q_code=$(python3 scripts/qemu_file.py "$code") q_vars=$(python3 scripts/qemu_file.py "$out/$a-vars.fd") q_img=$(python3 scripts/qemu_file.py "$img")
 	rc=0
 	# a boot takes seconds; two that hang still end inside the CI job's 15 minutes
 	timeout 300 "$@" -smp 2 -m 1G \
-		-drive if=pflash,format=raw,readonly=on,file="$code" -drive if=pflash,format=raw,file="$out/$a-vars.fd" \
-		-drive if=none,file="$img",format=raw,snapshot=on,id=d0 -device nvme,drive=d0,serial=usb0,bootindex=0 \
+		-drive if=pflash,format=raw,readonly=on,file="$q_code" -drive if=pflash,format=raw,file="$q_vars" \
+		-drive if=none,file="$q_img",format=raw,snapshot=on,id=d0 -device nvme,drive=d0,serial=usb0,bootindex=0 \
 		-nic none -display none -serial file:"$out/$a.serial" -monitor none -no-reboot > "$out/$a.qemu" 2>&1 || rc=$?
 	if [ $rc -eq 0 ] && grep -aq '^\[generate\]' "$out/$a.serial" && grep -aq '\[done status=0 ' "$out/$a.serial"; then
 		echo "PASS $a: $(basename "$img") booted, answered the prompt and powered off"

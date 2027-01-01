@@ -12,6 +12,7 @@ import sys
 import tempfile
 import time
 
+from qemu_file import qemu_file
 from test_model_check import HDR, get, make_asmbin, make_asmbin_v4
 from test_q4_forward import make_forward_model
 
@@ -28,9 +29,9 @@ def boot(args, path, image):
         args.qemu, "-machine", "q35", "-accel", "tcg", "-cpu", "max",
         "-m", "512M", "-smp", "1", "-display", "none", "-serial", "stdio",
         "-monitor", "none", "-nic", "none", "-no-reboot",
-        "-drive", f"if=pflash,format=raw,unit=0,readonly=on,file={args.ovmf_code}",
-        "-drive", f"if=pflash,format=raw,unit=1,file={vars_file}",
-        "-drive", f"if=virtio,format=raw,file={image}",
+        "-drive", f"if=pflash,format=raw,unit=0,readonly=on,file={qemu_file(args.ovmf_code)}",
+        "-drive", f"if=pflash,format=raw,unit=1,file={qemu_file(vars_file)}",
+        "-drive", f"if=virtio,format=raw,file={qemu_file(image)}",
     ]
     subprocess.run(
         [sys.executable, str(HERE / "mkuefi_img.py"), "--loader", args.loader,

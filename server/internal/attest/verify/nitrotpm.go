@@ -199,7 +199,7 @@ func verifyNitroTPM(r *Result, ev *attest.Evidence, exp Expect, accepted bool) {
 		r.add(ev.PCR == bareMetalPCR, "the measurement PCR is %d, the image's", bareMetalPCR)
 		r.add(err == nil && bytes.Equal(base, make([]byte, sha512.Size384)), "measurements start from zero")
 		want := attest.BareMetalEvents
-		events := attest.BeforeTLS(ev.Events)
+		events, _ := attest.ImageFiles(ev.Events)
 		if n := len(attest.GPUImageEvents); len(events) >= n { // a GPU's image; the replay below holds the number of events to the PCR
 			want = attest.GPUImageEvents
 			if len(events) > n { // a Qwen4 model has its PLE table measured after them
@@ -221,13 +221,16 @@ func verifyNitroTPM(r *Result, ev *attest.Evidence, exp Expect, accepted bool) {
 
 	// 3. The boot chain, as far as it is pinned.
 	for p, want := range exp.PCRs {
-		v := doc.PCRs[uint32(p)]
+		var v []byte
+		if p >= 0 && p < 24 { // (another number would be cut to one of these)
+			v = doc.PCRs[uint32(p)]
+		}
 		r.add(v != nil && strings.EqualFold(hex.EncodeToString(v), want), "PCR %d equals the pinned value", p)
 	}
 	if bare {
 		verifyNitroBoot(r, ev, doc, exp)
-	} else if exp.PCRs[4] == "" && exp.PCRs[7] == "" {
-		r.note("warn", "operating system not pinned: PCR 4 (what booted) and PCR 7 (secure boot) are as the instance has them (pin with --pcr N=HEX)")
+	} else {
+		checkSystem(r, ev, exp, func(p int) string { return hex.EncodeToString(doc.PCRs[uint32(p)]) })
 	}
 	for _, p := range []uint32{4, 7, 12} {
 		if v := doc.PCRs[p]; v != nil {

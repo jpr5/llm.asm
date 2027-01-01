@@ -1,0 +1,12 @@
+# card_says.py: FILE, FILE | REGISTER, 2 x REGISTER | why what the card says there is no place in memory, or what holds it
+
+gpu/amd/core.inc | NBIF_RCC_CONFIG_MEMSIZE | the memory's size: vram_size refuses less than the driver's own part and more than BAR0 maps (make test-amd-host)
+gpu/vfio/amd/kfd_shim.asm | GC_GCMC_VM_FB_LOCATION_BASE | has to be the address that BAR0 was mapped at, a constant of ours, or the engine doesn't start (.where)
+gpu/vfio/amd/amdvf.asm | GC_GCMC_VM_FB_LOCATION_BASE | the tool: the card's own name for its memory, given back to the card alone, which reaches no memory but its own (no bus mastering)
+gpu/amd/psp.inc | 2 x MP0_MP0_SMN_C2PMSG_102 | the ring's write pointer: cut to a whole frame inside the ring; once only shown
+gpu/amd/psp.inc | 3 x MP0_MP0_SMN_C2PMSG_101 | a flag and a status, compared; once only shown
+gpu/amd/gfx.inc | GC_CP_STAT, GC_RLC_RLCS_BOOTLOAD_STATUS, 3 x GC_CP_HQD_ACTIVE, GC_GCVM_INVALIDATE_ENG17_ACK | flags that are waited for, for a time that has an end
+gpu/amd/gfx.inc | GC_GB_ADDR_CONFIG, GC_CP_MES_GP3_LO | only shown
+gpu/amd/gfx.inc | 2 x GC_CP_ME_CNTL, GC_CP_MEC_RS64_CNTL, GC_CP_MES_CNTL, GC_GCMC_VM_MX_L1_TLB_CNTL, 2 x GC_GCVM_CONTEXT0_CNTL, 2 x GC_RLC_CP_SCHEDULERS | bits that are changed and put back into the same register
+gpu/vfio/amd/tests.inc | GC_GCVM_INVALIDATE_ENG17_ACK | the tool: a flag that is waited for
+gpu/vfio/amd/amdvf.asm | 3 x a register by its number, NBIF_RCC_IOV_FUNC_IDENTIFIER, NBIF_RCC_CONFIG_MEMSIZE, GC_CP_MEC_DOORBELL_RANGE_UPPER, GC_SH_MEM_CONFIG, NBIF_VF_MAILBOX_MSGBUF_RCV_DW0 | the tool's probe: only shown

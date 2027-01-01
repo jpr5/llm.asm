@@ -43,7 +43,7 @@
 
 extern attest_take
 extern efi_puts, efi_putu, efi_slurp, g_payload, g_payload_len, g_tsc_stall_hz
-extern acpi_find, kputs, g_ob, ob_s, ob_u, ob_json, k_memeq
+extern acpi_find, kputs, g_ob, g_ob_end, ob_s, ob_u, ob_json, k_memeq
 extern g_pg_on, g_pg_sha, g_ple_mem, g_ple_len
 extern cb_u8, cb_u16, cb_u32, cb_mem, cb_start, cb_pw, cb_send, rsp_u16, rsp_u32
 extern tpm_nv_size, tpm_nv_read, tpm_say, g_tpm_rsp, g_tpm_rsplen
@@ -51,6 +51,8 @@ extern gpu_report, gpu_said, gpu_certificates ; the family's (gpu/bm/gb20x)
 %ifdef BM_TLS
 extern g_tls_info
 %endif
+
+%include "tpmlock.inc"
 
 section .text
 global attest_efi_cfg, attest_efi_files, attest_http, attest_gpu
@@ -390,10 +392,55 @@ nv_get:
     mov     rax, -1
     jmp     .r
 
+; tpm_unlock(): ends the TPM's lock, if there is one and nobody has set a password for that. Why, and
+; what the numbers and lines are: server/internal/attest/tpmlock.go, which the Go server runs
+tpm_unlock:
+    sub     rsp, 8
+    mov     edi, LOCK_ASK_TAG
+    mov     esi, LOCK_ASK_CODE
+    call    cb_start
+    lea     rdi, [rel lock_ask]
+    mov     esi, LOCK_ASK_LEN
+    call    cb_mem
+    call    cb_send
+    test    rax, rax
+    jnz     .r
+    cmp     qword [rel g_tpm_rsplen], LOCK_ANSWER
+    jne     .r
+    mov     edi, LOCK_NAME
+    call    rsp_u32
+    cmp     eax, LOCK_PROPERTY
+    jne     .r
+    mov     edi, LOCK_VALUE
+    call    rsp_u32
+    and     eax, LOCK_MASK
+    cmp     eax, LOCK_MASK
+    je      .kept
+    cmp     eax, LOCK_IS
+    jne     .r
+    mov     edi, LOCK_END_TAG
+    mov     esi, LOCK_END_CODE
+    call    cb_start
+    lea     rdi, [rel lock_end]
+    mov     esi, LOCK_END_LEN
+    call    cb_mem
+    call    cb_send
+    lea     rdi, [rel lock_ended]
+    call    tpm_say
+    jmp     .r
+.kept:
+    KPUTS   "attest: "
+    lea     rdi, [rel lock_kept]
+    call    kputs
+    KPUTS   `\n`
+.r: add     rsp, 8
+    ret
+
 ; make_ak() -> rax = response code, rdi = the step: Google's key again, from its template
 ; (CreatePrimary in the endorsement hierarchy); g_ak = its handle, g_akpub = its public part
 make_ak:
     push    rbx
+    call    tpm_unlock
     mov     edi, NV_AK_CERT
     lea     rsi, [rel g_akcert]
     mov     edx, CERT_MAX
@@ -462,7 +509,9 @@ make_ak:
     ret
 
 ; attest_gpu(): the session with the GPU is open and everything measured. Called once, by
-; the family. A failure is said, and there is no evidence then
+; the family. A failure is said, and there is no evidence then; but Google puts its key's
+; certificate into the TPM when it likes, also after the image has started, so that one is
+; looked for again with each request for evidence (attest_http)
 attest_gpu:
     push    rbx
     push    r12
@@ -519,6 +568,7 @@ attest_gpu:
     call    k_memeq
     test    rax, rax
     jz      .other
+    mov     qword [rel g_ready], 2
     call    make_ak
     test    rax, rax
     jnz     .say
@@ -598,6 +648,8 @@ quote:
 
 ; ob_raw(rdi = bytes, rsi = length): ob_b64 without its quotes
 ob_raw:
+    cmp     qword [rel g_ob_end], 0     ; (it is full: there may be no such byte)
+    je      .r
     push    rbx
     push    r12
     sub     rsp, 8
@@ -611,7 +663,7 @@ ob_raw:
     add     rsp, 8
     pop     r12
     pop     rbx
-    ret
+.r: ret
 
 ; ob_cert(rdi = DER, rsi = length): a certificate as PEM, inside a JSON string
 ob_cert:
@@ -659,6 +711,14 @@ attest_http:
     call    attest_take                 ; evidence without the token: not always
     test    eax, eax
     jnz     .r
+    cmp     qword [rel g_ready], 2
+    jne     .key
+    call    make_ak
+    test    rax, rax
+    jnz     .notyet
+    mov     qword [rel g_ready], 1
+    KPUTS   `attest: Google's key is there now\n`
+.key:
     lea     rdi, [rel g_att_nonce]
     mov     rsi, r13
     lea     rdx, [rel g_sum]
@@ -717,7 +777,10 @@ attest_http:
     mov     esi, 32
     call    ob_hex
     call    ob_events
+    cmp     qword [rel g_ob_end], 0     ; (it is full: there may be no such byte)
+    je      .gpu
     dec     qword [rel g_ob]            ; one more, before the list ends
+.gpu:
     OBS     `,{"name":"gpu","path":"SPDM","sha256":"`
     lea     rdi, [rel g_session]
     mov     esi, 32
@@ -782,6 +845,8 @@ attest_http:
     lea     rdi, [rel g_cards]
     mov     rsi, rbx
     call    ob_cert
+    cmp     qword [rel g_ob_end], 0
+    je      .chained
     mov     r12, [rel g_ob]             ; (inside the string: without quotes, as in ob_raw)
     dec     r12
     mov     bl, [r12]
@@ -790,6 +855,7 @@ attest_http:
     mov     esi, nvidia_len
     call    ob_json
     mov     [r12], bl
+.chained:
     OBS     `}`
     call    ob_end
     mov     eax, 200
@@ -799,6 +865,12 @@ attest_http:
     mov     eax, 500
     lea     rdx, [rel s_c_failed]
     lea     rcx, [rel s_m_none]
+    jmp     .r
+.notyet:
+    call    tpm_say
+    mov     eax, 503
+    lea     rdx, [rel s_c_notyet]
+    lea     rcx, [rel s_m_notyet]
     jmp     .r
 .badnonce:
     mov     eax, 400
@@ -817,6 +889,8 @@ attest_http:
 section .rodata
 s_build_file:   db "LICENSES\BUILD.JSON", 0
 s_m_none:       db "the TPM or the GPU did not produce evidence", 0
+s_c_notyet:     db "attestation_not_ready", 0
+s_m_notyet:     db "Google hasn't put the certificate for its key into this machine's TPM yet: ask again", 0
 s_st_cert:      db "NV 0x01C10002 (Google's certificate for its key)", 0
 s_st_template:  db "NV 0x01C10003 (the key's template)", 0
 s_st_ak:        db "CreatePrimary (Google's key)", 0
@@ -860,8 +934,7 @@ g_sum:          resb 32
 g_pcrs:         resb 16 * 32
 g_ndig:         resq 1
 g_have_cfg:     resq 1
-g_ready:        resq 1
-g_tcg2_at:      resq 1
+g_ready:        resq 1                  ; 1: evidence; 2: measured, but Google's key isn't there yet
 g_fw:           resq 1                  ; the GPU's firmware as the family read it, or 0
 g_fw_len:       resq 1
 g_ak:           resq 1
@@ -883,3 +956,8 @@ g_sig:          resb QUOTE_MAX
 g_said:         resb SAID_MAX
 g_cards:        resb CARD_CERTS_MAX
 g_report:       resb REPORT_MAX
+
+; what says which function runs next: in front of every buffer (link.ld)
+section .bss.front nobits alloc noexec write align=64
+alignb 64
+g_tcg2_at:      resq 1

@@ -116,7 +116,7 @@ func TestKevPythonNumbers(t *testing.T) {
 func TestKevRender(t *testing.T) {
 	d, _ := loadKevTestData(t)
 	for _, c := range d.Render {
-		if got := kevRender(ordered(t, c.JSON), 0); got != c.Text {
+		if got := kevRendered(ordered(t, c.JSON)); got != c.Text {
 			t.Errorf("render %s:\n%q\nwant\n%q", c.JSON, got, c.Text)
 		}
 	}
@@ -126,7 +126,7 @@ func TestKevRender(t *testing.T) {
 		}
 	}
 	// a key written twice keeps its first place and its last value
-	if got := kevRender(ordered(t, []byte(`{"a":1,"b":2,"a":3}`)), 0); got != "a: 3\nb: 2" {
+	if got := kevRendered(ordered(t, []byte(`{"a":1,"b":2,"a":3}`))); got != "a: 3\nb: 2" {
 		t.Errorf("duplicate key: %q", got)
 	}
 }
@@ -300,7 +300,7 @@ func TestKevValidation(t *testing.T) {
 	_, h := loadKevTestData(t)
 	f := newFake()
 	f.dim = h.Dim
-	s, ts := newTestServer(t, f, func(c *Config) { c.MaxBodyBytes = 2 * maxRequestPayload })
+	s, ts := newTestServer(t, f, func(c *Config) { c.MaxBodyBytes = 2 * leastRequest })
 	q := `"questions":{"a":{"type":"noul"}}`
 	resp, raw := postSystemOne(t, ts, `{"state":"x",`+q+`}`, nil)
 	if resp.StatusCode != 404 || !strings.Contains(string(raw), "detail") {
@@ -347,9 +347,9 @@ func TestKevValidation(t *testing.T) {
 		{"too many markers", `{"state":"x","questions":{"a":{"type":"choice","criteria":{` + many(255) + `}},` +
 			`"b":{"type":"choice","criteria":{` + many(255) + `}},"c":{"type":"choice","criteria":{` + many(255) + `}},` +
 			`"d":{"type":"choice","criteria":{` + many(255) + `}}}}`, 422},
-		{"frame too large", `{"state":"` + strings.Repeat("a", maxRequestPayload) + `",` + q + `}`, 422},
+		{"frame too large", `{"state":"` + strings.Repeat("a", leastRequest) + `",` + q + `}`, 422},
 		{"deep nesting", `{"state":` + strings.Repeat("[", 70) + strings.Repeat("]", 70) + `,` + q + `}`, 422},
-		{"body too large", `{"state":"` + strings.Repeat("a", 2*maxRequestPayload) + `",` + q + `}`, 413},
+		{"body too large", `{"state":"` + strings.Repeat("a", 2*leastRequest) + `",` + q + `}`, 413},
 	}
 	for _, c := range cases {
 		resp, raw := postSystemOne(t, ts, c.body, nil)
@@ -480,7 +480,7 @@ func TestPointProtocol(t *testing.T) {
 	tk := func(ids ...uint32) Segment { return Segment{Kind: segTokens, Tokens: ids} }
 	req := &PointRequest{Prefix: []Segment{tk(1, 2)},
 		Groups: [][][]Segment{{{tk(3), {Kind: segText, Text: []byte("ab")}}, {tk(4)}}, {{tk(5)}}}}
-	b, err := req.Encode()
+	b, err := req.Encode(leastRequest)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -500,11 +500,11 @@ func TestPointProtocol(t *testing.T) {
 	if b[4] != protoVersion || b[5] != framePoint || !bytes.Equal(b[8:], want) || int(b[0])|int(b[1])<<8 != len(want) {
 		t.Fatalf("POINT frame:\n% x\nwant payload\n% x", b, want)
 	}
-	if _, err := (&PointRequest{Prefix: []Segment{tk(1)}}).Encode(); err == nil {
+	if _, err := (&PointRequest{Prefix: []Segment{tk(1)}}).Encode(leastRequest); err == nil {
 		t.Error("a POINT without groups was encoded")
 	}
 	big := &PointRequest{Groups: [][][]Segment{make([][]Segment, 1024)}}
-	if _, err := big.Encode(); err == nil {
+	if _, err := big.Encode(leastRequest); err == nil {
 		t.Error("1025 markers were encoded")
 	}
 	p := make([]byte, 16+8)
@@ -542,5 +542,29 @@ func TestSupervisorPoint(t *testing.T) {
 	}
 	if d, err := s.Generate(context.Background(), simpleReq(2), func(uint32, []byte) error { return nil }); err != nil || d.NGen != 2 {
 		t.Fatalf("generate after point: %v %+v", err, d)
+	}
+}
+
+func kevRendered(v any) string { return (&kevText{room: 1 << 30}).of(v) }
+
+// What is too long is noticed while it is written: all texts of a request together have one frame's room.
+func TestKevTextRoom(t *testing.T) {
+	v := []any{"ab", []any{json.Number("1"), "c"}, []any{}, &jObject{keys: []string{" k"}, vals: []any{[]any{"", "d"}}}}
+	const want = "- ab\n- - 1\n  - c\n- \n- k:\n    - \n    - d"
+	if got := kevRendered(v); got != want {
+		t.Fatalf("%q, want %q", got, want)
+	}
+	for room := range len(want) + 2 {
+		x := &kevText{room: room}
+		if got := x.of(v); x.over != (room < len(want)) || !x.over && got != want || len(got) > room {
+			t.Errorf("room %d: over %v, %q", room, x.over, got)
+		}
+	}
+	x := &kevText{room: len(want) + 3}
+	if x.of(v); x.over {
+		t.Error("the first text fits")
+	}
+	if x.option("a", "bc"); !x.over {
+		t.Error("the second doesn't")
 	}
 }

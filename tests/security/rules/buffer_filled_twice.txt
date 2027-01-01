@@ -1,0 +1,31 @@
+# Buffers of the no-OS images that a function looks into again after a call of one that takes their address.
+aarch64/baremetal/engine/asmllm.s, x86/baremetal/engine/asmllm.asm | rx_part:g_sl_req:engine_cancel | a table by slot; the one that was cancelled is cleared, not filled again
+aarch64/baremetal/platform/api.s, x86/baremetal/platform/api.asm | api_chat:tl_req:tools_ask | what tools_ask read of the request, looked at because of it
+aarch64/baremetal/platform/cfg.s | cfg_check:g_cfg:cfg_keep | cfg_keep changes the lines about kept prompts, and these are read again after it for that
+aarch64/baremetal/platform/efi.s | efi_entry:g_cfg:cfg_check | cfg_check looks at the settings, and the start goes on only when it finds them right
+aarch64/baremetal/platform/http.s, x86/baremetal/platform/http.asm | 2 x http_serve:g_tcbs:api_has_job | the table of connections, gone through again from its start
+aarch64/baremetal/platform/http.s | http_conn:g_http_path:http_error | the place where one answer's branch ends and the next path is compared
+aarch64/baremetal/platform/nitro.s | attest_http:g_att_rec:att_bind | att_bind makes what is said here
+aarch64/baremetal/platform/embed.inc | api_vec:g_engine_info:emb_inputs | what the engine said at the start; the other branch
+aarch64/baremetal/platform/verify.s, x86/baremetal/platform/verify.asm | 2 x vf_begin:g_vf_cname:vf_parts | vf_parts makes the check file's name for this caller
+aarch64/baremetal/platform/verify.s | vf_end:g_vf_msg:vf_mismatch_msg | the message that vf_mismatch_msg has put together
+x86/baremetal/platform/attest.asm | tpm_pcrs:g_tpm_rsp:rsp_u32 | rsp_u32 reads the answer and sends nothing
+x86/baremetal/platform/attest.asm | attest_http:g_att_hcl:hcl_fresh | read because hcl_fresh has filled it
+x86/baremetal/platform/attest.asm | attest_http:g_tdx_quote:quote_ok | quote_ok looks at the quote that is sent
+x86/baremetal/platform/attest.asm | attest_http:g_att_ud:tpm_userdata | what tpm_userdata was given to sign for, 64 bytes, is what is said
+x86/baremetal/platform/attest.asm | attest_http:g_tdx_quote:tdx_quote_poll | the quote that tdx_quote_poll has brought
+x86/baremetal/platform/decide.asm | qs_read:g_q:q_check | the next question's, begun after q_check has seen the one before and it has been kept
+x86/baremetal/platform/efi.asm | efi_entry:g_cfg:cfg_defaults | cfg_defaults and then LLM.CFG fill it for this
+x86/baremetal/platform/efi.asm | efi_entry:g_load:vf_begin | vf_begin says there what it wants
+x86/baremetal/platform/efi.asm | efi_entry:g_load:vf_read | why the reading failed, for the platform's console
+x86/baremetal/platform/http.asm | 5 x http_conn:g_http_path:http_error | the place where one answer's branch ends and the next path is compared
+x86/baremetal/platform/http.asm | 2 x http_conn:g_http_path:http_reply | the place where one answer's branch ends and the next path is compared, or the path is cleared: the answer is out
+x86/baremetal/platform/http.asm | http_conn:g_http_path:api_read | cleared: the answer is out
+x86/baremetal/platform/late.asm | late_read:g_late:file | the list of files: file() reads the one that rbx names and leaves rbx at the next
+x86/baremetal/platform/nitro.asm | attest_efi_files:g_dig:keep | a place of its own for each file's digest (+ 96: the firmware's)
+x86/baremetal/platform/nvme.asm | 2 x nvme_open:g_nv_q:admin_at | the second queue's own part; admin commands go through the first one's
+x86/baremetal/platform/pager.asm | fat_find:g_fat_name:name_short | name_short makes the name that is compared
+x86/baremetal/platform/embed.inc | api_vec:g_vreq:emb_inputs | the request that these fill
+x86/baremetal/platform/embed.inc | api_vec:g_vreq:rr_docs | the request that these fill
+x86/baremetal/platform/verify.asm | vf_end:g_load:vf_read | how far vf_read came
+x86/baremetal/platform/vmbus.asm | vmbus_late:g_hv:vmbus_offer | vmbus_offer counts one more offer: looked at for that

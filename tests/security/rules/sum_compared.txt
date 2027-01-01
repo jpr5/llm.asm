@@ -1,0 +1,26 @@
+# Sums and products that the server and tie compare with a limit or take as a size, in the files that read numbers from outside, and what
+# holds their terms (rules/sum_compared.py).  Go's int has 64 bits on every machine that TIE runs on.  FILE | FUNCTION, as many as it says | why
+server/api.go | handleChat, streamChat | a few times the length of one token's text and of the call that is open, which the answer's own limit ends
+server/cmd/tie-boot/dhcp.go | 2 x parseDHCP | a header's length of 4 bits x 4, and one byte's length: both small, compared with a packet in memory
+server/cmd/tie/chip.go | 2 x better, run | fractions that tie has measured itself
+server/cmd/tie/replay.go | cutShort, nearly | fractions: they don't wrap, and a receipt's count past 2^53 is only less exact
+server/cmd/tie/start.go | cmdStart | the price of a machine in dollars, a fraction, from the cloud's own list
+server/internal/gpucc/card/probe.go | fix, in | a constant's product; what is written into one queue, of our own making and below 3 MiB each
+server/internal/gpucc/csl.go | Due, Open | bytes sent under one key, divided by 16, which ends at 2^32 messages; the length of a message in memory
+server/internal/gpucc/keys.go | next, Seal | bytes sent under one key, which gets a successor at queueLimit; pages of a message in memory
+server/internal/gpucc/spdm/spdm.go | certificates | lengths of 16 bits, and the chain so far, which ends at maxChain
+server/internal/imagebuild/gpu.go | gpuCheck | 8 x the KV heads: wrapped it is too small, which only refuses the file; the engine looks at both numbers itself
+server/internal/imagebuild/reference.go | Write | lengths of texts in memory
+server/internal/jinja/parse.go | unescape | an index and 2, 4 or 8
+server/internal/modelcrc/modelcrc.go | checkRange | a block inside of one reading of at most MaxBlock bytes
+server/internal/modelgate/modelgate.go | values, 2 x lookAt | places inside the file, each compared with its size before: a sum of a place and a length ends at most where the file does
+server/internal/start/off.go | 2 x Minutes | constants
+server/internal/steer/image.go | Image | the number of files in memory
+server/internal/steer/list.go | Plans | the lengths of plans in memory
+server/internal/steer/model.go | readModel | at most 2^40 values of 8 bytes: compared before
+server/internal/steer/steer.go | 2 x plan | rows in memory x a width that container holds to maxWidth
+server/protocol.go | 3 x Encode, fits, parseLogprobs | bytes of a frame of ours in memory; what an engine says is compared with what is left, not added to it
+server/rulevm.go | 2 x call, text | the stack's height, held to MaxStack by the first of the two, and a program's slots, 8 bits; four times a request's own room
+server/spec.go | Encode | bytes of a frame of ours in memory
+server/systemone.go | pyFloat | a float64's exponent as we have written it ourselves: at most 308
+server/tools.go | hex4, str, pythonFloat | an index in a text in memory; a float64's exponent as we have written it ourselves

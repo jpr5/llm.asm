@@ -18,6 +18,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"llm-asm/server/internal/onefile"
 )
 
 // The reference answer: the model run once in exact mode by the engine that goes into
@@ -48,7 +50,7 @@ func (r *Runner) Arch() string { return r.arch }
 
 // Image is the plain Linux image that the engine runs in.
 func (r *Runner) Image() string {
-	return env("TIE_RUN_IMAGE", "docker.io/library/debian:bookworm-slim")
+	return setting("TIE_RUN_IMAGE", "docker.io/library/debian:bookworm-slim")
 }
 
 var archNamesOf = map[string]string{"aarch64": "arm64", "x86_64": "amd64", "arm64": "arm64", "amd64": "amd64"}
@@ -194,15 +196,17 @@ var (
 	promptTokens = regexp.MustCompile(`PROMPT_TOKENS:([0-9,]*)`)
 )
 
-func tokenList(m []string) any {
+// tokenList: nil when there is no such list, or none that is numbers from its beginning to its end.
+func tokenList(m []string) (l []any) {
 	if m == nil {
 		return nil
 	}
-	l := []any{}
 	for _, s := range strings.Split(m[1], ",") {
-		if n, err := strconv.ParseInt(s, 10, 64); err == nil {
-			l = append(l, n)
+		n, err := strconv.ParseInt(s, 10, 64)
+		if err != nil {
+			return nil
 		}
+		l = append(l, n)
 	}
 	return l
 }
@@ -224,26 +228,30 @@ func (r *Runner) reference(arch, dir, engineSHA, model string, withChat bool) (*
 	}
 	// a link that the engine left there would lead to a file of this computer
 	logits := filepath.Join(out, "raw.logits")
-	st, err := os.Lstat(logits)
-	if err != nil || !st.Mode().IsRegular() || st.Size() == 0 {
+	f, st, err := onefile.OpenNoLink(logits)
+	if err != nil {
+		return nil, refuse("the engine wrote no logits")
+	}
+	defer f.Close()
+	if st.Size() == 0 {
 		return nil, refuse("the engine wrote no logits")
 	}
 	if st.Size() > scoresMost {
 		return nil, refuse("the engine wrote more than %d MiB of logits", scoresMost>>20)
 	}
-	f, err := os.Open(logits)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
 	h := md5.New()
 	if _, err := io.Copy(h, io.LimitReader(f, st.Size())); err != nil {
 		return nil, err
 	}
+	// without tokens nothing says that the model was computed at all, and the next run without any would be equal
+	read, wrote := tokenList(promptTokens.FindStringSubmatch(se)), tokenList(genTokens.FindStringSubmatch(se))
+	if len(read) == 0 || len(wrote) == 0 || len(wrote) > refTokens {
+		return nil, refuse("the engine doesn't say which tokens it read and wrote (%d and %d): there is nothing to compare a run with", len(read), len(wrote))
+	}
 	sum := sha256.Sum256(so)
 	ref := (&Object{}).Set("mode", "exact").Set("platform", "linux/"+arch).Set("engine_sha256", engineSHA).
 		Set("raw", (&Object{}).Set("argv", raw).Set("prompt", refRawPrompt).
-			Set("prompt_tokens", tokenList(promptTokens.FindStringSubmatch(se))).Set("tokens", tokenList(genTokens.FindStringSubmatch(se))).
+			Set("prompt_tokens", read).Set("tokens", wrote).
 			Set("text", decode(so)).Set("stdout_sha256", hex.EncodeToString(sum[:])).Set("logits_md5", hex.EncodeToString(h.Sum(nil))))
 	if !withChat {
 		return ref, nil

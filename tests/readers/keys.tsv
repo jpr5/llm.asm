@@ -1,0 +1,688 @@
+# Which keys of a model file TIE's readers read: architecture (-: a key without one), key, readers.  Made by tests/readers/keys.py write
+family	deepseek41
+family	gemma4
+family	gpt-oss
+family	granite
+family	granitehybrid
+family	inkling2_loop
+family	llama
+family	muse-glimmer
+family	nemotron_h
+family	nemotron_h_moe
+family	phi3
+family	qwen2
+family	qwen3
+family	qwen35
+family	qwen35moe
+family	qwen3moe
+family	qwen3next
+family	qwen4exp
+-	general.alignment	cpu go python
+-	general.architecture	cpu go loader python
+-	general.file_type	go
+-	general.name	loader
+-	general.type	go
+-	tokenizer.chat_template	cpu go python
+-	tokenizer.ggml.add_bos_token	cpu go
+-	tokenizer.ggml.add_space_prefix	cpu
+-	tokenizer.ggml.bos_token_id	cpu
+-	tokenizer.ggml.eos_token_id	loader
+-	tokenizer.ggml.merges	cpu python
+-	tokenizer.ggml.model	cpu go
+-	tokenizer.ggml.pre	cpu
+-	tokenizer.ggml.scores	cpu
+-	tokenizer.ggml.token_type	cpu go loader python
+-	tokenizer.ggml.tokens	cpu go graph loader python
+deepseek41	attention.compress_ratios	cpu
+deepseek41	attention.compress_rope_freq_base	cpu
+deepseek41	attention.head_count	cpu go loader
+deepseek41	attention.head_count_kv	cpu go loader
+deepseek41	attention.indexer.candidate_block_size	cpu
+deepseek41	attention.indexer.candidate_source_layer	cpu
+deepseek41	attention.indexer.candidate_top_k_blocks	cpu
+deepseek41	attention.indexer.head_count	cpu
+deepseek41	attention.indexer.key_length	cpu
+deepseek41	attention.indexer.source_layers	cpu
+deepseek41	attention.indexer.top_k	cpu
+deepseek41	attention.key_length	cpu go
+deepseek41	attention.kv_source_layers	cpu
+deepseek41	attention.layer_norm_rms_epsilon	cpu
+deepseek41	attention.output_group_count	cpu
+deepseek41	attention.output_lora_rank	cpu
+deepseek41	attention.q_lora_rank	cpu
+deepseek41	attention.sliding_window	cpu
+deepseek41	attention.value_length	cpu
+deepseek41	block_count	cpu go loader
+deepseek41	context_length	cpu loader
+deepseek41	embedding_length	cpu go loader
+deepseek41	embedding_length_per_layer_input	cpu
+deepseek41	engram.compressed_vocab_size	cpu
+deepseek41	engram.pad_token_id	cpu
+deepseek41	engram.token_map	cpu
+deepseek41	expert_count	cpu
+deepseek41	expert_feed_forward_length	cpu
+deepseek41	expert_gating_func	cpu
+deepseek41	expert_shared_count	cpu
+deepseek41	expert_used_count	cpu
+deepseek41	expert_weights_norm	cpu
+deepseek41	expert_weights_scale	cpu
+deepseek41	feed_forward_length	cpu go loader
+deepseek41	hyper_connection.count	cpu
+deepseek41	hyper_connection.epsilon	cpu
+deepseek41	hyper_connection.sinkhorn_iterations	cpu
+deepseek41	loop.count	go
+deepseek41	loop.end	go
+deepseek41	loop.start	go
+deepseek41	nextn_predict_layers	go loader
+deepseek41	ple.head_offsets	cpu loader
+deepseek41	ple.head_vocab_sizes	cpu loader
+deepseek41	ple.heads_per_ngram	cpu
+deepseek41	ple.layer_multipliers	cpu loader
+deepseek41	ple.layers	cpu
+deepseek41	ple.ngram_size	cpu
+deepseek41	rope.dimension_count	cpu
+deepseek41	rope.freq_base	cpu
+deepseek41	rope.scaling.factor	cpu loader
+deepseek41	rope.scaling.original_context_length	cpu loader
+deepseek41	rope.scaling.type	cpu loader
+deepseek41	rope.scaling.yarn_beta_fast	cpu loader
+deepseek41	rope.scaling.yarn_beta_slow	cpu loader
+deepseek41	ssm.inner_size	go
+deepseek41	ssm.state_size	go
+deepseek41	swiglu_clamp_exp	cpu
+deepseek41	swiglu_clamp_shexp	cpu
+gemma4	attention.head_count	cpu go graph loader
+gemma4	attention.head_count_kv	cpu go graph loader
+gemma4	attention.key_length	cpu go graph
+gemma4	attention.key_length_swa	cpu go graph
+gemma4	attention.layer_norm_rms_epsilon	cpu go graph
+gemma4	attention.shared_kv_layers	cpu graph
+gemma4	attention.sliding_window	cpu go graph
+gemma4	attention.sliding_window_pattern	cpu
+gemma4	attention.value_length	cpu go graph
+gemma4	attention.value_length_swa	cpu go graph
+gemma4	block_count	cpu go graph loader
+gemma4	context_length	cpu graph loader
+gemma4	embedding_length	cpu go graph loader
+gemma4	embedding_length_per_layer_input	cpu graph
+gemma4	expert_count	cpu graph
+gemma4	expert_feed_forward_length	cpu graph
+gemma4	expert_used_count	cpu graph
+gemma4	feed_forward_length	cpu go graph loader
+gemma4	final_logit_softcapping	cpu graph
+gemma4	logit_scale	cpu
+gemma4	loop.count	go
+gemma4	loop.end	go
+gemma4	loop.start	go
+gemma4	nextn_predict_layers	go loader
+gemma4	ple.head_offsets	loader
+gemma4	ple.head_vocab_sizes	loader
+gemma4	ple.layer_multipliers	loader
+gemma4	rope.dimension_count	cpu go graph
+gemma4	rope.dimension_count_swa	cpu go graph
+gemma4	rope.freq_base	cpu go graph
+gemma4	rope.freq_base_swa	cpu go graph
+gemma4	rope.scaling.factor	loader
+gemma4	rope.scaling.original_context_length	loader
+gemma4	rope.scaling.type	loader
+gemma4	rope.scaling.yarn_beta_fast	loader
+gemma4	rope.scaling.yarn_beta_slow	loader
+gemma4	ssm.inner_size	go
+gemma4	ssm.state_size	go
+gpt-oss	attention.head_count	cpu go graph loader
+gpt-oss	attention.head_count_kv	cpu go graph loader
+gpt-oss	attention.key_length	cpu go graph
+gpt-oss	attention.layer_norm_rms_epsilon	cpu graph
+gpt-oss	attention.sliding_window	cpu graph
+gpt-oss	attention.value_length	cpu graph
+gpt-oss	block_count	cpu go graph loader
+gpt-oss	context_length	cpu graph loader
+gpt-oss	embedding_length	cpu go graph loader
+gpt-oss	expert_count	cpu graph
+gpt-oss	expert_feed_forward_length	cpu graph
+gpt-oss	expert_used_count	cpu graph
+gpt-oss	feed_forward_length	cpu go loader
+gpt-oss	loop.count	go
+gpt-oss	loop.end	go
+gpt-oss	loop.start	go
+gpt-oss	nextn_predict_layers	go loader
+gpt-oss	ple.head_offsets	loader
+gpt-oss	ple.head_vocab_sizes	loader
+gpt-oss	ple.layer_multipliers	loader
+gpt-oss	rope.freq_base	cpu graph
+gpt-oss	rope.scaling.factor	cpu loader
+gpt-oss	rope.scaling.original_context_length	cpu loader
+gpt-oss	rope.scaling.type	cpu loader
+gpt-oss	rope.scaling.yarn_beta_fast	cpu loader
+gpt-oss	rope.scaling.yarn_beta_slow	cpu loader
+gpt-oss	ssm.inner_size	go
+gpt-oss	ssm.state_size	go
+granite	attention.head_count	cpu go graph loader
+granite	attention.head_count_kv	cpu go graph loader
+granite	attention.key_length	cpu go graph
+granite	attention.layer_norm_rms_epsilon	cpu graph
+granite	attention.scale	cpu graph
+granite	block_count	cpu go graph loader
+granite	context_length	cpu graph loader
+granite	embedding_length	cpu go graph loader
+granite	embedding_scale	cpu graph
+granite	feed_forward_length	cpu go graph loader
+granite	logit_scale	cpu graph
+granite	loop.count	go
+granite	loop.end	go
+granite	loop.start	go
+granite	nextn_predict_layers	go loader
+granite	ple.head_offsets	loader
+granite	ple.head_vocab_sizes	loader
+granite	ple.layer_multipliers	loader
+granite	residual_scale	cpu graph
+granite	rope.freq_base	cpu graph
+granite	rope.scaling.factor	loader
+granite	rope.scaling.original_context_length	loader
+granite	rope.scaling.type	cpu loader
+granite	rope.scaling.yarn_beta_fast	loader
+granite	rope.scaling.yarn_beta_slow	loader
+granite	ssm.inner_size	go
+granite	ssm.state_size	go
+granitehybrid	attention.head_count	cpu go graph loader
+granitehybrid	attention.head_count_kv	cpu go graph loader
+granitehybrid	attention.key_length	cpu go graph
+granitehybrid	attention.layer_norm_rms_epsilon	cpu graph
+granitehybrid	attention.scale	cpu graph
+granitehybrid	block_count	cpu go graph loader
+granitehybrid	context_length	cpu graph loader
+granitehybrid	embedding_length	cpu go graph loader
+granitehybrid	embedding_scale	cpu graph
+granitehybrid	expert_count	cpu graph
+granitehybrid	expert_feed_forward_length	cpu
+granitehybrid	expert_shared_feed_forward_length	cpu
+granitehybrid	expert_used_count	cpu
+granitehybrid	expert_weights_norm	cpu
+granitehybrid	expert_weights_scale	cpu
+granitehybrid	feed_forward_length	cpu go graph loader
+granitehybrid	logit_scale	cpu graph
+granitehybrid	loop.count	go
+granitehybrid	loop.end	go
+granitehybrid	loop.start	go
+granitehybrid	nextn_predict_layers	cpu go loader
+granitehybrid	ple.head_offsets	loader
+granitehybrid	ple.head_vocab_sizes	loader
+granitehybrid	ple.layer_multipliers	loader
+granitehybrid	residual_scale	cpu graph
+granitehybrid	rope.freq_base	cpu
+granitehybrid	rope.scaling.factor	loader
+granitehybrid	rope.scaling.finetuned	cpu graph
+granitehybrid	rope.scaling.original_context_length	loader
+granitehybrid	rope.scaling.type	loader
+granitehybrid	rope.scaling.yarn_beta_fast	loader
+granitehybrid	rope.scaling.yarn_beta_slow	loader
+granitehybrid	ssm.conv_kernel	cpu graph
+granitehybrid	ssm.group_count	cpu graph
+granitehybrid	ssm.inner_size	cpu go graph
+granitehybrid	ssm.state_size	cpu go graph
+granitehybrid	ssm.time_step_rank	cpu graph
+inkling2_loop	activation.situ_beta	cpu graph
+inkling2_loop	activation.situ_linear_beta	cpu graph
+inkling2_loop	attention.head_count	cpu go graph loader
+inkling2_loop	attention.head_count_kv	cpu go graph loader
+inkling2_loop	attention.key_length	cpu go graph
+inkling2_loop	attention.key_length_swa	cpu graph
+inkling2_loop	attention.layer_norm_rms_epsilon	cpu graph
+inkling2_loop	attention.log_scale_alpha	cpu graph
+inkling2_loop	attention.log_scale_floor	cpu graph
+inkling2_loop	attention.qk_clip	cpu graph
+inkling2_loop	attention.relative_clip	cpu graph
+inkling2_loop	attention.relative_extent	cpu graph
+inkling2_loop	attention.relative_length	cpu graph
+inkling2_loop	attention.sliding_window	cpu graph
+inkling2_loop	attention.sliding_window_pattern	cpu graph
+inkling2_loop	attention.value_length	cpu graph
+inkling2_loop	attention.value_length_swa	cpu graph
+inkling2_loop	attn_res.block_size	cpu graph
+inkling2_loop	block_count	cpu go graph loader
+inkling2_loop	context_length	cpu graph loader
+inkling2_loop	embedding_length	cpu go graph loader
+inkling2_loop	expert_count	cpu graph
+inkling2_loop	expert_feed_forward_length	cpu graph
+inkling2_loop	expert_used_count	cpu graph
+inkling2_loop	expert_weights_scale	cpu graph
+inkling2_loop	feed_forward_length	cpu go loader
+inkling2_loop	final_logit_softcapping	cpu graph
+inkling2_loop	loop.count	cpu go graph
+inkling2_loop	loop.end	cpu go graph
+inkling2_loop	loop.gate_rank	cpu graph
+inkling2_loop	loop.start	cpu go graph
+inkling2_loop	loop.varying	cpu graph
+inkling2_loop	nextn_predict_layers	go loader
+inkling2_loop	ple.head_offsets	loader
+inkling2_loop	ple.head_vocab_sizes	loader
+inkling2_loop	ple.layer_multipliers	loader
+inkling2_loop	rope.dimension_count	cpu graph
+inkling2_loop	rope.freq_base	cpu
+inkling2_loop	rope.scaling.factor	loader
+inkling2_loop	rope.scaling.original_context_length	loader
+inkling2_loop	rope.scaling.type	loader
+inkling2_loop	rope.scaling.yarn_beta_fast	loader
+inkling2_loop	rope.scaling.yarn_beta_slow	loader
+inkling2_loop	shortconv.l_cache	cpu graph
+inkling2_loop	ssm.inner_size	go
+inkling2_loop	ssm.state_size	go
+inkling2_loop	vocab_size	cpu graph
+inkling2_loop	vocab_size_unpadded	cpu graph
+llama	attention.head_count	cpu go graph loader
+llama	attention.head_count_kv	cpu go graph loader
+llama	attention.key_length	cpu go graph
+llama	attention.layer_norm_rms_epsilon	cpu graph
+llama	block_count	cpu go graph loader
+llama	context_length	cpu graph loader
+llama	embedding_length	cpu go graph loader
+llama	feed_forward_length	cpu go graph loader
+llama	loop.count	go
+llama	loop.end	go
+llama	loop.start	go
+llama	nextn_predict_layers	go loader
+llama	ple.head_offsets	loader
+llama	ple.head_vocab_sizes	loader
+llama	ple.layer_multipliers	loader
+llama	rope.freq_base	cpu graph
+llama	rope.scaling.factor	loader
+llama	rope.scaling.original_context_length	loader
+llama	rope.scaling.type	cpu loader
+llama	rope.scaling.yarn_beta_fast	loader
+llama	rope.scaling.yarn_beta_slow	loader
+llama	ssm.inner_size	go
+llama	ssm.state_size	go
+muse-glimmer	attention.head_count	cpu go graph loader
+muse-glimmer	attention.head_count_kv	cpu go graph loader
+muse-glimmer	attention.key_length	cpu go graph
+muse-glimmer	attention.key_length_swa	cpu graph
+muse-glimmer	attention.layer_norm_rms_epsilon	cpu graph
+muse-glimmer	attention.shared_kv_layers	cpu graph
+muse-glimmer	attention.sliding_window	cpu graph
+muse-glimmer	attention.sliding_window_pattern	cpu graph
+muse-glimmer	attention.value_length	cpu graph
+muse-glimmer	attention.value_length_swa	cpu graph
+muse-glimmer	block_count	cpu go graph loader
+muse-glimmer	context_length	cpu graph loader
+muse-glimmer	embedding_length	cpu go graph loader
+muse-glimmer	embedding_length_per_layer_input	cpu graph
+muse-glimmer	expert_count	cpu graph
+muse-glimmer	expert_feed_forward_length	cpu
+muse-glimmer	expert_used_count	cpu
+muse-glimmer	feed_forward_length	cpu go graph loader
+muse-glimmer	final_logit_softcapping	cpu graph
+muse-glimmer	logit_scale	cpu graph
+muse-glimmer	loop.count	go
+muse-glimmer	loop.end	go
+muse-glimmer	loop.start	go
+muse-glimmer	nextn_predict_layers	go loader
+muse-glimmer	ple.head_offsets	loader
+muse-glimmer	ple.head_vocab_sizes	loader
+muse-glimmer	ple.layer_multipliers	loader
+muse-glimmer	rope.dimension_count	cpu graph
+muse-glimmer	rope.dimension_count_swa	cpu graph
+muse-glimmer	rope.freq_base	cpu graph
+muse-glimmer	rope.freq_base_swa	cpu graph
+muse-glimmer	rope.scaling.factor	loader
+muse-glimmer	rope.scaling.original_context_length	loader
+muse-glimmer	rope.scaling.type	loader
+muse-glimmer	rope.scaling.yarn_beta_fast	loader
+muse-glimmer	rope.scaling.yarn_beta_slow	loader
+muse-glimmer	ssm.inner_size	go
+muse-glimmer	ssm.state_size	go
+nemotron_h	attention.head_count	cpu go graph loader
+nemotron_h	attention.head_count_kv	cpu go graph loader
+nemotron_h	attention.key_length	cpu go graph
+nemotron_h	attention.layer_norm_rms_epsilon	cpu graph
+nemotron_h	attention.scale	cpu
+nemotron_h	block_count	cpu go graph loader
+nemotron_h	context_length	cpu graph loader
+nemotron_h	embedding_length	cpu go graph loader
+nemotron_h	embedding_scale	cpu
+nemotron_h	expert_count	cpu graph
+nemotron_h	expert_feed_forward_length	cpu graph
+nemotron_h	expert_gating_func	graph
+nemotron_h	expert_shared_feed_forward_length	cpu graph
+nemotron_h	expert_used_count	cpu graph
+nemotron_h	expert_weights_norm	cpu graph
+nemotron_h	expert_weights_scale	cpu graph
+nemotron_h	feed_forward_length	cpu go graph loader
+nemotron_h	logit_scale	cpu
+nemotron_h	loop.count	go
+nemotron_h	loop.end	go
+nemotron_h	loop.start	go
+nemotron_h	nextn_predict_layers	cpu go graph loader
+nemotron_h	ple.head_offsets	loader
+nemotron_h	ple.head_vocab_sizes	loader
+nemotron_h	ple.layer_multipliers	loader
+nemotron_h	residual_scale	cpu
+nemotron_h	rope.freq_base	cpu
+nemotron_h	rope.scaling.factor	loader
+nemotron_h	rope.scaling.finetuned	cpu graph
+nemotron_h	rope.scaling.original_context_length	loader
+nemotron_h	rope.scaling.type	loader
+nemotron_h	rope.scaling.yarn_beta_fast	loader
+nemotron_h	rope.scaling.yarn_beta_slow	loader
+nemotron_h	ssm.conv_kernel	cpu graph
+nemotron_h	ssm.group_count	cpu graph
+nemotron_h	ssm.inner_size	cpu go graph
+nemotron_h	ssm.state_size	cpu go graph
+nemotron_h	ssm.time_step_rank	cpu graph
+nemotron_h_moe	attention.head_count	cpu go graph loader
+nemotron_h_moe	attention.head_count_kv	cpu go graph loader
+nemotron_h_moe	attention.key_length	cpu go graph
+nemotron_h_moe	attention.layer_norm_rms_epsilon	cpu graph
+nemotron_h_moe	attention.scale	cpu
+nemotron_h_moe	block_count	cpu go graph loader
+nemotron_h_moe	context_length	cpu graph loader
+nemotron_h_moe	embedding_length	cpu go graph loader
+nemotron_h_moe	embedding_scale	cpu
+nemotron_h_moe	expert_count	cpu graph
+nemotron_h_moe	expert_feed_forward_length	cpu graph
+nemotron_h_moe	expert_gating_func	graph
+nemotron_h_moe	expert_shared_feed_forward_length	cpu graph
+nemotron_h_moe	expert_used_count	cpu graph
+nemotron_h_moe	expert_weights_norm	cpu graph
+nemotron_h_moe	expert_weights_scale	cpu graph
+nemotron_h_moe	feed_forward_length	cpu go graph loader
+nemotron_h_moe	logit_scale	cpu
+nemotron_h_moe	loop.count	go
+nemotron_h_moe	loop.end	go
+nemotron_h_moe	loop.start	go
+nemotron_h_moe	nextn_predict_layers	cpu go graph loader
+nemotron_h_moe	ple.head_offsets	loader
+nemotron_h_moe	ple.head_vocab_sizes	loader
+nemotron_h_moe	ple.layer_multipliers	loader
+nemotron_h_moe	residual_scale	cpu
+nemotron_h_moe	rope.freq_base	cpu
+nemotron_h_moe	rope.scaling.factor	loader
+nemotron_h_moe	rope.scaling.finetuned	cpu graph
+nemotron_h_moe	rope.scaling.original_context_length	loader
+nemotron_h_moe	rope.scaling.type	loader
+nemotron_h_moe	rope.scaling.yarn_beta_fast	loader
+nemotron_h_moe	rope.scaling.yarn_beta_slow	loader
+nemotron_h_moe	ssm.conv_kernel	cpu graph
+nemotron_h_moe	ssm.group_count	cpu graph
+nemotron_h_moe	ssm.inner_size	cpu go graph
+nemotron_h_moe	ssm.state_size	cpu go graph
+nemotron_h_moe	ssm.time_step_rank	cpu graph
+phi3	attention.head_count	cpu go graph loader
+phi3	attention.head_count_kv	cpu go graph loader
+phi3	attention.key_length	cpu go graph
+phi3	attention.layer_norm_rms_epsilon	cpu graph
+phi3	block_count	cpu go graph loader
+phi3	context_length	cpu graph loader
+phi3	embedding_length	cpu go graph loader
+phi3	feed_forward_length	cpu go graph loader
+phi3	loop.count	go
+phi3	loop.end	go
+phi3	loop.start	go
+phi3	nextn_predict_layers	go loader
+phi3	ple.head_offsets	loader
+phi3	ple.head_vocab_sizes	loader
+phi3	ple.layer_multipliers	loader
+phi3	rope.dimension_count	cpu graph
+phi3	rope.freq_base	cpu graph
+phi3	rope.scaling.attn_factor	cpu graph
+phi3	rope.scaling.factor	loader
+phi3	rope.scaling.original_context_length	cpu loader
+phi3	rope.scaling.type	cpu loader
+phi3	rope.scaling.yarn_beta_fast	loader
+phi3	rope.scaling.yarn_beta_slow	loader
+phi3	ssm.inner_size	go
+phi3	ssm.state_size	go
+qwen2	attention.head_count	cpu go graph loader
+qwen2	attention.head_count_kv	cpu go graph loader
+qwen2	attention.key_length	cpu go graph
+qwen2	attention.layer_norm_rms_epsilon	cpu graph
+qwen2	block_count	cpu go graph loader
+qwen2	context_length	cpu graph loader
+qwen2	embedding_length	cpu go graph loader
+qwen2	feed_forward_length	cpu go graph loader
+qwen2	loop.count	go
+qwen2	loop.end	go
+qwen2	loop.start	go
+qwen2	nextn_predict_layers	go loader
+qwen2	ple.head_offsets	loader
+qwen2	ple.head_vocab_sizes	loader
+qwen2	ple.layer_multipliers	loader
+qwen2	rope.freq_base	cpu graph
+qwen2	rope.scaling.factor	loader
+qwen2	rope.scaling.original_context_length	loader
+qwen2	rope.scaling.type	cpu loader
+qwen2	rope.scaling.yarn_beta_fast	loader
+qwen2	rope.scaling.yarn_beta_slow	loader
+qwen2	ssm.inner_size	go
+qwen2	ssm.state_size	go
+qwen3	attention.head_count	cpu go graph loader python
+qwen3	attention.head_count_kv	cpu go graph loader python
+qwen3	attention.key_length	cpu go graph python
+qwen3	attention.layer_norm_rms_epsilon	cpu graph python
+qwen3	block_count	cpu go graph loader python
+qwen3	context_length	cpu graph loader python
+qwen3	embedding_length	cpu go graph loader python
+qwen3	feed_forward_length	cpu go graph loader python
+qwen3	loop.count	go
+qwen3	loop.end	go
+qwen3	loop.start	go
+qwen3	nextn_predict_layers	go loader
+qwen3	ple.head_offsets	loader
+qwen3	ple.head_vocab_sizes	loader
+qwen3	ple.layer_multipliers	loader
+qwen3	pooling_type	graph
+qwen3	rope.freq_base	cpu graph python
+qwen3	rope.scaling.factor	cpu loader
+qwen3	rope.scaling.original_context_length	cpu loader
+qwen3	rope.scaling.type	cpu loader
+qwen3	rope.scaling.yarn_beta_fast	loader
+qwen3	rope.scaling.yarn_beta_slow	loader
+qwen3	ssm.inner_size	go
+qwen3	ssm.state_size	go
+qwen35	attention.head_count	cpu go graph loader python
+qwen35	attention.head_count_kv	cpu go graph loader python
+qwen35	attention.key_length	cpu go graph python
+qwen35	attention.layer_norm_rms_epsilon	cpu graph python
+qwen35	block_count	cpu go graph loader python
+qwen35	context_length	cpu graph loader python
+qwen35	embedding_length	cpu go graph loader python
+qwen35	feed_forward_length	cpu go graph loader python
+qwen35	full_attention_interval	cpu graph python
+qwen35	loop.count	go
+qwen35	loop.end	go
+qwen35	loop.start	go
+qwen35	nextn_predict_layers	cpu go graph loader python
+qwen35	ple.head_offsets	loader
+qwen35	ple.head_vocab_sizes	loader
+qwen35	ple.layer_multipliers	loader
+qwen35	rope.dimension_count	cpu graph python
+qwen35	rope.freq_base	cpu graph python
+qwen35	rope.scaling.factor	loader
+qwen35	rope.scaling.original_context_length	loader
+qwen35	rope.scaling.type	loader
+qwen35	rope.scaling.yarn_beta_fast	loader
+qwen35	rope.scaling.yarn_beta_slow	loader
+qwen35	ssm.conv_kernel	cpu python
+qwen35	ssm.group_count	cpu graph python
+qwen35	ssm.inner_size	cpu go python
+qwen35	ssm.state_size	cpu go python
+qwen35	ssm.time_step_rank	cpu graph python
+qwen35moe	attention.compress_ratios	cpu
+qwen35moe	attention.head_count	cpu go graph loader
+qwen35moe	attention.head_count_kv	cpu go graph loader
+qwen35moe	attention.indexer.head_count	cpu
+qwen35moe	attention.indexer.key_length	cpu
+qwen35moe	attention.indexer.top_k	cpu
+qwen35moe	attention.key_length	cpu go graph
+qwen35moe	attention.layer_norm_rms_epsilon	cpu graph
+qwen35moe	attention.recurrent_layers	cpu
+qwen35moe	block_count	cpu go graph loader
+qwen35moe	context_length	cpu graph loader
+qwen35moe	embedding_length	cpu go graph loader
+qwen35moe	embedding_length_per_layer_input	cpu
+qwen35moe	expert_count	cpu graph
+qwen35moe	expert_feed_forward_length	cpu graph
+qwen35moe	expert_shared_feed_forward_length	cpu graph
+qwen35moe	expert_used_count	cpu graph
+qwen35moe	feed_forward_length	cpu go loader
+qwen35moe	full_attention_interval	cpu graph
+qwen35moe	hyper_connection.count	cpu
+qwen35moe	hyper_connection.low_rank	cpu
+qwen35moe	loop.count	go
+qwen35moe	loop.end	go
+qwen35moe	loop.start	go
+qwen35moe	nextn_predict_layers	cpu go graph loader
+qwen35moe	ple.conv_kernel	cpu
+qwen35moe	ple.eos_token_id	cpu
+qwen35moe	ple.head_offsets	cpu loader
+qwen35moe	ple.head_vocab_sizes	cpu loader
+qwen35moe	ple.heads_per_ngram	cpu
+qwen35moe	ple.layer_multipliers	cpu loader
+qwen35moe	ple.layers	cpu
+qwen35moe	ple.ngram_size	cpu
+qwen35moe	rope.dimension_count	cpu graph
+qwen35moe	rope.freq_base	cpu graph
+qwen35moe	rope.scaling.factor	loader
+qwen35moe	rope.scaling.original_context_length	loader
+qwen35moe	rope.scaling.type	loader
+qwen35moe	rope.scaling.yarn_beta_fast	loader
+qwen35moe	rope.scaling.yarn_beta_slow	loader
+qwen35moe	ssm.conv_kernel	cpu graph
+qwen35moe	ssm.group_count	cpu graph
+qwen35moe	ssm.inner_size	cpu go graph
+qwen35moe	ssm.state_size	cpu go graph
+qwen35moe	ssm.time_step_rank	cpu graph
+qwen3moe	attention.compress_ratios	cpu
+qwen3moe	attention.head_count	cpu go graph loader
+qwen3moe	attention.head_count_kv	cpu go graph loader
+qwen3moe	attention.indexer.head_count	cpu
+qwen3moe	attention.indexer.key_length	cpu
+qwen3moe	attention.indexer.top_k	cpu
+qwen3moe	attention.key_length	cpu go graph
+qwen3moe	attention.layer_norm_rms_epsilon	cpu graph
+qwen3moe	attention.recurrent_layers	cpu
+qwen3moe	block_count	cpu go graph loader
+qwen3moe	context_length	cpu graph loader
+qwen3moe	embedding_length	cpu go graph loader
+qwen3moe	embedding_length_per_layer_input	cpu
+qwen3moe	expert_count	cpu graph
+qwen3moe	expert_feed_forward_length	cpu graph
+qwen3moe	expert_shared_feed_forward_length	cpu
+qwen3moe	expert_used_count	cpu graph
+qwen3moe	feed_forward_length	cpu go loader
+qwen3moe	full_attention_interval	cpu
+qwen3moe	hyper_connection.count	cpu
+qwen3moe	hyper_connection.low_rank	cpu
+qwen3moe	loop.count	go
+qwen3moe	loop.end	go
+qwen3moe	loop.start	go
+qwen3moe	nextn_predict_layers	cpu go graph loader
+qwen3moe	ple.conv_kernel	cpu
+qwen3moe	ple.eos_token_id	cpu
+qwen3moe	ple.head_offsets	cpu loader
+qwen3moe	ple.head_vocab_sizes	cpu loader
+qwen3moe	ple.heads_per_ngram	cpu
+qwen3moe	ple.layer_multipliers	cpu loader
+qwen3moe	ple.layers	cpu
+qwen3moe	ple.ngram_size	cpu
+qwen3moe	rope.dimension_count	cpu
+qwen3moe	rope.freq_base	cpu graph
+qwen3moe	rope.scaling.factor	loader
+qwen3moe	rope.scaling.original_context_length	loader
+qwen3moe	rope.scaling.type	loader
+qwen3moe	rope.scaling.yarn_beta_fast	loader
+qwen3moe	rope.scaling.yarn_beta_slow	loader
+qwen3moe	ssm.conv_kernel	cpu
+qwen3moe	ssm.group_count	cpu
+qwen3moe	ssm.inner_size	cpu go
+qwen3moe	ssm.state_size	cpu go
+qwen3moe	ssm.time_step_rank	cpu
+qwen3next	attention.compress_ratios	cpu
+qwen3next	attention.head_count	cpu go loader
+qwen3next	attention.head_count_kv	cpu go loader
+qwen3next	attention.indexer.head_count	cpu
+qwen3next	attention.indexer.key_length	cpu
+qwen3next	attention.indexer.top_k	cpu
+qwen3next	attention.key_length	cpu go
+qwen3next	attention.layer_norm_rms_epsilon	cpu
+qwen3next	attention.recurrent_layers	cpu
+qwen3next	block_count	cpu go loader
+qwen3next	context_length	cpu loader
+qwen3next	embedding_length	cpu go loader
+qwen3next	embedding_length_per_layer_input	cpu
+qwen3next	expert_count	cpu
+qwen3next	expert_feed_forward_length	cpu
+qwen3next	expert_shared_feed_forward_length	cpu
+qwen3next	expert_used_count	cpu
+qwen3next	feed_forward_length	cpu go loader
+qwen3next	full_attention_interval	cpu
+qwen3next	hyper_connection.count	cpu
+qwen3next	hyper_connection.low_rank	cpu
+qwen3next	loop.count	go
+qwen3next	loop.end	go
+qwen3next	loop.start	go
+qwen3next	nextn_predict_layers	cpu go loader
+qwen3next	ple.conv_kernel	cpu
+qwen3next	ple.eos_token_id	cpu
+qwen3next	ple.head_offsets	cpu loader
+qwen3next	ple.head_vocab_sizes	cpu loader
+qwen3next	ple.heads_per_ngram	cpu
+qwen3next	ple.layer_multipliers	cpu loader
+qwen3next	ple.layers	cpu
+qwen3next	ple.ngram_size	cpu
+qwen3next	rope.dimension_count	cpu
+qwen3next	rope.freq_base	cpu
+qwen3next	rope.scaling.factor	loader
+qwen3next	rope.scaling.original_context_length	loader
+qwen3next	rope.scaling.type	loader
+qwen3next	rope.scaling.yarn_beta_fast	loader
+qwen3next	rope.scaling.yarn_beta_slow	loader
+qwen3next	ssm.conv_kernel	cpu
+qwen3next	ssm.group_count	cpu
+qwen3next	ssm.inner_size	cpu go
+qwen3next	ssm.state_size	cpu go
+qwen3next	ssm.time_step_rank	cpu
+qwen4exp	attention.compress_ratios	cpu
+qwen4exp	attention.head_count	cpu go graph loader
+qwen4exp	attention.head_count_kv	cpu go graph loader
+qwen4exp	attention.indexer.head_count	cpu graph
+qwen4exp	attention.indexer.key_length	cpu graph
+qwen4exp	attention.indexer.top_k	cpu graph
+qwen4exp	attention.key_length	cpu go graph
+qwen4exp	attention.layer_norm_rms_epsilon	cpu graph
+qwen4exp	attention.recurrent_layers	cpu
+qwen4exp	block_count	cpu go graph loader
+qwen4exp	context_length	cpu graph loader
+qwen4exp	embedding_length	cpu go graph loader
+qwen4exp	embedding_length_per_layer_input	cpu graph
+qwen4exp	expert_count	cpu graph
+qwen4exp	expert_feed_forward_length	cpu graph
+qwen4exp	expert_shared_feed_forward_length	cpu graph
+qwen4exp	expert_used_count	cpu graph
+qwen4exp	feed_forward_length	cpu go loader
+qwen4exp	full_attention_interval	cpu graph
+qwen4exp	hyper_connection.count	cpu graph
+qwen4exp	hyper_connection.low_rank	cpu graph
+qwen4exp	loop.count	go
+qwen4exp	loop.end	go
+qwen4exp	loop.start	go
+qwen4exp	nextn_predict_layers	cpu go graph loader
+qwen4exp	ple.conv_kernel	cpu graph
+qwen4exp	ple.eos_token_id	cpu graph
+qwen4exp	ple.head_offsets	cpu graph loader
+qwen4exp	ple.head_vocab_sizes	cpu graph loader
+qwen4exp	ple.heads_per_ngram	cpu graph
+qwen4exp	ple.layer_multipliers	cpu loader
+qwen4exp	ple.layers	cpu
+qwen4exp	ple.ngram_size	cpu graph
+qwen4exp	rope.dimension_count	cpu graph
+qwen4exp	rope.freq_base	cpu graph
+qwen4exp	rope.scaling.factor	loader
+qwen4exp	rope.scaling.original_context_length	loader
+qwen4exp	rope.scaling.type	loader
+qwen4exp	rope.scaling.yarn_beta_fast	loader
+qwen4exp	rope.scaling.yarn_beta_slow	loader
+qwen4exp	ssm.conv_kernel	cpu
+qwen4exp	ssm.group_count	cpu graph
+qwen4exp	ssm.inner_size	cpu go
+qwen4exp	ssm.state_size	cpu go
+qwen4exp	ssm.time_step_rank	cpu graph

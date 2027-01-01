@@ -1,0 +1,47 @@
+server/admit.go | time.Duration(bodyRate) | a constant
+server/auth.go | now.Sub(l.last) / evidenceEvery | a constant
+server/cmd/loadgen/main.go | %uint64(len(fillWords)) | a list in this file
+server/cmd/loadgen/main.go | s.TokPerSec = float64(s.Tokens) / el | the seconds that a step has taken: its requests lie in between
+server/cmd/loadgen/main.go | s.ReqPerSec = float64(s.Outcomes["ok"]) / el | the same
+server/cmd/tie/chip.go | n, n/rounds, rounds, | rounds is max(1, ..) where it is made
+server/cmd/tie/chip.go | 2 x median(x.prefill)/median(pick.prefill)-1 | tokens a second as the engine prints them, read with their digits; a run without them ends the comparison
+server/cmd/tie/chip.go | / median(l) } | the same
+server/decide.go | exactExp(c.LogProb-m) / sum | m is the largest of them, so one is 1; what isn't a number becomes 0 below
+server/embeddings.go | inv := 1 / math.Sqrt(ss) | a sum of 0 goes back above
+server/exp.go | nearZero = 1.0 / (1 << 28) | a constant
+server/exp.go | (r*c)/(2-c) | c is below 0.35 (r lies within half of ln 2)
+server/exp.go | m = 1.0 / (1 << 52) | a constant
+server/internal/gpucc/card/card.go | q.put = (q.put + c.turns) % entries | a constant
+server/internal/gpucc/keys.go | 2 x pageSize - 1) / pageSize | a constant
+server/internal/imagebuild/check.go | (g.Size+partSize-1)/partSize | a constant
+server/internal/imagebuild/check.go | q := a / b | floorDiv: its callers look at it, or give max(.., 1)
+server/internal/imagebuild/disk.go | (n + perCluster - 1) / perCluster * perCluster | 1 to 128: layout's callers start at 1 and double it
+server/internal/imagebuild/disk.go | mib * mebi / sector / g.track * g.track | 63 sectors a track, set above
+server/internal/imagebuild/disk.go | (perCluster*sector + 8) | a sum with 8
+server/internal/imagebuild/disk.go | 2*d.tableSectors) / d.perCluster | 1 to 128
+server/internal/imagebuild/disk.go | (n+d.clusterBytes()-1)/d.clusterBytes() | a sector or more
+server/internal/imagebuild/gguf.go | 2 x (g.align-int64(head.Len())%g.align)%g.align | 32, or a power of two from the file: the gate (internal/modelgate) refuses 0
+server/internal/modelgate/modelgate.go | if t.Dims[0]%b[0] != 0 { | the weights of a type's block, from the table that is written out of shared/model_rules.inc: at least 1
+server/internal/modelgate/modelgate.go | hi, bytes := bits.Mul64(count/b[0], b[1]) | the same
+server/internal/modelgate/modelgate.go | data := (c.at + a - 1) / a * a | 32, or a power of two from the file: 0 is refused above
+server/internal/steer/gguf.go | round := func(n uint64) uint64 { return (n + align - 1) / align * align } | the gate's alignment: never 0
+server/internal/modelcrc/modelcrc.go | (size+uint64(bs)-1)/uint64(bs) | bs is compared with MinBlock in the line above
+server/internal/modelcrc/modelcrc.go | s.Part%int64(bs) != 0 | the same
+server/internal/modelcrc/modelcrc.go | n%int64(s.Block) != 0 | a Sidecar's block: read with the comparison above, or made with BlockSize
+server/internal/modelcrc/modelcrc.go | per := len(buf) / s.Block | the same
+server/internal/steer/steer.go | float32(float64(a) / residual) | Model.Residual is 1, or a number of the model file that model.go refuses unless it is above 0
+server/internal/steer/steer.go | float32((r.bias + r.tau) / by) | the same, or 1
+server/main.go | k := total / n | n copies of the engine, 1 or more: capWorkersByMemory gives max(1, ..), and TIE_WORKERS below 1 is refused
+server/main.go | if i < total%n { | the same
+server/queue.go | float64(front) / float64(q.limit()) | the engines' requests at once: max(1, ..), or slots, of which there is one at least
+server/queue.go | / float64(min(q.timed, 8)) | timed is counted up in the line before
+server/rerank.go | return 1 / (1 + exactExp(no-yes)) | 1 and what isn't negative
+server/spec.go | 2 x (best + 1 + a.next%(len(cands)-1)) % len(cands) | 0 and kmax are both among them: pick is asked only if kmax is above 0
+server/systemone.go | p[i] = exactExp((v - m) / t) | the head file's temperature: a file with 0 or less is refused when it is read
+server/systemone.go | p[i] /= sum | what isn't a number becomes an even share below
+server/systemone.go | p[i] = 1 / float64(len(p)) | inside a loop over p
+server/systemone.go | out[i] = 1 / float64(len(p)) | the same
+server/systemone.go | 3 x (m - 1/k) / (1 - 1/k) | one option goes back above, and a question without options is refused
+server/systemone.go | d /= float64(l) | the levels: one goes back above, and a question without them is refused
+server/systemone.go | math.Max(0, 1-e/d) | two levels or more lie apart from their middle
+server/cmd/tie/serve.go | if n := int64(max(o.n, 1)); free > 0 && all/n > free { | 1 or more, by max

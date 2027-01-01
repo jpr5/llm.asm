@@ -1,0 +1,10 @@
+aarch64/tests/fast_q4_kernels.py | worst = max(worst, abs(f - e) / bounds[r]) | the line before takes only what is within its bound, and a value that isn't a number is within none
+aarch64/tests/fast_q4_kernels.py | 2 x worst = max(worst, check_out( | check_out itself gives a quotient of numbers alone
+aarch64/tests/worker_test.py | worst = max(worst, d) | the vector's values are finite: the check above
+gpu/spark/gemm.py | worst = max(worst, (abs(q[t * m + r] | both and s are finite: looked at when they are read
+gpu/spark/gemm.py | off = max(off, abs(both[ | the same
+gpu/spark/ask.py | max(abs(p[i] - q[i] - off) | all of q are finite: the function's second line
+gpu/spark/gemm.py | off = max(abs(y[t * m + r] - z) | all of y are finite: three lines above
+gpu/spark/gemm.py | far = max(map(abs, map(operator.sub, y, first))) | all of y are finite, and first is an earlier y
+scripts/diff_taps.py | errors.append(max(abs(x - y) | both lists are finite: looked at above
+scripts/gpu/xemu/edges.py | out = min(out, int((e[i] - va - n).min())) | addresses: whole numbers

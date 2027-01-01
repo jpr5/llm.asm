@@ -11,7 +11,7 @@
 #            engine's (gpu/vfio/front_test.py), its launches tieops', and what
 #            it cannot serve is refused (gpu/vfio/gemma_gpu_test.py); then the
 #            real models' shapes (tests/exact/gpu/test_gemma_shapes.py)
-#   fast     fast mode's logits of a whole prompt past the sliding window and of
+#   fast     fast mode's logits of a whole prompt past the sliding window (g16: also one of 300 tokens, for gemma_long.inc) and of
 #            a generated token, on the emulator, near the CPU engine's
 #            (tests/exact/gpu/fast_prompts.py); and the same with chunks of 8,
 #            where the sliding layers' caches (16 rows then) wrap. GEMMA: g16 (the 12B's grouping
@@ -51,6 +51,7 @@ fast)
 	seq -s , 300 71 868 > "$out/ids9"
 	seq -s , 300 29 793 > "$out/ids18"
 	seq -s , 300 13 807 > "$out/ids40"
+	seq -s , 300 2 898 > "$out/ids300"
 	fp() {
 		f=$out/synth-gm-$1.gguf; shift
 		python3 tests/exact/gpu/gen_fam_gguf.py --out "$out" --only "${f##*/}" > /dev/null
@@ -67,7 +68,7 @@ fast)
 	e2)	fp e2q "$out/ids3+1" "$out/ids18:8+1"; fp e2b "$out/ids3+1" "$out/ids40+1" ;;
 	g8)	fp g8a "$out/ids3+1" "$out/ids18:8+1"; fp g8b "$out/ids3+1" "$out/ids9+1"
 		fp g8q "$out/ids3+1"; ada g8a "$out/ids40+1"; ada g8b "$out/ids40+1" ;;
-	*)	fp "${GEMMA:-g16}" "$out/ids3+1" "$out/ids9+1" "$out/ids18:8+1" ;;
+	*)	fp "${GEMMA:-g16}" "$out/ids3+1" "$out/ids9+1" "$out/ids18:8+1" "$out/ids300+1"; ada "${GEMMA:-g16}" "$out/ids40+1" ;;
 	esac
 	exit $rc ;;
 *)

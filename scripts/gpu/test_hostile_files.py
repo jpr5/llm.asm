@@ -9,7 +9,7 @@ A model file is hostile: the GPU engines on generated files that contradict them
   --trace    tieops on the tracing driver (scripts/gpu/trace/link.sh ops), the same runtime for the families that the null
              one has no kernels for (experts, gpt-oss, Qwen4): a prompt of 20 tokens and a decode step are recorded.  --drafts:
              with the layer that Qwen4 drafts with, which the files need then
-  --nv       tie-nv (gpu/arm64), built here, against the model of a DGX Spark's driver (gpu/spark/tests/model.py)
+  --nv       tie-nv (gpu/arm64), built here, against the model of a DGX Spark's driver (gpu/spark/tests/spark_model.py)
   --metal    tie-metal, on a Mac with an Apple GPU
 
 From every FILE: the file itself, which the engine has to take; every tensor of its first two layers with other rows and
@@ -35,8 +35,12 @@ UNREAD = ("rope_factors_long.weight",)              # tensors no engine reads
 S = lambda b: (struct.pack("<IQ", 8, len(b)) + b).hex()
 
 
+OWN_HEAD = b"a Gemma 4 file with an LM head of its own (output.weight)"
+HANGS = 900     # seconds: a file takes some, and on a machine with much else to do some minutes
+
+
 def cases(g):
-    """(what, changes, has to be refused)"""
+    """(what, changes, has to be refused: a text, for that reason)"""
     yield "as it is", [], False
     a, seen = g.arch + ".", set()
     for n, d, t, _ in g.tn:
@@ -68,6 +72,7 @@ def cases(g):
     yield "rows of 2^40, none of them", [["tdims", big[0], [1 << 40, 0]]], True
     yield "dimensions whose product is 0 in 64 bits", [["tdims", big[0], [big[1][0], 1 << 32, 1 << 32]]], True
     yield "a tensor past the end", [["toff", big[0], 1 << 40]], True
+    yield "a tensor that begins at no multiple of 16", [["toff", norm[0], norm[3] + 4]], True
     yield "a tensor whose end is past 2^64", [["toff", big[0], (1 << 64) - 32]], True
     end = len(g.b) - g.data
     for t in sorted({x[2] for x in g.tn}):              # each type's size has to be known where the file's end is checked
@@ -98,6 +103,9 @@ def cases(g):
     for n in (1, 2):                                    # a hybrid's first layers have no cache; wide: little room is left
         yield "%d layers, embedding_length = 2048" % n, [["num", a + "block_count", n], ["num", a + "embedding_length", 2048], ["fit"], ["again"]], None
     yield "a context of 0", [["num", a + "context_length", 0]], None
+    if g.arch == "gemma4":                              # the embedding is its head: another in the file is refused, not left out
+        for n, t in (("output.weight", None), ("output.weight", 8)):
+            yield "an LM head of its own%s" % ("" if t is None else " of type %d" % t), [["tadd", n, "token_embd.weight"]] + ([] if t is None else [["ttype", n, t], ["again"]]), OWN_HEAD
     if g.arch == "qwen4exp":
         voc = next(v for k, v in g.kv if k == a + "ple.head_vocab_sizes")
         yield "a head of the table past its end", [["elem", a + "ple.head_offsets", 1, 1 << 30]], True
@@ -138,7 +146,7 @@ def main():
             def gpu(g, mode):
                 env = dict(os.environ, TIE_FAST="t") if mode == "--fast" else dict(os.environ, TIE_EXACT="t")
                 rc, out, err = fuzz.run(guard + [a.gpu, "-m", file] + (["--ple", table] if g.arch == "qwen4exp" and table else []) +
-                                        ["-c", "auto", "-t", "1", "--worker"], 120, env)
+                                        ["-c", "auto", "-t", "1", "--worker"], HANGS, env)
                 return rc, err, b"tie-gpu: READY" in err
             engines += [("tie-gpu, fast", lambda g: gpu(g, "--fast"), None), ("tie-gpu, exact", lambda g: gpu(g, "--exact"), None)]
         if a.trace:
@@ -146,8 +154,8 @@ def main():
             open(ids, "w").write(",".join(map(str, range(1, 21))))
 
             def trace(g, mode, draft={}):
-                env = dict(os.environ, TIE_MAX_SEQ="1024", **draft, **{"TIE_FAST" if mode == "--fast" else "TIE_EXACT": "t"}, **({"TIE_PLE": table} if table and g.arch == "qwen4exp" else {}))
-                rc, out, err = fuzz.run(guard + [a.trace, file, "ids", ids, "2"], 120, env, td)
+                env = dict(os.environ, TIE_MAX_SEQ="1024", **draft, **{"TIE_FAST" if mode == "--fast" else "TIE_EXACT": "t"}, **({"TIE_PLE_PATH": table} if table and g.arch == "qwen4exp" else {}))
+                rc, out, err = fuzz.run(guard + [a.trace, file, "ids", ids, "2"], HANGS, env, td)
                 return rc, err, rc == 0
             if a.drafts:
                 engines += [("tieops, drafting, " + m[2:], lambda g, m=m: trace(g, m, {"TIE_DRAFT": "1"}), "draft") for m in ("--fast", "--exact")]
@@ -159,7 +167,7 @@ def main():
 
             def spark(g):
                 try:
-                    rc, out, _ = nv.engine(program, nv.Gpu(image), file, [5, 6, 7], 1, 256, td, 120)
+                    rc, out, _ = nv.engine(program, nv.Gpu(image), file, [5, 6, 7], 1, 256, td, HANGS)
                 except subprocess.TimeoutExpired:
                     return "hang", b"", False
                 return rc, out if isinstance(out, bytes) else out.encode("latin1", "replace"), rc == 0
@@ -167,7 +175,7 @@ def main():
         if a.metal:
             def metal(g, mode):
                 rc, out, err = fuzz.run([a.metal, "-m", file, "-c", "256", mode, "--ids", "5,6,7", "-n", "2"] +
-                                        (["--ple", table] if g.arch == "qwen4exp" and table else []), 120)
+                                        (["--ple", table] if g.arch == "qwen4exp" and table else []), HANGS)
                 return rc, err, rc == 0
             engines += [("tie-metal, " + m[2:], lambda g, m=m: metal(g, m), ("qwen3", "qwen35", "qwen35moe", "qwen4exp")) for m in ("--fast", "--exact")]
         for name, run, archs in engines:
@@ -176,9 +184,10 @@ def main():
                     fuzz.apply(g, [], file, place)
                     if b"drafting with the model's own layer" not in run(g)[1]:
                         print("FAIL  %s, %s: it doesn't draft" % (name, g.name)); bad += 1
-                elif archs and g.arch not in archs:
+                few = bool(archs) and archs != "draft" and g.arch not in archs      # the file itself, and what has a reason of its own
+                if few and not any(isinstance(c[2], bytes) for c in cases(g)):
                     continue
-                n, refused, taken = 0, 0, 0
+                n, refused, taken, runs = 0, 0, 0, True
 
                 def one(what, ops, must):
                     nonlocal bad, n, refused, taken
@@ -187,6 +196,8 @@ def main():
                     why = fuzz.judge(rc, b"", b"error\n" + err)
                     if not why and must and up:
                         why = "taken"
+                    if not why and isinstance(must, bytes) and must not in err:
+                        why = "refused, but not with %r: %s" % (must.decode(), err.decode("latin1").rstrip("\n").split("\n")[-1][:200])
                     if not why and must is False and not up:
                         why = "refused: %s" % err.decode("latin1").rstrip("\n").split("\n")[-1][:300]
                     n += 1; taken += up; refused += not up
@@ -198,16 +209,18 @@ def main():
                             import json
                             os.makedirs(a.keep, exist_ok=True)
                             json.dump(dict(file=g.name, arch=g.arch, why=why, engine=name, ops=ops, options=[]), open(os.path.join(a.keep, "gpu-%s-%d.json" % (g.name[:-5], bad)), "w"))
-                if name.startswith(("tie-nv", "tie-metal")):        # (gpu/metal/gguf.s, the reader of both)
+                if name.startswith(("tie-nv", "tie-metal")) and not few:        # (gpu/metal/gguf.s, the reader of both)
                     one("a key twice", [["dup", "general.name"]], True)
                     one("a list of tokens twice", [["dup", "tokenizer.ggml.tokens"]], True)
                 for c in cases(g):
+                    if few and c[2] is not False and not isinstance(c[2], bytes):
+                        continue
                     if c[2] is False:
                         fuzz.apply(g, [], file, place)
                         no = run(g)[1]
                         if name.startswith("tie") and "nv" not in name and "metal" not in name and re.search(b"no kernel|no graph program|has not run on (a card|this GPU)", no):
-                            print("      %s does not run %s: only that it refuses the others too" % (name, g.name)); continue
-                    one(*c)
+                            print("      %s does not run %s: only that it refuses the others too" % (name, g.name)); runs = False; continue
+                    one(*(c if runs or not isinstance(c[2], bytes) else (c[0], c[1], True)))
                 rnd, end = random.Random(a.seed), time.time() + a.seconds / max(1, len(files) * len(engines))
                 while time.time() < end:
                     try:

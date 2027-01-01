@@ -6,8 +6,8 @@ null; one 1 GiB hugepage and root). Per case the engine alone, then the Go serve
 
   refused   the engine exits 78 and its last line says why; the server exits 1, without starting the engine
             again, and its last line has the engine's
-  switch    TIE_EXACT=1 is the switch to exact mode in the GPU container (ENGINE_DEFAULT_MODE=fast, as its image has it):
-            alone, beside ENGINE_ARGS=--exact, and for the engine by itself; beside --fast it is a stop
+  switch    TIE_EXACT=1 is the switch to exact mode in the GPU container (TIE_ENGINE_DEFAULT_MODE=fast, as its image has it):
+            alone, beside TIE_ENGINE_ARGS=--exact, and for the engine by itself; beside --fast it is a stop
   memory    a GPU with too little memory left, whichever allocation fails (the null family's memory made smaller in
             a copy of the program): the engine says how much was missing, not that a kernel is, and does not exit
             78: memory that another program holds may come free, so the server goes on trying
@@ -25,7 +25,6 @@ import argparse
 import json
 import os
 import re
-import socket
 import struct
 import subprocess
 import sys
@@ -40,6 +39,8 @@ import numpy as np
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 sys.path[:0] = [os.path.join(ROOT, "tests", "exact", "gpu"), os.path.join(ROOT, "aarch64", "tests")]
 import gen_fam_gguf  # noqa: E402
+sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "scripts"))
+from own_port import free_port                 # noqa: E402
 
 REFUSED = 78
 
@@ -71,13 +72,13 @@ def main():
         with open(arch, "wb") as f:                     # (the same length: every offset stays)
             f.write(b.replace(b"llama", b"lxama"))
         cases = [("96-wide heads, fast", h96, "--fast", "attention heads"), ("96-wide heads, exact", h96, "--exact", "attention heads"),
-                 ("an unknown architecture", arch, "--fast", "could not be read")]
+                 ("an unknown architecture", arch, "--fast", "the architecture that the GGUF file names: lxama")]
         for what, n in (("in its last tensor", len(b) - 4096), ("half way", len(b) // 2)):
             for mode in ("--fast", "--exact"):
                 p = os.path.join(td, "cut%d.gguf" % n)
                 with open(p, "wb") as f:
                     f.write(b[:n])
-                cases.append(("a file cut short %s, %s" % (what, mode[2:]), p, mode, "cut short"))
+                cases.append(("a file cut short %s, %s" % (what, mode[2:]), p, mode, "its data lies outside the file"))
         new = os.path.join(td, "q35-27b.gguf")          # Qwen3.8-27B's shape, which no card has run
         with open(new, "wb") as f:
             f.write(gen_fam_gguf.build_q35(np.random.default_rng(7), True))
@@ -101,8 +102,8 @@ def main():
                                capture_output=True, text=True, timeout=120)
             last = r.stderr.rstrip("\n").split("\n")[-1]
             check("%s: the engine exits %d" % (name, REFUSED), r.returncode == REFUSED and why in last, "%d: %s" % (r.returncode, last))
-            env = dict(os.environ, LISTEN="127.0.0.1:0", NO_API_KEY="1", MODEL_PATH=path, ENGINE_PATH=a.gpu, ENGINE_ARGS=mode, CTX_LEN="auto",
-                       SLOTS="1", WORKERS="1")
+            env = dict(os.environ, TIE_LISTEN="127.0.0.1:0", TIE_NO_API_KEY="1", TIE_MODEL_PATH=path, TIE_ENGINE_PATH=a.gpu, TIE_ENGINE_ARGS=mode, TIE_CTX_LEN="auto",
+                       TIE_SLOTS="1", TIE_WORKERS="1")
             r = subprocess.run([a.server], env=env, capture_output=True, text=True, timeout=120)
             end = r.stderr.rstrip("\n").split("\n")[-1]
             check("%s: the server exits 1 with the reason" % name, r.returncode == 1 and why in end and "restarting" not in r.stderr,
@@ -122,15 +123,15 @@ def main():
                 t = open(log.name, errors="replace").read()
             return rc, "exact" if "exact mode (the CPU engines' bytes)" in t else "fast" if ", fast mode" in t else "none", t
 
-        image = dict(LISTEN="127.0.0.1:0", NO_API_KEY="1", MODEL_PATH=good, ENGINE_PATH=a.gpu, ENGINE_DEFAULT_MODE="fast", CTX_LEN="auto", SLOTS="1", WORKERS="1")
-        for name, env, want in (("nothing", {}, "fast"), ("TIE_EXACT=1", dict(TIE_EXACT="1"), "exact"), ("ENGINE_ARGS=--exact", dict(ENGINE_ARGS="--exact"), "exact"),
-                                ("both", dict(TIE_EXACT="1", ENGINE_ARGS="--exact"), "exact"), ("ENGINE_ARGS=--fast", dict(ENGINE_ARGS="--fast"), "fast")):
+        image = dict(TIE_LISTEN="127.0.0.1:0", TIE_NO_API_KEY="1", TIE_MODEL_PATH=good, TIE_ENGINE_PATH=a.gpu, TIE_ENGINE_DEFAULT_MODE="fast", TIE_CTX_LEN="auto", TIE_SLOTS="1", TIE_WORKERS="1")
+        for name, env, want in (("nothing", {}, "fast"), ("TIE_EXACT=1", dict(TIE_EXACT="1"), "exact"), ("TIE_ENGINE_ARGS=--exact", dict(TIE_ENGINE_ARGS="--exact"), "exact"),
+                                ("both", dict(TIE_EXACT="1", TIE_ENGINE_ARGS="--exact"), "exact"), ("TIE_ENGINE_ARGS=--fast", dict(TIE_ENGINE_ARGS="--fast"), "fast")):
             rc, got, t = mode(dict(image, **env), [a.server])
             check("the image with %s: %s mode" % (name, want), rc == 0 and got == want and 'msg="prompt mode" mode=%s ' % want in t, got)
-        rc, got, t = mode(dict(image, TIE_EXACT="1", ENGINE_ARGS="--fast"), [a.server])
-        check("the image with TIE_EXACT=1 and ENGINE_ARGS=--fast: a stop", rc == 1 and got == "none" and "leave one of them out" in t.rstrip().split("\n")[-1], str(rc))
-        rc, got, t = mode(dict(image, ENGINE_DEFAULT_MODE=""), [a.server, "-exact"])
-        check("the server with -exact and no ENGINE_DEFAULT_MODE: the engine runs in exact mode", rc == 0 and got == "exact" and 'msg="prompt mode" mode=exact ' in t, got)
+        rc, got, t = mode(dict(image, TIE_EXACT="1", TIE_ENGINE_ARGS="--fast"), [a.server])
+        check("the image with TIE_EXACT=1 and TIE_ENGINE_ARGS=--fast: a stop", rc == 1 and got == "none" and "leave one of them out" in t.rstrip().split("\n")[-1], str(rc))
+        rc, got, t = mode(dict(image, TIE_ENGINE_DEFAULT_MODE=""), [a.server, "-exact"])
+        check("the server with -exact and no TIE_ENGINE_DEFAULT_MODE: the engine runs in exact mode", rc == 0 and got == "exact" and 'msg="prompt mode" mode=exact ' in t, got)
         rc, got, t = mode(dict(TIE_EXACT="1"), [a.gpu, "-m", good, "-c", "auto", "-t", "1", "--worker"])
         check("tie-gpu alone with TIE_EXACT=1: exact mode", rc == 0 and got == "exact", got)
         for w, p in (("", new), (" and a UD file's types", ud)):
@@ -174,13 +175,13 @@ def main():
                     n = max(n + 1, int(m.group(1)) + int(m.group(2)) - 1) if m else n + 1
                 check("too little GPU memory, %s: said at every allocation" % mode_[2:], up and last and not wrong,
                       "; ".join(wrong[:3]) or "%s; starts with %d MiB" % (last, n - 1))
-            # -c N (CTX_LEN) reaches the engine: a context for as many, longer than its own choice too; without room for them, what fits
+            # -c N (TIE_CTX_LEN) reaches the engine: a context for as many, longer than its own choice too; without room for them, what fits
             long = os.path.join(td, "long.gguf")
             q = b.index(b".context_length") + len(b".context_length")
             with open(long, "wb") as f:
                 f.write(b[:q + 4] + struct.pack("<I", 262144) + b[q + 8:])
             for mib, asked, want, line in (
-                    (9000, "auto", 40960, "ops: context 40960; CTX_LEN can ask for up to 262144, at a lower speed\n"),
+                    (9000, "auto", 40960, "ops: context 40960; TIE_CTX_LEN can ask for up to 262144, at a lower speed\n"),
                     (9000, "100000", 100000, None), (9000, "262144", 262144, None), (9000, "3001", 3001, None),
                     (9000, "300000", 262144, "tie-gpu: -c 300000: the context is 262144, the model file's own\n"),
                     (1400, "262144", None, ", the most that fits into the GPU's free memory (262144 asked for)\n")):
@@ -192,8 +193,8 @@ def main():
                 check("-c %s with %d MiB free: %s" % (asked, mib, want or "less"), rc == 0 and (ctx == want if want else ctx and 2048 <= ctx < 262144)
                       and (line in t if line else "the most" not in t and "tie-gpu: -c" not in t),
                       "%s: %s" % (ctx, " / ".join(l for l in t.split("\n") if "context" in l)))
-        env = dict(os.environ, LISTEN="127.0.0.1:0", NO_API_KEY="1", MODEL_PATH=os.path.join(td, "none.gguf"), ENGINE_PATH=a.gpu, ENGINE_ARGS="--fast",
-                   CTX_LEN="auto", SLOTS="1", WORKERS="1")
+        env = dict(os.environ, TIE_LISTEN="127.0.0.1:0", TIE_NO_API_KEY="1", TIE_MODEL_PATH=os.path.join(td, "none.gguf"), TIE_ENGINE_PATH=a.gpu, TIE_ENGINE_ARGS="--fast",
+                   TIE_CTX_LEN="auto", TIE_SLOTS="1", TIE_WORKERS="1")
         with open(os.path.join(td, "log"), "w+") as log:
             p = subprocess.Popen([a.server], env=env, stdout=log, stderr=log)
             time.sleep(3)
@@ -205,15 +206,14 @@ def main():
         check("no model file: the server goes on trying", up and n >= 2, "%d restarts in 3 s" % n)
 
         def usage(engine, args, asks):
-            with socket.socket() as s:
-                s.bind(("127.0.0.1", 0))
-                port = s.getsockname()[1]
-            env = dict(os.environ, LISTEN="127.0.0.1:%d" % port, NO_API_KEY="1", MODEL_PATH=good, ENGINE_PATH=engine, ENGINE_ARGS=args, CTX_LEN="512",
-                       SLOTS="1", WORKERS="1")
+            port = free_port()
+            env = dict(os.environ, TIE_LISTEN="127.0.0.1:%d" % port, TIE_NO_API_KEY="1", TIE_MODEL_PATH=good, TIE_ENGINE_PATH=engine, TIE_ENGINE_ARGS=args, TIE_CTX_LEN="512",
+                       TIE_SLOTS="1", TIE_WORKERS="1")
             p = subprocess.Popen([a.server], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             out = []
             try:
-                for _ in range(300):
+                end = time.monotonic() + 30
+                while time.monotonic() < end:
                     try:
                         urllib.request.urlopen("http://127.0.0.1:%d/readyz" % port, timeout=5)
                         break

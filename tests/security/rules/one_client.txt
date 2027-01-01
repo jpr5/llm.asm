@@ -1,0 +1,2 @@
+# Where the server reads a connection's address or a load balancer's header outside of client.go (rules/one_client.py)
+server/api.go | "ms", time.Since(t0).Milliseconds(), "bytes", sw.bytes, "remote", r.RemoteAddr} | the log's line has the connection's own address; the client that a load balancer names stands beside it (clientBehind)

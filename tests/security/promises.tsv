@@ -1,0 +1,173 @@
+# What the documents promise about safety, exactness, limits and memory, and what holds it on each engine that the promise speaks of.
+# promises.py says what a line is and holds this file.  A tab between two fields: FILE, the document's own words, engines, what holds it
+# --- the same bytes everywhere
+README.md	Exact mode gives the same bytes on Intel, AMD, ARM and NVIDIA, at any thread count.	x86-64	make:test-exact-contract-x86, make:test-exact-models, make:test-exact-builds-x86
+README.md	Exact mode gives the same bytes on Intel, AMD, ARM and NVIDIA, at any thread count.	arm64	make:test-exact-contract-a64, make:test-exact-models, make:test-exact-builds-a64
+README.md	Exact mode gives the same bytes on Intel, AMD, ARM and NVIDIA, at any thread count.	nvidia	make:test-exact-gpu-prompts, make:test-exact-gpu-audit
+README.md	Anyone with the same model can replay it later and get the same bytes.	x86-64, arm64, images	make:test-receipt-x86, make:test-receipt-a64, make:test-baremetal-receipt-x86, make:test-baremetal-receipt-a64
+README.md	Anyone with the same model can replay it later and get the same bytes.	nvidia	make:test-gpu-receipt
+README.md	Anyone with the same model can replay it later and get the same bytes.	mac	make:test-metal-receipt
+docs/EXACT.md	promises that the same model and the same input give the same output bytes on every supported machine, architecture and thread count	x86-64, arm64	make:test-exact-contract, make:test-exact-models, case:exact mode answers as the reference does where experts or tokens have equal scores, and where the numbers are zeros or nearly
+docs/EXACT.md	promises that the same model and the same input give the same output bytes on every supported machine, architecture and thread count	nvidia	make:test-exact-gpu-prompts
+docs/EXACT.md	promises that the same model and the same input give the same output bytes on every supported machine, architecture and thread count	amd	make:test-gfx11-prompts
+docs/EXACT.md	promises that the same model and the same input give the same output bytes on every supported machine, architecture and thread count	mac	make:test-exact-metal, make:test-exact-rare-metal
+docs/EXACT.md	promises that the same model and the same input give the same output bytes on every supported machine, architecture and thread count	spark	make:test-arm64-engine-emu
+docs/EXACT.md	promises that the same model and the same input give the same output bytes on every supported machine, architecture and thread count	server	go:TestExactServer, go:TestExactVersionMatchesGoldens
+docs/EXACT.md	So a token whose probability is 0 is never picked, whatever u is	x86-64, arm64	make:test-exact-ref, make:test-exact-contract
+docs/EXACT.md	argmax and sampling therefore never see a NaN.	x86-64, arm64	make:test-exact-finite, make:test-rows
+docs/EXACT.md	A row that isn't finite there ends the request with the same error, however the prompt was read, in chunks or one token at a time, and nothing of that request is kept for another one.	x86-64, arm64	case:a prompt's row that isn't finite ends the answer, and so do scores that are all the same
+docs/EXACT.md	A row that isn't finite there ends the request with the same error, however the prompt was read, in chunks or one token at a time, and nothing of that request is kept for another one.	nvidia, amd	make:test-gpu-finite, make:test-gpu-lost-rows
+docs/EXACT.md	A row that isn't finite there ends the request with the same error, however the prompt was read, in chunks or one token at a time, and nothing of that request is kept for another one.	mac	make:test-metal-finite
+docs/EXACT.md	A model starts on the cards that have run it, and others refuse it.	nvidia, spark, amd	make:test-cards
+docs/EXACT.md	A model starts on the cards that have run it, and others refuse it.	images, server	make:test-cards-tie, make:ci-tree-cards
+docs/USAGE.md	produces byte-identical output on ARM and x86 (FAST_Q8=1) for the same model, prompt and seed, at every thread count, on every kernel	x86-64, arm64	make:test-exact-contract, make:test-ways-x86, make:test-ways-a64
+docs/USAGE.md	Every build with an exact mode does this with the same bytes	x86-64, arm64	make:test-exact-builds-x86, make:test-exact-builds-a64
+docs/USAGE.md	All give the same bytes, except in fast mode for Q4_K matrices with AMX (below).	x86-64	make:test-ways-x86, make:test-q4kf, make:test-fast-prompt-x86
+docs/USAGE.md	In exact mode a Q4 file gives the x86 engine's output byte for byte at any thread count, with every kernel.	arm64	make:test-q4-kernels-a64, make:test-q4-e2e-a64
+docs/USAGE.md	On a CPU the answer is the same, byte for byte, in exact and in fast mode.	x86-64, arm64	make:test-guess-x86, make:test-guess-a64
+docs/USAGE.md	The answers stay the same, byte for byte, in every mode.	x86-64, arm64	make:test-guess-x86, make:test-guess-a64, make:test-gemma-mtp
+docs/USAGE.md	Here too the answer is the same, byte for byte.	mac	make:test-metal-guess
+docs/USAGE.md	what it has read of one stays with that one, and is wiped when the request ends.	x86-64, arm64	make:test-guess-x86, make:test-guess-a64, make:test-gemma-mtp
+docs/USAGE.md	A file that is damaged, or isn't this model's, is refused before the model is loaded, with one line that says why: another architecture, another number of layers, another width or other settings, or the embedding of another model or version (Qwen3.6-27B's file with Qwen3.8-27B).	x86-64, arm64, nvidia	make:test-mtp-file, make:test-gemma-mtp, make:test-mtp-file-gpu
+docs/kubernetes.md	Where only the layer can't be had, it starts without it.	server	go:TestFetchWithoutTheLayer, go:TestFetchFilesLeavesTheLayerOut
+docs/USAGE.md	In exact mode the answer is the same byte for byte.	nvidia	make:test-gpu-slots-server
+docs/USAGE.md	so the text is the model's own byte for byte	x86-64, arm64, server	go:TestIntegrationSpec, make:test-spec-x86, make:test-spec-a64
+docs/build-your-own.md	The same input gives the same image, bit for bit	server	make:test-tie-build, go:TestDiskAsMkimage
+# --- a request, and the others
+docs/USAGE.md	so that a long request is refused ("prompt too long", the server's 400 context_length_exceeded) instead of the engine running out of memory part way through it	x86-64, arm64	make:test-context-auto, case:the memory for a model's state is there before READY
+docs/USAGE.md	so that a long request is refused ("prompt too long", the server's 400 context_length_exceeded) instead of the engine running out of memory part way through it	nvidia	case:the context that the GPU engine takes by itself fits the card with all that a family adds, where the memory ends just behind it
+docs/USAGE.md	so that a long request is refused ("prompt too long", the server's 400 context_length_exceeded) instead of the engine running out of memory part way through it	server	go:TestLimitsFollowTheContext
+docs/USAGE.md	It never gets fewer tokens than -c 8192 would.	x86-64, arm64	make:test-context-auto, make:test-context-auto-a64
+docs/USAGE.md	--max-request BYTES gives it more, up to those 16 MiB	x86-64, arm64	make:test-long-text-x86, make:test-long-text-a64
+docs/USAGE.md	With a check file beside the model the server refuses a damaged file at start	server	go:TestCheckModels, go:TestCheckFindsDamage
+docs/USAGE.md	refuses every /v1/ request without either	images	make:test-baremetal-md-x86, make:test-baremetal-md-a64
+docs/SECURITY.md	Whatever a GGUF or .asmbin file says about itself, an engine refuses it with an error line or runs it.	x86-64, arm64	case:model files made to do harm are refused, case:every number of a model file ends in the answer that it had before or in a refusal, on both CPU engines and in tie check
+docs/SECURITY.md	Whatever a GGUF or .asmbin file says about itself, an engine refuses it with an error line or runs it.	nvidia	make:test-gpu-hostile-files, make:test-readers-gpu, make:test-gpu-file-shapes
+docs/SECURITY.md	Whatever a GGUF or .asmbin file says about itself, an engine refuses it with an error line or runs it.	spark	make:test-readers-nv, make:test-gpu-hostile-nv
+docs/SECURITY.md	Whatever a GGUF or .asmbin file says about itself, an engine refuses it with an error line or runs it.	amd	case:no model file takes the V710's engine out of its memory
+docs/SECURITY.md	Whatever a GGUF or .asmbin file says about itself, an engine refuses it with an error line or runs it.	mac	make:test-metal-fuzz, make:test-metal-hostile
+docs/SECURITY.md	It must not read or write outside its memory, hang, or let the file's text control a terminal.	x86-64, arm64	make:test-guarded, make:fuzz-files, make:test-widths
+docs/SECURITY.md	It must not read or write outside its memory, hang, or let the file's text control a terminal.	nvidia	make:test-gpu-file-edges, make:test-gpu-edges
+docs/SECURITY.md	It must not read or write outside its memory, hang, or let the file's text control a terminal.	amd	make:test-amd-left
+docs/SECURITY.md	It must not read or write outside its memory, hang, or let the file's text control a terminal.	mac	make:test-metal-shapes, make:test-metal-fuzz
+docs/SECURITY.md	The console never shows request content.	images	make:test-baremetal-multi-x86, make:test-baremetal-multi-a64
+docs/SECURITY.md	JSON: parsed in place without recursion; strings never grow when unescaped; numbers and max_tokens are bounded	images	make:test-answer-x86, make:test-answer-a64
+docs/SECURITY.md	api_key= with an empty value refuses every /v1/ request.	images	make:test-baremetal-md-x86, make:test-baremetal-md-a64
+docs/SECURITY.md	a token that failed to arrive never opens the API	images	make:test-baremetal-md-x86, make:test-baremetal-md-a64
+docs/SECURITY.md	The token is never printed, and the buffer the user data arrived in is cleared	images	make:test-baremetal-md-x86, make:test-baremetal-md-a64, make:test-input-attack-x86, make:test-input-attack-a64
+docs/SECURITY.md	One client address holds at most 16 of them (the TCP per-peer cap)	images	case:a DHCP answer is read to its end, one address can't hold all connections
+docs/SECURITY.md	the image never waits for one client, so a slow or stalled reader holds up nobody else, and a client that lets its buffer fill is reset	images	case:a client that stands still on any route holds nobody else up, and is given up, case:a client that reads at once gets its whole answer while others' steps are long, and one that doesn't read is given up all the same
+docs/SECURITY.md	later ones wait in arrival order, at most queue_size= of them	images	make:test-baremetal-multi-x86, make:test-baremetal-multi-a64
+docs/SECURITY.md	are answered between two engine steps (one token of the running requests, or one prompt chunk), never after a whole generation	images	make:test-baremetal-multi-x86, make:test-baremetal-multi-a64
+docs/SECURITY.md	read/write and never executable, device memory never executable	images	make:test-baremetal-wx-x86, make:test-baremetal-wx-a64
+docs/SECURITY.md	Where that cannot be set up (no memory for the page tables; x86 without NX) the image refuses to serve.	images	make:test-baremetal-wx-x86, make:test-baremetal-wx-a64
+docs/SECURITY.md	only a request that asks for one gets one, and it holds fingerprints and settings, never text	server	go:TestReceiptOffAndRefused, go:TestReceiptBytes
+docs/SECURITY.md	only a request that asks for one gets one, and it holds fingerprints and settings, never text	images	make:test-baremetal-receipt-x86, make:test-baremetal-receipt-a64
+docs/SECURITY.md	An engine that has gone changes nothing for the one that was started after it	server	case:a late failure leaves the engine started after it alone
+docs/SECURITY.md	An engine that has gone changes nothing for the one that was started after it	nvidia	case:an engine that ended, whatever it was doing, leaves nothing to the one started after it
+docs/SECURITY.md	From another address nobody can try out what somebody has asked, his system prompt included, whatever he knows of it and whatever he writes into his request.	server	case:nobody finds out from another address what somebody has asked, with the same token, whatever he writes into the request
+docs/SECURITY.md	With a key of 32 characters or more the address and the names don't count: nobody guesses it.	server	go:TestOwnerOf, go:TestPromptCacheKey
+docs/SECURITY.md	so that whoever sits in the range can't pass for another client, past the load balancer or through it	server	case:nobody takes the turns, the places or the memory of others by making up clients behind a load balancer
+docs/SECURITY.md	cannot exhaust	server	case:what a request says of tools can't take the server's memory, case:no body of any route does, whatever is in which field, and what a request that waits keeps has a limit
+docs/SECURITY.md	given but empty (a secret that did not arrive) stops the start; it never means "without"	server	go:TestEmptyProtectionRefused, case:a setting of the server that is empty is refused, and one of 0 is refused or its line says what 0 does
+docs/SECURITY.md	Token compared as SHA-256 digests in constant time, never logged	server	go:TestAPIKey, rule:token-in-the-log
+docs/SECURITY.md	Logs carry method, path, status, sizes and token counts, never prompt or completion text.	server	go:TestLogsHaveNoText
+docs/SECURITY.md	a file that fails is refused with one line and exit status 2	x86-64, arm64	make:test-model-check, make:test-hostile-files
+docs/SECURITY.md	A flag that has no meaning in an .asmbin file is refused too	x86-64, arm64	case:an .asmbin flag without a meaning is refused
+docs/SECURITY.md	and refuse a file whose tensors have another one, or whose keys are past what the kernels and tables have room for	nvidia	case:a model file whose layers, tensors or tokens don't fit each other's numbers is refused, or nothing is made of what is too much, make:test-gpu-missing
+docs/SECURITY.md	and refuse a file whose tensors have another one, or whose keys are past what the kernels and tables have room for	mac	make:test-metal-fuzz
+docs/SECURITY.md	and refuse a file whose tensors have another one, or whose keys are past what the kernels and tables have room for	spark	make:test-gpu-hostile-nv, make:test-readers-nv
+docs/SECURITY.md	An embedding model's vectors have to fit a result of the engine: 16,380 values at most.	x86-64, arm64	make:test-widths, make:test-frames-cpu
+docs/SECURITY.md	An embedding model's vectors have to fit a result of the engine: 16,380 values at most.	nvidia, amd	case:wide embeddings, empty grammars and damaged tables end with a line
+docs/SECURITY.md	32 connection records, at most 16 per client address, the last four only for addresses that hold none	images	make:test-baremetal-net-x86, make:test-baremetal-net-a64
+docs/SECURITY.md	Both servers run at most slots= / TIE_SLOTS requests at once and queue a few more, then answer 503.	server	go:TestQueueFIFOAndLimit, go:TestQueueFullAndNotReady
+docs/SECURITY.md	Both servers run at most slots= / TIE_SLOTS requests at once and queue a few more, then answer 503.	images	make:test-baremetal-multi-x86, make:test-baremetal-multi-a64
+docs/SECURITY.md	On Azure the verifier refuses a launch measurement that is neither pinned nor one TIE has seen there	server	go:TestAzureLaunchMeasurement, go:TestSeenOnAzureDocs
+docs/SECURITY.md	on a host without an IOMMU the worker refuses to start unless TIE_GPU_FULL_HOST_ACCESS=1 is set	nvidia	file:gpu/vfio/worker_test.py
+docs/SECURITY.md	They can't read or change the token, the chats or the answers.	images	make:test-tls, make:test-baremetal-tls-wire-x86, make:test-baremetal-tls-wire-a64
+docs/SECURITY.md	A connection's keys and its request are cleared when it ends, and the stack and the vector registers after each call.	images	make:test-tls, make:test-baremetal-tls-x86, make:test-baremetal-tls-a64
+# --- schemas and functions
+docs/STRUCTURED.md	both serve it, with the same answers and the same errors	images, server	make:test-refused-x86, make:test-refused-a64, make:test-answer-x86, make:test-answer-a64
+docs/USAGE.md	so a reply that ends with finish_reason "stop" always parses and matches; a schema outside the supported subset is refused with a 400 that says where	x86-64, arm64	make:test-jgram-x86, make:test-jgram-a64, make:fuzz-jgram-x86, make:fuzz-jgram-a64
+docs/USAGE.md	so a reply that ends with finish_reason "stop" always parses and matches; a schema outside the supported subset is refused with a 400 that says where	server	go:TestIntegrationStructured, go:TestParseResponseFormat
+docs/USAGE.md	and 15/16 to it, the attention scratch of a prompt's chunk and that chunk's activations together	x86-64,arm64	case:a context that somebody asks for is cut to what the memory holds, a prompt's scratch counted with the caches
+docs/USAGE.md	less than two more running states, for all slots together	x86-64,arm64	make:test-context-auto
+docs/STRUCTURED.md	so a model's habit of indenting stays and a run of blank space cannot fill max_tokens	x86-64, arm64	make:test-jgram-x86, make:test-jgram-a64
+docs/STRUCTURED.md	A token of more than 255 bytes is never part of a structured answer.	x86-64, arm64	case:no token tells more than there is room for
+docs/STRUCTURED.md	at most 64 properties, each name once; every required name must be in properties	x86-64, arm64	make:fuzz-jgram-x86, make:fuzz-jgram-a64, make:test-jgram-x86, make:test-jgram-a64
+docs/STRUCTURED.md	at most 64 patterns and formats in a schema	x86-64, arm64	make:fuzz-jgram-x86, make:fuzz-jgram-a64, make:test-jgram-x86, make:test-jgram-a64
+docs/STRUCTURED.md	at most 1024 values	x86-64, arm64	make:fuzz-jgram-x86, make:fuzz-jgram-a64, make:test-jgram-x86, make:test-jgram-a64
+docs/STRUCTURED.md	at most 64 with a branch that is a recursive $ref	x86-64, arm64	make:fuzz-jgram-x86, make:fuzz-jgram-a64, make:test-jgram-x86, make:test-jgram-a64
+docs/STRUCTURED.md	at most 127 definitions, none of them twice	x86-64, arm64	make:fuzz-jgram-x86, make:fuzz-jgram-a64, make:test-jgram-x86, make:test-jgram-a64
+docs/STRUCTURED.md	others never appear	x86-64, arm64	make:fuzz-jgram-x86, make:fuzz-jgram-a64, make:test-jgram-x86, make:test-jgram-a64
+docs/STRUCTURED.md	An answer never has half of such a pair.	x86-64, arm64	make:fuzz-jgram-x86, make:fuzz-jgram-a64, make:test-jgram-x86, make:test-jgram-a64
+docs/STRUCTURED.md	If no value is left, the schema is refused.	x86-64, arm64	make:test-jgram-x86, make:test-jgram-a64
+docs/STRUCTURED.md	so the text always ends as the schema says	x86-64, arm64	make:test-jgram-x86, make:test-jgram-a64
+docs/STRUCTURED.md	A schema that no text can satisfy, such as date with maxLength 9, is refused.	x86-64, arm64	make:test-jgram-x86, make:test-jgram-a64
+docs/STRUCTURED.md	The JSON of an answer nests at most 64 levels	x86-64, arm64	make:fuzz-jgram-x86, make:fuzz-jgram-a64
+docs/STRUCTURED.md	A schema that can't end within them, such as an object that always requires another one like itself, is refused.	x86-64, arm64	make:test-jgram-x86, make:test-jgram-a64
+docs/STRUCTURED.md	Anything else is refused before generation, with a 400 that names the place in the schema	x86-64, arm64, server	make:test-jgram-x86, make:test-jgram-a64, go:TestIntegrationStructured
+docs/STRUCTURED.md	The compiler also counts its steps and refuses a schema with schema too complex after four million	x86-64, arm64	case:no schema of a request's functions keeps the engine from its other requests for long, whatever is wrong inside of it, case:the work for a schema, a request's functions or an answer grows no faster than its size
+docs/STRUCTURED.md	so exact mode gives the same bytes on every chip and at every thread count with a schema as without one	x86-64, arm64	make:test-jgram, make:test-exact-answers
+docs/STRUCTURED.md	so exact mode gives the same bytes on every chip and at every thread count with a schema as without one	nvidia	make:test-gpu-choice, make:test-gpu-pick
+docs/TOOLS.md	An object never gets names that aren't in its properties, whatever additionalProperties says.	x86-64, arm64	make:test-jgram-x86, make:test-jgram-a64
+docs/TOOLS.md	tool_choice: "required" or a function's name always gives a call.	server, images	go:TestToolsAsTheTemplates, make:test-baremetal-chat-x86, make:test-baremetal-chat-a64
+docs/TOOLS.md	byte for byte what the template writes, but for the exceptions above	server	go:TestToolsAsTheTemplates
+docs/TOOLS.md	Text from you or a tool can't pass for the template's control tokens.	server	go:TestToolsNoInjection
+docs/TOOLS.md	In exact mode the CPU engines and the GPUs give the same bytes, calls included.	x86-64, arm64, nvidia	make:test-gpu-choice, make:test-jgram
+docs/TOOLS.md	In exact mode the CPU engines and the GPUs give the same bytes, calls included.	mac	make:test-metal-receipt, make:test-metal-functions
+docs/TOOLS.md	A name has at most 64 letters, digits, _ and -.	server	go:TestToolsRefused
+docs/TOOLS.md	tools can't be combined with response_format.	server	go:TestToolsRefused
+docs/TOOLS.md	at most one call in an answer	x86-64, arm64	make:test-jgram-x86, make:test-jgram-a64
+docs/TOOLS.md	A text can't contain a control character other than a tab or a line's end.	x86-64, arm64	make:test-jgram-x86, make:test-jgram-a64
+docs/TOOLS.md	what it can't do is write a call that doesn't parse	x86-64, arm64	make:test-jgram-x86, make:test-jgram-a64
+docs/TOOLS.md	custom tools, a provider's built-in tools and allowed_tools are refused	server	go:TestToolsRefused, go:TestUnusedFields
+# --- steering
+docs/STEERING.md	Without it nothing is steered, and every answer has the bytes it always had	x86-64, arm64	make:test-steer-plain, make:test-steer
+docs/STEERING.md	Without it nothing is steered, and every answer has the bytes it always had	nvidia	make:test-gpu-steer-plain, make:test-gpu-steer
+docs/STEERING.md	Without it nothing is steered, and every answer has the bytes it always had	amd	make:test-gpu-steer-gfx11
+docs/STEERING.md	Without it nothing is steered, and every answer has the bytes it always had	mac	make:test-metal-steer
+docs/STEERING.md	A server that can't apply its steering doesn't start	server	go:TestSteerRefused, go:TestNoSteer
+docs/STEERING.md	A server that can't apply its steering doesn't start	images	make:test-steer-image-x86, make:test-steer-image-a64
+docs/STEERING.md	A request can't bring a file, a path or numbers of its own.	server	go:TestSteerChoice, go:TestSteeringFiles
+docs/STEERING.md	The directions themselves are never sent.	server	go:TestSteerSaid
+docs/STEERING.md	At most 16 files with 256 MiB of directions.	server	go:TestSteerDirRefused
+docs/STEERING.md	A Kev head together with steering is refused.	server	go:TestSteerRefused
+docs/STEERING.md	Other models refuse it, and that one refuses	server	go:TestFold
+docs/STEERING.md	A clamp, biases and add are refused at this place	server	go:TestFold
+docs/steering-your-model.md	It never runs without the steering that you asked for.	server	go:TestSteerRefused, go:TestNoSteer
+docs/steering-your-model.md	So nobody can steer a model and pass it off as the plain one to somebody who checks.	server	go:TestSteerSaid, go:TestSteeredImage, go:TestSteeringFiles
+# --- receipts
+docs/RECEIPTS.md	A request that cannot have a receipt is refused with a 400 and the code receipt_unavailable	server	go:TestReceiptOffAndRefused, go:TestReceiptModelChanged
+docs/RECEIPTS.md	A request that cannot have a receipt is refused with a 400 and the code receipt_unavailable	images	make:test-baremetal-receipt-x86, make:test-baremetal-receipt-a64
+docs/RECEIPTS.md	Another engine version, commit or arithmetic version is always "no match", even if the tokens agree	server	go:TestReplaySays, go:TestReplayComparesTheAnswer
+docs/RECEIPTS.md	Exit status 2 means the replay could not be run	server	go:TestReplayNotRun
+docs/RECEIPTS.md	the receipt was made for that request, byte for byte	server	go:TestTieVerifyReceipt, go:TestBoundReceipt
+docs/RECEIPTS.md	tie replay shows that the answer follows from the model and the request, and trusts nobody.	server	case:a receipt and a replay compare the whole answer, case:tie replay sees every change of an answer
+docs/RECEIPTS.md	so the container and the bare-metal images write the same bytes for the same facts	server, images	go:TestReceiptBytes, make:test-baremetal-receipt-x86, make:test-baremetal-receipt-a64
+docs/RECEIPTS.md	one that has a name twice, or its text under another name than choices, is refused	server	case:evidence, receipts and the other files that are checked have each name once, case:a field of evidence, a receipt or another file is one by its exact spelling, and every structure says how that is
+docs/RECEIPTS.md	It's the same text and the same fingerprint as without stream.	server, images	go:TestReceiptText, make:test-receipt-text-x86, make:test-receipt-text-a64
+# --- tie
+docs/START.md	It never sees your password or a key, and it uses no shell.	server	go:TestNoShellCharacters, rule:go-runs-text
+docs/kubernetes.md	so a pod still downloading or loading is never restarted	server	go:TestFetchModelAnswersUntilStopped, go:TestRequestsWhileLoading
+docs/START.md	stop deletes what start made for this server, and nothing that only has its name or a copy of its marks	server	case:what tie stop deletes, and which machine tie asks for, goes by an id or by what a cloud never changes, not by marks that others can put onto anything, case:tie start cleans up only what is its own
+docs/START.md	With --yes it then refuses, unless you name the --region yourself.	server	go:TestRegionOnAWS
+docs/START.md	and the check refuses firmware that TIE has not seen	server	go:TestAzureLaunchMeasurement, go:TestStartSaysUntested
+docs/START.md	start names the image by its digest, so nobody can swap it in the registry	server	go:TestContainerWantsDigest, case:a machine gets no token for an image that somebody else can put in its place: digest, AWS's id, or a copy that AWS says is the release's
+docs/START.md	A card that hasn't run the model is refused, and start says which have.	server	go:TestCards
+docs/build-your-own.md	also on a Qwen4 model's second file	server	go:TestSecondFile
+docs/build-your-own.md	so that nobody can change the file between the checks and the image	server	case:tie build reads the model once, into its own copy, case:an image has the model that was measured, or there is no image, whatever is under the file's name by then
+docs/build-your-own.md	and the registry can't hand out others	server	go:TestBuildPartsHeldToTheirDigests
+docs/build-your-own.md	and links nothing but Go's standard library	server	make:test-modules-plain, go:TestLinked
+docs/build-your-own.md	answers `/v1/attestation` with 404	images	make:test-modules-images
+docs/build-your-own.md	a request that asks for one is refused, by a server and by an image without an operating system	server, images	go:TestNoReceipts, make:test-modules-images
+docs/build-your-own.md	with `TIE_TLS_CERT` it doesn't start	server	go:TestNoHTTPS
+docs/ATTESTED-GPU.md	and tie refuses the other one	server	go:TestCards
+# --- the Mac, AMD's card, the stick
+docs/METAL.md	In exact mode logits that are not finite give token 0xffffffff, which the worker answers with error 15; the caches are cleared after it.	mac	make:test-metal-finite, make:test-metal-after
+docs/METAL.md	Fast mode refuses a file whose matrices have rows that are no multiple of 64 values; exact mode takes it.	mac	make:test-metal-shapes
+docs/METAL.md	The bytes are the CPU engine's, so the receipt is too	mac	make:test-metal-receipt
+docs/GPU-AMD.md	then the answers are the CPU engines' byte for byte, and the receipts replay on a CPU and the other way round	amd	make:test-gfx11-prompts, make:test-gfx11-kernels
+docs/USB.md	It writes only to a whole USB disk of at most 64 GB, never to an internal disk or one that holds the running system	server	case:the USB installer writes to no disk that it can't check
+docs/build-your-own.md	A request with a response_format other than text, or with tools, is refused	x86-64, arm64, images, server	make:test-modules-plain
+docs/build-your-own.md	each prompt is read whole: nothing of it stays for the next message of a chat	x86-64, arm64, images, server	make:test-modules-plain

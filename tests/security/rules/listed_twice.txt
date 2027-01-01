@@ -1,0 +1,33 @@
+# Where the model families or the weight types are listed once more (listed_twice.py says what begins with all: and what with some:).
+
+server/internal/imagebuild/rules.go | families, 7 x types | all: tie build reads a model file without an engine and says what it is; rules_test.go holds the templates to model_rules.inc
+scripts/image_parts.py | families | all: which parts of the engine an image for a file needs; a family that isn't here would be built whole
+scripts/image_parts.py | 3 x types | some: GGUF's numbers of the types that an image's file may have
+scripts/fuzz_gguf.py | families | all: made-up files of every family
+
+server/internal/steer/model.go | families | some: the families that an engine steers, each with the names that a steering file uses for it
+server/internal/imagebuild/check.go | families | some: who has a weight type or a size of its own
+server/internal/imagebuild/check.go | 2 x types | some: the words of an error, which names what can be in a matrix
+server/internal/imagebuild/gpu.go | families, 2 x types | some: the widths of head and the experts' types that the GPU kernels read
+server/internal/imagebuild/memory.go | families, 2 x types | some: whose rows stay as the file has them, and how long a row of a type is
+
+scripts/gpu/cards.py | families, types | some: the families that start on three cards without a row, and GGUF's numbers of the types
+gpu/bm/runtime/ops/recode.inc | types | some: the types that a half of gate and up keeps in fast mode, or that become Q6_K, beside a Q4_K one
+gpu/bm/runtime/ops/slots.inc | families | some: the families that take several requests at a time
+gpu/arm64/gen.py | families | some: the graph programs that this engine has, by their files' names
+gpu/metal/metal.inc | 2 x types | some: the types that the kernels read by a table of their own (types.h), a bit each
+gpu/metal/pack.s | types | some: a table of the experts' kernels by type
+gpu/spark/spark.inc | types | some: a switch for each kernel of these types
+gpu/spark/tape.py | families, types | some: the shapes of the files that a Spark was timed with
+
+shared/gguf_rows.inc | types | some: the types whose decoder is in gguf_iq.inc
+shared/iq_grids.inc | types | some: a remark that says whose tables these are
+scripts/arch_ref.py | families | some: the families that this reference computes, one of several
+scripts/gguf_ref.py | families | some: the families that this reference computes, one of several
+scripts/gguf_to_asmbin.py | 14 x types | some: how a row of each type is read, for the files that this converter takes
+scripts/tie_fidelity.py | families | some: the families that the x86-64 engine's second build runs
+scripts/bench/best.py | families | some: the models that are compared
+scripts/gpu/fuzz_slots.py | families | some: made-up files of the families that take several requests at a time
+scripts/fuzz_steer.py | families | some: the models that steering files are tried on
+shared/gguf.asm, aarch64/gguf.s | families | some: the names that a key, a tokenizer or a template has in common with a family
+scripts/gpu/header_files.py | families, 3 x types | some: the types that a file is written in on trial, and the families whose files tie build says something about

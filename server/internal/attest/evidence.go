@@ -24,23 +24,32 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
+	"unicode/utf8"
+
+	"llm-asm/server/internal/once"
 )
 
 // Schema of the evidence served at GET /v1/attestation.
 const Schema = "tie.attestation/v1"
 
 // The measurements, in the order they are extended into the PCR. The first
-// four are always there; ple (a Qwen4 model's table), draft and kev only when
+// four are always there; ple (a Qwen4 model's table), mtp (its guessing layer, in a file of its own), draft, kev and steer only when
 // the server runs them, tls when it serves HTTPS (TLSKeyDigest of its certificate),
 // machine when it was given a secret (MachineBinding),
 // receipt (ReceiptSignature.KeyDigest of the receipt key) and start (StartStatement) not from
 // servers older than those.
 var (
 	RequiredEvents = []string{"engine", "server", "manifest", "model"}
-	OptionalEvents = []string{"ple", "draft", "kev", "tls", MachineEvent, ReceiptEvent, StartEvent}
+	OptionalEvents = []string{"ple", "mtp", "draft", "kev", SteerEvent, "tls", MachineEvent, ReceiptEvent, StartEvent}
 )
+
+// SteerEvent: the model is steered (docs/STEERING.md). Its digest is steer.Info's, over the file, the strength and the
+// layers; Evidence.Steering has the three to compare.
+const SteerEvent = "steer"
 
 // StartEvent is a server's last measurement, the SHA-256 of StartStatement. A PCR holds
 // digests and no names, and it needn't have been zero before: this measures both.
@@ -81,9 +90,19 @@ func BeforeTLS(events []Event) []Event {
 	return events
 }
 
-// CheckBareMetalEvents: exactly these events, in order, and maybe the key of HTTPS.
+// CheckBareMetalEvents: exactly these events, in order, and maybe what steers the model and the key of HTTPS.
 func CheckBareMetalEvents(events []Event) error {
-	return CheckEventsAre(BeforeTLS(events), BareMetalEvents)
+	files, _ := ImageFiles(events)
+	return CheckEventsAre(files, BareMetalEvents)
+}
+
+// ImageFiles are an image's events without the key of HTTPS and what steers the model, and whether something does.
+func ImageFiles(events []Event) ([]Event, bool) {
+	events = BeforeTLS(events)
+	if n := len(events) - 1; n >= 0 && events[n].Name == SteerEvent && !events[n].Absent {
+		return events[:n], true
+	}
+	return events, false
 }
 
 // GPUImageEvents are those of a no-OS GPU image on AWS (nitro.asm): the GPU's
@@ -245,6 +264,11 @@ type Evidence struct {
 	// stood before ExitBootServices (bare metal); google-vtpm: as the
 	// kernel keeps it.
 	EventLog []byte `json:"event_log,omitempty"`
+	// Steering: what steers the model, a steer.Info, when SteerEvent is measured; that event's digest holds it.  (As JSON: a server that can't
+	// steer has nothing of package steer.)
+	Steering json.RawMessage `json:"steering,omitempty"`
+	// SteeringFiles: the same where each request chooses, a steer.List: all that it chooses from.
+	SteeringFiles json.RawMessage `json:"steering_files,omitempty"`
 	// Note: for whoever reads it. Nobody signs it, and nothing is decided by it.
 	Note string `json:"note,omitempty"`
 }
@@ -320,4 +344,39 @@ func UserData(nonce []byte) []byte {
 	u := make([]byte, 64)
 	copy(u, QualifyingData(nonce))
 	return u
+}
+
+// What evidence may have: the largest there is, with an event log, the certificates and a manifest of 1 MiB, stays far below.
+const (
+	maxEvidence       = 16 << 20
+	maxEvidenceValues = 1 << 16
+)
+
+// ReadEvidence reads evidence that a server gave, or a file.  Whoever made it may be the one that it's to be checked against, and
+// a list of numbers takes a hundred times its text once it's read: so it's counted first.
+func ReadEvidence(raw []byte) (*Evidence, error) {
+	switch {
+	case len(raw) > maxEvidence:
+		return nil, fmt.Errorf("longer than %d bytes", maxEvidence)
+	case !utf8.Valid(raw):
+		return nil, errors.New("not UTF-8")
+	}
+	values, quoted := 0, false
+	for i := 0; i < len(raw); i++ {
+		switch c := raw[i]; {
+		case c == '"':
+			quoted = !quoted
+		case quoted && c == '\\':
+			i++
+		case !quoted && (c == ',' || c == '[' || c == '{'):
+			if values++; values > maxEvidenceValues {
+				return nil, fmt.Errorf("more than %d values", maxEvidenceValues)
+			}
+		}
+	}
+	ev := new(Evidence)
+	if err := once.Unmarshal(raw, ev); err != nil {
+		return nil, err
+	}
+	return ev, nil
 }

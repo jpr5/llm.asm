@@ -1,0 +1,4 @@
+# Where an error of net/http goes on as it is (rules/address_in_an_error.py).  FILE | text of the line | why nothing in its address is a secret
+server/cmd/loadgen/main.go | resp, err := c.http.Do(c.newReq(rctx, kind, sh)) | classifyErr makes one of its own few words of it
+server/cmd/tie-boot/main_linux.go | r, err := c.Do(req) | the metadata server's fixed address, and it leads nowhere on
+server/internal/imagebuild/ends.go | resp, err := e.RoundTripper.RoundTrip(r.WithContext(ctx)) | a layer below http.Client, whose callers here give what it says to shown.Error

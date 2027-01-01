@@ -1,0 +1,32 @@
+# A variable of the images' request files that stands neither in the section request nor in pass, and whose it is
+x86/baremetal/platform/api.asm, aarch64/baremetal/platform/api.s | g_jobs | the jobs' records themselves: job_free clears one whole, at every end
+x86/baremetal/platform/api.asm, aarch64/baremetal/platform/api.s | g_excl, g_excl_pending, g_stopping, g_seq, g_slot_job | the order in which jobs run: which one runs alone, which slot has which; api_sched, job_start and job_finalize keep it
+x86/baremetal/platform/api.asm, aarch64/baremetal/platform/api.s | g_ab_n, g_ab_used, g_ab_out, g_ab_text, g_api_slots, g_queue_max | the image's own: what api_init gave the slots, and which pairs of answer buffers are taken
+x86/baremetal/platform/api.asm, aarch64/baremetal/platform/api.s | g_lp_seq | whose the frame in g_lp is, by the job's number of arrival, which no other job ever has
+x86/baremetal/platform/api.asm, aarch64/baremetal/platform/api.s | g_lp, g_lp_len | the frame of the job that g_lp_seq names; nobody looks at it for another one
+x86/baremetal/platform/api.asm, aarch64/baremetal/platform/api.s | g_bias | a list for each connection; how long it is stands in the job's record (GR_NBIAS)
+x86/baremetal/platform/msgs.asm, aarch64/baremetal/platform/msgs.s | c_msgs, c_msgs_most | where the table is and how long it can get: msgs_init
+x86/baremetal/platform/msgs.asm, aarch64/baremetal/platform/msgs.s | c_table | a table; how many of its lines are written is c_nmsg, in the section request
+x86/baremetal/platform/unused.asm, aarch64/baremetal/platform/unused.s | un_jobs | a line for each connection's job: job_free clears it with the record (unused_over)
+x86/baremetal/platform/tools.asm, aarch64/baremetal/platform/tools.s | g_tw | where the jobs' memory for tools is: tools_init
+x86/baremetal/platform/tools.asm, aarch64/baremetal/platform/tools.s | g_call_seq | as g_lp_seq, for a CALL frame
+x86/baremetal/platform/tools.asm, aarch64/baremetal/platform/tools.s | g_call, g_call_len | the frame of the job that g_call_seq names
+x86/baremetal/platform/tools.asm, aarch64/baremetal/platform/tools.s | g_in, g_chars, g_piece, g_msg | buffers that are written and read in one call, with their length in a register
+x86/baremetal/platform/steer.asm, aarch64/baremetal/platform/steer.s | g_st_* | the image's own: which file it steers with, read at the start
+x86/baremetal/platform/keep.asm, aarch64/baremetal/platform/keep.s | g_ks, g_ks_seq | what the engine's slots have kept, for the next request of the same owner: keep_ran writes it whole
+x86/baremetal/platform/keep.asm, aarch64/baremetal/platform/keep.s | g_ks_new | of the job that keep_slot found a slot for, until keep_ran, in the same call of api_sched
+x86/baremetal/platform/keep.asm, aarch64/baremetal/platform/keep.s | g_keep_mode | the image's own: the setting
+x86/baremetal/platform/receipt.asm, aarch64/baremetal/platform/receipt.s | g_rc_kept, g_rc_count | the image's own: the receipts that it has written since the start
+x86/baremetal/platform/receipt.asm, aarch64/baremetal/platform/receipt.s | g_rc_sha | a hash that sha256_init begins each time
+x86/baremetal/platform/vec.asm, aarch64/baremetal/platform/vec.s | g_vin | a place for each connection: how many inputs it has is in the job's record; decide.asm's part in front is cleared by store_over
+x86/baremetal/platform/decide.asm, aarch64/baremetal/platform/decide.s | g_reply | text of g_reply_len bytes, which is in the section pass
+x86/baremetal/platform/decide.asm, aarch64/baremetal/platform/decide.s | g_p, g_order | one entry for each option of the question at hand, written before they are read (scores)
+x86/baremetal/platform/http.asm, aarch64/baremetal/platform/http.s | status_tab | constants, with addresses in them
+x86/baremetal/platform/http.asm, aarch64/baremetal/platform/http.s | g_ob, g_ob_end, g_resp, g_ob_spare | where the text that is being written is, and ends: ob_reset begins it
+x86/baremetal/platform/http.asm, aarch64/baremetal/platform/http.s | g_utf | the image's own: where the buffer is; how much is in it is g_utf_len, in the section pass
+x86/baremetal/platform/http.asm, aarch64/baremetal/platform/http.s | g_http_method, g_http_path | the request line at hand: http_conn and job_enter write both before anybody reads them
+x86/baremetal/platform/http.asm, aarch64/baremetal/platform/http.s | g_allow | for a 405, written in front of each
+x86/baremetal/platform/http.asm, aarch64/baremetal/platform/http.s | g_hdr | the head of the answer that http_reply writes, from its first byte
+x86/baremetal/platform/http.asm, aarch64/baremetal/platform/http.s | g_open, g_open_used, g_open_last | the image's own: how much evidence is given without the token
+x86/baremetal/platform/http.asm, aarch64/baremetal/platform/http.s | g_open_now, g_open_wait | of the evidence asked for: http_conn and attest_take write them before they are read
+x86/baremetal/platform/http.asm, aarch64/baremetal/platform/http.s | g_open_hdr | a header line, written before it is sent (http_error)

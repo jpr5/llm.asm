@@ -1,0 +1,103 @@
+# Places of the engines that a function looks into again behind a call of one that takes their address.  By group: *:PLACE:* is all functions of the file.
+01-qwen3-inference/main.asm | *:g_ctx:* | many fields, each with its own writers, and no text or row on its way: a call changes only the fields that it is there for
+aarch64/deepseek.inc | *:g_ctx:*, *:g_dsk:* | many fields, each with its own writers, and no text or row on its way: a call changes only the fields that it is there for
+aarch64/gablock.inc | *:g_ctx:* | many fields, each with its own writers, and no text or row on its way: a call changes only the fields that it is there for
+aarch64/gemma.inc | *:g_ctx:* | many fields, each with its own writers, and no text or row on its way: a call changes only the fields that it is there for
+aarch64/gguf.s | *:g_gg:*, *:g_ld:*, *:g_q4k:* | many fields, each with its own writers, and no text or row on its way: a call changes only the fields that it is there for
+aarch64/gptoss.inc | *:g_ctx:* | many fields, each with its own writers, and no text or row on its way: a call changes only the fields that it is there for
+aarch64/guess_rows.inc | *:g_ctx:* | many fields, each with its own writers, and no text or row on its way: a call changes only the fields that it is there for
+aarch64/inkling.inc | *:g_ik_h:* | many fields, each with its own writers, and no text or row on its way: a call changes only the fields that it is there for
+aarch64/keep.inc | *:g_ctx:* | many fields, each with its own writers, and no text or row on its way: a call changes only the fields that it is there for
+aarch64/loader.s | *:g_ld:* | many fields, each with its own writers, and no text or row on its way: a call changes only the fields that it is there for
+aarch64/main.s | *:g_ctx:*, *:g_ld_part:* | many fields, each with its own writers, and no text or row on its way: a call changes only the fields that it is there for
+aarch64/qwen4.inc | *:g_q4k:* | many fields, each with its own writers, and no text or row on its way: a call changes only the fields that it is there for
+aarch64/threads.s | *:tp_dbg:* | many fields, each with its own writers, and no text or row on its way: a call changes only the fields that it is there for
+aarch64/tokenizer.s | *:g_ctx:*, *:g_spm:* | many fields, each with its own writers, and no text or row on its way: a call changes only the fields that it is there for
+aarch64/transformer.s | *:g_ctx:*, *:g_dn_job:*, *:g_ssm_job:* | many fields, each with its own writers, and no text or row on its way: a call changes only the fields that it is there for
+gpu/arm64/rec.s | *:ops_ctx:* | many fields, each with its own writers, and no text or row on its way: a call changes only the fields that it is there for
+gpu/arm64/prog_nv.inc | *:ops_ctx:* | many fields, each with its own writers, and no text or row on its way: a call changes only the fields that it is there for
+gpu/arm64/draft_nv.inc | *:ops_ctx:* | many fields, each with its own writers, and no text or row on its way: a call changes only the fields that it is there for
+gpu/bm/engine.asm | *:g_ctx:* | many fields, each with its own writers, and no text or row on its way: a call changes only the fields that it is there for
+gpu/bm/front.asm | *:g_ctx:* | many fields, each with its own writers, and no text or row on its way: a call changes only the fields that it is there for
+gpu/bm/runtime/ops/draft.inc | *:ops_ctx:* | many fields, each with its own writers, and no text or row on its way: a call changes only the fields that it is there for
+gpu/bm/runtime/ops/encoders/pm4.asm | *:g_host:* | many fields, each with its own writers, and no text or row on its way: a call changes only the fields that it is there for
+gpu/bm/runtime/ops/encoders/qmd3.asm | *:g_host:* | many fields, each with its own writers, and no text or row on its way: a call changes only the fields that it is there for
+gpu/bm/runtime/ops/graph.asm | *:ops_ctx:* | many fields, each with its own writers, and no text or row on its way: a call changes only the fields that it is there for
+gpu/bm/runtime/ops/prog.asm | *:ops_ctx:* | many fields, each with its own writers, and no text or row on its way: a call changes only the fields that it is there for
+gpu/bm/runtime/ops/prompt_check.inc | *:ops_ctx:* | many fields, each with its own writers, and no text or row on its way: a call changes only the fields that it is there for
+gpu/bm/runtime/ops/slots.inc | *:ops_ctx:* | many fields, each with its own writers, and no text or row on its way: a call changes only the fields that it is there for
+gpu/metal/gguf.s | *:g_m:* | many fields, each with its own writers, and no text or row on its way: a call changes only the fields that it is there for
+gpu/metal/draft.s | *:g_m:*, *:dr_gs:* | many fields, each with its own writers, and no text or row on its way: a call changes only the fields that it is there for
+gpu/metal/lanes.s | *:ll_n:* | how many launches each token has: bk_put, with ll_on at 0, writes none
+gpu/metal/longrope.inc | *:g_m:* | many fields, each with its own writers, and no text or row on its way: a call changes only the fields that it is there for
+gpu/metal/main.s | *:g_m:* | many fields, each with its own writers, and no text or row on its way: a call changes only the fields that it is there for
+gpu/metal/mtl.s | *:g_sel:* | many fields, each with its own writers, and no text or row on its way: a call changes only the fields that it is there for
+gpu/metal/prog.s | *:g_m:*, *:g_rope:* | many fields, each with its own writers, and no text or row on its way: a call changes only the fields that it is there for
+gpu/metal/worker.s | *:g_m:* | many fields, each with its own writers, and no text or row on its way: a call changes only the fields that it is there for
+shared/gemma.inc | *:g_ctx:* | many fields, each with its own writers, and no text or row on its way: a call changes only the fields that it is there for
+shared/gguf.asm | *:g_q4k:*, *:gg_hdr:*, *:gg_val:* | many fields, each with its own writers, and no text or row on its way: a call changes only the fields that it is there for
+shared/gptoss.inc | *:g_ctx:* | many fields, each with its own writers, and no text or row on its way: a call changes only the fields that it is there for
+shared/guess_rows.inc | *:g_ctx:* | many fields, each with its own writers, and no text or row on its way: a call changes only the fields that it is there for
+shared/keep.inc | *:g_ctx:* | many fields, each with its own writers, and no text or row on its way: a call changes only the fields that it is there for
+shared/longrope.inc | *:g_ctx:* | many fields, each with its own writers, and no text or row on its way: a call changes only the fields that it is there for
+shared/qwen4.inc | *:g_ctx:* | many fields, each with its own writers, and no text or row on its way: a call changes only the fields that it is there for
+shared/tokenizer.asm | *:g_spm:* | many fields, each with its own writers, and no text or row on its way: a call changes only the fields that it is there for
+shared/transformer.asm | *:g_dn_job:* | many fields, each with its own writers, and no text or row on its way: a call changes only the fields that it is there for
+01-qwen3-inference/main.asm | *:sl_tab:*, *:ws_kv:*, *:ws_pos:*, *:ws_rows:*, *:ws_st:*, *:ws_steer:*, *:ws_tok:* | a table of the whole run (slots, kept prompts, tensors, cores, files): a call may change a row of it, and the table is read again for that
+aarch64/gemma.inc | *:tfb_slots:* | a table of the whole run (slots, kept prompts, tensors, cores, files): a call may change a row of it, and the table is read again for that
+aarch64/gguf.s | *:gg_tens:* | a table of the whole run (slots, kept prompts, tensors, cores, files): a call may change a row of it, and the table is read again for that
+aarch64/guess_rows.inc | *:gr_gs:* | a table of the whole run (slots, kept prompts, tensors, cores, files): a call may change a row of it, and the table is read again for that
+aarch64/jgram.s | *:s_words:* | a table of the whole run (slots, kept prompts, tensors, cores, files): a call may change a row of it, and the table is read again for that
+aarch64/keep_many.inc | *:km_busy:*, *:km_sh:* | a table of the whole run (slots, kept prompts, tensors, cores, files): a call may change a row of it, and the table is read again for that
+aarch64/main.s | *:ws_pos:*, *:ws_tok:* | a table of the whole run (slots, kept prompts, tensors, cores, files): a call may change a row of it, and the table is read again for that
+aarch64/moe.inc | *:moe_pt:* | a table of the whole run (slots, kept prompts, tensors, cores, files): a call may change a row of it, and the table is read again for that
+aarch64/transformer.s | *:tfb_slots:* | a table of the whole run (slots, kept prompts, tensors, cores, files): a call may change a row of it, and the table is read again for that
+gpu/bm/linux/main.asm | *:sl_row:*, *:sr_at:*, *:sr_end:* | a table of the whole run (slots, kept prompts, tensors, cores, files): a call may change a row of it, and the table is read again for that
+gpu/bm/runtime/ops/draft.inc | dr_chunk_go:g_act_va:dr_acts_one, dr_chunk_go:g_pf:dr_drop | where the activations lie, settled at the start, and a graph's record that is begun anew: another part of the function, that the call doesn't come before
+gpu/bm/runtime/ops/draft.inc | *:dr_tok:* | a table of the whole run (slots, kept prompts, tensors, cores, files): a call may change a row of it, and the table is read again for that
+gpu/bm/runtime/ops/prog.asm | *:inv_freq:*, *:t_rec:* | a table of the whole run (slots, kept prompts, tensors, cores, files): a call may change a row of it, and the table is read again for that
+gpu/bm/runtime/ops/slots.inc | *:sl_pos:*, *:sl_q:*, *:sl_rows:*, *:sl_who:* | a table of the whole run (slots, kept prompts, tensors, cores, files): a call may change a row of it, and the table is read again for that
+gpu/metal/gguf.s | *:g_t:* | a table of the whole run (slots, kept prompts, tensors, cores, files): a call may change a row of it, and the table is read again for that
+gpu/metal/worker.s | *:g_toks:* | a table of the whole run (slots, kept prompts, tensors, cores, files): a call may change a row of it, and the table is read again for that
+gpu/vfio/worker.asm | *:g_many:* | a table of the whole run (slots, kept prompts, tensors, cores, files): a call may change a row of it, and the table is read again for that
+shared/gguf.asm | *:gg_tens:* | a table of the whole run (slots, kept prompts, tensors, cores, files): a call may change a row of it, and the table is read again for that
+shared/guess_rows.inc | *:gr_gs:* | a table of the whole run (slots, kept prompts, tensors, cores, files): a call may change a row of it, and the table is read again for that
+shared/keep_many.inc | *:km_busy:*, *:km_sh:* | a table of the whole run (slots, kept prompts, tensors, cores, files): a call may change a row of it, and the table is read again for that
+shared/moe.inc | *:moe_cnt:* | a table of the whole run (slots, kept prompts, tensors, cores, files): a call may change a row of it, and the table is read again for that
+shared/parts.inc | *:pt_tab:* | a table of the whole run (slots, kept prompts, tensors, cores, files): a call may change a row of it, and the table is read again for that
+shared/threads.asm | *:pl_cpu:*, *:pl_dom:*, *:pl_l3:*, *:pl_prim:*, *:tp_done_arr:* | a table of the whole run (slots, kept prompts, tensors, cores, files): a call may change a row of it, and the table is read again for that
+01-qwen3-inference/main.asm | *:w_tx:* | what the call has made there is what is read behind it
+shared/scores.inc | *:w_marks:*, *:w_tx:* | what the call has made there is what is read behind it
+aarch64/deepseek.inc | *:ds_buf:* | what the call has made there is what is read behind it
+aarch64/gguf_what.s | *:wh_name:* | what the call has made there is what is read behind it
+aarch64/gptoss.inc | *:go_buf:* | what the call has made there is what is read behind it
+aarch64/inkling.inc | *:ik_bf:* | what the call has made there is what is read behind it
+aarch64/main.s | *:w_tx:* | what the call has made there is what is read behind it
+aarch64/qwen4.inc | *:q4_buf:* | what the call has made there is what is read behind it
+aarch64/threads.s | *:tp_cg_buf:* | what the call has made there is what is read behind it
+gpu/bm/gb20x/cc/gb20x_cc.inc | *:cc_page:* | what the call has made there is what is read behind it
+gpu/bm/runtime/ops/slots.inc | *:sl_opa:* | what the call has made there is what is read behind it
+gpu/bm/linux/main.asm | slots:sr_read:slots_drafts, slots:sr_of:slots_drafts | what the call has made there is what is read behind it
+gpu/bm/runtime/ops/slots_draft.inc | mt_run:sl_start:mt_same, mt_run:ops_ctx:sl_side_off, sl_draft:sl_row:mt_plan | the call reads it for the layer's graph and changes nothing in it
+gpu/bm/runtime/ops/slots_draft.inc | sl_draft:mt_n:mt_null, sl_draft:mt_p:mt_null | the call reads it: how many outputs waited, set to 0 behind it
+gpu/metal/worker.s | *:g_out:* | what the call has made there is what is read behind it
+gpu/spark/nvrm.s | *:g_p:* | what the call has made there is what is read behind it
+gpu/vfio/plat.asm | *:g_bdf:* | what the call has made there is what is read behind it
+shared/moe.inc | *:q35b_out:*, *:q35b_x:* | what the call has made there is what is read behind it
+shared/threads.asm | *:tp_cg_buf:* | what the call has made there is what is read behind it
+aarch64/parts.inc | *:pt_path:* | a name that this function has put together, and changes in its place: the call reads it
+aarch64/tokenizer.s | *:g_tpl_seq:* | a name that this function has put together, and changes in its place: the call reads it
+gpu/bm/runtime/ops/prog.asm | *:g_mgname:* | a name that this function has put together, and changes in its place: the call reads it
+shared/parts.inc | *:pt_path:* | a name that this function has put together, and changes in its place: the call reads it
+shared/tokenizer.asm | *:g_tpl_seq:* | a name that this function has put together, and changes in its place: the call reads it
+aarch64/dn_replay.inc | dn_settle_at:dn_pn:tp_gqa_attn | not read behind it: it is set to 0, for the updates are in
+shared/guess_rows.inc | gr_add:ws_rows:gr_lates | the slots of the step's rows: ws_step has written them, and gr_lates reads them
+shared/guess_rows.inc | gr_forward:gr_x:gr_outs | what gr_outs is called for: it has written where each row's output is
+shared/guess_rows.inc | gr_forward:gr_x:gr_verify | the outputs of the pass at hand: gr_verify has written them behind the call
+shared/guess_rows.inc | gr_forward:spec_rpos:gr_verify, gr_forward:spec_rkv:gr_verify | the rows of a pass without a state: gr_forward has written them above, and gr_verify is the other way, for a model with one
+shared/model_gate.asm | model_gate:g_gate:gt_name, 2 x model_gate:g_gate:gt_noname | read because it has filled it: the name at hand, or that there is none
+aarch64/parts.inc | *:pt_tab:* | a table of the whole run (slots, kept prompts, tensors, cores, files): a call may change a row of it, and the table is read again for that
+aarch64/parts.inc | *:mf_v:* | many fields, each with its own writers: mf_look fills them in, and the others read them
+aarch64/parts_mtp.inc, shared/parts_mtp.inc | *:mf_name:* | the family's name in front of a key's: mf_own changes what is behind it alone
+gpu/bm/runtime/ops/prog.asm | do_op:g_stk:rec_glu | do_op ends behind that call
+aarch64/gemma_mtp.inc | gmm_guess:gm_save:gmm_layer | what g_ctx had before: a layer changes g_ctx and reads this, and it is put back behind the last one

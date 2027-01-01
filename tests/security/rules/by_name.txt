@@ -1,0 +1,85 @@
+# Which functions ask for a model's, a card's or a chip's name, and how often (by_name.py says what begins with own: and what with instead:).
+
+# ---- model files: what a family's file has
+aarch64/gguf.s | 20 x gg_parse, 24 x gg_plan, PLAN_Q6 | instead: columns of the family's row in model_rules.inc: its keys, the shape that its layers may have, fused tensors, a window by layer, its own weight types, rows without a token
+aarch64/gguf.s | 2 x gg_tokenizer | instead: whether the vocabulary has byte tokens, which its token types say
+shared/gguf.asm | 2 x gg_beside, 14 x gg_parse, 13 x gg_header, gg_gh_ssm, gg_phi3, gg_tname, 4 x gg_prescan, 2 x gg_layer_mix, gg_layer_q6, 8 x gg_walk, gg_walk_ext, 9 x gg_publish, gg_form_ids, 2 x gguf_load | instead: columns of the family's row in model_rules.inc, as in aarch64/gguf.s
+shared/gguf.asm | 2 x gg_parse | own: Gemma 4 and Inkling 2 alone have tensors NAME.scale that their layers read; in any other family's file such a tensor is a weight's scale that the engine would leave out
+aarch64/gguf.s | 2 x gg_parse | own: the same
+shared/gguf.asm | 5 x gg_check_emb | instead: the weight types that the family's embedding may have, and whether it has rows without a token
+shared/gguf.asm | 2 x gg_e_tok | instead: whether the vocabulary has byte tokens, which its token types say
+
+# ---- NVIDIA: two sets of kernels, the dense families' and Qwen3.5's, each with a state block, scratch and rows of its own
+gpu/bm/kernels/sm86/ops_pack.asm | a_last_row, pack_regime, pack_state, pack_out_tok, pack_tail_batch, pack_forms, pack_derive | own: which of the two sets of kernels runs this file, and so whose state block, scratch and rows
+gpu/bm/kernels/sm86/draft_args.inc | pack_state_plain | own: whose state block
+gpu/bm/kernels/sm86/exact_args.inc | a_x_attn | own: whose state block
+gpu/bm/kernels/sm86/qwen35_args.inc | q35_kq_entry, q_quantxs, kq_bufs | own: whose table of kernels, state block and scratch
+gpu/bm/kernels/sm86/read120_args.inc | r8_state, r8_gemm, r8_p_gemm | own: whose scratch and whose state block
+gpu/bm/kernels/sm86/fast35n_args.inc | f35n_fast | own: these products read the rows of Qwen3.5's set
+gpu/bm/runtime/ops/prog.asm | do_op, set_state | own: the dense set has a second state block for the last row, Qwen3.5's has none
+gpu/arm64/fast.s | state8, pi_gemm | own: as in the pack for x86-64: whose state block
+gpu/arm64/pack.s | a_last_row, pack_state, pack_out_tok, pack_tail_batch | own: as in the pack for x86-64: whose state block
+gpu/arm64/prog_nv.inc | 2 x alt_rows, mine_rows, 2 x buffers, far_step | own: as in the pack for x86-64: whose rows, scratch and attention far into a context
+
+# ---- NVIDIA: a family by the letters of its name, where the program could say what the kernel needs
+gpu/bm/kernels/sm86/exact_args.inc | 6 x pack_forms_alloc | instead: which scratch forms the file's calls read, which the pack's rows say
+gpu/bm/kernels/sm86/read120_args.inc | 2 x r8_alloc, 2 x r8_bytes, r8_p_half, r8_p_tail | instead: which scratch forms the file's calls read, which the pack's rows say
+gpu/bm/kernels/sm86/ops_pack.asm | 5 x pack_ctx_max | instead: the longest context as a line of the family's graph program
+gpu/bm/kernels/sm86/exact_args.inc | 2 x x_group48 | instead: what these kernels need of a file (its types and widths, how many experts, a window), and a card's row in one table of what has run on it
+gpu/bm/kernels/sm86/exact_moe_args.inc | 3 x x_lists, 4 x x_mamba, 3 x x_gl_on, 4 x x_keep_on, x_neww, 3 x x_newe | instead: what these kernels need of a file (its types and widths, how many experts, a window), and a card's row in one table of what has run on it
+gpu/bm/kernels/sm86/gemma_args.inc | p_gm_q8e, 2 x p_gm_embed | instead: what these kernels need of a file (its types and widths, how many experts, a window), and a card's row in one table of what has run on it
+gpu/bm/kernels/sm86/gemv120_args.inc | 2 x p_fg_file, 2 x p_fg_norm | instead: what these kernels need of a file (its types and widths, how many experts, a window), and a card's row in one table of what has run on it
+gpu/bm/kernels/sm86/ink_args.inc | p_ink_gr, p_ink_norm1, p_ink_gate1 | instead: what these kernels need of a file (its types and widths, how many experts, a window), and a card's row in one table of what has run on it
+gpu/bm/kernels/sm86/kq128_args.inc | p_kh_gemm, p_kh_dng | instead: what these kernels need of a file (its types and widths, how many experts, a window), and a card's row in one table of what has run on it
+gpu/bm/kernels/sm86/mamba_args.inc | 3 x p_nh | instead: what these kernels need of a file (its types and widths, how many experts, a window), and a card's row in one table of what has run on it
+gpu/bm/kernels/sm86/moe120_args.inc | p_oss | instead: what these kernels need of a file (its types and widths, how many experts, a window), and a card's row in one table of what has run on it
+gpu/bm/kernels/sm86/moe_fast_args.inc | 4 x fx_on, fx_many, p_fx_mm_n, p_fx_q_o, p_fx_norm_n, p_fx_norm1_n, fx_w8 | instead: what these kernels need of a file (its types and widths, how many experts, a window), and a card's row in one table of what has run on it
+gpu/bm/kernels/sm86/moe_lists_args.inc | p_ml_glu, x_ml_glu, ml_even | instead: what these kernels need of a file (its types and widths, how many experts, a window), and a card's row in one table of what has run on it
+gpu/bm/kernels/sm86/q5r_args.inc | q5r_derive | instead: what these kernels need of a file (its types and widths, how many experts, a window), and a card's row in one table of what has run on it
+
+# ---- which rows the CPUs' loaders make of a type
+gpu/bm/kernels/sm86/exact_args.inc | 3 x pack_derive_alt | instead: the table of docs/EXACT.md, which rows a family's matrix of a type has, as a column that every engine reads
+gpu/bm/kernels/gfx11/ops_pack.asm | 2 x pack_derive_alt | instead: the same column
+gpu/bm/runtime/ops/prog.asm | no_row_why, q35_head, 3 x mark_groups, 2 x wsel_as | instead: the same column
+
+# ---- what each card has run: one table for all, by gpu/chips.tsv, is to take the place of these
+gpu/bm/ga10x/family.asm | NV_TIE_SMS | own: how many SMs the card with this id has
+gpu/bm/ad10x/family.asm | 2 x NV_TIE_SMS | own: how many SMs the card with this id has
+gpu/bm/kernels/sm70/ops_pack.asm | gpu_sm_count | own: a V100 has 80 SMs
+gpu/bm/runtime/ops/cards120.inc | cards120 | own: this is the table, a row a card
+gpu/bm/kernels/sm86/exact_moe_args.inc | 2 x x_tiled, x_newb, x_neww, 2 x x_new | own: the launches for a DGX Spark are those of gpu/arm64, which has other kernels there; the tiles have run on an RTX PRO 4500
+gpu/bm/kernels/sm86/exact_args.inc | pack_forms_alloc | own: the launches for a DGX Spark are those of gpu/arm64, which has no branches side by side
+gpu/bm/kernels/sm86/exact_args.inc | x35_new | instead: a card's row in one table of what has run on it
+gpu/bm/kernels/sm86/exact_q4_args.inc | p_x4_att_c | instead: how long one CTA takes beside the rest of a step
+gpu/bm/kernels/sm86/gemv120_args.inc | fg_on | own: the launches for a DGX Spark are those of gpu/arm64
+gpu/bm/kernels/sm86/moe_fast_args.inc | fx_on | own: the launches for a DGX Spark are those of gpu/arm64
+gpu/bm/kernels/sm86/ops_pack.asm | pack_ctx_max | own: a DGX Spark's own engine has no indexer, and its launches are held to this one's
+gpu/bm/kernels/sm86/read120_args.inc | 2 x r8_mode | own: the launches for a DGX Spark are those of gpu/arm64
+gpu/bm/runtime/ops/graph.asm | 2 x ops_begin | own: branches side by side have run on an RTX PRO 4500; a DGX Spark's launches are those of gpu/arm64
+gpu/bm/runtime/ops/prog.asm | big120, rows_max | own: the launches for a DGX Spark are those of gpu/arm64
+gpu/bm/kernels/sm86/exact_moe_args.inc | x_new_ran, x_newe_ran, x_newa_ran, x_newf_ran, x_norm22_ran, x_newe_q4, x_newe_q3, x_newe_q35, x_gl_q4, x_gl_q3, x_gl_q35, 6 x x_newn_ran, 4 x x_newb_ran, 3 x x_neww_ran | instead: a card's row in one table of what has run on it
+gpu/bm/kernels/sm86/exact_moe_args.inc | x_keep_q4, x_keep_q35 | instead: how much memory is free beside the model
+gpu/bm/kernels/sm86/exact_moe_args.inc | xge_ahead | instead: how many threads the card runs at once, and its L2 cache
+gpu/bm/kernels/sm86/exact_moe_args.inc | a_xwv_even | instead: whether the row is a multiple of what one load takes
+gpu/bm/kernels/sm86/gemma_args.inc | p_gm_ran | instead: a card's row in one table of what has run on it
+gpu/bm/kernels/sm86/gemvn_args.inc | x_pk_ran, x_newg_ran | instead: a card's row in one table of what has run on it
+gpu/bm/kernels/sm86/kq128_args.inc | c4_ran | instead: columns of a card's row: the shortest rows that gain by this product
+gpu/bm/kernels/sm86/kq128_args.inc | 2 x p_kg | instead: the least width that gains by these tiles
+gpu/bm/runtime/ops/look_cards.inc | 4 x look_cards | own: the one table, for every engine, of the cards that have run the look at a prompt's rows
+gpu/bm/kernels/sm86/moe_lists_args.inc | ml_tiles_ran | instead: a card's row in one table of what has run on it
+gpu/bm/kernels/sm86/qwen35_args.inc | f35_ran | instead: a card's row in one table of what has run on it
+gpu/bm/kernels/sm86/read120_args.inc | 16 x r8_ran120 | instead: a card's row in one table of what has run on it
+gpu/bm/runtime/ops/guess_costs.inc | 12 x SG_COSTS | own: times that were measured with this model on this card
+gpu/bm/runtime/ops/prog.asm | xatt_sms, 2 x gm_sms | instead: a card's row in one table of what has run on it
+gpu/bm/runtime/ops/slots.inc | sl_lists_set | instead: from how many rows on the experts' lists are the faster way on this card, as a column of the cards' table: only a run on the card says it
+
+# ---- tie build and the server
+server/internal/attest/verify/roles.go | checkRoles | own: only one of the x86-64 engine's two builds reads a table beside the model
+server/promptmode.go | qwen35Model | own: which of the x86-64 engine's two builds runs the file
+server/internal/imagebuild/build.go | 2 x Run | instead: whether the family's file has a table beside it, which its row in model_rules.inc says
+server/internal/imagebuild/check.go | 3 x check | instead: the family's own weight types and sizes, from model_rules.inc
+server/internal/imagebuild/check.go | formNamed | own: another way to write a template's name
+server/internal/imagebuild/gpu.go | 3 x tensors, 2 x gpuCheck | instead: what the engine itself says of the file's header
+server/internal/imagebuild/memory.go | 6 x rawMemory, 2 x RawGiB, rawState | instead: what is kept for each layer and token, from model_rules.inc
+server/cmd/tie/serve.go | programs | own: which of the two engine programs for x86-64 reads this file
+server/internal/imagebuild/rules.go | 2 x familyOf, 5 x templateForm | own: a family's prompt has a form of its own

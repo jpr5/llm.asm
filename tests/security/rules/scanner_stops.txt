@@ -1,0 +1,5 @@
+# Scanners that aren't asked for their error (rules/scanner_stops.py)
+server/cmd/loadgen/main.go | sc := bufio.NewScanner(resp.Body) | our load test reads /metrics, whose lines are our server's own and short
+server/cmd/tie-boot/gpu_linux.go | for s := bufio.NewScanner(f); s.Scan(); { | /proc/devices: the kernel's lines are a number and a name of 15 letters at most; without nvidia-uvm the start ends
+server/cmd/tie-boot/main_linux.go | s := bufio.NewScanner(f) | /proc/net: the kernel's lines have a fixed width; a line that wasn't read turns the self-test red
+server/internal/imagebuild/row.go | for l := bufio.NewScanner(f); l.Scan(); { | a table of ours that is in the repository, checked by the build's test

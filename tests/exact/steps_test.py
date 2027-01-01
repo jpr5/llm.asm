@@ -54,32 +54,41 @@ EMB, HEAD = ("token_embd",), ("output",)
 
 
 # ------------------------------------------------------- a GGUF file's tensors --
+SIZE = {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8}
+
+
+# (not within parse: a function there that calls itself keeps the whole file in memory until Python's collector comes by, and to that
+# a file is one object)
+def string(blob, p):
+    """the place behind the text at p"""
+    return p + 8 + struct.unpack_from("<Q", blob, p)[0]
+
+
+def value(blob, t, p):
+    """the place behind the value of type t at p"""
+    if t == 8:
+        return string(blob, p)
+    if t != 9:
+        return p + SIZE[t]
+    et, n = struct.unpack_from("<IQ", blob, p)
+    p += 12
+    if et not in (8, 9):
+        return p + n * SIZE[et]
+    for _ in range(n):
+        p = value(blob, et, p)
+    return p
+
+
 def parse(blob):
     """(the bytes before the tensor table, [[name, dims, type, data]])."""
     nt, nk = struct.unpack_from("<QQ", blob, 8)
-    p, size = 24, {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8}
-
-    def string(p):
-        return p + 8 + struct.unpack_from("<Q", blob, p)[0]
-
-    def value(t, p):
-        if t == 8:
-            return string(p)
-        if t != 9:
-            return p + size[t]
-        et, n = struct.unpack_from("<IQ", blob, p)
-        p += 12
-        if et not in (8, 9):
-            return p + n * size[et]
-        for _ in range(n):
-            p = value(et, p)
-        return p
+    p = 24
     for _ in range(nk):
-        p = string(p)
-        p = value(struct.unpack_from("<I", blob, p)[0], p + 4)
+        p = string(blob, p)
+        p = value(blob, struct.unpack_from("<I", blob, p)[0], p + 4)
     head, tens = blob[24:p], []
     for _ in range(nt):
-        e = string(p)
+        e = string(blob, p)
         name = blob[p + 8:e].decode()
         nd, = struct.unpack_from("<I", blob, e)
         dims = struct.unpack_from("<%dQ" % nd, blob, e + 4)
@@ -120,7 +129,7 @@ def retype(tens, types, seed):
         if new is not None and len(dims) > 1 and new != t:
             if dims[0] % 256:
                 raise SystemExit("%s: rows of %d values" % (name, dims[0]))
-            make = {Q8: G.q8_tensor, Q4K: G.q4k_tensor, Q6K: G.q6k_tensor}[new]
+            make = {**G.MAKE, Q6K: G.q6k_tensor}[new]
             t, data = new, make(np.random.default_rng((seed, i)), int(np.prod(dims[1:])), dims[0])
         out.append([name, dims, t, data])
     return out

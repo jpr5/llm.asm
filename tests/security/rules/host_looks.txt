@@ -1,0 +1,44 @@
+# Places that take a card's token or scores, or compute from scores, without a look in the same function (rules/host_looks.py), and who looks.  FILE | FUNCTION | why
+gpu/metal/main.s | run_gen | each id that it reads back is compared with -1 before it is printed: the argmax kernel's word for scores that aren't finite or are all the same
+gpu/metal/draft.s | dr_token | gives the pass's next token to its caller, which compares it with -1 before it is sent or printed (worker.s .Lg_emit, main.s run_gen)
+gpu/arm64/draft_nv.inc | dr_block | asks whether anybody wrote the layer's pick; draft.s compares it with the vocabulary before a pass reads it
+gpu/metal/worker.s | 2 x w_generate | .Lg_emit, the next call behind both, compares the token with -1 before it is sent
+gpu/bm/prove.inc | 2 x engine_prove | its own .look, right behind each, compares the token with -1 and asks result_ok of the scores
+gpu/bm/engine.asm | gen_begin | engine_step sends the first token as every other one, and compares it with -1 before
+gpu/bm/many.inc | 2 x many_step | ml_send compares it with -1 before it is sent
+gpu/bm/many_guess.inc | mg_more | ml_send compares it with -1 before it is sent
+gpu/metal/worker.s | 2 x w_again | keeps the id that was chosen before and puts it back; what it says is w_prefill's look, and both callers ask for it
+gpu/metal/worker.s | w_logits | gives the scores' address to w_lprep and w_pick, which ask prog_ok before it
+gpu/metal/main.s, gpu/bm/linux/main.asm | dump_logits | the scores go to a test's file as they are, bad ones too: the test compares them
+gpu/metal/prog.s | prog_ok | this is the look
+gpu/metal/prog.s | no_token, prog_empty | they write there: -1, and a NaN at both ends
+gpu/bm/runtime/ops/finite.inc | fin_out | writes the token's place: -1 for a row that wasn't finite
+gpu/bm/runtime/ops/prog.asm | run_failed, lo_reset | they write the token's place
+gpu/bm/runtime/ops/rings.inc | ops_out_clear | writes the token's place
+gpu/bm/runtime/ops/null_model.inc | nm_run | writes the token's place, for the engine without a GPU
+gpu/arm64/prog_nv.inc | set_state | writes the token's place: nobody has written it yet
+gpu/bm/runtime/ops/draft.inc | dr_step | asks of each lane whether anybody wrote its token; what they are, who takes the draft compares
+gpu/bm/runtime/ops/pass.inc | pass_begin | writes the token's place: nobody has written it yet
+gpu/bm/runtime/ops/prog.asm | out_word | what stands in the token's place: out_token asks whether anybody wrote it (PASS_NOBODY), and hands it to who called LO_HEAD or LO_STEP, where this rule asks
+gpu/bm/runtime/ops/slots.inc | sl_step | hands the tokens on in MS_OUT, and where they are read this rule asks
+gpu/bm/engine.asm | engine_init | asks only whether the runtime has a step
+gpu/bm/linux/main.asm | slots, 2 x again, 2 x ids | the tests' program: it prints 4294967295 where there is no token, and the test compares; a step refuses that id
+gpu/bm/linux/main.asm | 2 x bench | is_token ends the program at a result that isn't finite: what it says is a time, no token
+gpu/bm/runtime/ops/draft.inc | dr_step | the null model's worker alone: what its rule says takes the place of a token that nobody computed
+gpu/bm/runtime/ops/slots_draft.inc | sl_draft | the layer's guess: one that isn't a token of the vocabulary is none, and the pass's own row says whether it's right
+gpu/bm/runtime/ops/slots_draft.inc | mt_null | the null model's worker alone: what its rule says takes the place of a guess that nobody computed
+gpu/arm64/prog_nv.inc | nv_prefill | a prompt of one token is a step: the step's own token or -1
+gpu/arm64/main.s | 2 x _start | the id is compared with the vocabulary before it is printed or read again, and out_token's -1 ends the program
+gpu/arm64/main.s | 2 x note | the probability of a token that _start has compared: its scores chose one
+gpu/arm64/serve.s | prog_logits | worker.s asks for them, behind prog_ok, and looks (w_pick, w_lprep)
+gpu/arm64/serve.s | prog_prefill, prog_step | out_token's -1 stays the token: prog_ok says so of it, and worker.s compares each step's before it is sent
+gpu/arm64/serve.s | prog_run_prompt | goes on into prog_ok, which looks
+gpu/arm64/serve.s | prog_empty | writes there, before a pass, what is no number: a pass that wrote nothing shows
+gpu/bm/pickfast.inc | pf_sample | pick_sample's: pick_token has looked
+shared/pick.inc | pick_sample | only pick_token comes here, behind its look; from then on -inf is a refused id
+shared/jgpick.inc | 2 x pick_gram | the same
+shared/pick.inc | 2 x pick_lp_prep, 2 x pick_logprobs | the probability of a token that pick_token has just picked, or of a scored one behind logits_ok (rs_prep)
+aarch64/logprobs.inc | 2 x rs_prep, 2 x w_emit_logprobs | the probability of a token that pick_next_token has just picked, or of a scored one: there this rule asks for logits_ok before rs_prep
+01-qwen3-inference/main.asm | rs_prep | is pick_lp_prep: this rule asks for logits_ok before each call
+aarch64/scores.inc | wd_hidden | sends the vector that wd_step has looked at (hidden_ok): this rule asks for it before each call
+aarch64/jgpick.inc | 3 x pick_gram | only pick_next_token comes here, behind its look; from then on -inf is a refused id

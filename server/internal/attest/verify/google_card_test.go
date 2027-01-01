@@ -2,9 +2,18 @@ package verify
 
 import (
 	"bytes"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
+	"fmt"
+	"math/big"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -77,4 +86,44 @@ func testSessionOfACard(t *testing.T, file, driver string, minSVN []byte) {
 	if f := check(func(ev *attest.Evidence) { ev.GPU.Report, ev.GPU.Chain = other.Report, other.Chain }); len(f) < 2 {
 		t.Errorf("another GPU's report: %q", f)
 	}
+}
+
+// Of the certificates beside a GPU's report the first signs it, and those count that lead from there to NVIDIA's built-in root.  What
+// stands between them, whoever wrote it, changes neither the verdict nor a word of what it says; without one of them it fails.
+func TestGPUChainOfOthers(t *testing.T) {
+	i := slices.IndexFunc(evidenceSamples(t), func(s sample) bool { return s.name == "google-g4-noos-gpu" })
+	s := evidenceSamples(t)[i]
+	chain := s.ev().GPU.Chain
+	genuine := s.check(nil)
+	try := func(what, with string, same bool) {
+		t.Helper()
+		r := s.check(func(ev *attest.Evidence) { ev.GPU.Chain = with })
+		if same != reflect.DeepEqual(r.Checks, genuine.Checks) || !same && len(failedChecks(r)) <= len(failedChecks(genuine)) {
+			t.Errorf("%s: %+v", what, r.Checks)
+		}
+	}
+	var certs []string
+	for rest := []byte(chain); ; {
+		var b *pem.Block
+		if b, rest = pem.Decode(rest); b == nil {
+			break
+		}
+		certs = append(certs, string(pem.EncodeToMemory(b)))
+	}
+	if len(certs) != 4 {
+		t.Fatalf("%d certificates", len(certs))
+	}
+	k := must(ecdsa.GenerateKey(elliptic.P384(), rand.Reader))
+	for _, name := range []string{"somebody", "GB20X A01 GSP BROM", "NVIDIA GB202 Provisioner ICA 00000", "NVIDIA Device Identity CA"} {
+		c := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: name}, NotAfter: time.Now().AddDate(9, 0, 0), IsCA: true, BasicConstraintsValid: true,
+			KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature}
+		own := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: must(x509.CreateCertificate(rand.Reader, c, c, &k.PublicKey, k))}))
+		for at := range len(certs) + 1 {
+			try(fmt.Sprintf("own %q at %d", name, at), strings.Join(slices.Insert(slices.Clone(certs), at, own), ""), at > 0)
+		}
+	}
+	for at := range certs {
+		try(fmt.Sprintf("without %d", at), strings.Join(slices.Delete(slices.Clone(certs), at, at+1), ""), false)
+	}
+	try("a piece given twice", chain[:1292]+chain[1026:], true)
 }

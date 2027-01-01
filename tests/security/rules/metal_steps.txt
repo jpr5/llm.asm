@@ -1,0 +1,22 @@
+# What a call of a graph program says and the function that fills a Mac kernel's arguments for it doesn't read: function:op:key.  Exact mode's kernels of each are held to the
+# CPU engines' bytes by test-exact-metal, fast mode's to a reference in float64 by test-metal-families and test-metal-gptoss.
+gpu/metal/fam.s, gpu/metal/pack.s | args_*:*:ATF_F16KV | which numbers the caches hold goes by the mode there: half in fast mode, float in exact mode, whatever the program says
+gpu/metal/fam.s, gpu/metal/pack.s | args_*:*:sin | cos and sin name one table (cos), whose second half has the sines
+gpu/metal/fam.s | args_*:*:kvof | prog.s has put the other layer's caches into the call by then (g_stslot)
+gpu/metal/pack.s | args_o*:*:kvstride, args_x35*:*:kvstride, args_xoattn:*:kvstride | a head has MAXSEQ rows in these programs, the context (o_ctx, M_CTX): no ring; prog.s holds the KV heads times it against the caches' room
+gpu/metal/pack.s | args_*attn:attention:cos, args_*attn:attention:eps, args_*attn:attention:qnorm, args_*attn:attention:knorm | ROPE_KV has done the norm and the rotation; for one token in fast mode args_famd does both, and reads them
+gpu/metal/pack.s | args_oattn:attention:flags, args_xoattn:attention:flags | 2, the caches' numbers: see ATF_F16KV
+gpu/metal/pack.s | args_oattn:attention:scale | ROPE_KV's kernel has it in q (ko_rope)
+gpu/metal/pack.s | args_xattn:attention:scale, args_xoattn:attention:scale, args_xrope:rope_kv:scale | 1 / sqrt(a head's values) in all these programs; the exact kernels work it out as the CPU engines do
+gpu/metal/pack.s | args_orope:rope_kv:ATF_BIAS, args_orope:rope_kv:flags | it has the biases always; its rows are taken only for a call that has them (PF_OSS)
+gpu/metal/pack.s | args_orope:rope_kv:qnorm, args_orope:rope_kv:knorm, args_orope:rope_kv:eps | a place alone: the program sets no ATF_QKNORM, and gpt-oss has no such norms
+gpu/metal/pack.s | args_orope:rope_kv:cos, args_xrope:rope_kv:cos | the host's tables, made from the file's own frequency (prog_xcs)
+gpu/metal/pack.s | args_xrope:rope_kv:rot | the program says all of a head
+gpu/metal/pack.s | args_x35*:*:flags, args_x35*:*:ATF_* | these rows are taken only for a call with ATF_QGATE, and the three programs that have it say the gate and the norms in every call
+gpu/metal/pack.s | args_*:*:ldx, args_*:*:ldz | the activation's own record says how far apart its rows are (AR_LD)
+gpu/metal/rows.s | args_plegate:ple_gate:ldx | the activation's own record says how far apart its rows are (AR_LD)
+gpu/metal/ssm.s | args_ssm*:*:ldx, args_ssm*:*:ldz | the same
+gpu/metal/pack.s | args_x35*:*:dv | a v head's values are the row's over the heads (m / nv)
+gpu/metal/pack.s | args_*:moe_glu:sum | the rank's order goes with the experts' scales (ds), which it reads: Gemma 4 has both, the others neither
+gpu/metal/pack.s | args_xmglu:moe_glu:nexp | exact mode's kernels go by the rows' own routes; the number is for fast mode's groups (moe.h)
+gpu/metal/pack.s | args_steer:steer:place | steer_fill (steer.s) picks the directions by it before the launch

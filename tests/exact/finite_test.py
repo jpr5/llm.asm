@@ -2,16 +2,20 @@
 """finite_test.py -- a result that is not finite ends the answer with an error (docs/EXACT.md).
 
   finite_test.py --bin NAME=CMD [--bin ...] [--bin35 NAME=CMD ...] [--no-point] [--no-score] [--slots N] [--flags "..."]
-                 [--plain] [--gpu]
+                 [--plain] [--gpu] [--proves]
 
 Small random files. In one a token's embedding is infinite, so every logit after it is NaN: an answer that
 reads it (or generates it: a bias picks it) stops there. In three others one row of the LM head gives +inf,
 -inf or NaN, and the other logits are what they were. Asked of the worker: greedy, sampled, with
 log-probabilities, with that id banned by a bias or refused by a grammar, several at once with --slots,
 speculative steps, SCORE, POINT. Every one must end in ERROR 15 with the same text, no DONE, no token
-picked from such logits; the next request must be answered as before. A grammar's own -inf is no such
+picked from such logits; the next request must be answered as before. A weight in front of a sigmoid gate that is not
+finite (one row of the gate, or all of them) ends every answer, too. A grammar's own -inf is no such
 result: the finite file must answer under one. Nor is a temperature that makes logit / temperature overflow:
 it gives temperature 0's tokens, after a bias and a grammar too. --no-point, --no-score: an engine that refuses those.
+Every one of these files is refused at the start (weights_test.py): --any-weights starts the CPU engines in spite of it.
+--proves: an engine that reads a known prompt after such a result (shared/prove.inc).  Where the file gives nothing else, it ends with
+status 6 after the first error, and with TIE_PROVE=1 it doesn't start (status 78); where one token's embedding alone is infinite, it goes on.
 An Apple GPU: --gpu --plain --no-point --no-spec --no-cli --flags "--exact -c 256".
 """
 import argparse
@@ -62,13 +66,51 @@ def with_rows(blob, emb=None, head=None, tied=False):
     return S.emit((nk, kv), tens)
 
 
+# what a sigmoid comes after; Qwen3.5's attn_q has, for each head, its query's rows and then its gate's, and its attn_gate goes
+# through a SiLU
+GATES = {"muse": ["attn_gate"], "inkling": ["attn_gate"], "qwen4": ["attn_gate", "attn_qkv_gate", "attn_q", "ssm_beta", "ffn_gate_inp_shexp"],
+         "qwen35": ["attn_q", "ssm_beta"], "qwen35-moe": ["attn_q", "ssm_beta", "ffn_gate_inp_shexp"]}
+
+
+def gates(a, tmp):
+    """Files whose gates have a weight that is not finite: (what it is, the engines, the file, more flags)."""
+    out = []
+    for fam, build, bins in (("muse", lambda: M.muse(small=("o", "down"), cap=0.25), a.bin), ("inkling", M.inkling, a.bin),
+                             ("qwen35", M.qwen35, a.bin35), ("qwen35-moe", lambda: M.qwen_moe("qwen36"), a.bin35), ("qwen4", M.qwen4, a.bin35)):
+        if not bins or a.gpu:
+            continue
+        blob, more = build(), []
+        if isinstance(blob, tuple):
+            more = ["--ple", os.path.join(tmp, fam + ".ple")]
+            with open(more[1], "wb") as f:
+                f.write(blob[1])
+            blob = blob[0]
+        head, tens = S.parse(blob)
+        seen, shape = set(), {t[0]: t[1] for t in tens}
+        for i, (tensor, dims, t, data) in enumerate(tens):
+            kind = tensor.split(".", 2)[-1].removesuffix(".weight")
+            if kind not in GATES[fam] or kind in seen or t not in (M.Q8, M.F32T):
+                continue
+            seen.add(kind)
+            first = shape[tensor.replace("attn_q.", "attn_q_norm.")][0] * dims[0] // 32 * 34 if kind == "attn_q" else 0
+            for what, scale, value in ("inf", 0x7C00, np.inf), ("nan", 0x7E00, np.nan):
+                for every in False, True:
+                    b, size = bytearray(data), 34 if t == M.Q8 else 4
+                    for k in range(first, len(b) if every else first + size, size):
+                        b[k:k + size - 32 * (t == M.Q8)] = struct.pack("<H", scale) if t == M.Q8 else struct.pack("<f", value)
+                    path = os.path.join(tmp, "%s-%d-%s-%d.gguf" % (fam, i, what, every))
+                    with open(path, "wb") as f:
+                        f.write(S.emit(head, tens[:i] + [[tensor, dims, t, bytes(b)]] + tens[i + 1:]))
+                    out.append(("%s, %s in %s %s" % (fam, what, "all of" if every else "the first of", tensor), bins, path, more))
+    return out
+
+
 class Engine:
-    def __init__(self, cmd, path, flags):
-        self.p = subprocess.Popen(cmd + ["-m", path, "--worker"] + flags, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    def __init__(self, cmd, path, flags, **env):
+        self.p = subprocess.Popen(cmd + ["-m", path, "--worker"] + flags, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=dict(os.environ, **env))
         kind, _, b = self.read()
         self.ok = kind == W.T_READY
-        n = len(b) - 4 * (len(b) in (44, 72, 84))       # (server/protocol.go parseReady; Qwen3.5 has no slots)
-        self.slots = n in (40, 68, 80) and struct.unpack_from("<I", b, n - 4)[0] > 1
+        self.slots = self.ok and W.ready_more(b)[0] > 1 # (Qwen3.5 has no slots)
 
     def read(self):
         h = self.p.stdout.read(8)
@@ -96,6 +138,17 @@ class Engine:
             else:
                 r[1] += 1
         return out
+
+    def ended(self, status):
+        """What is wrong if it hasn't ended by itself with this status, saying why."""
+        try:
+            said = self.p.communicate(timeout=60)[1]
+        except subprocess.TimeoutExpired:
+            self.p.kill()
+            return "it goes on"
+        if self.p.returncode == 0:                      # (communicate has closed its input: that ended it, not the error)
+            return "it goes on: status 0 when its input ends, %r" % said[-200:]
+        return None if self.p.returncode == status and b"error: a known prompt gives no finite result" in said else "status %d, %r" % (self.p.returncode, said[-200:])
 
     def close(self):
         self.p.stdin.close()
@@ -135,43 +188,67 @@ def run(cmd, paths, a, want, tied):
             if not e.ok:
                 return ["no READY: " + e.p.stderr.read().decode(errors="replace").strip()[-300:]]
             tag = " ".join([name] + flags) + ", "
+            wrong = a.proves and (name != "embedding" or tied)
+
+            def ask(*reqs):
+                nonlocal e
+                r = e.ask(*reqs)
+                if wrong:
+                    left = e.ended(6)
+                    if left:
+                        bad.append(tag + "after the error: " + left)
+                    e = Engine(cmd, paths[name], base + slots + flags)
+                return r
+            if a.proves:                        # started again
+                again = Engine(cmd, paths[name], base + slots + flags, TIE_PROVE="1")
+                if again.ok == wrong:
+                    bad.append(tag + "TIE_PROVE=1: " + ("READY" if again.ok else "no READY"))
+                if wrong:
+                    left = again.ended(78)
+                    if left:
+                        bad.append(tag + "TIE_PROVE=1: " + left)
+                else:
+                    r = again.ask(gen(PROMPT))[0]
+                    if r[0] != want or r[2][0] != W.T_DONE:
+                        bad.append(tag + "TIE_PROVE=1, then a request: %s, not %s" % (r, want))
+                    again.close()
             ids = PROMPT + [POISON] if name == "embedding" else PROMPT
             if name == "embedding" and tied:    # (every logit row of that id is NaN too: the vector alone)
                 if a.point:
-                    check(tag + "POINT", e.ask(point)[0])
+                    check(tag + "POINT", ask(point)[0])
                 e.close()
                 continue
             for way, kw in ways:
-                check(tag + way, e.ask(gen(ids, **kw))[0])
+                check(tag + way, ask(gen(ids, **kw))[0])
             if a.slots and e.slots:
-                for i, r in enumerate(e.ask(*[gen(ids[i % 3:], **kw) for i, (_, kw) in enumerate(ways[:a.slots])])):
+                for i, r in enumerate(ask(*[gen(ids[i % 3:], **kw) for i, (_, kw) in enumerate(ways[:a.slots])])):
                     if name == "embedding" or i % 3 == 0:
                         check(tag + "slot %d" % i, r)
             if a.score:
-                check(tag + "SCORE", e.ask(score2 if name == "embedding" else score)[0], other=1 if name == "embedding" else 0)
+                check(tag + "SCORE", ask(score2 if name == "embedding" else score)[0], other=1 if name == "embedding" else 0)
             if a.spec and not (slots and e.slots):
                 body = struct.pack("<IIIfQII", spec_test.F_RESET | spec_test.F_PROMPT, 8, 0, 0.0, 0, 1, 0) + tok(ids)
-                r = e.ask((spec_test.T_SPEC, body))[0]
+                r = ask((spec_test.T_SPEC, body))[0]
                 if not is_error(r[2]) and struct.unpack_from("<I", r[2][1])[0] not in (4, 5):
                     bad.append(tag + "SPEC: %r" % (r,))
             if name == "embedding":
                 if a.point:
-                    check(tag + "POINT", e.ask(point)[0])
-                r = e.ask(gen(PROMPT))[0]
+                    check(tag + "POINT", ask(point)[0])
+                r = ask(gen(PROMPT))[0]
                 if r[0] != want or r[2][0] != W.T_DONE:
                     bad.append(tag + "the next request: %s, not %s" % (r, want))
                 if not a.plain:                 # generated: the bias picks it, the pass that reads it has no answer
-                    check(tag + "generated", e.ask(gen(PROMPT, bias=[(POISON, 100.0)]))[0], [POISON])
-                    r = e.ask(gen(PROMPT, grammar=(1, b"")))[0]
+                    check(tag + "generated", ask(gen(PROMPT, bias=[(POISON, 100.0)]))[0], [POISON])
+                    r = ask(gen(PROMPT, grammar=(1, b"")))[0]
                     if r[2][0] != W.T_DONE or not r[0]:
                         bad.append(tag + "a grammar over finite logits: %s" % (r,))
                     # a temperature so small that logit / temperature is not finite: temperature 0's tokens
                     for way, kw in (("", {}), (", its pick banned", dict(bias=[(want[0], -100.0)])), (", a grammar", dict(grammar=(1, b"")))):
-                        cold = [e.ask(gen(PROMPT, temp=t, top_p=p, **kw))[0][0] for t, p in ((0.0, 1.0), (1e-37, 1.0), (1e-38, 0.9), (1e-39, 1.0), (1e-45, 0.9))]
+                        cold = [ask(gen(PROMPT, temp=t, top_p=p, **kw))[0][0] for t, p in ((0.0, 1.0), (1e-37, 1.0), (1e-38, 0.9), (1e-39, 1.0), (1e-45, 0.9))]
                         if any(c != cold[0] for c in cold) or not cold[0] or way and cold[0][0] == want[0]:
                             bad.append(tag + "temperatures 0 to 1e-45%s: %s" % (way, cold))
                     if a.slots > 1 and e.slots:
-                        r = e.ask(gen(PROMPT), gen(PROMPT, bias=[(POISON, 100.0)]))
+                        r = ask(gen(PROMPT), gen(PROMPT, bias=[(POISON, 100.0)]))
                         check(tag + "generated, the other slot", r[1], [POISON])
                         if r[0][0] != want or r[0][2][0] != W.T_DONE:
                             bad.append(tag + "the slot beside it: %s, not %s" % (r[0], want))
@@ -192,11 +269,12 @@ def main():
     ap.add_argument("--bin35", action="append", default=[])
     ap.add_argument("--lib-dir", required=True)
     ap.add_argument("--cc", default="cc")
-    ap.add_argument("--flags", default="--exact -c 256 -t 2")
+    ap.add_argument("--flags", default="--exact -c 256 -t 2 --any-weights")
     ap.add_argument("--slots", type=int, default=0)
     for o in ("point", "score", "spec", "cli", "batch"):
         ap.add_argument("--no-" + o, dest=o, action="store_false")
     ap.add_argument("--plain", action="store_true", help="an engine without biases, grammars and log-probabilities")
+    ap.add_argument("--proves", action="store_true", help="an engine that reads a known prompt after such a result")
     ap.add_argument("--gpu", action="store_true", help="a file of the types and shape the GPU engines take")
     a = ap.parse_args()
     ref.load(build_dir=a.lib_dir, cc=a.cc)
@@ -234,6 +312,18 @@ def main():
                 print("%s %s %s%s" % ("FAIL" if bad else "ok  ", name, fam, " --slots %d" % a.slots if a.slots else ""))
                 for x in bad[:12]:
                     print("     " + x)
+        made, wrong = gates(a, tmp), 0
+        for what, bins, path, more in made:
+            for b in bins:
+                e = Engine(shlex.split(b.split("=", 1)[1]), path, shlex.split(a.flags) + more)
+                r = e.ask((W.T_GENERATE, W.generate_payload([W.seg_tokens(PROMPT * 3)], max_tokens=4, seed=5)))[0] if e.ok else None
+                if not r or not is_error(r[2]) or r[0]:
+                    wrong += 1
+                    print("     %s: %s" % (what, r or "no READY"))
+                e.close()
+        if made:
+            print("%s gates that are not finite: %d files" % ("FAIL" if wrong else "ok  ", len(made)))
+        fails += bool(wrong)
     return 1 if fails else 0
 
 

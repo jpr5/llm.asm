@@ -1,0 +1,13 @@
+# Whoever records or runs a graph and doesn't look whether it worked.
+gpu/arm64/prog_nv.inc | nv_setup:keep_rows | a call that can't be made or run ends the program there (no_row, die)
+gpu/arm64/prog_nv.inc | derive:ops_record | the switch is put back first, and the line behind it looks
+gpu/bm/runtime/ops/draft.inc | dr_block:ops_end | rax goes back to the caller; the three lines behind it put switches back
+gpu/bm/runtime/ops/draft.inc | dr_chunk_go:dr_block | ops_as_before keeps rax, and the line behind it looks
+gpu/bm/runtime/ops/draft.inc | dr_chunk_go:acts_mode | between two graphs nothing is held, so there is nothing that could fail; dr_block looks at what comes after
+gpu/bm/runtime/ops/encoders/pm4.asm | 2 x enc_run:enc_submit, enc_maybe_split:enc_submit | gives nothing back; whether the work ended is fam_wait's to say
+gpu/bm/runtime/ops/encoders/qmd3.asm | 2 x enc_run:enc_submit, enc_maybe_split:enc_submit | gives nothing back; whether the work ended is fam_wait's to say
+gpu/bm/runtime/ops/draft.inc | dr_chunk_go:ops_run | ops_run marks the GPU as lost itself, and the prompt's next chunk or token looks at that
+gpu/bm/runtime/ops/prog.asm | derive_weights:ops_run, keep_rows:ops_run | at the start: ops_run marks the GPU as lost itself, and that ends the start (ops_lose)
+gpu/bm/runtime/ops/prog.asm | do_op:steer_fill | says it by ZF
+gpu/bm/runtime/ops/prog.asm | 2 x derive_weights:ops_record | looked at as soon as the mode that the call ran in is put back
+gpu/bm/runtime/ops/prog.asm | ops_entry:ops_flush | ops_lost is looked at right after lo_reset

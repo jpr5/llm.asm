@@ -13,7 +13,6 @@ import (
 	"crypto/x509"
 	_ "embed"
 	"encoding/hex"
-	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -24,6 +23,7 @@ import (
 	"github.com/google/go-tpm/tpm2"
 
 	"llm-asm/server/internal/attest"
+	"llm-asm/server/internal/once"
 )
 
 // GoogleRootSHA256 pins the root of the certificates Google gives the
@@ -120,7 +120,7 @@ func sealedImage(ev *attest.Evidence, exp Expect) bool {
 	var m struct {
 		Form string `json:"form"`
 	}
-	return json.Unmarshal(man, &m) == nil && m.Form == "gpu-cc-image"
+	return once.Unmarshal(man, &m) == nil && m.Form == "gpu-cc-image"
 }
 
 // quoted: the PCRs that the quote covers. A value of another one, served beside
@@ -204,19 +204,11 @@ func verifyGoogle(r *Result, ev *attest.Evidence, akPub *tpm2.TPMTPublic, quoted
 	if grub {
 		need = []int{4, 7, 8, 9}
 	}
-	var open []string
 	for _, p := range need {
-		if exp.PCRs[p] == "" {
-			open = append(open, strconv.Itoa(p))
-		}
 		r.note("info", "PCR %d %s", p, ev.PCRs[strconv.Itoa(p)])
 	}
 	if sealedImage(ev, exp) {
 		// the one image whose values are known before it starts: they are beside it, and say that it's this one
 		r.add(exp.PCRs[4] != "" && exp.PCRs[7] != "", "the sealed image's PCR 4 and 7 are given (--pcr 4=HEX --pcr 7=HEX, from the .img.json beside the image)")
-	}
-	if len(open) > 0 {
-		r.note("warn", "PCR %s not pinned (--pcr N=HEX): what the VM booted is as it says, and so is the NVIDIA driver that checked the GPU",
-			strings.Join(open, ", "))
 	}
 }

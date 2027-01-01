@@ -1,0 +1,16 @@
+# What the other ways of a group in the no-OS images do, and this one doesn't.
+aarch64/baremetal/platform/api.s | api_chat:api_vec_job, api_chat:conn_in, api_chat:m_n, api_chat:vec_fail | the vector routes' queue and messages; a chat has its own
+aarch64/baremetal/platform/decide.s | api_decide:js_raw | reads its values where they are
+aarch64/baremetal/platform/decide.s | decide_finalize:fail_msg, decide_finalize:json_room, decide_finalize:m_end, decide_finalize:m_n, decide_finalize:m_reset, decide_finalize:m_s, decide_finalize:usage_json | its errors are texts that are there already, and its answer has no usage block
+aarch64/baremetal/platform/kernel.s | plat_reset:kwrite | says nothing: whoever restarts has said why
+aarch64/baremetal/platform/embed.inc | api_vec:day_of, api_vec:id_at, api_vec:msgs_check, api_vec:msgs_read, api_vec:net_rand, api_vec:new_id, api_vec:plat_date, api_vec:plat_unix_time, api_vec:rc_unavailable, api_vec:vm_exit, api_vec:vm_limit, api_vec:vm_refuse | messages, a day, a seed, an id and a receipt are no part of embeddings and reranking
+aarch64/baremetal/platform/embed.inc | api_vec:model_is | compares the name itself, with the same answer
+aarch64/baremetal/platform/embed.inc | api_vec:st_pick | nobody can choose there: st_rest refuses the field and takes the default
+x86/baremetal/platform/api.asm | api_chat:api_vec_job, api_chat:conn_in, api_chat:m_n, api_chat:vec_fail | the vector routes' queue and messages; a chat has its own
+x86/baremetal/platform/decide.asm | api_decide:js_raw | reads its values where they are
+x86/baremetal/platform/decide.asm | decide_finalize:json_room, decide_finalize:m_end, decide_finalize:m_n, decide_finalize:m_reset, decide_finalize:m_s, decide_finalize:usage_json | its errors are texts that are there already, and its answer has no usage block
+x86/baremetal/platform/kernel.asm | plat_reset:clock_delay_us, plat_reset:kwrite, plat_reset:uart_rd, plat_reset:uart_wr, plat_reset:wd_served | says nothing: whoever restarts has said why
+x86/baremetal/platform/embed.inc | api_vec:day_of, api_vec:id_at, api_vec:msgs_check, api_vec:msgs_read, api_vec:net_rand, api_vec:new_id, api_vec:plat_date, api_vec:plat_unix_time, api_vec:rc_unavailable | messages, a day, a seed, an id and a receipt are no part of embeddings and reranking
+x86/baremetal/platform/embed.inc | api_vec:model_is | compares the name itself, with the same answer
+x86/baremetal/platform/embed.inc | api_vec:st_pick | nobody can choose there: st_rest refuses the field and takes the default
+x86/baremetal/platform/virtio_net.asm | virtio_net_probe:pci_bdf, virtio_net_probe:pci_bridge_of | a card of QEMU's, without the SMMU's or a bridge's window

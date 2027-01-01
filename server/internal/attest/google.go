@@ -31,6 +31,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 	"unicode/utf16"
 
 	"github.com/google/go-tpm/tpm2"
@@ -45,7 +46,6 @@ var GooglePCRs = []int{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14}
 type googleState struct {
 	chain string // PEM, without the root
 	log   []byte
-	gpu   func(nonce []byte) (*GPUReport, error)
 }
 
 // GoogleVM is what the attestation key's certificate says about its VM.
@@ -175,6 +175,9 @@ func OpenGoogleVTPM(t transport.TPMCloser, opt Options) (*Device, error) {
 	if err == nil {
 		_, err = GoogleMemoryEncryption(log)
 	}
+	if err == nil && opt.GPU == nil {
+		err = errors.New("no NVIDIA GPU to ask for a report")
+	}
 	if err != nil {
 		t.Close()
 		return nil, err
@@ -187,19 +190,33 @@ func OpenGoogleVTPM(t transport.TPMCloser, opt Options) (*Device, error) {
 		if !bytes.Equal(ReplayLog(log, 0), pcr0) {
 			return errors.New("the boot log does not replay to the TPM's PCR 0: it is not this start's, or not this machine's")
 		}
-		d.google = &googleState{log: opt.EventLog, gpu: opt.GPU}
-		if err := d.openGoogleAK(); err != nil {
-			return err
-		}
-		_, err = d.gpuReport(make([]byte, 32))
-		return err
+		d.google = &googleState{log: opt.EventLog}
+		return d.openGoogleAK()
 	})
 }
 
+// GoogleCertWait is how long a server waits at its start for the certificate, which Google may put
+// into the TPM after the machine has started: a no-OS image on a g4-standard-48 was there before it.
+var GoogleCertWait = time.Minute
+
 func (d *Device) openGoogleAK() error {
+	if err := unlock(d.t); err != nil {
+		return err
+	}
+	never := ""
+	for end := time.Now().Add(GoogleCertWait); ; time.Sleep(GoogleCertWait / 60) {
+		there, err := hasIndex(d.t, GoogleAKCertIndex)
+		if err == nil && !there && !time.Now().Before(end) {
+			never = fmt.Sprintf(". It didn't come within %v either. After most restarts of a machine it's there at once, after a few it never came: stop the machine and start it again", GoogleCertWait)
+			break
+		}
+		if err != nil || there {
+			break // (what is wrong, the read below says)
+		}
+	}
 	raw, err := nvRead(d.t, GoogleAKCertIndex)
 	if err != nil {
-		return fmt.Errorf("no attestation key certificate of Google's in this TPM (NV %#08x): %v", GoogleAKCertIndex, err)
+		return fmt.Errorf("no attestation key certificate of Google's in this TPM (NV %#08x): %v%s", GoogleAKCertIndex, err, never)
 	}
 	d.akCert = firstDER(raw)
 	cert, err := x509.ParseCertificate(d.akCert)
@@ -273,27 +290,9 @@ func CAChain(c *x509.Certificate, get func(url string) ([]byte, error)) (string,
 	return "", errors.New("too many certificates above the attestation key's")
 }
 
-// gpuReport has the GPU sign for a client's nonce and these measurements.
-func (d *Device) gpuReport(nonce []byte) (*GPUReport, error) {
-	if d.google.gpu == nil {
-		return nil, errors.New("no NVIDIA GPU to ask for a report")
-	}
-	value, err := Replay(make([]byte, 32), d.events)
-	if err != nil {
-		return nil, err
-	}
-	r, err := d.google.gpu(GPUNonce(nonce, value))
-	if err != nil {
-		return nil, fmt.Errorf("the GPU's report: %v", err)
-	}
-	return r, nil
-}
-
-func (d *Device) googleEvidence(ev *Evidence, nonce []byte) (err error) {
+func (d *Device) googleEvidence(ev *Evidence) {
 	ev.Platform = &Platform{Type: PlatformGoogleVTPM, Chain: d.google.chain}
 	ev.EventLog = d.google.log
-	ev.GPU, err = d.gpuReport(nonce)
-	return err
 }
 
 // GoogleVM is what the evidence tells whoever asks for it about this VM; nil

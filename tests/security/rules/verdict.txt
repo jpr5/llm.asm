@@ -1,0 +1,30 @@
+# Calls in assembly of a function that says whether it worked, where nobody looks at what it said (rules/verdict.py), and who hears of a failure
+# all the same.  FILE | CALLER.CALLED | why
+#
+# --- the GPU engines' runtime.  ops_lose sets ops_lost for good: nothing goes to the card any more, a start ends (ops_entry.bad_lost), each request too
+gpu/bm/runtime/ops/encoders/qmd3.asm, gpu/bm/runtime/ops/encoders/pm4.asm | enc_upload_code.fam_dma | fam_dma calls ops_lose itself, and while a model is loaded that leaves the load
+gpu/bm/runtime/ops/prog.asm | upload_weights.fam_dma, up_one.fam_dma, logscale.fam_dma, 2 x rope_static.fam_dma | the same, all of them while a model is loaded
+gpu/bm/runtime/ops/prog.asm | zero_dev.fam_dma | ops_lose has set ops_lost and ops_failed, and no request after it gets anything but an error
+gpu/bm/runtime/ops/steer.inc | steer_upload.fam_dma, steer_put.fam_dma | the same, at the start and before a request
+gpu/bm/runtime/ops/prog.asm | run_failed.enc_quiet | the request has failed already, and a card that isn't quiet is lost (fam_wait)
+gpu/bm/runtime/ops/draft.inc | dr_chunk_go.enc_quiet | drafting is over already, and a card that isn't quiet is lost (fam_wait)
+gpu/bm/runtime/ops/copies.inc | ck_run.enc_quiet | the copies are gone already, and a card that isn't quiet is lost (fam_wait)
+gpu/bm/runtime/ops/slots.inc | 2 x sl_step.sl_select | sl_fits, just before, lets no request through that there isn't
+gpu/bm/linux/main.asm | slots.sl_select | the place is below sl_n, or below the 16 there are; tieops, a tool, and sl_step asks once more
+# (a row's further launch)
+gpu/bm/kernels/sm86/ops_pack.asm, gpu/bm/kernels/sm70/ops_pack.asm, gpu/bm/kernels/gfx11/ops_pack.asm | a_argmax.ops_qmd | ops_qmd sets ops_short where it fails, and emit (graph.asm) fails the call by it
+gpu/bm/kernels/gfx11/ops_pack.asm | a_attn_split.ops_qmd | the same
+gpu/bm/kernels/gfx11/q35_args.inc | a_conv35.ops_qmd, a_attn35_split.ops_qmd | the same
+gpu/bm/kernels/gfx11/moe_args.inc | a_moe_route.ops_qmd | the same
+# --- the images without an operating system
+x86/baremetal/platform/api.asm, aarch64/baremetal/platform/api.s | 4 x stream_head.job_out | JF_OVER stays set: nothing more is written for the job, and its connection is closed
+x86/baremetal/platform/http.asm, aarch64/baremetal/platform/http.s | http_reply.job_out | the same
+x86/baremetal/platform/http.asm, aarch64/baremetal/platform/http.s | http_reply.tcp_send_all | TF_DEAD stays set on the connection, and nothing goes out on a dead one (tcp_flush)
+x86/baremetal/platform/http.asm, aarch64/baremetal/platform/http.s | 1 x timed_step.engine_step | it says whether a request still runs; the loop goes by wd_lost and api_active
+x86/baremetal/engine/echo.asm, aarch64/baremetal/engine/echo.s | engine_generate.engine_step | an engine for tests, whose loop goes by the request's own end
+x86/baremetal/platform/efi.asm, aarch64/baremetal/platform/efi.s | efi_entry.vf_end | the model has failed its check already: this is for the line that names the block
+x86/baremetal/platform/hv_ic.asm, aarch64/baremetal/platform/hv_ic.s | ic_chan_poll.vmbus_write | an answer to the host's heartbeat or time service that has no room is lost, and the host asks again
+x86/baremetal/platform/mmu.asm, aarch64/baremetal/platform/mmu.s | plat_stack_alloc.pt_set | a page that isn't there faults in the next lines, which clear the stack: the machine restarts
+x86/baremetal/platform/mmu.asm, aarch64/baremetal/platform/mmu.s | plat_stack_free.pt_set | the tables for these pages are there since the stack was made, so nothing has to be found for them
+x86/baremetal/platform/smp.asm | 2 x cpu_wake_all.pt_set | without the page no other core starts, and the console says how many did; taking it away needs no new table
+x86/baremetal/platform/tdx.asm | tdx_wake_cores.pt_set | without the page no other core starts, and the console says how many did

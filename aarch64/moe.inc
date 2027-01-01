@@ -36,6 +36,7 @@
         .equ    MOE_BDN,        4
         .equ    MOE_UP40,       5               // moe_ffn with rows in groups (q40.inc): gate | up, down
         .equ    MOE_DN40,       6
+        .equ    MOE_BQH,        7               // tfb_moe where the model is split: h of a pair, quantized
                                                 // (0 is the DeltaNet job, 1 a prompt chunk's phase job)
         // moe_job (written by moe_ffn before each dispatch, read by moe_range)
         .equ    MJ_W,           0               // router (kind 0), the experts' gate | up rows (kind 1)
@@ -53,9 +54,16 @@
         .equ    MJ_NA,          96              // experts with tokens (moe_act)
         .equ    MJ_DRB,         104             // output rows per item of the down job
         .equ    MJ_Q40,         112             // 1: the experts are rows in groups (types 8 on: q40.inc, q4g.inc)
+        // this machine's rows (--split; else all): the first one and how many, of each expert's gate
+        // and of its up matrix, of its down matrix (moe_mine); MJ_OWN: moe_ffn's of a slot in groups
+        .equ    MJ_R0,          120
+        .equ    MJ_RN,          128
+        .equ    MJ_D0,          136
+        .equ    MJ_DN,          144
+        .equ    MJ_OWN,         152
         .equ    MOE_DRMAX,      64              // the down job: at most 64 rows an item,
         .equ    MOE_DIPT,       2               // at least 1 << 2 items a thread
-        .equ    MJ_SIZE,        128
+        .equ    MJ_SIZE,        160
         // moe_ffn frame
         .equ    MF_GS,          112             // f32: the shared expert's gate
         .equ    MF_X,           120             // moe_route: x
@@ -63,14 +71,53 @@
 
         .global moe_ffn
 
-// dst = bytes of a row of k weights of engine type wt (0, 11 Q8_0; 2, 10 Q4_K, 8 Q4_0; fp16 block scales)
-.macro  MOE_RS  dst, k, wt
-        cmp     \wt, #0
-        ccmp    \wt, #11, #4, ne
-        lsr     x16, \k, #1
-        csel    x16, x16, \k, ne
-        add     \dst, x16, \k, lsr #4
+// the other machines' rows of K (x21) << sh outputs of m rows each, one after the other at buf
+.macro  MOE_ALL buf, m, sh
+        .if     SPLITTING
+        ADDR    x0, \buf
+        mov     x1, \m
+        lsl     x2, \m, #2
+        lsl     x3, x21, #\sh
+        bl      sp_gather_at
+        .endif
 .endm
+
+// h number i (F = f weights) at x0, quantized into moe_qh[i]
+.macro  MOE_QH  i, f
+        lsr     x1, \f, #5
+        add     x9, \f, \f, lsr #1
+        sub     x9, x9, \f, lsr #3              // VS(F)
+        ADDR    x2, moe_qh
+        madd    x2, \i, x9, x2
+        add     x3, x2, \f
+        add     x4, x3, \f, lsr #3
+        add     x5, x4, \f, lsr #3
+        bl      q8_quant_to
+.endm
+
+// moe_mine(x22 F, x23 dim, x28 moe_job): MJ_R0 .. MJ_DN
+        .type moe_mine, %function
+moe_mine:
+        stp     x29, x30, [sp, #-16]!
+        mov     x0, x22
+        mov     x1, x22
+        .if     SPLITTING
+        bl      sp_rows
+        .else
+        mov     x0, #0
+        .endif
+        stp     x0, x1, [x28, #MJ_R0]
+        mov     x0, x23
+        mov     x1, x23
+        .if     SPLITTING
+        bl      sp_rows
+        .else
+        mov     x0, #0
+        .endif
+        stp     x0, x1, [x28, #MJ_D0]
+        ldp     x29, x30, [sp], #16
+        ret
+        .size moe_mine, . - moe_mine
 
         .type moe_ffn, %function
 moe_ffn:
@@ -89,6 +136,8 @@ moe_ffn:
         ldr     w22, [x19, #CTX_MOE_F]
         ldr     x23, [x19, #CTX_DIM]
         ADDR    x28, moe_job
+        bl      moe_mine
+        mov     x0, x27
         ldr     x1, [x19, #CTX_BUF_XB]
         bl      moe_route
         str     s0, [sp, #MF_GS]
@@ -106,22 +155,24 @@ moe_ffn:
         bl      matmul_set_wq4
         ldr     x9, [x27, #LT_MOE_GU]
         str     x9, [x28, #MJ_W]
-        MOE_RS  x9, x23, w24
+        ROW_RS  x9, x23, w24
         str     x9, [x28, #MJ_RS]
         mov     x0, #1
         mov     x1, #0
         mov     x2, #MOE_JOB
-        mul     x3, x21, x22
+        ldr     x3, [x28, #MJ_RN]
+        mul     x3, x21, x3
         lsr     x3, x3, #1                      // k * 2F / MOE_RB items
         ldr     w9, [x19, #CTX_AFLAGS]          // (Nemotron-H: up rows only, k * F / MOE_RB)
         tst     w9, #AF_RELU2
         lsr     x9, x3, #1
         csel    x3, x9, x3, ne
         bl      tp_gqa_attn
+        MOE_ALL moe_gu, x22, 1
 
         // h_e = silu(gate) * up; 5. y_e = down_e . h_e
         ldrb    w24, [x27, #LT_MOE_WT_DOWN]
-        MOE_RS  x26, x22, w24                   // bytes of a down row (K = F)
+        ROW_RS  x26, x22, w24                   // bytes of a down row (K = F)
         mul     x26, x26, x23                   // bytes of an expert's down rows
         mov     x24, #0                         // slot
 9:
@@ -251,10 +302,10 @@ moe_ffn:
         ldr     x9, [x27, #LT_MOE_GU]
         str     x9, [x28, #MJ_GW]
         ldrb    w9, [x27, #LT_MOE_WT_GU]
-        MOE_RS  x10, x23, w9
+        ROW_RS  x10, x23, w9
         str     x10, [x28, #MJ_RS]
         ldrb    w9, [x27, #LT_MOE_WT_DOWN]
-        MOE_RS  x10, x22, w9
+        ROW_RS  x10, x22, w9
         str     x10, [x28, #MJ_RSD]
         ldr     x9, [x27, #LT_MOE_DOWN]
         str     x9, [x28, #MJ_DW]
@@ -264,16 +315,19 @@ moe_ffn:
         ldrb    w0, [x27, #LT_MOE_WT_DOWN]
         bl      moe_gfn
         str     x0, [x28, #MJ_FDN]
+        ldr     x9, [x28, #MJ_RN]
+        ldr     w10, [x19, #CTX_AFLAGS]
+        tst     w10, #AF_RELU2
+        lsl     x10, x9, #1
+        csel    x9, x9, x10, ne
+        str     x9, [x28, #MJ_OWN]
         mov     x0, #MOE_UP40
         mov     x1, #0
         mov     x2, #MOE_JOB
-        mul     x3, x21, x22
+        mul     x3, x21, x9
         lsr     x3, x3, #5                      // 32 rows an item
-        ldr     w9, [x19, #CTX_AFLAGS]
-        tst     w9, #AF_RELU2
-        lsl     x9, x3, #1
-        csel    x3, x3, x9, ne
         bl      tp_gqa_attn
+        MOE_ALL moe_gu, x22, 1
         mov     x24, #0                         // slot
 9:
         ADDR    x9, moe_gu
@@ -291,24 +345,19 @@ moe_ffn:
         bl      relu2_f32
 97:
         mov     x0, x25
-        lsr     x1, x22, #5
-        add     x9, x22, x22, lsr #1
-        sub     x9, x9, x22, lsr #3             // VS(F)
-        ADDR    x2, moe_qh
-        madd    x2, x24, x9, x2
-        add     x3, x2, x22
-        add     x4, x3, x22, lsr #3
-        add     x5, x4, x22, lsr #3
-        bl      q8_quant_to
+        MOE_QH  x24, x22
         add     x24, x24, #1
         cmp     x24, x21
         b.lo    9b
+        ldr     x9, [x28, #MJ_DN]
+        str     x9, [x28, #MJ_OWN]
         mov     x0, #MOE_DN40
         mov     x1, #0
         mov     x2, #MOE_JOB
-        mul     x3, x21, x23
+        mul     x3, x21, x9
         lsr     x3, x3, #5
         bl      tp_gqa_attn
+        MOE_ALL moe_y, x23, 0
         b       .Lmf_shared
         .endif
         .size moe_ffn, . - moe_ffn
@@ -539,6 +588,8 @@ moe_pick:
         ldr     x1, [sp, #MF_X]
         mov     x2, x23
         bl      dot_f32_avx2
+        fsub    s1, s0, s0                      // 0, or a NaN when it is not finite
+        str     s1, [sp, #-16]!
         fcvt    d0, s0
         fneg    d0, d0
         bl      exp_f64
@@ -547,6 +598,8 @@ moe_pick:
         fdiv    d1, d1, d0
         fcvt    s0, d1
         CUT     s0
+        ldr     s1, [sp], #16
+        fadd    s0, s0, s1
 17:
         ldp     d8, d9, [sp, #96]
         ldp     x27, x28, [sp, #80]
@@ -601,6 +654,7 @@ tfb_moe:
         // over experts x row blocks each for gate | up and for down; else (0)
         // one batched matmul per expert and matrix
         ADDR    x28, moe_job
+        bl      moe_mine
         str     xzr, [x28, #MJ_Q40]
         ldrb    w0, [x27, #LT_MOE_WT_GU]
         .ifndef A64_PORTABLE
@@ -780,19 +834,36 @@ tfb_moe:
         ldr     x9, [x27, #LT_MOE_GU]
         str     x9, [x28, #MJ_GW]
         ldrb    w9, [x27, #LT_MOE_WT_GU]
-        MOE_RS  x10, x23, w9
+        ROW_RS  x10, x23, w9
         str     x10, [x28, #MJ_RS]
         ldr     x9, [x27, #LT_MOE_DOWN]
         str     x9, [x28, #MJ_DW]
         ldrb    w9, [x27, #LT_MOE_WT_DOWN]
-        MOE_RS  x10, x22, w9
+        ROW_RS  x10, x22, w9
         str     x10, [x28, #MJ_RSD]
         mov     x0, #MOE_BGU
         mov     x1, #0
         mov     x2, #MOE_JOB
-        lsr     x3, x22, #5                     // blocks of 32 rows an expert
+        ldr     x3, [x28, #MJ_RN]
+        lsr     x3, x3, #5                      // blocks of 32 rows an expert
         mul     x3, x3, x12
         bl      tp_gqa_attn
+        .if     SPLITTING
+        ADDR    x9, sp_n                        // split: every machine's rows of h (moe_hf), then
+        ldr     x9, [x9]                        // moe_qh in a job of its own
+        cbz     x9, .Ltm_h
+        ADDR    x0, moe_hf
+        mov     x1, x22
+        lsl     x2, x22, #2
+        mul     x3, x24, x21
+        bl      sp_gather_at
+        mov     x0, #MOE_BQH
+        mov     x1, #0
+        mov     x2, #MOE_JOB
+        mul     x3, x24, x21
+        bl      tp_gqa_attn
+.Ltm_h:
+        .endif
         // down: R rows an item, R = 64, halved while it does not divide dim
         // or gives fewer than 4 items a thread (down to 8)
         bl      tp_get_nthreads
@@ -802,11 +873,12 @@ tfb_moe:
         lsl     x10, x10, x13
         add     x13, x13, #1
         lsl     x13, x13, #3
+        ldr     x14, [x28, #MJ_DN]
 5:
         cmp     x9, x13
         b.ls    6f
-        udiv    x11, x23, x9
-        msub    x12, x11, x9, x23
+        udiv    x11, x14, x9
+        msub    x12, x11, x9, x14
         cbnz    x12, 51f
         cmp     x11, x10
         b.hs    6f
@@ -818,8 +890,27 @@ tfb_moe:
         mov     x0, #MOE_BDN
         mov     x1, #0
         mov     x2, #MOE_JOB
-        udiv    x3, x23, x9
+        udiv    x3, x14, x9
         bl      tp_gqa_attn
+        .if     SPLITTING
+        ADDR    x9, sp_n                        // every token's xb: the other machines' rows
+        ldr     x9, [x9]
+        cbz     x9, .Ltm_ret
+        mov     x25, #0
+.Ltm_out:
+        mov     x0, x25
+        bl      moe_xb
+        ADDR    x9, q8b_out
+        str     x0, [x9, x25, lsl #3]
+        add     x25, x25, #1
+        cmp     x25, x24
+        b.lo    .Ltm_out
+        ADDR    x0, q8b_out
+        mov     x1, x23
+        mov     x2, #0
+        mov     x3, x24
+        bl      sp_gather_at
+        .endif
         b       .Ltm_ret
 
 .Ltm_per_expert:
@@ -850,7 +941,7 @@ tfb_moe:
         ldrb    w0, [x27, #LT_MOE_WT_GU]
         bl      matmul_set_wq4
         ldrb    w9, [x27, #LT_MOE_WT_GU]
-        MOE_RS  x10, x23, w9                    // bytes of a gate / up row
+        ROW_RS  x10, x23, w9                    // bytes of a gate / up row
         mul     x11, x25, x22                   // gate rows: e * F
         mul     x11, x11, x10
         ldr     x0, [x27, #LT_MOE_GU]
@@ -867,7 +958,7 @@ tfb_moe:
         mov     x2, x26
         bl      moe_outs
         ldrb    w9, [x27, #LT_MOE_WT_GU]
-        MOE_RS  x10, x23, w9
+        ROW_RS  x10, x23, w9
         add     x11, x25, x20                   // up rows: (E + e) * F
         mul     x11, x11, x22
         mul     x11, x11, x10
@@ -888,7 +979,7 @@ tfb_moe:
         ldrb    w0, [x27, #LT_MOE_WT_DOWN]
         bl      matmul_set_wq4
         ldrb    w9, [x27, #LT_MOE_WT_DOWN]
-        MOE_RS  x10, x22, w9                    // bytes of a down row (K = F)
+        ROW_RS  x10, x22, w9                    // bytes of a down row (K = F)
         mul     x11, x25, x23                   // rows e * dim
         mul     x11, x11, x10
         ldr     x0, [x27, #LT_MOE_DOWN]
@@ -1063,6 +1154,10 @@ moe_qxb:
 // ----------------------------------------------------------------------------
         .type moe_range, %function
 moe_range:
+        .if     SPLITTING
+        cmp     x0, #MOE_BQH
+        b.eq    moe_bqh_range
+        .endif
         cmp     x0, #MOE_BRT
         b.eq    moe_brt_range
         cmp     x0, #MOE_BGU
@@ -1094,7 +1189,7 @@ moe_range:
         add     x20, x20, #1
         b       .Lmr_rt
 .Lmr_gu:
-        ldr     x22, [x19, #MJ_F]
+        ldr     x22, [x19, #MJ_RN]
         lsr     x22, x22, #1                    // blocks per slot: 2F / 4
         ADDR    x9, g_ctx                       // (Nemotron-H: F / 4, the first half only)
         ldr     w9, [x9, #CTX_AFLAGS]
@@ -1107,7 +1202,8 @@ moe_range:
         udiv    x23, x20, x22                   // slot
         msub    x24, x23, x22, x20              // block in the slot
         ldr     x10, [x19, #MJ_F]
-        lsr     x11, x10, #2                    // blocks in a half
+        ldr     x11, [x19, #MJ_RN]
+        lsr     x11, x11, #2                    // blocks in a half
         sub     x12, x21, x20                   // blocks left in the job
         ADDR    x9, moe_sel
         ldr     w9, [x9, x23, lsl #2]           // the slot's expert
@@ -1136,9 +1232,9 @@ moe_range:
 3:
         mov     x1, #0
         ldr     x3, [x19, #MJ_DIM]
-        lsl     x4, x24, #2                     // rows [4 b, 4 (b + n))
-        add     x5, x24, x12
-        lsl     x5, x5, #2
+        ldr     x4, [x19, #MJ_R0]
+        add     x4, x4, x24, lsl #2             // rows [4 b, 4 (b + n)) of this machine's
+        add     x5, x4, x12, lsl #2
         add     x20, x20, x12
         bl      matmul_q8_0_range
         b       1b
@@ -1275,7 +1371,8 @@ moe_bgu_range:
 1:
         cmp     x20, x21
         b.hs    9f
-        lsr     x9, x27, #5                     // blocks an expert
+        ldr     x9, [x19, #MJ_RN]
+        lsr     x9, x9, #5                      // blocks an expert
         udiv    x10, x20, x9                    // index in moe_act
         msub    x26, x10, x9, x20               // b
         .ifndef A64_PORTABLE
@@ -1285,6 +1382,10 @@ moe_bgu_range:
         udiv    x26, x20, x11
         msub    x10, x26, x11, x20
 11:
+        .endif
+        .if     SPLITTING
+        ldr     x9, [x19, #MJ_R0]
+        add     x26, x26, x9, lsr #5
         .endif
         ADDR    x11, moe_act
         ldr     w11, [x11, x10, lsl #2]         // e
@@ -1432,6 +1533,25 @@ moe_bgu_range:
         mov     x1, #32                         // Nemotron-H: relu(up)^2
         bl      relu2_f32
 52:
+        .if     SPLITTING
+        ADDR    x9, sp_n                        // split: 32 weights of h into moe_hf[p]
+        ldr     x9, [x9]
+        cbz     x9, 53f
+        ldr     x10, [sp, #104]
+        ADDR    x9, moe_hf
+        mul     x11, x10, x27
+        add     x9, x9, x11, lsl #2
+        add     x9, x9, x26, lsl #7
+        sub     x10, x10, x22
+        add     x0, sp, #BG_BUF
+        add     x0, x0, x10, lsl #8
+        ld1     {v0.4s-v3.4s}, [x0], #64
+        ld1     {v4.4s-v7.4s}, [x0]
+        st1     {v0.4s-v3.4s}, [x9], #64
+        st1     {v4.4s-v7.4s}, [x9]
+        b       54f
+53:
+        .endif
         ldr     x10, [sp, #104]
         add     x9, x27, x27, lsr #1
         sub     x9, x9, x27, lsr #3             // VS(F)
@@ -1447,6 +1567,7 @@ moe_bgu_range:
         add     x0, x0, x10, lsl #8
         mov     x1, #1
         bl      q8_quant_to
+54:
         ldr     x10, [sp, #104]
         add     x10, x10, #1
         str     x10, [sp, #104]
@@ -1468,6 +1589,35 @@ moe_bgu_range:
         add     sp, sp, #BG_FRAME
         ret
         .size moe_bgu_range, . - moe_bgu_range
+
+        .if     SPLITTING
+// moe_bqh_range(x3 i0, x4 i1): kind MOE_BQH. Item p: moe_hf[p] quantized into moe_qh[p]
+        .type moe_bqh_range, %function
+moe_bqh_range:
+        stp     x29, x30, [sp, #-48]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        str     x21, [sp, #32]
+        ADDR    x19, moe_job
+        ldr     x19, [x19, #MJ_F]
+        mov     x20, x3
+        mov     x21, x4
+1:
+        cmp     x20, x21
+        b.hs    2f
+        ADDR    x0, moe_hf
+        mul     x9, x20, x19
+        add     x0, x0, x9, lsl #2
+        MOE_QH  x20, x19
+        add     x20, x20, #1
+        b       1b
+2:
+        ldr     x21, [sp, #32]
+        ldp     x19, x20, [sp, #16]
+        ldp     x29, x30, [sp], #48
+        ret
+        .size moe_bqh_range, . - moe_bqh_range
+        .endif
 
 // ----------------------------------------------------------------------------
 // moe_bdn_range(x3 i0, x4 i1): kind MOE_BDN. Item r: output rows [R r, R r +
@@ -1527,6 +1677,10 @@ moe_bdn_range:
         b.hs    9f
         ldr     x9, [x19, #MJ_DRB]
         mul     x26, x20, x9
+        .if     SPLITTING
+        ldr     x10, [x19, #MJ_D0]
+        add     x26, x26, x10
+        .endif
         lsl     x26, x26, #2                    // R r floats, in bytes
         // acc_t = 0 on these rows
         ADDR    x11, moe_bacc
@@ -1691,10 +1845,10 @@ moe_gfn:
 
 // ----------------------------------------------------------------------------
 // moe_q40_range(x0 kind, x3 i0, x4 i1): kinds MOE_UP40, MOE_DN40 (moe_ffn, one
-// token). Item i: slot s = i / (rows / 32), rows [32 b, 32 b + 32), b the rest,
+// token). Item i: slot s = i / (MJ_OWN / 32), rows [32 b, 32 b + 32) of this machine's, b the rest,
 // of its expert: [gate F | up F] (Nemotron-H: up F) . x (moe_qx[0]) into
 // moe_gu[s], or down . h_s (moe_qh[s]) into moe_y[s].
-// x19 moe_job, x20 i, x21 i1, x22 kind, x23 rows an expert, x24 K
+// x19 moe_job, x20 i, x21 i1, x22 kind, x23 dim, x24 K
 // ----------------------------------------------------------------------------
         .type moe_q40_range, %function
 moe_q40_range:
@@ -1707,21 +1861,15 @@ moe_q40_range:
         mov     x20, x3
         mov     x21, x4
         mov     x22, x0
-        ldr     x23, [x19, #MJ_F]
-        ldr     x24, [x19, #MJ_DIM]
-        ADDR    x9, g_ctx
-        ldr     w9, [x9, #CTX_AFLAGS]
-        tst     w9, #AF_RELU2
-        lsl     x9, x23, #1
-        csel    x23, x23, x9, ne
-        cmp     x22, #MOE_UP40
-        b.eq    1f
         ldr     x23, [x19, #MJ_DIM]
         ldr     x24, [x19, #MJ_F]
+        cmp     x22, #MOE_UP40
+        csel    x24, x23, x24, eq
 1:
         cmp     x20, x21
         b.hs    9f
-        lsr     x9, x23, #5
+        ldr     x9, [x19, #MJ_OWN]
+        lsr     x9, x9, #5
         udiv    x10, x20, x9                    // slot
         msub    x11, x10, x9, x20               // b
         ADDR    x12, moe_sel
@@ -1731,6 +1879,14 @@ moe_q40_range:
         ldr     x0, [x19, #MJ_GW]
         ldr     x13, [x19, #MJ_RS]
         ldr     x17, [x19, #MJ_F]
+        .if     SPLITTING
+        ldp     x14, x15, [x19, #MJ_R0]         // b of [its gate rows | its up rows] -> of [gate F | up F]
+        cmp     x15, x11, lsl #5
+        sub     x15, x17, x15
+        csel    x15, xzr, x15, hi
+        add     x14, x14, x15
+        add     x11, x11, x14, lsr #5
+        .endif
         ADDR    x14, moe_qx
         ADDR    x15, moe_gu
         mul     x16, x10, x17
@@ -1745,6 +1901,10 @@ moe_q40_range:
         ldr     x9, [x19, #MJ_FGU]
         b       3f
 2:
+        .if     SPLITTING
+        ldr     x9, [x19, #MJ_D0]
+        add     x11, x11, x9, lsr #5
+        .endif
         mul     x12, x12, x23
         add     x12, x12, x11, lsl #5
         ldr     x13, [x19, #MJ_RSD]
@@ -1783,7 +1943,10 @@ moe_q40_range:
         .balign 64
         .global g_moe_dump_fd
 g_moe_dump_fd:  .skip   8                       // --dump-experts file, 0: none
+        .data                           // (what is called through it: in .data, in front of every buffer)
+        .balign 64
 moe_job:        .skip   MJ_SIZE
+        .bss
         .balign 16
 moe_logit:      .skip   4 * MOE_MAX_E
 moe_lv:         .skip   4 * MOE_MAX_K           // the top-k list: logits, ids (rank order)
@@ -1817,4 +1980,7 @@ moe_act:        .skip   4 * MOE_MAX_E
         .balign 64
 moe_qx:         .skip   (MOE_MAX_DIM * 11 / 8) * TFB_PF_MAX
 moe_qh:         .skip   (MOE_MAX_F * 11 / 8) * TFB_PF_MAX * MOE_MAX_K
+        .if     SPLITTING
+moe_hf:         .skip   4 * MOE_MAX_F * TFB_PF_MAX * MOE_MAX_K  // h per pair, until all machines' rows are there
+        .endif
         .text

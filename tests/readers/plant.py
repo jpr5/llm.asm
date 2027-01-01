@@ -29,7 +29,7 @@ GROUPS = {                              # group: (its tests, those before this f
     "noos-a64": ("make test-firmware-a64 test-input-attack-a64", "make test-firmware-a64 test-vec-attack-a64 test-baremetal-net-a64"),
     "net": ("make fuzz-net fuzz-net-run FUZZ_SECONDS=30",) * 2,
 }
-G86, G64, GPU, MTL, RT = "shared/gguf.asm", "aarch64/gguf.s", "gpu/bm/gguf_whole.inc", "gpu/metal/gguf.s", "gpu/bm/runtime/ops/"
+G86, G64, GPU, MTL, RT = "shared/gguf.asm", "aarch64/gguf.s", "shared/model_gate.asm", "gpu/metal/gguf.s", "gpu/bm/runtime/ops/"
 P86, P64 = "x86/baremetal/platform/", "aarch64/baremetal/platform/"
 PLANTS = [  # group, name, file, the text, what takes its place (then more files, where several checks do the same). Not here, for
 # nothing comes of them: the ARM64 loader's looks at a tensor's end and a text's length (it reads files, and a read past the end fails), and
@@ -49,8 +49,8 @@ PLANTS = [  # group, name, file, the text, what takes its place (then more files
     ("a64", "Gemma 4: any number of experts a token", G64, "        cmp     x11, #GM_MAX_K\n        b.hi    92f\n", ""),
     ("a64", "Gemma 4: any number of experts", G64, "        cmp     x10, #GM_MAX_E\n        b.hi    92f\n", ""),
     ("a64", "KV heads in the low byte", G64, "        cmp     x14, #255                       // (a byte each)\n        b.hi    93f\n", ""),
-    ("gpu", "a tensor that ends behind the file", GPU, "    mul r9\n    jc .bad\n    cmp rax,rcx\n    ja .bad\n", ""),
-    ("gpu", "a tensor's bytes in 64 bits, unseen", GPU, "    mul rbp\n    jc .bad\n", "    mul rbp\n"),
+    ("gpu", "a tensor that ends behind the file", GPU, "    cmp     rsi, rcx\n    ja      gt_out\n", ""),
+    ("gpu", "a tensor's bytes in 64 bits, unseen", GPU, "    mul     rdi\n    jc      .size\n", "    mul     rdi\n"),
     ("gpu", "Qwen4: rows that the table doesn't have", RT + "families/qwen4.asm", " && rows(ptab) >= ends(@ple.head_offsets, @ple.head_vocab_sizes)", ""),
     ("gpu", "Qwen4: n-gram rows of any width", RT + "families/qwen4.asm", " && ple_w == dim", ""),
     ("gpu", "Qwen3.5's mixture: any number of experts", RT + "families/qwen35moe.asm", " && nexp <= 512", ""),
@@ -59,7 +59,7 @@ PLANTS = [  # group, name, file, the text, what takes its place (then more files
     ("gpu", "Muse: the other layers' base", RT + "families/muse.asm", "metaf_or(@rope.freq_base_swa, metaf(@rope.freq_base))", "metaf(@rope.freq_base)"),
     ("gpu", "Nemotron's mixture: any convolution", RT + "families/nemotronh.asm", "%ifdef NM_MOE\n; (files name no gating function: it is the sigmoid)\nrequires meta(@ssm.conv_kernel) == 4 && ", "%ifdef NM_MOE\n; (files name no gating function: it is the sigmoid)\nrequires "),
     ("gpu", "Gemma 4: values of another width", RT + "families/gemma4.asm", "meta_or(@attention.value_length, hdg) == hdg && ", ""),
-    ("nv", "a tensor that ends behind the file", MTL, "        cmp     x8, x2\n        b.hi    .Lwbad\n        b       .Lwt\n", "        b       .Lwt\n"),
+    ("nv", "a tensor that ends behind the file", "aarch64/model_gate.s", "        cmp     x12, x13\n        b.hi    .Lg_outside\n", ""),
     ("nv", "Qwen4: a context of no tile at all", "gpu/arm64/prog_nv.inc", "        b.eq    91f                             // (not one tile)\n", ""),
     ("go", "a string that is longer than the file", "server/internal/imagebuild/gguf.go", "\tif n > uint64(h.size) {\n\t\treturn nil, refuse(\"a string longer than the file\")\n\t}\n", ""),
     ("go", "an alignment that is no power of two", "server/internal/imagebuild/gguf.go", " || n&(n-1) != 0", ""),
@@ -108,6 +108,10 @@ def main():
     if a.list or gone or not a.group:
         print("plants: %d, %d without their place" % (len(todo), gone)); return bool(gone)
     os.makedirs(a.logs, exist_ok=True); missed = 0
+    if todo:                                                    # a test that fails without a mistake, too, sees none
+        p = subprocess.run(["sh", "-c", GROUPS[a.group][a.before]], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        if p.returncode:
+            print(p.stdout.decode("latin1")[-1500:]); print("plants: these tests fail without a mistake, too (status %d): nothing was tried" % p.returncode); return 2
     for i, (group, name, *edits) in enumerate(todo):
         was = {path: text(path) for path, _, _ in by3(edits)}
         t0 = time.time()

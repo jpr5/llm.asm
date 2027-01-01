@@ -21,8 +21,11 @@ import json
 import os
 import platform
 import re
+import shlex
+import signal
 import subprocess
 import sys
+import tempfile
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -65,15 +68,52 @@ def read(path):
         return f.read()
 
 
+def lines_of(path):
+    """a file's lines without its comments; a workflow's with what its make targets of mk/ci.mk run"""
+    lines = [x for x in read(path).splitlines() if not x.lstrip().startswith("#")]
+    if path.startswith(".github/workflows/"):
+        jobs = read("mk/ci.mk")
+        todo = sorted(set(re.findall(r"\bci-[a-z0-9-]+", "\n".join(lines))))
+        for t in todo:
+            if t == "ci-tree":                          # its parts, side by side
+                todo += re.search(r"^CI_TREE := (.*)$", jobs, re.M)[1].split()
+            m = re.search(r"^%s:.*\n((?:\t.*\n)*)" % re.escape(t), jobs, re.M)
+            lines += m.group(1).splitlines() if m else []
+            for f in re.findall(r"\$\(CI_JOBS\)/([\w-]+\.sh)", m.group(1) if m else ""):
+                lines += [x for x in read("scripts/ci/jobs/" + f).splitlines() if not x.lstrip().startswith("#")]
+    return lines
+
+
 def named(path, what):
     """a line of the file, and not a comment, has these words"""
-    lines = [x for x in read(path).splitlines() if not x.lstrip().startswith("#")]
+    lines = lines_of(path)
     return os.path.exists(os.path.join(ROOT, path)) and re.search(r"(?<![\w-])" + re.escape(what) + r"(?![\w-])", "\n".join(lines))
+
+
+def for_a_mac(makefiles):
+    """the make targets that build with Apple's tools: by a line of their own, a script that it names, by what they need, or by another make"""
+    needs, mac, tools = {}, set(), r"\bxcrun\b|scripts/metal/build\.sh"
+    names = dict(re.findall(r"^(\w+)\s*[:?]?=\s*([\w./-]+)\s*$", makefiles, re.M))
+
+    def there(path):
+        path = re.sub(r"\$\((\w+)\)", lambda m: names.get(m[1], m[0]), path)
+        return os.path.exists(os.path.join(ROOT, path)) and not path.startswith("scripts/ci/") and re.search(r"^[^#\n]*(?:%s)" % tools, read(path), re.M)
+    for m in re.finditer(r"^([A-Za-z0-9_.-]+(?: [A-Za-z0-9_.-]+)*):(?![:=])([^=\n]*)\n((?:\t.*\n)*)", makefiles.replace("\\\n", " "), re.M):
+        for target in set(m[1].split()) - {".PHONY"}:
+            needs.setdefault(target, set()).update(m[2].split(), *(x.split() for x in re.findall(r"\$\(MAKE\)([^;&|)]*)", m[3])))
+            if re.search(tools, m[3]) or any(map(there, re.findall(r"[\w./$()-]+\.sh\b", m[3]))):
+                mac.add(target)
+    while True:
+        more = {target for target, n in needs.items() if target not in mac and n & mac}
+        if not more:
+            return mac
+        mac |= more
 
 
 def check(all_cases):
     """what of the list is gone"""
-    wrong, targets = [], set(re.findall(r"^([A-Za-z0-9_.-]+)(?: [A-Za-z0-9_. -]*)?:(?!=)", read("Makefile"), re.M))
+    makefiles = "\n".join(map(read, ["Makefile", "tests/exact/exact.mk"] + sorted(glob.glob(os.path.join(ROOT, "mk", "*.mk")))))
+    wrong, targets, mac = [], set(re.findall(r"^([A-Za-z0-9_.-]+)(?: [A-Za-z0-9_. -]*)?:(?!=)", makefiles, re.M)), for_a_mac(makefiles)
     names = [c.name for c in all_cases]
     for n in sorted({n for n in names if names.count(n) > 1}):
         wrong.append("%s: twice in the list" % n)
@@ -88,7 +128,7 @@ def check(all_cases):
         else:
             for arch in ([c.arch] if c.arch else ["x86", "a64"]) if "{arch}" in c.command else [""]:
                 for part in re.findall(r"(?:^|&& )make ([^&]*)", c.command):
-                    for w in part.replace("{arch}", arch).split():
+                    for w in shlex.split(part.replace("{arch}", arch)):
                         if "=" not in w and w not in targets:
                             wrong.append("%s: no make target %s" % (c.name, w))
             for w in c.words:
@@ -97,7 +137,8 @@ def check(all_cases):
             for m in re.findall(r"cd (\S+) && python3 -B -m unittest (\w+)", c.command):
                 if not os.path.exists(os.path.join(ROOT, m[0], m[1] + ".py")):
                     wrong.append("%s: no %s/%s.py" % (c.name, m[0], m[1]))
-        if c.where == "-":
+        if c.where == "-":                              # (what no other workflow runs, a job on Linux does)
+            wrong += ["%s: no workflow runs %s, which needs a Mac: write inside FILE WORD, and the target into the list of those that run by hand" % (c.name, w) for w in c.words if "make" in c.words and w in mac]
             continue
         workflow, _, what = c.where.partition(" ")
         path = ".github/workflows/%s.yml" % workflow
@@ -106,9 +147,9 @@ def check(all_cases):
         elif not named(path, what):
             wrong.append("%s: %s doesn't run %s any more" % (c.name, path, what))
     for path, arch in ((".github/workflows/ci.yml", "x86"), (".github/workflows/worker.yml", "a64")):     # the rest runs there
-        run = re.search(r"^[^#\n]*make test-security-rest PART=(\S+)", read(path), re.M)
+        run = [p for l in re.findall(r"^[^#\n]*\bmake:? .*?test-security-rest PART=([\w,]+)", read(path), re.M) for p in l.split(",")]     # (a job for each part, or one for several)
         for c in all_cases:
-            if c.where == "-" and c.arch in ("", arch) and not (c.arch == "" and arch == "a64") and (not run or c.part not in run.group(1).split(",")):
+            if c.where == "-" and c.arch in ("", arch) and not (c.arch == "" and arch == "a64") and (not run or c.part not in run):
                 wrong.append("%s: %s has no make test-security-rest PART=%s" % (c.name, path, c.part))
     return wrong
 
@@ -118,13 +159,13 @@ def tail(text, n=25):
     return "\n".join("      " + x[:300] for x in lines[-n:])
 
 
-def run_go(group, logs):
+def run_go(group, logs, root=ROOT, limit=None):
     """the Go cases of one package and one set of tags, in one go test: [(case, why it failed or None, seconds)]"""
     first = group[0]
     want = sorted({t for c in group for t in c.tests})
     command = ["go", "test", "-json", "-count=1"] + (["-tags", first.tags] if first.tags else [])
     command += ["-run", "^(%s)$" % "|".join(want), first.package]
-    p = subprocess.run(command, cwd=os.path.join(ROOT, "server"), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+    p = ended(command, os.path.join(root, "server"), None, limit)
     name = re.sub(r"\W+", "-", first.package + first.tags).strip("-") or "server"
     with open(os.path.join(logs, "go-%s.log" % name), "w") as f:
         f.write(p.stdout)
@@ -151,12 +192,27 @@ def run_go(group, logs):
     return out
 
 
-def run_one(c, logs):
+def ended(command, cwd, env, limit):
+    """the command's end and its output; over the limit all that it started is stopped, and the output says so"""
+    with tempfile.TemporaryFile("w+", errors="replace") as out:
+        p = subprocess.Popen(command, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
+        try:
+            p.wait(limit)
+        except subprocess.TimeoutExpired:
+            os.killpg(p.pid, signal.SIGKILL)
+            p.wait()
+            out.seek(0, os.SEEK_END)
+            out.write("\nrun.py: over the time limit of %d s\n" % limit)
+        out.seek(0)
+        return subprocess.CompletedProcess(command, p.returncode, out.read())
+
+
+def run_one(c, logs, root=ROOT, limit=None):
     start = time.monotonic()
     # what the make above this script was given (PART=..) is not for the makes below it
     env = {k: v for k, v in os.environ.items() if k not in ("MAKEFLAGS", "MFLAGS", "MAKEOVERRIDES", "MAKELEVEL", "PART", "JOBS")}
     env["MAKEFLAGS"] = "-j%d" % (os.cpu_count() or 1)
-    p = subprocess.run(["sh", "-c", c.shell()], cwd=ROOT, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+    p = ended(["sh", "-c", c.shell()], root, env, limit)
     with open(os.path.join(logs, re.sub(r"\W+", "-", c.name) + ".log"), "w") as f:
         f.write(p.stdout)
     return c, None if p.returncode == 0 else "exit %d\n%s" % (p.returncode, tail(p.stdout)), time.monotonic() - start
@@ -183,10 +239,13 @@ def main():
         for c in chosen:
             print("%-8s %-72s %s" % (c.part, c.name, c.shell()))
         return 0
-    wrong = check(every)
+    # (CI's jobs for a part leave that to test-security-list, which runs on every push: check reads all workflows and tests, and
+    # each change of one of those would start these jobs again)
+    wrong = check(every) if a.what == "check" or not (a.rest and a.part) else []
     for w in wrong:
         print("GONE  " + w)
-    print("security: %d cases in the list, %s" % (len(every), "%d things gone" % len(wrong) if wrong else "all there"))
+    if a.what == "check" or not (a.rest and a.part):
+        print("security: %d cases in the list, %s" % (len(every), "%d things gone" % len(wrong) if wrong else "all there"))
     if a.what == "check":
         return 1 if wrong else 0
     if not chosen:

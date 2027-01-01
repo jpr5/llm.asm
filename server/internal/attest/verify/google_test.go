@@ -45,6 +45,7 @@ type fakeGoogle struct {
 	cert            []byte
 	gpu             *fakeGPU
 	log             []byte
+	late            bool // the TPM has no certificate until arrive (bootGPUCC)
 }
 
 func sampleFile(t testing.TB, name string) []byte {
@@ -105,7 +106,9 @@ func (g *fakeGoogle) fetch(url string) ([]byte, error) {
 // akTemplate is an attestation key's public area as Google's: P-256, signing,
 // restricted.
 func akTemplate() tpm2.TPMTPublic {
-	return tpm2.TPMTPublic{Type: tpm2.TPMAlgECC, NameAlg: tpm2.TPMAlgSHA256, ObjectAttributes: attest.AKTemplate.ObjectAttributes,
+	attributes := attest.AKTemplate.ObjectAttributes
+	attributes.NoDA = false // as Google's, 0x00050072 on a VM on December 29, 2026: a TPM that has locked itself doesn't sign with it
+	return tpm2.TPMTPublic{Type: tpm2.TPMAlgECC, NameAlg: tpm2.TPMAlgSHA256, ObjectAttributes: attributes,
 		Parameters: tpm2.NewTPMUPublicParms(tpm2.TPMAlgECC, &tpm2.TPMSECCParms{CurveID: tpm2.TPMECCNistP256,
 			Scheme: tpm2.TPMTECCScheme{Scheme: tpm2.TPMAlgECDSA, Details: tpm2.NewTPMUAsymScheme(tpm2.TPMAlgECDSA, &tpm2.TPMSSigSchemeECDSA{HashAlg: tpm2.TPMAlgSHA256})}}),
 		Unique: tpm2.NewTPMUPublicID(tpm2.TPMAlgECC, &tpm2.TPMSECCPoint{X: tpm2.TPM2BECCParameter{Buffer: make([]byte, 32)}, Y: tpm2.TPM2BECCParameter{Buffer: make([]byte, 32)}})}
@@ -118,9 +121,14 @@ func eccPublic(k *ecdsa.PublicKey) []byte {
 	return tpm2.Marshal(&p)
 }
 
-// quote puts a TPM's quote over ev.PCRs into ev, for the PCRs given.
+// quote puts a TPM's quote over ev.PCRs into ev, for the PCRs given, and for the GPU's report that is in ev.
 func quote(ev *attest.Evidence, k *ecdsa.PrivateKey, pcrs []int) {
-	quoteOver(ev, k, pcrs, attest.QualifyingData(must(hex.DecodeString(ev.Nonce))))
+	nonce := must(hex.DecodeString(ev.Nonce))
+	signed := attest.QualifyingData(nonce)
+	if ev.GPU != nil && ev.Kind == "" {
+		signed = attest.WithGPU(nonce, ev.GPU)
+	}
+	quoteOver(ev, k, pcrs, signed)
 }
 
 func quoteOver(ev *attest.Evidence, k *ecdsa.PrivateKey, pcrs []int, signed []byte) {
@@ -138,13 +146,18 @@ func quoteOver(ev *attest.Evidence, k *ecdsa.PrivateKey, pcrs []int, signed []by
 		Attested: tpm2.NewTPMUAttest(tpm2.TPMSTAttestQuote, &tpm2.TPMSQuoteInfo{
 			PCRSelect: tpm2.TPMLPCRSelection{PCRSelections: []tpm2.TPMSPCRSelection{{Hash: tpm2.TPMAlgSHA256, PCRSelect: tpm2.PCClientCompatible.PCRs(sel...)}}},
 			PCRDigest: tpm2.TPM2BDigest{Buffer: h.Sum(nil)}})}
-	msg := tpm2.Marshal(&a)
-	d := sha256.Sum256(msg)
+	ev.Quote = &attest.Signed{Attest: tpm2.Marshal(&a)}
+	signQuote(ev, k)
+}
+
+// signQuote signs what is in ev's quote.
+func signQuote(ev *attest.Evidence, k *ecdsa.PrivateKey) {
+	d := sha256.Sum256(ev.Quote.Attest)
 	r, s, err := ecdsa.Sign(rand.Reader, k, d[:])
 	must(0, err)
-	ev.Quote = &attest.Signed{Attest: msg, Signature: tpm2.Marshal(&tpm2.TPMTSignature{SigAlg: tpm2.TPMAlgECDSA,
+	ev.Quote.Signature = tpm2.Marshal(&tpm2.TPMTSignature{SigAlg: tpm2.TPMAlgECDSA,
 		Signature: tpm2.NewTPMUSignature(tpm2.TPMAlgECDSA, &tpm2.TPMSSignatureECC{Hash: tpm2.TPMAlgSHA256,
-			SignatureR: tpm2.TPM2BECCParameter{Buffer: r.Bytes()}, SignatureS: tpm2.TPM2BECCParameter{Buffer: s.Bytes()}})})}
+			SignatureR: tpm2.TPM2BECCParameter{Buffer: r.Bytes()}, SignatureS: tpm2.TPM2BECCParameter{Buffer: s.Bytes()}})})
 	ev.AK.Public = eccPublic(&k.PublicKey)
 }
 
@@ -175,8 +188,8 @@ func (g *fakeGoogle) seal(t *testing.T, ev *attest.Evidence) {
 		ev.PCRs[strconv.Itoa(p)] = hex.EncodeToString(attest.ReplayLog(log, uint32(p)))
 	}
 	ev.PCRs["15"] = hex.EncodeToString(must(attest.Replay(must(hex.DecodeString(ev.PCRBase)), ev.Events)))
-	quote(ev, g.key, googleQuoted)
 	ev.GPU = g.gpu.report(attest.GPUNonce(must(hex.DecodeString(ev.Nonce)), must(attest.Replay(make([]byte, 32), ev.Events))))
+	quote(ev, g.key, googleQuoted)
 }
 
 func (g *fakeGoogle) expect() Expect {
@@ -221,8 +234,8 @@ func TestGoogleBesideTheBootFile(t *testing.T) {
 	exp := g.expect()
 	resealed := func(e *attest.Evidence) *attest.Evidence { // seal would take the log's
 		e.PCRs["15"] = hex.EncodeToString(must(attest.Replay(must(hex.DecodeString(e.PCRBase)), e.Events)))
-		quote(e, g.key, googleQuoted)
 		e.GPU = g.gpu.report(attest.GPUNonce(exp.Nonce, must(attest.Replay(make([]byte, 32), e.Events))))
+		quote(e, g.key, googleQuoted)
 		return e
 	}
 	for _, p := range []string{"12", "13"} {
@@ -266,7 +279,7 @@ func TestGoogle(t *testing.T) {
 		{"info", `"a-vm" in project "a-project"`},
 		{"warn", "Secure Boot was off"},
 		{"info", "kernel command line (boot log): \"/boot/vmlinuz-5.4.0-1046-gcp root="},
-		{"warn", "PCR 4, 7, 8, 9 not pinned"},
+		{"warn", "and so is the NVIDIA driver that asked the GPU: not pinned here: --pcr 4=HEX, --pcr 7=HEX, --pcr 8=HEX, --pcr 9=HEX"},
 	} {
 		if !hasLine(r, l[0], l[1]) {
 			t.Errorf("no %s line with %q in %q", l[0], l[1], r.Checks)
@@ -359,8 +372,8 @@ func TestGoogle(t *testing.T) {
 		onlyFail(t, Verify(ev, with(func(x *Expect) { x.ModelSHA256 = hexSHA("other weights") })), "measured model is the expected one")
 	})
 	t.Run("the GPU", func(t *testing.T) {
-		onlyFail(t, Verify(change(func(e *attest.Evidence) { e.GPU = nil }), exp), "GPU report present")
-		onlyFail(t, Verify(change(func(e *attest.Evidence) { e.GPU = g.gpu.report(exp.Nonce) }), exp), "GPU report made for this nonce and these measurements")
+		mustFail(t, Verify(change(func(e *attest.Evidence) { e.GPU = nil }), exp), "GPU report present")
+		onlyFail(t, Verify(change(func(e *attest.Evidence) { e.GPU = g.gpu.report(exp.Nonce); quote(e, g.key, googleQuoted) }), exp), "GPU report made for this nonce and these measurements")
 		onlyFail(t, Verify(ev, with(func(e *Expect) { e.nvidiaRoots = nil })), "certified by NVIDIA for a GPU")
 	})
 	t.Run("the key and its certificate", func(t *testing.T) {
@@ -578,5 +591,19 @@ func TestGoogleG4Log(t *testing.T) {
 	}
 	if got := attest.KernelCommandLine(log); !strings.HasPrefix(got, "/vmlinuz-7.0.0-1022-gcp root=") {
 		t.Errorf("command line: %q", got)
+	}
+}
+
+// A TPM signs with a restricted key what it has made itself, which begins with TPM_GENERATED, and also what it was given to
+// hash, unless that begins so.  So the first word is all that tells a quote from a text that a program in the VM has written.
+func TestQuoteIsTheTPMsOwn(t *testing.T) {
+	g := newFakeGoogle(t)
+	exp := g.expect()
+	for i := range 4 {
+		ev := g.evidence(t, exp.Nonce)
+		wantNone(t, Verify(ev, exp))
+		ev.Quote.Attest[i] ^= 1
+		signQuote(ev, g.key)
+		onlyFail(t, Verify(ev, exp), "the quote is one that the TPM made itself")
 	}
 }

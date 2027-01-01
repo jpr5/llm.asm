@@ -1,0 +1,5 @@
+gpu/spark/ask.py | worst or 5 | a status: 0 is "nothing wrong so far", and this is wrong
+scripts/diff_taps.py | max((abs(v) for v in expected['first8'])) or 1.0 | what the errors are divided by: values that are all 0 are compared as they are
+scripts/fuzz_gguf.py | hd // pick(1, 1, 2) & ~31 or 32 | a width of heads for a file that has to be read: 32 is the smallest
+shared/net/fuzz/fuzz_net.py | mask or 16777215 | as the client that it checks: a lease without a mask is one of 256 addresses
+shared/net/fuzz/fuzz_net.py | mx or 1 | the fuzzer's own length, drawn at random, and there is nothing to draw from 0

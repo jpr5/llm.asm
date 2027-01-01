@@ -9,9 +9,11 @@ package verify
 import (
 	"crypto/ecdsa"
 	"crypto/x509"
+	"encoding/binary"
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/go-tpm/tpm2"
 	"github.com/google/go-tpm/tpm2/transport"
@@ -32,6 +34,25 @@ func nvPut(t *testing.T, tpm transport.TPM, index uint32, b []byte) {
 			Data: tpm2.TPM2BMaxNVBuffer{Buffer: b[off:min(off+500, len(b))]}}.Execute(tpm)
 		do(t, 0, err)
 	}
+}
+
+// lock makes a TPM lock itself: wrong passwords, as many as it takes. Hard stops do the same to one with Google's key.
+func lock(t *testing.T, tpm transport.TPM) {
+	t.Helper()
+	const index = 0x01800123
+	pub := tpm2.TPMSNVPublic{NVIndex: index, NameAlg: tpm2.TPMAlgSHA256, DataSize: 8, Attributes: tpm2.TPMANV{AuthWrite: true, AuthRead: true, NT: tpm2.TPMNTOrdinary}}
+	_, err := tpm2.NVDefineSpace{AuthHandle: owner, Auth: tpm2.TPM2BAuth{Buffer: []byte("right")}, PublicInfo: tpm2.New2B(pub)}.Execute(tpm)
+	do(t, 0, err)
+	h := tpm2.NamedHandle{Handle: index, Name: nvName(t, tpm, index)}
+	defer func() { tpm2.NVUndefineSpace{AuthHandle: owner, NVIndex: h}.Execute(tpm) }()
+	for range 100 {
+		_, err := tpm2.NVWrite{AuthHandle: tpm2.AuthHandle{Handle: h.Handle, Name: h.Name, Auth: tpm2.PasswordAuth([]byte("wrong"))}, NVIndex: h,
+			Data: tpm2.TPM2BMaxNVBuffer{Buffer: make([]byte, 8)}}.Execute(tpm)
+		if errors.Is(err, tpm2.TPMRCLockout) {
+			return
+		}
+	}
+	t.Fatal("this TPM doesn't lock itself")
 }
 
 func extend(t *testing.T, tpm transport.TPM, pcr uint32, digest []byte) {
@@ -95,6 +116,16 @@ func TestSimGoogle(t *testing.T) {
 			d.Close()
 		}
 	})
+	t.Run("on a TPM that has locked itself", func(t *testing.T) {
+		lock(t, tpm)
+		d, err := open(opt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer d.Close()
+		exp := g.expect()
+		wantNone(t, Verify(evidence(t, d, exp.Nonce, nil), exp))
+	})
 	t.Run("a server that does not start", func(t *testing.T) {
 		for want, c := range map[string]func(*attest.Options){
 			"event log":       func(o *attest.Options) { o.EventLog = nil },
@@ -117,9 +148,23 @@ func TestSimGoogle(t *testing.T) {
 			}
 		}
 	})
+	t.Run("a certificate that comes late", func(t *testing.T) {
+		defer func(was time.Duration) { attest.GoogleCertWait = was }(attest.GoogleCertWait)
+		attest.GoogleCertWait = 6 * time.Second
+		late := &lateIndex{TPMCloser: keepOpen{tpm}, index: attest.GoogleAKCertIndex, asks: 3}
+		d, err := attest.OpenGoogleVTPM(late, opt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer d.Close()
+		exp := g.expect()
+		wantNone(t, Verify(evidence(t, d, exp.Nonce, nil), exp))
+	})
 	t.Run("a certificate for another key", func(t *testing.T) {
+		defer func(was time.Duration) { attest.GoogleCertWait = was }(attest.GoogleCertWait)
+		attest.GoogleCertWait = 0
 		tpm2.NVUndefineSpace{AuthHandle: owner, NVIndex: tpm2.NamedHandle{Handle: attest.GoogleAKCertIndex, Name: nvName(t, tpm, attest.GoogleAKCertIndex)}}.Execute(tpm)
-		if _, err := open(opt); err == nil || !strings.Contains(err.Error(), "no attestation key certificate of Google's") {
+		if _, err := open(opt); err == nil || !strings.Contains(err.Error(), "no attestation key certificate of Google's") || !strings.Contains(err.Error(), "stop the machine and start it again") {
 			t.Errorf("no certificate: %v", err)
 		}
 		nvPut(t, tpm, attest.GoogleAKCertIndex, g.certify(&g.key.PublicKey, func(*x509.Certificate, *attest.GoogleVM) {}))
@@ -127,6 +172,21 @@ func TestSimGoogle(t *testing.T) {
 			t.Errorf("another key: %v", err)
 		}
 	})
+}
+
+// lateIndex is a TPM in which one NV index isn't there for the first commands that name it.
+type lateIndex struct {
+	transport.TPMCloser
+	index uint32
+	asks  int
+}
+
+func (l *lateIndex) Send(cmd []byte) ([]byte, error) {
+	if l.asks > 0 && len(cmd) >= 14 && binary.BigEndian.Uint32(cmd[6:]) == uint32(tpm2.TPMCCNVReadPublic) && binary.BigEndian.Uint32(cmd[10:]) == l.index {
+		l.asks--
+		return []byte{0x80, 0x01, 0, 0, 0, 10, 0, 0, 0x01, 0x8B}, nil // TPM_RC_HANDLE for the first handle, as Google's says it
+	}
+	return l.TPMCloser.Send(cmd)
 }
 
 func nvName(t *testing.T, tpm transport.TPM, index uint32) tpm2.TPM2BName {

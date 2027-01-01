@@ -1,0 +1,5 @@
+# What a way of a GPU engine has to do by the table in gpu_ways.py, and doesn't.
+gpu/bm/engine.asm | engine_init:LO_STEP | looks whether the runtime filled its table; takes no token
+gpu/vfio/worker.asm | vectors:WE_FAILED, vectors:WE_NOT_FINITE, vectors:steer_set | goes on in generate, at .run
+gpu/bm/runtime/ops/draft.inc | dr_drop:ops_end, dr_drop:ops_run | begins an empty graph over one that isn't to run, and runs none
+gpu/bm/runtime/ops/slots_guess.inc | sg_restore:ops_begin | a graph of copies alone: no kernel of the model is in it

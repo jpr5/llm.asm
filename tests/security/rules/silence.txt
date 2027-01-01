@@ -1,0 +1,156 @@
+# Where the error of a call and a plain no meet in one place (rules/silence.py), and why the error may count as the no.  Each reason begins with
+#   refuses: both end what was asked for, with an error or the machine's stop
+#   said:    the console or the answer tells the error apart, or whoever sees nothing there is told
+#   less:    without it the image does something slower or leaves something out that nobody was promised; nothing counts as checked
+#   same:    the answer has no error of its own, or the error means the same as the no
+# FILE | CALLER.CALLED | why
+#
+# --- files, and the memory for them, before the firmware goes
+x86/baremetal/platform/efi.asm, aarch64/baremetal/platform/efi.s | efi_entry.file_open | refuses: a model that can't be read and an empty one stop the start
+x86/baremetal/platform/efi.asm | efi_entry.vf_begin, efi_entry.vf_absent, efi_entry.vf_read, efi_entry.pg_load | refuses: the start fails, and the message says which it was
+x86/baremetal/platform/efi.asm, aarch64/baremetal/platform/efi.s | efi_entry.24 | less: GetTime.  Without a clock, or with a date that is none, the time counts from the start
+x86/baremetal/platform/efi.asm, aarch64/baremetal/platform/efi.s | efi_file_read.F_SETPOS, efi_file_read.F_READ, efi_file_read.vf_feed | refuses: -1, as a file that ends early
+x86/baremetal/platform/efi.asm, aarch64/baremetal/platform/efi.s | efi_slurp.efi_pages_alloc | refuses: -1, as an empty file: it is there and can't be used
+x86/baremetal/platform/efi.asm | efi_alloc_high.BS_GET_MMAP, efi_alloc_high.BS_ALLOC_PAGES, efi_entry.efi_alloc_high | same: no memory above 4 GiB; the caller takes any, and without that says so
+x86/baremetal/platform/ple.asm | ple_load.file_open | refuses: both are an error, and each has its own message
+x86/baremetal/platform/verify.asm, aarch64/baremetal/platform/verify.s | 2 x vf_begin.vf_parts | refuses: the start fails; the message is the damaged check file's, or vf_parts' own
+# --- a model read from the disk by our own driver: where that doesn't work, the firmware reads it, or the start fails
+x86/baremetal/platform/nvme.asm | nvme_open.plat_map_mmio | refuses: the disk isn't used, and the console says so
+x86/baremetal/platform/nvme.asm | nvme_wait.answer | refuses: -1 stays in rbx, whatever the next answers say
+x86/baremetal/platform/pager.asm | pg_load.fat_files, pg_load.efi_pages_alloc | refuses: -1, with a message for each
+x86/baremetal/platform/pager.asm | frames.BS_GET_MMAP, frames.BS_ALLOC_PAGES | same: no more frames; with fewer than four the start fails
+x86/baremetal/platform/pager.asm | fat_next.vol_read | refuses: the chain ends too early for the file's length, which fat_chain calls an error
+x86/baremetal/platform/pager.asm | fat_find.vol_read | refuses: fat_files, its one caller, has an error for a file that isn't found: the firmware has opened it before
+# --- evidence
+x86/baremetal/platform/attest.asm | attest_http.tpm_hash, attest_http.tpm_readpub_ak, 2 x attest_http.tpm_nv_size, attest_http.tpm_nv_read, 2 x attest_http.tpm_pcrs, attest_http.tpm_quote | refuses: 500, no evidence, and the console has the step and the TPM's code
+x86/baremetal/platform/attest.asm | attest_http.hcl_fresh | same: it reads what is in memory; a report without the field is the verifier's to judge
+x86/baremetal/platform/evidence.asm | log_copy.TCG2_GETLOG, log_copy.BS_ALLOC_PAGES | refuses: g_att_fail: no evidence from this start, and the console says so
+aarch64/baremetal/platform/nitro.s | log_copy.TCG2_GETLOG, log_copy.efi_pages_alloc | refuses: the same
+x86/baremetal/platform/google.asm, x86/baremetal/platform/nitro.asm | attest_efi_files.tcg2_locate | said: the same
+x86/baremetal/platform/google.asm | tpm_unlock.cb_send | less: the lock stays, and what needs the TPM later gets its error and says it
+x86/baremetal/platform/google.asm | attest_gpu.cb_send, attest_gpu.pcr_read, attest_gpu.make_ak | refuses: no evidence with the GPU, and the console has the step and the TPM's code
+x86/baremetal/platform/google.asm | attest_http.pcr_read, attest_http.quote | refuses: 500, and the console has the step
+# --- what the cloud says about this machine
+x86/baremetal/platform/metadata.asm, aarch64/baremetal/platform/metadata.s | md_token.md_fetch | said: R_FAIL and R_NONE stay apart in the place that both come to; with R_FAIL the token is LLM.CFG's, and without one every request is refused
+x86/baremetal/platform/metadata.asm, aarch64/baremetal/platform/metadata.s | md_get.md_head | same: a length that isn't known yet: it waits for the connection's end, or for the time limit, which is a failure
+x86/baremetal/platform/metadata.asm | md_quote_poll.md_head | same: as md_get
+x86/baremetal/platform/metadata.asm, aarch64/baremetal/platform/metadata.s | md_parse.md_head, md_parse.md_unchunk | refuses: status 0, no usable answer
+x86/baremetal/platform/metadata.asm | md_quote_poll.mq_field | refuses: the console says that the answer is no quote, and it is asked for again
+x86/baremetal/platform/watchdog.asm, aarch64/baremetal/platform/watchdog.s | wd_efi.RT_GETVAR, wd_efi.RT_SETVAR | same: the firmware keeps nothing, so nobody knows how often: no restart in the first hour
+aarch64/baremetal/platform/watchdog.s | wd_fire.RT_SETVAR | same: it looks for 0, the count was kept; an error goes on to the line that says it
+aarch64/baremetal/platform/power.s | power_init.scan_table | same: it looks through tables in memory, and one without the device has none; the console says it if all have none
+x86/baremetal/platform/power.asm | power_poll.con_getc | same: -1 is no character, and any other than Ctrl-D is none for it
+# --- network cards: a card that doesn't start is said, and without one the start says that there is no network
+x86/baremetal/platform/ena.asm | ena_probe.plat_map_mmio | less: the queue in the card's memory; it takes ours
+x86/baremetal/platform/ena.asm, aarch64/baremetal/platform/ena.s | 2 x ena_start.ena_cmd_run | less: the queue in the card's memory; it takes ours, and ena_cmd_run has said why
+x86/baremetal/platform/ena.asm, aarch64/baremetal/platform/ena.s | ena_create_cq.ena_cmd_run | refuses: 0, no queue, and said
+x86/baremetal/platform/gvnic.asm, aarch64/baremetal/platform/gvnic.s | 3 x gv_up.gv_cmd_run | refuses: the card doesn't start in this format, and said
+x86/baremetal/platform/gvnic.asm | gv_msix.plat_map_mmio | said: no memory for MSI-X
+x86/baremetal/platform/netvsc.asm, aarch64/baremetal/platform/netvsc.s | netvsc_tx.nv_section | same: no room: the frame is dropped and counted, and TCP sends it again
+x86/baremetal/platform/nic.asm | nic_init.NICD_PROBE | said: a card that was found and doesn't start has said why; the next driver looks for its own
+x86/baremetal/platform/cvm.asm | cvm_msr.hv_tdcall | said: "the hypervisor refused MSR", and 0
+x86/baremetal/platform/vmbus.asm | vmbus_init.cvm_init | refuses: no bus, and cvm_init has said why
+aarch64/baremetal/platform/vmbus.s | vmbus_init.hv_post | same: this version isn't taken; the next one is asked for, and after the last the console says that there is none
+x86/baremetal/platform/vmbus.asm, aarch64/baremetal/platform/vmbus.s | 2 x vmbus_gpadl.hv_post, vmbus_open.hv_post | refuses: the channel isn't opened
+# --- memory and cores
+x86/baremetal/platform/mmu.asm | 6 x mmu_init.pt_set | said: the firmware's tables stay, and the console says that nothing is protected
+aarch64/baremetal/platform/mmu.s | 5 x mmu_init.pt_set | said: the same
+x86/baremetal/platform/smp.asm, aarch64/baremetal/platform/smp.s | plat_parallel_for.plat_cpu_start | less: no core is free: the others and the caller do the work
+# --- a card through VFIO
+gpu/vfio/plat.asm | pci_find.vfio_open | said: vfio_open has said what is missing, and the worker ends without a card
+gpu/vfio/plat.asm | vfio_scan.file_slurp | same: a device whose vendor can't be read isn't taken for the one; without another the worker says that there is none
+gpu/vfio/amd/amdvf.asm | _start.streq | same: it compares two words, and has no error
+gpu/vfio/amd/amdvf.asm | cmd_probe.open_vf, cmd_run.open_vf, cmd_load.open_vf | refuses: the program ends with an error, and has said which
+gpu/amd/core.inc | mbox_request.mbox_trans | same: a host that didn't acknowledge may still answer, so the wait goes on, asks again and ends with an error of its own
+gpu/vfio/amd/kfd_shim.asm | kfd_init.vfio_open | refuses: the card isn't opened, and vfio_open has said why
+gpu/bm/nvidia/gsp_dat.inc | ga10x_preload.F_READ | refuses: -1, as a file of another length, and said
+gpu/bm/gb20x/cc/gb20x_cc.inc | cc_sec_open.cc_runlist, cc_copy_open.cc_runlist | refuses: -1 is above 127, as a list that the doorbell has no room for: the card isn't used
+# --- the CPU engines: what they ask the kernel
+shared/threads.asm | tp_cgroup_cpus.sys_openat_ro, tp_init.tp_cgroup_cpus, mem_avail.sys_openat_ro, ma_stat.sys_openat_ro | less: a limit that can't be read is none: it chooses threads and the context's length, and the kernel holds the limit itself
+aarch64/threads.s | tp_cgroup_cpus.sys_openat_ro, 2 x mem_avail.sys_openat_ro | less: a limit that can't be read is none: it chooses threads and the context's length, and the kernel holds the limit itself
+shared/threads.asm | thp_on.sys_openat_ro, 3 x tp_plan.pl_readnum | less: where threads and pages go; the answers are the same anywhere
+aarch64/threads.s | tp_default_threads.tp_usable_cpus | same: a count, which has no error; above 32 it is 32
+shared/numa.inc | numa_load.sys_openat_ro, numa_cpu.sys_openat_ro | less: one node, or a thread that isn't bound; the answers are the same anywhere
+aarch64/spread.inc | numa_cpu.sys_openat_ro | less: one node, or a thread that isn't bound; the answers are the same anywhere
+aarch64/q8sel.inc | q8_rt_init.sys_openat_ro, q8_numa_init.sys_openat_ro | less: the kernels for any CPU, which give the same bytes
+aarch64/main.s | cpu_midr.sys_openat_ro | less: it is printed, in what the engine says of its CPU; nothing is chosen by it here
+shared/ple.inc | ple_warm.sys_openat_ro | less: pages read ahead; ple_open has opened the file for good
+aarch64/ple.inc | ple_warm.sys_openat_ro, ple_warm.sys_fstat | less: pages read ahead; ple_open has opened the file for good
+aarch64/ple.inc | ple_open.sys_fstat | refuses: "cannot open or map the PLE table"
+shared/split_open.asm, aarch64/split_open.s | sp_guard.sys_openat_ro | refuses: the file with the key, and the message names it
+shared/split_open.asm, aarch64/split_open.s | sp_guard.sp_far | refuses: only 0 goes on: a socket that can't be asked counts as one that leads elsewhere, which needs the key
+# --- the CPU engines: a model's files
+shared/parts.inc | files_open.pt_number | same: a name that isn't one of several: the file is read as one, and says itself if it has parts
+aarch64/parts.inc | 2 x files_open.pt_number | same: a name that isn't one of several: the file is read as one, and says itself if it has parts
+shared/parts.inc | 3 x files_open.pt_look, files_open.pt_entries, pt_look.pt_entries, pt_look.sys_mmap_file | refuses: with the file's number and what is wrong with it
+aarch64/parts.inc | files_open.pt_look, files_open.pt_entries | refuses: with the file's number and what is wrong with it
+shared/parts.inc, aarch64/parts.inc | pt_mine.pt_entries | refuses: a file that has changed since the look before: files_open reads its entries once more, and that is an error there
+aarch64/loader.s | 2 x model_load.ld_read | refuses: the model can't be read
+aarch64/loader.s | model_load.LD_MAP, ld_linux_map.pointer | less: the bytes are read, not mapped
+aarch64/loader.s | ld_alloc.LD_ALLOC | refuses: 0, which every caller takes for no memory
+shared/transformer.asm | ld_linux_read.files_at, ld_linux_view.files_at | same: which file has these bytes; -2 is the front of all, which is in memory
+shared/transformer.asm | model_init.kv_reserve, model_init.gh_setup | refuses: the start ends with a message
+shared/deepseek.inc, aarch64/deepseek.inc | ds_setup.go_setup | refuses: no memory, and the start ends
+shared/gguf.asm, aarch64/gguf.s | gg_parse.gg_classify | same: the jump doesn't ask it, but a number of dimensions; its answer is asked later, and a tensor that nobody knows is named
+shared/matmul.asm | matmul_isa_init.x86_cert_mask | refuses: no tested kernel for this CPU: exact mode doesn't start
+01-qwen3-inference/main.asm | ws_init.slots_ready | less: one request at a time, which the engine's first frame says
+aarch64/main.s | ws_init.tfb_count | same: how many rows there are buffers for: a count without an error
+aarch64/guess_rows.inc | gr_add.tfb_count | same: a count without an error; fewer rows are guessed
+# --- the CPU engines: a request, and what is kept from one to the next
+01-qwen3-inference/main.asm | 2 x worker_main.pick_named | refuses: the request, with the code for a token that isn't there
+aarch64/main.s | worker_main.w_gram_compile | refuses: the request, with a code for each
+shared/jgmake.inc | pick_grammar.jg_vocab | refuses: the request ends with an error
+shared/jgpick.inc | pick_gram.jg_accept | refuses: the request ends with an error
+aarch64/jgpick.inc | w_gram_compile.jg_vocab, pick_gram.jg_accept | refuses: the request ends with an error
+shared/jgram.asm, aarch64/jgram.s | 3 x jg_accept.feed1 | refuses: the grammar is dead (H_DEAD), and the request ends with an error
+shared/jgram.asm | 2 x of_type.name_lookup, rx_seq.rx_int | same: it reads a schema that is in memory; what isn't there is the answer, and what is malformed is refused by its reader
+aarch64/jgram.s | 2 x of_type.name_lookup, rx_seq.rx_int, ref_char.ref_char, uri_point.ref_char | same: it reads a schema that is in memory; what isn't there is the answer, and what is malformed is refused by its reader
+shared/tokenizer.asm | tok_encode_bpe.tok_whole, 3 x tok_spm_pair.tok_spm_find | same: a piece that isn't in the vocabulary is the answer; it is taken apart further
+aarch64/tokenizer.s | 3 x tok_spm_pair.tok_spm_find | same: a piece that isn't in the vocabulary is the answer; it is taken apart further
+aarch64/tokenizer.s | 3 x tok_tpl_chat.tok_tpl_seq | refuses: the error goes on to the caller, who has a message for it
+shared/keep.inc | kp_alike.kp_same | same: nothing in common: nothing is taken over, and the prompt is computed
+shared/keep_many.inc, aarch64/keep_many.inc | km_copy.km_in, km_start.km_free, km_trim.km_share | less: no place for what would be kept: the prompt is computed anew
+# --- the engine in the image
+x86/baremetal/engine/asmllm.asm | engine_load.ENV_READ | less: the platform reads the whole file itself, and that says what is wrong
+x86/baremetal/engine/asmllm.asm, aarch64/baremetal/engine/asmllm.s | la_table.ENV_ALLOC, la_table.ENV_READ | refuses: a message for each stops the start
+x86/baremetal/engine/asmllm.asm, aarch64/baremetal/engine/asmllm.s | engine_generate.engine_step | refuses: the caller sees that the request isn't done
+aarch64/baremetal/engine/asmllm.s | engine_generate.GR_POLL, rx_part.pointer | same: the caller's functions, which say only whether to stop
+aarch64/baremetal/engine/echo.s | engine_generate.GR_POLL, engine_step.GR_EMIT | same: the caller's functions, which say only whether to stop
+# --- the GPU engines
+gpu/bm/engine.asm | engine_init.GF_PACK | same: which kernels the card has; one that nobody knows is refused by it before
+gpu/bm/engine.asm | 2 x engine_init.load_blob, engine_init.FE_ROOM, front_init.file_why | refuses: the start ends with a message
+gpu/bm/engine.asm | engine_start.GR_BUILD | refuses: the request: its prompt has no room, and GR_ERRMSG has what the builder says
+gpu/bm/engine.asm | engine_step.GR_EMIT | same: the caller's function, which says only whether to stop
+gpu/bm/many.inc | ml_send.GR_EMIT | same: the caller's function, which says only whether to stop
+gpu/bm/frames.inc | 2 x seg_parse.FE_ENCODE | refuses: the request, as one that has no room
+gpu/bm/linux/fill.inc | fill_these.pointer | same: no further file: the list's end
+gpu/bm/linux/front.asm | _start.FE_ROOM | refuses: the program ends with an error
+gpu/bm/linux/main.asm | dump_logits.ops_dump_logits, encode.LO_ENCODE, slots.sl_step, slots_steer.ops_steer_set | refuses: a tool, which ends with an error or prints none of what was asked
+gpu/bm/runtime/ops/draft.inc | dr_record_go.acts_mode, dr_record_go.dr_block, dr_record_go.dr_copy, 2 x dr_record_go.dr_lanes, dr_record_go.ops_end, dr_step.record_decode, dr_chunk_go.ops_as_chunk | less: drafting is off from there on, and the token comes from the plain way
+gpu/bm/runtime/ops/prog.asm | ops_entry.alloc_buffers, ops_entry.alloc_runtime, ops_entry.derive_weights, ops_entry.dr_alloc, ops_entry.pc_check, ops_entry.plan_tensors, ops_entry.record_decode, ops_entry.steer_upload, ops_entry.upload_weights | refuses: the start ends with a message
+gpu/bm/runtime/ops/prompt_check.inc | pc_check.record_decode | refuses: the start ends with a message
+gpu/bm/runtime/ops/prog.asm | ops_probe.check_file, ops_probe.eval_scalars | refuses: "yes" sends the file to ops_entry, which does the same steps and refuses it with its message
+gpu/bm/runtime/ops/prog.asm | ops_probe.plan_tensors | same: -1 is its no: a tensor that no program reads.  Exact mode ends there; fast mode's other engine reads the file itself and refuses what it doesn't know
+gpu/bm/runtime/ops/prog.asm | plan_tensors.place | same: a matrix of the layer for drafts that no kernel reads: the model runs without drafts, and a run that asks for them says so
+gpu/bm/runtime/ops/prog.asm | place.plan_pad, place.plan_perm | refuses: -1, with the tensor's name
+gpu/bm/runtime/ops/prog.asm | run_decode.record_decode | same: the jump is the success's; an error is reported below it
+gpu/bm/runtime/ops/prog.asm | lo_prefill.lr_pass | refuses: the error goes on to whoever gave the prompt
+gpu/bm/runtime/ops/slots.inc | sl_step.fin_ran | refuses: -1 with a message, as where nobody wrote a token: the pass's requests end with an error
+gpu/bm/runtime/ops/slots.inc | 2 x sl_step.acts_mode, sl_step.ops_end, sl_step.record_forward, sl_step.record_head, sl_step.sl_flush | refuses: -1, and several requests at a time are off
+gpu/bm/runtime/ops/draft.inc | dr_enter.record_decode | the layer goes on without what waited: a guess is a guess, and the request's own way looks at its graph itself
+gpu/bm/runtime/ops/slots.inc | sl_step.mt_keep | refuses: -1, and several requests at a time are off
+gpu/bm/runtime/ops/slots_draft.inc | mt_keep.sg_put | refuses: the error goes on to sl_step
+gpu/bm/runtime/ops/slots_draft.inc | mt_run.mt_record | said: once more behind graphs that are made anew, then a line, and passes go on without the layer's guesses
+gpu/bm/runtime/ops/slots_draft.inc | sl_draft.mt_run | no guesses for this pass; a GPU that is lost is what the pass itself looks at first (ops_lost)
+gpu/arm64/rec.s | select.PE_PRED, conv_row.PE_PRED | same: does this kernel take the call: a yes or a no, from our own table
+gpu/metal/backend.s | bk_launch.PE_ARGS | same: the jump doesn't ask it, but whether somebody looks at the launches; the count goes on
+gpu/metal/prog.s | prog_setup.yarn_keys, record_stacked.xcv_flag | same: a yes or a no about the model's file, which is in memory
+gpu/metal/worker.s | w_generate.keep_owner, 2 x w_segments.w_named | refuses: the request, with a message
+gpu/metal/worker.s | 2 x w_generate.w_pick | said: the state says how it ended (WS_NOT_FINITE and the others), and the end asks it
+gpu/vfio/worker.asm | generate.steer_set | refuses: the slot is given back and the request fails (.slot_refuse), as with a field that is wrong
+aarch64/model_gate.s | model_gate_line.pointer | said: the file is refused all the same, and the line only lacks the name of the key or tensor
+shared/parts_mtp.inc | mf_look.sys_openat_ro, mf_look.sys_fstat, mf_look.pt_look | refuses: the line says that it's the guessing layer's file, and what is wrong with it
+aarch64/parts_mtp.inc | mf_look.sys_openat_ro, mf_look.sys_fstat, mf_look.pt_look, mf_look.mf_same | refuses: the same
+aarch64/gemma_mtp.inc, shared/gemma_mtp.inc | gmm_load.gmm_walk | refuses: the line says what is wrong with the file
+aarch64/transformer.s, shared/transformer.asm | model_init.gmm_load | refuses: the line of the file, or no memory
+aarch64/baremetal/platform/keep_none.inc | keep_note.cfg_keep | refuses: whatever isn't off ends the start, one that is none of the words, too

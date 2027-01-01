@@ -11,10 +11,14 @@ package main
 // holds all the rest.
 
 import (
+	"bytes"
+	"container/list"
 	"context"
 	"crypto/tls"
+	"log/slog"
 	"net"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 )
@@ -24,14 +28,94 @@ type limitListener struct {
 	max   int
 	mu    sync.Mutex
 	conns map[*limitConn]struct{}
+	h2    int       // of them those that may speak HTTP/2
+	heads list.List // of them those whose handshake or request's head isn't all there, by when it began
+}
+
+// maxHeads connections may be in the middle of a handshake or of a request's head.  With one more the one that began first is
+// closed.  A client that means it is through in moments, and what the others have sent is kept until then.
+const maxHeads = 512
+
+// comes: a handshake or a head begins on c.
+func (l *limitListener) comes(c *limitConn) {
+	l.mu.Lock()
+	var out *limitConn
+	if _, open := l.conns[c]; open && c.head == nil && !c.h2 {
+		if c.head = l.heads.PushBack(c); l.heads.Len() > maxHeads {
+			out = l.heads.Front().Value.(*limitConn)
+		}
+	}
+	l.mu.Unlock()
+	if out != nil {
+		out.Close()
+	}
+}
+
+// came: all of it is there, or no more of it comes; l.mu held.
+func (l *limitListener) came(c *limitConn) {
+	if c.head != nil {
+		l.heads.Remove(c.head)
+		c.head = nil
+	}
+}
+
+// watch makes hs tell when a connection's next head begins.
+func (l *limitListener) watch(hs *http.Server) {
+	hs.ConnState = func(nc net.Conn, state http.ConnState) {
+		if t, ok := nc.(*tls.Conn); ok {
+			nc = t.NetConn()
+		}
+		if c, ok := nc.(*limitConn); ok && state == http.StateActive {
+			l.comes(c)
+		}
+	}
+}
+
+// maxHTTP2 connections speak HTTP/2 at a time, and the next ones HTTP/1.1, which every client can too: they agree on it in the
+// handshake.  On one connection HTTP/2 has up to maxStreams requests open, and until its client takes the answers the server
+// keeps all of them, each with its head.  That needs no token, so it can't be many times the number of connections.
+const maxHTTP2 = 16
+
+// protocols makes conf offer HTTP/2 to maxHTTP2 connections at a time.
+func (l *limitListener) protocols(conf *tls.Config) {
+	plain := conf.Clone()
+	plain.NextProtos = []string{"http/1.1"}
+	conf.GetConfigForClient = func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+		c, ok := hello.Conn.(*limitConn)
+		if !ok || !slices.Contains(hello.SupportedProtos, "h2") {
+			return nil, nil
+		}
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		if _, open := l.conns[c]; !open || l.h2 >= maxHTTP2 {
+			return plain, nil
+		}
+		if !c.h2 {
+			c.h2 = true
+			l.h2++
+			l.came(c) // (from here on its requests are what counts)
+		}
+		return nil, nil
+	}
+}
+
+// gone: c isn't open any more; l.mu held.
+func (l *limitListener) gone(c *limitConn) {
+	if _, open := l.conns[c]; open && c.h2 {
+		l.h2--
+	}
+	l.came(c)
+	delete(l.conns, c)
 }
 
 type limitConn struct {
 	net.Conn
 	l     *limitListener
-	work  int       // requests in work on it (HTTP/2: several): their body is read, they wait or the engine has them
-	out   int       // requests whose answer is ready, or needs no engine
-	since time.Time // of its last request's end, or of its start; with out: also of the last piece the client took
+	work  int           // requests in work on it (HTTP/2: several): their body is read, they wait or the engine has them
+	out   int           // requests whose answer is ready, or needs no engine
+	h2    bool          // it may speak HTTP/2 (maxHTTP2)
+	head  *list.Element // in heads
+	since time.Time     // of its last request's end, or of its start; with out: also of the last piece the client took
 	once  sync.Once
 }
 
@@ -59,21 +143,21 @@ func (l *limitListener) Accept() (net.Conn, error) {
 				}
 			}
 			if out != nil {
-				delete(l.conns, out)
+				l.gone(out)
 			}
 		}
 		if !full || out != nil {
 			l.conns[c] = struct{}{}
 		}
 		l.mu.Unlock()
-		if !full {
-			return c, nil
-		}
-		if out == nil { // all of them have a request in work, or a client that reads
+		if full && out == nil { // all of them have a request in work, or a client that reads
 			nc.Close()
 			continue
 		}
-		out.Close()
+		if full {
+			out.Close()
+		}
+		l.comes(c)
 		return c, nil
 	}
 }
@@ -81,7 +165,7 @@ func (l *limitListener) Accept() (net.Conn, error) {
 func (c *limitConn) Close() error {
 	c.once.Do(func() {
 		c.l.mu.Lock()
-		delete(c.l.conns, c)
+		c.l.gone(c)
 		c.l.mu.Unlock()
 	})
 	return c.Conn.Close()
@@ -120,6 +204,7 @@ func useConn(r *http.Request) *connUse {
 	defer c.l.mu.Unlock()
 	c.out++
 	c.since = time.Now()
+	c.l.came(c)
 	return &connUse{c: c}
 }
 
@@ -191,7 +276,7 @@ func engineDone(r *http.Request, release func()) func() {
 type outputs struct {
 	mu sync.Mutex
 	n  int
-	by map[string]int
+	by counts
 }
 
 const (
@@ -203,27 +288,25 @@ const (
 func (o *outputs) take(who string) func() {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if o.n >= maxOutputs || o.by[who] >= maxClientOutputs {
+	if o.n >= maxOutputs || !o.by.fits(who, 1, maxClientOutputs, maxOutputs) {
 		return nil
 	}
 	if o.by == nil {
-		o.by = map[string]int{}
+		o.by = counts{}
 	}
 	o.n++
-	o.by[who]++
+	o.by.add(who, 1)
 	return func() {
 		o.mu.Lock()
 		defer o.mu.Unlock()
 		o.n--
-		if o.by[who]--; o.by[who] == 0 {
-			delete(o.by, who)
-		}
+		o.by.add(who, -1)
 	}
 }
 
 func (s *Server) output(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		done := s.outputs.take(s.clientOf(r))
+		done := s.outputs.take(s.clientOf(r).turn())
 		if done == nil {
 			s.fail(w, r, apiAnswersFull)
 			return
@@ -231,4 +314,29 @@ func (s *Server) output(next http.HandlerFunc) http.HandlerFunc {
 		defer done()
 		next(w, r)
 	}
+}
+
+// tlsErrorLog gives http.Server's own messages (failed handshakes) to the
+// structured log instead of the standard logger.
+type tlsErrorLog struct{ log *slog.Logger }
+
+func (l tlsErrorLog) Write(p []byte) (int, error) {
+	l.log.Warn(string(bytes.TrimRight(p, "\n")))
+	return len(p), nil
+}
+
+// serve runs hs on ln: HTTPS (HTTP/1.1 and HTTP/2) when hs has a TLS
+// configuration, plain HTTP otherwise.
+func serve(hs *http.Server, ln net.Listener) error {
+	l, limited := ln.(*limitListener)
+	if limited {
+		l.watch(hs)
+	}
+	if hs.TLSConfig != nil {
+		if limited {
+			l.protocols(hs.TLSConfig)
+		}
+		return hs.ServeTLS(ln, "", "")
+	}
+	return hs.Serve(ln)
 }

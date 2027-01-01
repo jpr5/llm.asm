@@ -1,0 +1,43 @@
+# The registers of a caller's that a function of the no-OS images writes on purpose.
+aarch64/baremetal/platform/api.s | gen_error:x21, gen_error:x23, gen_error:x22, gen_error:x24 | what it gives its caller, or takes on for him, in these registers: named above the function
+aarch64/baremetal/platform/api.s | stop_read:x26, js_raw:x26, js_ws:x26, js_null:x26, js_bool:x26, js_num:x26, js_str:x26, js_skip:x26 | the reader's place in the text (r12, x26): read and moved on by every function that reads a piece, for its caller
+aarch64/baremetal/platform/decide.s | qs_read:x26 | the reader's place in the text (r12, x26): read and moved on by every function that reads a piece, for its caller
+aarch64/baremetal/platform/decide.s | put_group:x24, put_own:x24, put_own:x20, put_cands:x24, put_cands:x20 | the writer's place in what is being put together: moved on for the caller
+aarch64/baremetal/platform/fmt.s | ryu_digits32:x21, ryu_digits32:x20, ryu_digits:x21, ryu_digits:x20, ryu_digits:x19, ryu_shortest:x19, ryu_shortest:x20, ryu_shortest:x21, ryu_shortest:x22, ryu_shortest:x23, ryu_shortest:x24, ryu_shortest:x25, ryu_shortest:x26, ryu_shortest:x27, ryu_shortest:x28 | what it gives its caller, or takes on for him, in these registers: named above the function
+aarch64/baremetal/platform/kernel.s | plat_frame_resume:x19, plat_frame_resume:x20, plat_frame_resume:x21, plat_frame_resume:x22, plat_frame_resume:x23, plat_frame_resume:x24, plat_frame_resume:x25, plat_frame_resume:x26, plat_frame_resume:x27, plat_frame_resume:x28, plat_fatal:x19, plat_exit:x19, plat_exit:x20 | does not come back to a caller
+aarch64/baremetal/platform/main.s | plat_no_mem:x19 | does not come back to a caller
+aarch64/baremetal/platform/power.s | power_off:x20, power_off:x19 | does not come back to a caller
+aarch64/baremetal/platform/rulevm.s | charge:x19, js_value:x24, js_value:x27, js_value:x19, js_text:x24, js_text:x19, printable:x19 | the count of steps that are left, kept in one register through the whole run of a rule (js_value, js_text: and the reader's place)
+aarch64/baremetal/platform/rulevm.s | js_blank:x24, js_number:x24 | the reader's place in the text (r12, x26): read and moved on by every function that reads a piece, for its caller
+aarch64/baremetal/platform/rulevm.s | dec_split:x25, dec_split:x26 | what it gives its caller, or takes on for him, in these registers: named above the function
+aarch64/baremetal/platform/smp.s | plat_cpu_park:x19, plat_cpu_park:x20, plat_cpu_park:x21 | does not come back to a caller
+aarch64/baremetal/platform/steer.s | st_read:x26 | the reader's place in the text (r12, x26): read and moved on by every function that reads a piece, for its caller
+aarch64/baremetal/platform/unused.s | un_unescape:x22, un_unescape:x23 | what it gives its caller, or takes on for him, in these registers: named above the function
+aarch64/baremetal/platform/unused.s | un_space:x26, un_text:x26, un_skip:x26, un_value:x26 | the reader's place in the text (r12, x26): read and moved on by every function that reads a piece, for its caller
+aarch64/baremetal/platform/unused.s | un_value:x20, un_way:x20 | the bytes in un_path, the way to the value at hand: longer for what is inside it, and un_value (value) puts it back
+aarch64/baremetal/platform/embed.inc | js_int:x26, count_items:x26, ids_scan:x26, ids_scan:x20, ids_scan:x21, doc_text:x26 | the reader's place in the text (r12, x26): read and moved on by every function that reads a piece, for its caller
+aarch64/baremetal/platform/vec.s | put_bytes:x20 | the writer's place in what is being put together: moved on for the caller
+aarch64/baremetal/platform/embed.inc | put_text:x20, put_emb_group:x20, put_prefix:x20, put_doc_group:x20 | the writer's place in what is being put together: moved on for the caller
+aarch64/baremetal/platform/verify.s | vf_parts:x19 | what it gives its caller, or takes on for him, in these registers: named above the function
+x86/baremetal/platform/api.asm | stop_read:r12, js_raw:r12, js_ws:r12, js_null:r12, js_bool:r12, js_num:r12, js_hex4:r12, js_str:r12, js_skip:r12 | the reader's place in the text (r12, x26): read and moved on by every function that reads a piece, for its caller
+x86/baremetal/platform/decide.asm | qs_read:r12 | the reader's place in the text (r12, x26): read and moved on by every function that reads a piece, for its caller
+x86/baremetal/platform/decide.asm | put_group:r12, put_group:rbp, put_own:rbp, put_cands:r12, put_cands:rbp | the writer's place in what is being put together: moved on for the caller
+x86/baremetal/platform/fmt.asm | ryu_digits32:r13, ryu_digits32:r14, ryu_digits32:r15, ryu_digits32:rbp, ryu_digits32:r12, ryu_digits:r13, ryu_digits:r12, ryu_digits:rbx, ryu_shortest:rbx, ryu_shortest:r12, ryu_shortest:r13, ryu_shortest:r14, ryu_shortest:r15 | what it gives its caller, or takes on for him, in these registers: named above the function
+x86/baremetal/platform/http.asm | http_serve:r12, http_serve:r13, http_serve:rbx | does not come back to a caller
+x86/baremetal/platform/kernel.asm | kernel_main:rbp, plat_exit:rbx | does not come back to a caller
+x86/baremetal/platform/late.asm | file:r12 | what it gives its caller, or takes on for him, in these registers: named above the function
+x86/baremetal/platform/msgs.asm | msgs_read:r12 | the reader's place in the text (r12, x26): read and moved on by every function that reads a piece, for its caller
+x86/baremetal/platform/nvme.asm | refused:rbx, asked:r12, asked:r13, asked:rbp, asked:r15, submit:rbp, submit:r13, submit:r12, submit:r15 | what it gives its caller, or takes on for him, in these registers: named above the function
+x86/baremetal/platform/rulevm.asm | text_at:r12, js_blank:r12, hex4:r12, js_number:r12 | the reader's place in the text (r12, x26): read and moved on by every function that reads a piece, for its caller
+x86/baremetal/platform/rulevm.asm | charge:rbp, same_bytes:rbp, node_find:rbp, node_set:rbp, node_sort:rbp, json_read:rbp, js_value:r12, js_value:r15, js_value:rbp, js_text:r12, js_text:rbp, quoted:rbp, dump:rbp, printable:rbp | the count of steps that are left, kept in one register through the whole run of a rule (js_value, js_text: and the reader's place)
+x86/baremetal/platform/rulevm.asm | dec_split:r12, dec_split:r13, dec_double:rbx, pack:r15, pack:r12, pack:r13, pack:r14, pack:rbx, pack:rbp | what it gives its caller, or takes on for him, in these registers: named above the function
+x86/baremetal/platform/smp.asm | cpu_self_id:rbx | what it gives its caller, or takes on for him, in these registers: named above the function
+x86/baremetal/platform/smp.asm | plat_cpu_park:rbx, plat_cpu_park:r12, plat_cpu_park:r13, plat_cpu_park:rbp | does not come back to a caller
+x86/baremetal/platform/unused.asm | unescape:rbx | what it gives its caller, or takes on for him, in these registers: named above the function
+x86/baremetal/platform/unused.asm | space:r12, text:r12, skip:r12, value:r12 | the reader's place in the text (r12, x26): read and moved on by every function that reads a piece, for its caller
+x86/baremetal/platform/unused.asm | path:r15 | the bytes in un_path, the way to the value at hand: longer for what is inside it, and un_value (value) puts it back
+x86/baremetal/platform/steer.asm | st_read:r12 | the reader's place in the text (r12, x26): read and moved on by every function that reads a piece, for its caller
+x86/baremetal/platform/embed.inc | js_int:r12, count_items:r12, doc_text:r12 | the reader's place in the text (r12, x26): read and moved on by every function that reads a piece, for its caller
+x86/baremetal/platform/embed.inc | seg_tok:rbp, put_text:rbp, put_emb_group:rbp, put_prefix:rbp, put_doc_group:rbp | the writer's place in what is being put together: moved on for the caller
+x86/baremetal/platform/vec.asm | seg_mark:rbp, seg_text_open:rbp, put_bytes:rbp | the writer's place in what is being put together: moved on for the caller
+x86/baremetal/platform/verify.asm | vf_parts:r12 | what it gives its caller, or takes on for him, in these registers: named above the function

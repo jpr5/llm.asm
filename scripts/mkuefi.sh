@@ -33,7 +33,8 @@ python3 "$ROOT/scripts/mkuefi_img.py" --loader "$LOADER" --kernel "$KERNEL" \
 if [[ "${RUN:-0}" == "1" ]]; then
     ACCEL=(-cpu max)
     [[ -w /dev/kvm ]] && ACCEL=(-enable-kvm -cpu host)
+    q_img=$(python3 "$ROOT/scripts/qemu_file.py" "$OUT_IMG")
     exec qemu-system-x86_64 -machine q35 "${ACCEL[@]}" -m "${RAM:-14G}" -smp "${SMP:-4}" \
-        -bios "$OVMF" -drive file="$OUT_IMG",format=raw,if=virtio \
+        -bios "$OVMF" -drive file="$q_img",format=raw,if=virtio \
         -nographic -no-reboot
 fi

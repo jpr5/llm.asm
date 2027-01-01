@@ -1,0 +1,19 @@
+# How often each function of tie asks a cloud by a name or a mark, or reads one, and what decides in its place (by_mark.py says how a reason begins).
+
+server/internal/start/aws.go | 2 x aws.network | settled: which network is the account's default one says AWS, and the routes are asked for by the network's id
+server/internal/start/aws.go | aws.images | settled: the account that the image is in, which AWS says: the release's, or in a region without it the user's own, and then fromRelease() has to agree
+server/internal/start/aws.go | aws.machines | id: it only fetches; mine() and Left() say which of them is ours
+server/internal/start/aws.go | aws.mine | id: the machine's id, and without one the number that it was launched with, which no tag changes
+server/internal/start/aws.go | 5 x aws.Left | id: owners.ours: the ids of the machine, its disk and its security group, else the number of the launch and the group's description, which are settled when they are made
+server/internal/start/aws.go | 4 x aws.List | shown: tie list's table; tie verify and tie stop look again
+server/internal/start/region.go | aws.offered | shown: the machine types that AWS has in a region, which nobody in the account can change
+server/internal/start/azure.go | azure.Address | settled: the machine in the resource group whose name has this start's number; its vmId is kept, and has to stay the same (itIs)
+server/internal/start/azure.go | azure.Console | shown: the end of the machine's console, for the user
+server/internal/start/azure.go | 3 x azure.Left | settled: owners.ours: the group's own name with the start's number in it, which no group changes; one that has only the server's name is a reason to stop
+server/internal/start/azure.go | 2 x azure.List | shown: tie list's table
+server/internal/start/google.go | 2 x google.Address | id: the machine's id, which has to stay the one that was made
+server/internal/start/google.go | google.Console | shown: the end of the machine's console, for the user
+server/internal/start/google.go | 4 x google.Left | id: owners.ours: the machine's id; without it, and for the others, the network that they are in, whose description nobody can change
+server/internal/start/google.go | 3 x google.List | shown: tie list's table
+server/internal/imagebuild/ami.go | Build.machineImage | id: the AMI's id, which the build has written down beside the disk; one of the same name that isn't it is a reason to stop
+server/cmd/tie/verify_image.go | plainVerify.inImage | refuses: the image's own label has to be the checksum of the manifest in it, else the check fails

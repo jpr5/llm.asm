@@ -19,7 +19,6 @@ import logging
 import os
 import re
 import shutil
-import socket
 import ssl
 import struct
 import subprocess
@@ -35,6 +34,9 @@ from virt.firmware.varstore import edk2
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from cc_image import carried, ours, variables  # noqa: E402
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+from qemu_file import qemu_file  # noqa: E402
+from own_port import free_port      # noqa: E402
 
 logging.disable(logging.CRITICAL)
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -73,7 +75,7 @@ def found(pattern, text):
 class Machine:
     """One start of a disk image. log is what the serial console shows."""
 
-    def __init__(self, out, disk, secure=True, user_data="TIE_TOKEN=%s\nENGINE_PATH=/bin/sh\n" % TOKEN, options=None, smbios=None, nvme=False, beside=None):
+    def __init__(self, out, disk, secure=True, user_data="TIE_API_KEY=%s\nTIE_ENGINE_PATH=/bin/sh\n" % TOKEN, options=None, smbios=None, nvme=False, beside=None):
         self.dir = tempfile.mkdtemp(prefix="cc-image-")
         d, self.log = self.dir, ""
         self.variables(out, secure, options)
@@ -83,22 +85,20 @@ class Machine:
             f.write(user_data)
         subprocess.run(["swtpm", "socket", "--tpm2", "--tpmstate", "dir=" + d, "--ctrl", "type=unixio,path=" + d + "/tpm",
                         "--daemon", "--terminate"], check=True)
-        with socket.socket() as s:
-            s.bind(("127.0.0.1", 0))
-            self.port = s.getsockname()[1]
+        self.port = free_port()
         a = ["qemu-system-x86_64", "-machine", "q35,smm=on,accel=" + ("kvm" if KVM else "tcg"), "-cpu", "host" if KVM else "max",
              "-smp", "2", "-m", "3G", "-display", "none", "-no-reboot", "-nodefaults", "-serial", "stdio",
              "-global", "driver=cfi.pflash01,property=secure,value=on", "-global", "ICH9-LPC.disable_s3=1",
-             "-drive", "if=pflash,format=raw,unit=0,readonly=on,file=" + OVMF + "/OVMF_CODE_4M.secboot.fd",
-             "-drive", "if=pflash,format=raw,unit=1,file=" + d + "/vars.fd",
+             "-drive", "if=pflash,format=raw,unit=0,readonly=on,file=" + qemu_file(OVMF + "/OVMF_CODE_4M.secboot.fd"),
+             "-drive", "if=pflash,format=raw,unit=1,file=" + qemu_file(d + "/vars.fd"),
              "-chardev", "socket,id=t,path=" + d + "/tpm", "-tpmdev", "emulator,id=tpm0,chardev=t", "-device", "tpm-crb,tpmdev=tpm0",
-             "-drive", "if=none,id=d,format=raw,snapshot=on,file=" + disk,
+             "-drive", "if=none,id=d,format=raw,snapshot=on,file=" + qemu_file(disk),
              "-netdev", "user,id=n,net=169.254.169.0/24,host=169.254.169.2,dns=169.254.169.3,dhcpstart=169.254.169.15,"
              "guestfwd=tcp:169.254.169.254:80-cmd:%s %s/metadata.py %s/user-data,hostfwd=tcp:127.0.0.1:%d-:8443" % (sys.executable, d, d, self.port),
              "-device", "virtio-net-pci,netdev=n,romfile="]
         a += ["-device", "nvme,drive=d,serial=1,bootindex=0"] if nvme else ["-device", "virtio-scsi-pci", "-device", "scsi-hd,drive=d,bootindex=0"]
         if beside:
-            a += ["-drive", "if=none,id=e,format=raw,readonly=on,file=" + beside, "-device", "virtio-scsi-pci", "-device", "scsi-hd,drive=e"]
+            a += ["-drive", "if=none,id=e,format=raw,readonly=on,file=" + qemu_file(beside), "-device", "virtio-scsi-pci", "-device", "scsi-hd,drive=e"]
         if smbios:
             a += ["-smbios", "type=11,value=" + smbios]
         self.p = subprocess.Popen(a, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -282,7 +282,7 @@ class Tests:
                 self.check("1 of its" in str(e), "broken every time: %s" % e)
             wrong = [bytes(log[:i]) + bytes([log[i] ^ 1]) + bytes(log[i + 1:]) for i in digests(log)]
             self.check(len(wrong) > 4 and all(replay(w) != got for w in wrong), "a log with one bit of any digest changed would fail (%d tried)" % len(wrong))
-            self.check("not used: ENGINE_PATH" in said, "a setting that is not ours in the user data is not used")
+            self.check("not used: TIE_ENGINE_PATH" in said, "a setting that is not ours in the user data is not used")
             self.check(m.request("/v1/models", token=None)[0] == 401 and m.request("/v1/models", token="other")[0] == 401, "no token, wrong token: 401")
             status, a = m.request("/v1/chat/completions", body={"messages": [{"role": "user", "content": "hi"}], "max_tokens": 4, "receipt": True})
             self.check(status == 200 and a["usage"]["completion_tokens"] > 0, "an answer over HTTPS with the token", m)
@@ -381,7 +381,7 @@ class Tests:
             self.check(not m.has("starting the server") and m.request("/healthz")[0] == 0, "and opens no port")
             self.check(m.wait("Power down", 60), "and turns the machine off", m)
         with Machine(self.plain, self.disk(self.plain), user_data="# nothing\n") as m:
-            self.check(m.wait("STOPPED: .*no TIE_TOKEN"), "no token in the user data: stops", m)
+            self.check(m.wait("STOPPED: .*no TIE_API_KEY"), "no token in the user data: stops", m)
         with Machine(self.plain, self.disk(self.plain), user_data="") as m:
             self.check(m.wait("STOPPED: .*no user data"), "no user data: stops", m)
         with Machine(self.test, self.disk(self.test), secure=False) as m:

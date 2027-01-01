@@ -1,0 +1,168 @@
+# What the CPU engines call or jump to through a register or memory, and where the address is from (rules/jumps.py).
+# FILE | FUNCTION=HOW-MANY .. | code, frame or the variables, none of which is in .bss | what they are
+
+# --- x86-64
+shared/arch.asm | 4 x arch_qk_group | code: one of two RoPE routines
+shared/att_heads.inc | 4 x gah_rows | code: tables of kernels beside the code, by half the heads and the cache's floats, both of the model as it was checked
+shared/chat.inc | 3 x chat_render | code: jump tables behind the code: a template's step, which is a byte of our own rules
+shared/gemma.inc | 2 x gmx_j_gu, gmx_j_h, gmx_j_dn | code: the kernel for rows in groups, one of two
+shared/model_gate.asm | gt_call | gt_need: the caller's own way to the file's bytes
+shared/gguf.asm | ld_call | ld_op_read ld_op_alloc ld_op_free ld_view: what the platform gave the loader
+shared/deepseek.inc | ds_run | code: what its caller names
+shared/gguf.asm | gg_header | code: one of two families' checks of the shape
+shared/gguf.asm | gg_parse | g_tpl_seen: whom the file's chat template is shown to
+shared/gguf.asm | gg_rows | code: a row's converter, one of two
+shared/gguf_rows.inc | gg_row_f32 | code: the decoder of the row's type, out of the function's own branches
+shared/matmul.asm | q4k_range_body, q4_batch_range | q4k_fn1 q4k_fnb: the Q4_K kernels that this CPU takes
+shared/q4ksel.inc | q4k_layout | q4k_fnl: their layout
+shared/matmul_cr.inc | 2 x cr_any | code: tables of kernels beside the code, by the matrix's weight type, which the loader gave it
+shared/matmul_mx.inc | mxf4_tile_range | frame: the kernel for a row, chosen in the same function
+shared/matmul_nv.inc | nvf4_rows | frame: the same
+shared/gptoss.inc | 2 x go_moe, 2 x go_moe_chunk, go_j_gh, go_j_grt, go_moe_chunk_g | go_actp go_routep go_lgtp go_pickp: the family's activation and choice of experts, which its setup puts there
+shared/moe.inc | moe_gu_range, moe_dn_range, 2 x moe_ggu_range, 2 x moe_pgu_range, 2 x moe_pdn_range | moe_j: the experts' kernels, in the job
+shared/nemoe.inc | NMG_ROWS | code: the kernel for rows in groups, one of three
+shared/qwen4.inc | q4_pj | code: what its caller names
+shared/qwen4.inc | q4_pj_rows | q4_pj_fn: the step that waits for the pool
+shared/threads.asm | tp_run | code: what its caller names
+shared/threads.asm | tp_run_rows | tp_W: the function of the pool's job
+shared/transformer.asm | TAP_CALL | code: the learning system's own tap_emit, which it puts there itself (with BARE_METAL alone; our engines have neither the call nor the place)
+shared/transformer.asm | tp_run | code: what its caller names
+shared/transformer.asm | 3 x gqa_attn_ctx, 4 x GA_BLOCK | frame: the attention's kernel, chosen in the same function
+
+shared/guess.asm | gs_make | gs_layer: gr_make, or none (gr_layer, guess_rows.inc)
+shared/ple.inc | ple_ahead | frame: the family's window (q4_ahead, ds_ahead), an address of ours that its caller gives
+# --- ARM64
+aarch64/chat.inc | CT_JUMP | code: a table of offsets behind the code
+aarch64/gemma.inc | 2 x gm_j_gu, gm_j_dn | gmx_job: the experts' kernels, in the job
+aarch64/model_gate.s | model_gate, model_gate_line | gate_from: as on x86-64
+aarch64/gguf.s | gg_parse | g_tpl_seen: as on x86-64
+aarch64/gguf.s | 2 x gg_item, 2 x gg_conv_rows | gg_fmt_tab: a type's converter
+aarch64/deepseek.inc | ds_run | code: what its caller names
+aarch64/gptoss.inc | 2 x go_moe, 2 x go_moe_chunk, go_j_h, go_j_rt, go_moe_chunk_g | go_actp go_routep go_lgtp go_pickp: as on x86-64
+aarch64/gptoss.inc | go_range | go_job: the experts' kernel, in the job
+aarch64/gptoss.inc | go_j_mm | code: the kernel for rows in groups, one of two
+aarch64/inkling.inc | ik_j_x | ik_xfn: the experts' kernel
+aarch64/jgram.s | jg_unwind | frame: back to jg_compile's caller
+aarch64/loader.s | 5 x model_load | ld_enough g_ld gg_conv ld_rps: whether the memory is enough; the platform's functions; a type's converter; a layout's repack
+aarch64/loader.s | ld_read, ld_alloc, ld_free | g_ld: the platform's functions
+aarch64/loader.s | gg_q6_room | ld_room: what says how much memory is left, which ld_linux_load puts there; an image has none
+aarch64/loader.s | ld_linux_read, ld_linux_map | ld_parts: files_at of parts.inc or 0, which model_init puts there before the load
+aarch64/matmul.s | q8b_plain | q8_hit_xfn q8_miss_xfn: the kernel for one vector, that its caller names
+aarch64/moe.inc | 3 x moe_bgu_range, 2 x moe_bdn_range, moe_q40_range | moe_job: the experts' kernels, in the job
+aarch64/q6k.inc | q6_dispatch, 2 x q6m_range_x | q8_miss_fn q8_hit_xfn q8_miss_xfn: the kernels that this CPU takes
+aarch64/q8il.inc | q8_register, q8_emb_row, 2 x q8i_scratch | q8_rp_fn q8_hit_fn: their layouts, and back
+aarch64/q8sel.inc | 3 x matmul_q8_0_range | q8_hit_fn q8_miss_fn q8_hit_bfn: the kernels that this CPU takes
+aarch64/transformer.s | gqa_attn_range | tp_ctl: the function of the pool's job
+
+aarch64/guess.s | gs_make | gs_layer: gr_make, or none (gr_layer, guess_rows.inc)
+# --- the GPU engines, x86-64: the front end, the worker, the op runtime.  A request's callbacks (GR_*) are its host's: the container's worker has
+# --- its requests in front of its buffers (g_req, g_sq); an image without an operating system has them in platform/api.asm
+gpu/bm/blob_shim.asm | sys_mmap_anon, host_ahead | g_env: the engine's table of functions
+gpu/bm/engine.asm | 2 x call_es | g_blob g_bt g_ms g_ops g_fe: what its caller names, from the blob's own tables, the front end's or the family's
+gpu/bm/engine.asm | engine_load, 3 x engine_init, 2 x fill_env | code: the family's table
+gpu/bm/engine.asm | engine_init | g_fe: the front end's table
+gpu/bm/engine.asm | engine_init | code: one of the two front ends' tables
+gpu/bm/engine.asm | 3 x front_init | code: one of the two front ends' tables
+gpu/bm/engine.asm | file_why | code: the front ends' tables
+gpu/bm/engine.asm | engine_gate | code: one of the two front ends' tables
+gpu/bm/engine.asm | engine_open | g_fe: the front end's table
+gpu/bm/engine.asm | 4 x engine_start | g_steer_of g_fe tools_code g_req: what an image steers with, the front end's table, the rules of tools, the request's frame
+gpu/bm/engine.asm | hook_poll, send_prompt | g_req: the request's callbacks
+gpu/bm/engine.asm | 5 x engine_step, 2 x send_told | g_fe g_req: the front end's table, the request's callbacks
+gpu/bm/frames.inc | 6 x seg_parse | g_fe: the front end's table
+gpu/bm/frames.inc | frame_step, result | g_req: the request's callbacks
+gpu/bm/request.inc | rq_end | g_fe: the front end's table
+gpu/bm/front.asm | fe_chat | frame: its caller's argument (tools_code), kept in a register
+gpu/bm/linux/family.asm | nv_alloc, nv_dma_copy | p_alloc p_dma_copy: the driver code in use, one of four
+gpu/bm/linux/fill.inc | fill_alloc, 2 x fill_these | fill_next env: the host's own allocation, its table
+gpu/bm/linux/front.asm | 5 x _start | code: one of the two front ends' tables
+gpu/bm/linux/main.asm | LO_RUN, encode, score, slots, probe, 2 x ids, 2 x bench, check_fit | ops: the runtime's table
+gpu/bm/linux/main.asm | log_alloc | code: one of two functions, chosen in the line before
+gpu/bm/linux/main.asm | host_alloc | env: the host's table
+gpu/bm/linux/main.asm | dump_back | g_fam_back: 0, or a card in confidential mode's
+gpu/bm/many.inc | 3 x ml_send | g_fe g_sq: the front end's table, the slot's request
+gpu/bm/runtime/ops/encoders/qmd3.asm | enc_run | ops_while: 0, or the pack's code (kernels/sm86/qwen4_ple.inc)
+gpu/bm/runtime/ops/encoders/qmd3.asm | 3 x enc_turn | g_fam_arm g_fam_turn: a card in confidential mode's
+gpu/bm/runtime/ops/graph.asm | conv_row, select, 2 x emit | code: a row of the pack's table
+gpu/bm/runtime/ops/prog.asm | fam_alloc, fam_dma, fam_submit, fam_wait, fam_qmd, say | g_env: the host's table
+gpu/bm/runtime/ops/prog.asm | 2 x lo_prefill | g_env: the host's table; ops_look: 0, or the pack's code (kernels/sm86/qwen4_ple.inc)
+gpu/bm/runtime/ops/prog.asm | fam_send, 2 x alloc_forms | g_fam_send g_fam_back: 0, or a card in confidential mode's
+gpu/bm/runtime/ops/slots.inc | sl_come_back | g_fam_back: alloc_forms has compared it with 0 right before
+gpu/bm/runtime/ops/prog.asm | up_one | code: the converter in the pack's table of layouts
+gpu/bm/runtime/ops/recode.inc | rc_blocks | code: one of two converters
+gpu/bm/runtime/ops/recode.inc | rc_one | code: the table recodes, in .rodata
+gpu/bm/runtime/ops/tok.asm | fatal | saved_at: back to its caller's caller
+gpu/vfio/worker.asm | send_ready | g_fe: the front end's table
+gpu/vfio/loader.asm | _start | frame: where the image begins, whose header the loader has just checked
+gpu/vfio/amd/host_test.asm | thread | frame: back to its caller, in the new thread (a test)
+
+# --- the GPU engines, ARM64: macOS's and the DGX Spark's
+gpu/arm64/prog_nv.inc | load | frame: the converter in the pack's table of layouts
+gpu/arm64/draft_nv.inc | dr_eights | code: one of two converters, by what the matrix is
+gpu/arm64/rec.s | conv_row, 2 x emit, select | code: a row of the pack's table
+gpu/metal/args.s | args_read | code: the table of options beside the code
+gpu/metal/backend.s | bk_launch | code: a row of the pack's table
+gpu/metal/cpurows.s | rows_f32 | code: a type's converter, out of the loader's table
+gpu/metal/opsrt.s | ops_alloc, ops_map, ops_begin, ops_end, 2 x ops_run, 2 x ops_flush, ops_rec | g_bk: the backend's table
+gpu/metal/standin.s | si_piece | code: a type's converter, which rows_q8 names
+
+# --- the no-OS images: x86-64
+x86/baremetal/engine/asmllm.asm | engine_load, 2 x la_table | g_env: the platform's functions for the loader
+x86/baremetal/engine/asmllm.asm | build_frame, engine_generate, 2 x rx_part | g_sl_req g_jobs g_req: the callbacks in a request's record
+x86/baremetal/engine/echo.asm | engine_step, prompt_ids, piece_lp, engine_generate | g_jobs g_req: the callbacks in a request's record (the engine for tests)
+x86/baremetal/engine/linux_abi.asm | la_syscall | frame g_la_clone_frame: back to the guest
+x86/baremetal/platform/clock.asm | 3 x measure | code: what its caller names
+x86/baremetal/platform/cvmprobe.asm | 7 x cvm_probe_efi, esubmit | g_efi_systab g_tcg2 frame: the firmware's tables, before the image takes the machine over
+x86/baremetal/platform/decide.asm | put_map | code: what its caller names
+x86/baremetal/platform/efi.asm | 11 x efi_entry | g_efi_systab g_efi_root frame: the firmware's tables, before the image takes the machine over
+x86/baremetal/platform/efi.asm | 1 x efi_cfg, 1 x efi_read_on, 2 x efi_slurp | g_efi_root frame: a file of the firmware's, open while it is read
+x86/baremetal/platform/efi.asm | 2 x efi_file_read | g_efi_model g_part_file: a file of the firmware's, open while it is read
+x86/baremetal/platform/efi.asm | efi_pages_alloc, efi_pages_free, 2 x efi_alloc_high, efi_load_alloc, efi_load_free, efi_puts, efi_has | g_efi_systab: the firmware's tables, before the image takes the machine over
+x86/baremetal/platform/efi.asm | efi_open | g_efi_root: a file of the firmware's, open while it is read
+x86/baremetal/platform/evidence.asm | tcg2_locate, tcg2_extend, 2 x log_copy | g_tcg2 g_efi_systab: the firmware's tables, before the image takes the machine over
+x86/baremetal/platform/google.asm | efi_extend | g_tcg2_at: the firmware's tables, before the image takes the machine over
+x86/baremetal/platform/http.asm | ob_num | code: what its caller names, or one of two ways to write a number
+x86/baremetal/platform/hv_call.asm | hv_hvc | code: the page that the hypervisor fills
+x86/baremetal/platform/kernel.asm | efi_reset | g_efi_systab: the firmware's restart
+x86/baremetal/platform/nic.asm | 2 x nic_init | code: the table of drivers
+x86/baremetal/platform/nic.asm | nic_tx, nic_rx, nic_retry, nic_json | g_nic: its line of the table of drivers, which is a constant
+x86/baremetal/platform/nvme.asm | 4 x nvme_efi_note | g_efi_systab frame: the firmware's tables, before the image takes the machine over
+x86/baremetal/platform/pager.asm | 2 x pg_pass | frame: what its caller names
+x86/baremetal/platform/pager.asm | 2 x frames, fat_files | g_efi_systab: the firmware's tables, before the image takes the machine over
+x86/baremetal/platform/pager.asm | vol_read | g_pg_bio: the firmware's disk, before the image takes the machine over
+x86/baremetal/platform/parts.asm | 4 x file_open, parts_extra, parts_close | g_part_file frame: a file of the firmware's, open while it is read
+x86/baremetal/platform/ple.asm | ple_load | frame: a file of the firmware's, open while it is read
+x86/baremetal/platform/power.asm | power_off | g_power_bye: who wants to know before the power goes off
+x86/baremetal/platform/rulevm.asm | vm_next | code: a jump table beside the code, by a byte of our own rules' program, which is a constant
+x86/baremetal/platform/selftest.asm | selftest_run, st_exec | code: the self-test's own table and page
+x86/baremetal/platform/smp.asm | plat_cpu_park | g_cpus: the function that a core was given
+x86/baremetal/platform/smp.asm | pf_claim | g_pf: the function of the cores' job
+x86/baremetal/platform/smp.asm | tramp_lm64 | code: where a core goes on that has just started
+x86/baremetal/platform/tdx.asm | stub | stub_to: where the stub goes on
+x86/baremetal/platform/tls.asm | tls_guard | code: what its caller names
+x86/baremetal/platform/watchdog.asm | 2 x wd_efi, wd_fire | g_efi_systab: the firmware's variables
+
+# --- the no-OS images: ARM64
+aarch64/ple.inc | ple_ahead | frame: the family's window (qwen4_prefill, ds_ahead), an address of ours that its caller gives
+aarch64/baremetal/engine/asmllm.s | 2 x la_table | g_env: the platform's functions for the loader
+aarch64/baremetal/engine/asmllm.s | build_frame, engine_generate, 2 x rx_part | g_sl_req g_jobs g_req: the callbacks in a request's record
+aarch64/baremetal/engine/echo.s | engine_step, prompt_ids, piece_lp, engine_generate | g_jobs g_req: the callbacks in a request's record (the engine for tests)
+aarch64/baremetal/platform/decide.s | put_map | code: what its caller names
+aarch64/baremetal/platform/efi.s | 9 x efi_entry | g_efi_systab g_efi_root frame: the firmware's tables, before the image takes the machine over
+aarch64/baremetal/platform/efi.s | 1 x efi_cfg, 1 x efi_read_on, 2 x efi_slurp | g_efi_root frame: a file of the firmware's, open while it is read
+aarch64/baremetal/platform/efi.s | 2 x efi_file_read | g_efi_model g_part_file: a file of the firmware's, open while it is read
+aarch64/baremetal/platform/efi.s | efi_pages_alloc, efi_pages_free, efi_load_alloc, efi_load_free, efi_puts, efi_has | g_efi_systab: the firmware's tables, before the image takes the machine over
+aarch64/baremetal/platform/efi.s | efi_open | g_efi_root: a file of the firmware's, open while it is read
+aarch64/baremetal/platform/http.s | ob_f32 | code: what its caller names, or one of two ways to write a number
+aarch64/baremetal/platform/kernel.s | trap_sync_sp0 | g_trap_hook: whom a fault is told, put there at the start
+aarch64/baremetal/platform/nic.s | nic_init | code: the table of drivers
+aarch64/baremetal/platform/nic.s | nic_tx, nic_rx, nic_retry, nic_json | g_nic: its line of the table of drivers, which is a constant
+aarch64/baremetal/platform/nitro.s | tcg2_locate, extend, log_copy | g_tcg2 g_efi_systab: the firmware's tables, before the image takes the machine over
+aarch64/baremetal/platform/parts.s | 4 x file_open, parts_extra, parts_close | g_part_file frame: a file of the firmware's, open while it is read
+aarch64/baremetal/platform/power.s | power_off | g_power_bye: who wants to know before the power goes off
+aarch64/baremetal/platform/rulevm.s | vm_next | code: a jump table beside the code, by a byte of our own rules' program, which is a constant
+aarch64/baremetal/platform/selftest.s | selftest_run, st_exec | code: the self-test's own table and page
+aarch64/baremetal/platform/smp.s | secondary_entry | g_cpus: the function that a core was given
+aarch64/baremetal/platform/smp.s | pf_claim | g_pf: the function of the cores' job
+aarch64/baremetal/platform/tls.s | tls_guard | code: what its caller names
+aarch64/baremetal/platform/watchdog.s | 2 x wd_efi, wd_fire | g_efi_systab: the firmware's variables

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""embed_width_test.py TIE_GPU [--guard build/guard_run]
+"""embed_width_test.py TIE_GPU [--guard build/guard_run] | TIE_GPU --copied
 
 How long an embedding model's vectors may be, on the GPU containers' engine without a GPU (TIE_GPU:
 scripts/gpu/null_linux.sh; the no-OS GPU images have the same check in the same engine):
@@ -9,6 +9,8 @@ scripts/gpu/null_linux.sh; the no-OS GPU images have the same check in the same 
              keys alone don't show, once the model is loaded
   two ways   a file that two readers take for different models (a key twice): refused, before anything is asked of it
   as long    the longest that the kernels' shapes allow under that starts, and a POINT gets its HIDDEN, whole
+  --copied   TIE_GPU is scripts/gpu/test_choice.sh's, whose GPU has a file's numbers where the engine copies the head's from: HIDDEN has
+             those, bit for bit.  (A kernel that is told to write into the computer's memory reaches it on some cards alone.)
 
 The null family's memory is made larger in a copy of the program, for a file of 2.5 GB.  The files are Qwen3-Embedding's kind with weights of zero, as holes: they take no room on the disk.
 """
@@ -26,7 +28,7 @@ sys.path[:0] = [os.path.join(ROOT, "aarch64", "tests"), os.path.join(ROOT, "scri
 import fuzz_gguf  # noqa: E402
 import gen_gguf as g  # noqa: E402
 
-REFUSED, READY, DONE, HIDDEN, POINT = 78, 0x81, 0x83, 0x87, 4
+REFUSED, READY, DONE, ERROR, HIDDEN, POINT = 78, 0x81, 0x83, 0x84, 0x87, 4
 FF, HEADS, KV_HEADS, HEAD = 512, 2, 1, 128
 
 
@@ -51,17 +53,17 @@ def write(path, small, dim, pooling=(3,), more=()):
         f.truncate(len(b) + -len(b) % 32 + at)
 
 
-def ask(cmd, frame):
-    """(status, its frames up to the DONE of FRAME, its log): with nothing to answer, up to its end"""
+def ask(cmd, frame, fds=()):
+    """(status, its frames up to the DONE or the ERROR of FRAME, its log): with nothing to answer, up to its end"""
     with tempfile.TemporaryFile() as log:
-        p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log)
+        p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log, pass_fds=fds)
         try:
             p.stdin.write(frame)
             p.stdin.flush()
         except BrokenPipeError:
             pass
         frames = []
-        while not frames or frames[-1][0] != DONE:
+        while not frames or frames[-1][0] not in (DONE, ERROR):
             h = p.stdout.read(8)
             if len(h) < 8:
                 break
@@ -80,6 +82,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("gpu", type=os.path.abspath)
     ap.add_argument("--guard", type=os.path.abspath)
+    ap.add_argument("--copied", action="store_true")
     a = ap.parse_args()
     bad = 0
 
@@ -103,6 +106,18 @@ def main():
         os.chmod(gpu, 0o755)
         with open(small, "wb") as f:
             f.write(g.build(np.random.default_rng(7), open(os.path.join(g.HERE, "qwen3_chat_template.jinja"), "rb").read())[0])
+        if a.copied:
+            write(p, small, 1024)
+            for mode in ("--fast", "--exact"):
+                row = np.random.default_rng(3).normal(size=1024).astype("<f4").tobytes()
+                with tempfile.TemporaryFile() as f:         # {u64 the next row, rows from 4096 on}
+                    f.write(bytes(4096) + row)
+                    f.flush()
+                    os.dup2(f.fileno(), 9)
+                    rc, frames, err = ask([gpu, "-m", p, "-c", "512", "-t", "1", mode, "--worker"], point, (9,))
+                hidden = [b[16:] for t, b in frames if t == HIDDEN]
+                check("%s: the vector is what the GPU has" % mode[2:], rc == 0 and hidden == [row], "%d: %s" % (rc, "zeros" if hidden and not any(hidden[0]) else err.split("\n")[-1]))
+            sys.exit(bool(bad))
         for mode in ("--fast", "--exact"):
             for dim, fits in ((16128, True), (16384, False), (32768, False)):
                 write(p, small, dim)

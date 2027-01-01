@@ -4,17 +4,19 @@
 A model's memory outside its KV cache (Mamba-2 and DeltaNet states, the buffers of Qwen4's indexer) is there when the
 engine says READY, or the engine doesn't start and says so in a line.  Generated files whose numbers make that memory
 large, with a machine's memory as a cgroup (--cgroup-root) says it:
-  - too little of it: status 2, the line, no READY;
+  - too little of it: status 78 and the line that says how much the model needs, before a weight is read; and with
+    --no-mem-check, behind that look, status 2 and the state's own line; no READY in either;
   - enough of it: READY, and the process has the state's pages by then;
   - Qwen4: a context that doesn't fit beside the rows its indexer keeps is lowered.
 --bin is the default x86-64 build or the ARM64 engine, --bin35 the x86-64 build that reads the Qwen3.5 family."""
-import argparse, os, resource, shlex, struct, subprocess, sys, tempfile
+import argparse, os, re, resource, shlex, struct, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "../../scripts"))
 import fuzz_gguf  # noqa: E402
 
 LINE = b"not enough memory for the model's recurrent state"
+NEEDS = re.compile(rb"not enough memory: the model needs (\d+) MiB, and (\d+) MiB are available here")      # mem_enough
 fails = 0
 
 
@@ -76,6 +78,10 @@ def main():
         fuzz_gguf.apply(g, [["num", g.arch + ".ssm." + k, v] for k, v in (("state_size", n), ("time_step_rank", heads), ("inner_size", 128 * heads),
                                 ("group_count", 1))] + [["fit"], ["again"]], big)
         rc, ready, err, _ = worker(run + [a.bin, "-m", big, "--cgroup-root", small] + opt)
+        m = NEEDS.search(err)
+        check("Mamba-2 state of %d MiB, 400 MiB of memory: the need has the state in it, refused before the weights" % mib,
+              rc == 78 and not ready and m and int(m[1]) >= mib and int(m[2]) <= 400, "status %s, READY %s, %r" % (rc, bool(ready), err[-200:]))
+        rc, ready, err, _ = worker(run + [a.bin, "-m", big, "--cgroup-root", small, "--no-mem-check"] + opt)
         check("Mamba-2 state of %d MiB, 400 MiB of memory: refused" % mib, rc == 2 and not ready and LINE in err,
               "status %s, READY %s, %r" % (rc, bool(ready), err[-200:]))
         rc, ready, err, rss = worker(run + [a.bin, "-m", big, "--cgroup-root", large] + opt)
@@ -92,7 +98,7 @@ def main():
         fuzz_gguf.apply(g, [["num", "qwen4exp.context_length", ctx], ["num", "qwen4exp.attention.indexer.top_k", topk]], q)
         kv = dict(map(tuple, g.kv))
         num = lambda k: fuzz_gguf.number(kv, g.arch, k)
-        trunk = num("block_count") - num("nextn_predict_layers")            # (its MTP block isn't run)
+        trunk = num("block_count") - num("nextn_predict_layers")            # (its MTP block has no index)
         full = sum(1 for t in g.tn if t[0].endswith("indexer.q_proj.weight") and int(t[0].split(".")[1]) < trunk)
         cache = full * ctx * num("attention.head_count_kv") * num("attention.key_length") * 4 * 2 >> 20    # MiB, K and V of float32
         root = cgroup(os.path.join(tmp, "one"), cache * 3 // 2)             # room for the cache, not for a copy of it too

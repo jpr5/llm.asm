@@ -1,0 +1,23 @@
+# What the GPU engines' readers write outside of a request's record (gpu/bm/reader_rules.inc), and whose it is.
+# --- the engine's own, or a word that one function sets and reads
+gpu/bm/engine.asm | g_chunks | a count of passes since the start, for the host's look at whether the engine is alive
+gpu/bm/engine.asm | 2 x g_on_es | call_es: whose stack it runs on, set and taken back around the call
+gpu/bm/many.inc | g_came | a count of the requests that came, so the first to come is read first; each slot has its number in its own record
+gpu/bm/many.inc | 2 x g_turn | whether the last pass was a prompt's alone: whose turn it is, and nothing of a request
+gpu/bm/engine.asm | g_wrong | the known prompt gave no answer (prove.inc): it stays, no request starts any more, and the engine ends
+gpu/bm/frames.inc | g_gone | a copy out of the card's memory didn't end, once: it stays, and ends the engine
+gpu/bm/front.asm | 2 x g_tpl_force | fe_user: set for one message and taken back right behind it
+# --- a pass on the card: set before each run, read behind it
+gpu/bm/engine.asm | 3 x g_lost | whether the logits of this pass came: 0 before a prompt and before each reset
+gpu/bm/frames.inc | 2 x g_lost | fetch_logits says it, for the pass at hand
+gpu/bm/many.inc | g_lost | 0 before each pass
+gpu/bm/many_guess.inc | mg_w, mg_who, 2 x mg_first, 2 x mg_n, mg_rows | mg_add sets them for the pass at hand, before anybody reads them
+# --- a request's, and cleared at its end by the length that its record has of them
+gpu/bm/frames.inc | 2 x g_marks, 2 x g_lps | the marks of one SCORE or POINT and what they got: rq_end clears as many as g_nmarks says
+gpu/bm/front.asm | 13 x cr, 3 x info | the conversation as chat_render reads it, and its date (the clock's third one is the day that a file without a date gets): fe_over clears them, and leaves the model's kind and ids
+gpu/bm/many.inc | 4 x g_ids | many_open: where seg_parse writes, the slot's room for one call and then the engine's again
+gpu/bm/many_guess.inc | 2 x mg_left, mg_first, mg_n, 2 x mg_plain | a pass's: mg_add makes them for the pass that it is asked for, before anybody reads them
+# --- on the way out
+gpu/vfio/worker.asm | 31 x g_tx | a frame to the client, written anew for each one up to the length that is sent
+gpu/vfio/worker.asm | 2 x g_slots_text | start_anew: once at the start, before the server has sent a frame
+gpu/bm/engine.asm | 3 x g_errmsg | the images' alone: the refusal goes to its client before the next request is read

@@ -1,0 +1,17 @@
+# Who writes what the CPU engines keep from one request to the next (kept_record.py)
+# --- a guess-ahead's sequence, both CPUs
+aarch64/main.s, 01-qwen3-inference/main.asm | worker_main.spec_on | the next frame takes it out before it is looked at: whatever that frame is, nothing goes on by itself
+aarch64/main.s, 01-qwen3-inference/main.asm | run_spec.spec_max, 2 x run_spec.spec_pend, spec_emit.spec_ngen | the step at hand fills them while the record is closed
+aarch64/main.s, 01-qwen3-inference/main.asm | spec_opens.spec_at, spec_opens.spec_on, spec_ends.spec_on | the two that open and close it; spec_on is written last
+aarch64/main.s | spec_begin.ks_rec | cleared whole at a PROMPT
+aarch64/main.s | 2 x run_spec.spec_ringpos, spec_save.spec_ringpos | where a copy of a state is good for: written with the copy, by a step that opens the record only when it came through
+aarch64/main.s | spec_restore.spec_ringpos | going back forgets the copies of what stood behind that place
+# --- a kept prompt, both CPUs
+aarch64/keep.inc, shared/keep.inc | kp_drop.KP_N, kp_drop.KP_END, kp_drop.KP_ANS, kp_drop.KP_ON, kp_drop.KP_HELD | nothing is kept there any more
+aarch64/keep.inc, shared/keep.inc | kp_begin.KP_N, 2 x kp_begin.KP_END, kp_begin.KP_ANS, 2 x kp_begin.KP_ON, kp_begin.KP_LEN, kp_begin.KP_HELD, kp_begin.KP_CACHED, kp_begin.KP_IDS | opens it: KP_N goes down to what both prompts share before an id or a row is written
+aarch64/keep.inc | kp_begin.KP_OWNER | whose it is from now on, behind KP_N
+shared/keep.inc | 2 x kp_begin.KP_OWNER | whose it is from now on, behind KP_N, in two halves
+aarch64/keep.inc, shared/keep.inc | kp_end.KP_ON, kp_end.KP_N, kp_end.KP_END, kp_end.KP_ANS | closes it: KP_N goes up to what was read
+aarch64/keep_many.inc, shared/keep_many.inc | km_wipe.KP_HELD | kp_drop, called right behind it, then gives back its rows and copies, too
+aarch64/keep_many.inc, shared/keep_many.inc | km_copy.KP_IDS, km_copy.KP_N, km_copy.KP_HELD, km_copy.KP_END | a prompt's start into another, emptied cache for the same owner: its count behind its ids and rows, and nothing else runs before its owner stands there
+shared/keep_many.inc | 2 x km_copy.KP_OWNER | the same owner, in two halves

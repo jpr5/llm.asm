@@ -1,0 +1,31 @@
+# Each path that a script names again after it has checked, measured or read it, and why another file under the name changes nothing
+# (script_opened_again.py says how a reason begins).
+
+# ---- the release: each job runs on a machine of its own, and what it reads is in folders that it has made
+.github/workflows/signing.yml | $O | own: options of cosign, not a file; the files are the job's own
+docker/import/tie-import | $F.sha256, $F.gz, $F | own: the container's own work folder, which it has downloaded into
+scripts/dist/build-push.sh | $WEIGHTS | own: the job's own file; it is linked or copied into the build's folder, and the image's model layer is held to this sha256 afterwards
+scripts/dist/config.sh | $IMG | own: the image that this job has built, or fetch-raw.sh fetched into the job's folder
+scripts/dist/fetch-raw.sh | $F | same: how long it is, for the message
+scripts/dist/fetch-weights.sh | $DEST.part, $1.part, $D/$P_FILE.part, $SRC/base/$P_FILE.part | own: the build's work folder; the file that was checked gets its name there
+scripts/dist/fetch-weights.sh | $DEST, $D/$P_FILE | same: the checked file is moved to this name
+scripts/dist/mac.sh | $TGZ | own: the build folder of this checkout; the signature is over the file, and verify.sh holds it to its sha256 before the upload
+scripts/dist/raw-image.sh | $WEIGHTS, $IMG, $GZ | own: the job's own build folder; what is uploaded is held to the signature and the sha256 by verify.sh and by whoever takes it
+scripts/dist/tie-program.sh | $OUT/$P | own: the build folder of this checkout; its signature goes with it
+scripts/dist/verify.sh | $F | own: the caller's file; it checks and changes nothing, and what it says is true of the file that it read
+scripts/gpu/bm.sh | $tgz | own: the build folder; what was downloaded is held to its pinned sha256 after it has its name
+scripts/gpu/cc-image.sh | $f, $f.part, $OUT/system.img, $img | own: the build folder of this checkout; each package is held to the lock file there
+scripts/gpu/firmware.sh | $out/LICENSE | own: the self-test changes a copy of it
+scripts/gpu/image.sh | $img | same: its name, for the line of the checksum
+scripts/gpu/vfio.sh | $out/tie-gpu | same: another branch builds it; the first one only prints its sha256
+
+# ---- the rigs for tests on real machines
+scripts/baremetal/gcp/1-upload-source.sh | $MODEL | held: the helper machine compares what it gets with this sha256
+scripts/baremetal/helper-userdata.sh | $IMG | own: the helper machine's own build; the sha256 is for the log
+
+# ---- Python
+scripts/gpu/cc_image.py | cpio.p | own: a folder that the build has just filled; what kind of file it is is asked of the name first
+scripts/gpu/cc_image.py | 3 x main.a.1 | apart: each command reads it once
+scripts/merge_safetensors.py | merge.out_path | same: whether the output may be written to; the new file is written beside it and moved there
+scripts/merge_safetensors.py | merge.path | held: the opening's inode, size and time before, after and under the name have to be the same (fingerprint)
+scripts/tiecrc.py | main.a.model | apart: one branch writes the check file, the other one checks it, each with one reading

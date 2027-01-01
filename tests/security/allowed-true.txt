@@ -1,0 +1,30 @@
+# Lines of the tests' scripts that throw a failure away ("|| true", "|| :"), and why nothing is lost by it (ran.py)
+# file | a part of the line | why
+scripts/ci/cache/test_nasm_cache.sh | "$real" "$@" -o ref.o | the next line compares the two files that came out: none, or other bytes, fails
+scripts/ci/needed/test_needed.sh | unset GITHUB_SHA | a shell that has no such variable says so: nothing is tested in this line
+scripts/ci/needed/test_needed.sh | learn() { | some of the jobs that it learns from fail on purpose; what "is" asks next shows whether there is a record
+scripts/ci/needed/test_needed.sh | echo stale > build/a.o | it has to refuse; the next line looks whether it left a record, and the line after it that it still makes one
+scripts/ci/needed/test_needed.sh | needed.py fetch | some of the runs that it fetches are bad on purpose; the next lines compare whose records came
+scripts/dist/test.sh | RAW_ARCH ATTEST CVM_ROWS | unset of variables that may not be there: nothing is tested in this line
+scripts/dist/test.sh | count() { | grep -c ends with 1 when it counted 0, and the number is what the tests compare
+scripts/dist/test.sh | "::/$_p" "$T/$_p" | a part that isn't in the image is not copied; the comparison of the joined file with the model shows it
+scripts/dist/test.sh | "$T/joined" | the next line compares the joined file with the model: a part that isn't there fails it
+scripts/dist/test.sh | ::/MODEL.CRC "$T/raw.crc" | the next line checks the model with that file: without it, it fails
+scripts/gpu/test_cc.sh | grep -E '^(ok|FAIL|---|panic) | the text for the reader; go test's own status is kept, and the last line ends with it
+scripts/gpu/test_cut_container.sh | grep '^cut:' | the text for the reader; the engines that are cut are compared launch by launch below
+scripts/gpu/test_exact_prompts.sh | head-q4k-qwen35.gguf | one of the two modes has to refuse the file; the next lines look for both answers in the output
+scripts/gpu/test_gb20x.sh | trap '[ -z "$q" ] | it ends QEMU at the end of the test, if it still runs
+scripts/gpu/test_gb20x.sh | kill "$q" | it ends QEMU, which may have ended by itself; its output is judged before
+scripts/gpu/test_gb20x.sh | wait "$q" | the status of a QEMU that this script has just ended says nothing
+scripts/gpu/test_receipt.sh | drop_caches | it makes room for a hugepage; whether there is one is asked below, and none fails
+scripts/gpu/test_receipt.sh | compact_memory | it makes room for a hugepage; whether there is one is asked below, and none fails
+scripts/gpu/test_receipt.sh | > $hp/nr_hugepages | the next line asks whether there is a hugepage, and none fails
+scripts/gpu/test_row_ahead.sh | --stop-at-argmax 3 | the replay ends where it is told to; the kernels' names that it wrote are counted below
+scripts/gpu/test_row_ahead.sh | n() { grep -c | grep -c ends with 1 when it counted 0, and the number is what the next lines compare
+scripts/gpu/test_runtimes.sh | take "${4:-ops_sm70}" | some of the archives have to be refused; the next line looks what is there after it
+scripts/gpu/test_separation.sh | grep -vE '^[^:]+:[0-9]+:[[:space:]] | grep ends with 1 when it finds nothing, which is right here; that git grep works is asked first
+scripts/gpu/test_separation.sh | bad=$(grep -nE | grep ends with 1 when it finds nothing, which is right here
+scripts/gpu/test_state.sh | --host-reads --stop-at-argmax 3 | the replay ends where it is told to; what it wrote is counted below, and none fails
+scripts/gpu/test_state.sh | n0=$(grep -Ev | grep -c ends with 1 when it counted 0, and the next line wants one number above 0 and the other 0
+scripts/metal/test-package.sh | stop() { | it ends the server, which may have ended by itself; its answers are judged before
+scripts/gpu/test_steer.sh | left=$(nm "$out/tieops-trace" | nothing left is what is wanted, and grep says 1 to it; the next line fails when something is there

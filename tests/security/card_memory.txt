@@ -1,0 +1,69 @@
+# Every piece of card memory that the op runtime asks for on an NVIDIA GPU, by the label in the source where it does (x86-64 host engine: gpu/bm).
+# site | what it is | who writes it | how large | what checks it, or why requests may share it
+#
+#   code      the kernels                          weights   the model, written before the first request
+#   table     written before the first request      host      memory that the CPU writes, too: before each pass, for that pass
+#   state     a place's caches and running states: each request that runs at the same time has its own
+#   copy      a state as it was at some position of a kept prompt
+#   scratch   nothing in it counts from one pass of the model to the next
+#   join      counters that every launch leaves at 0
+#
+# scripts/gpu/test_left.py writes over all scratch before each pass, and over a place's state before each request that keeps nothing: every family,
+# both modes.  scripts/gpu/test_edges.py: each launch stays inside what is asked for here, at every context size.  tests/security/buffers.py: a new
+# site in the source has a line here, and a line has its site.
+
+enc_upload_code.up | code | the host, once | the pack's images and what a GPU fetches ahead (CODE_ROOM) | no launch may write there (edges.py)
+upload_weights | weights | the host, once | the sum of the tensors (plan_tensors) | no launch writes there (test_left.py: the second request reads the same)
+derive_weights.sz_d | weights | k_x_cv_* and the packing launches, before the first request | the sum of the derived rows (place, pack_derive_alt) | the same
+derive_weights.sz_s | scratch | the packing launches in turn, before the first request | the largest matrix that is packed in place | no request reads it
+keep_rows.w_d | weights | k_x_cv_*, before the first request | the experts' converted rows that fit (TIE_KEEP_MB) | the same for every request: rows of the model
+alloc_buffers.mk | scratch | each op of the graph, a row | a row of the activation (eval) | one token's graph, a request at a time; written before it is read, in the graph's order.  With drafts the next pass's draft begins with the last streams in it, those of the same request (test_left.py --drafts)
+alloc_buffers.rows | scratch | each op of the graph, by row | OC_MAX_CHUNK rows; an activation without rows: one more than there are requests (sl_whole) | a row belongs to one request of the pass (slots.inc sl_first); a draft begins with the last streams, as above
+alloc_buffers.sl_d | state | attention, RoPE, the mixers and delta rules, at the request's position | the program's expression for the context, times the requests (sl_times) | each place has its own part (sl_state); replay.py compares what runs side by side
+alloc_forms.own | scratch | the quantize launches before one token's products | max K, and max K / 4 | written by the launch before its reader
+alloc_forms.f16 | scratch | a chunk's rows as f16 | max K x OC_MAX_CHUNK x 2 | the same
+alloc_forms.q8 | scratch | a chunk's rows as int8, their scales, sums, and the tiles that several CTAs share | max K x OC_MAX_CHUNK, an eighth and a quarter of it, a tile for each SM | the same
+alloc_forms.one | scratch | argmax, its first launch | 4,096 bytes: 8 a CTA | its second launch reads what its first one wrote; requests choose one after the other
+pack_forms_alloc | scratch | fast mode's int8 rows (FMT_Q8XS), scales, sums, tiles | as alloc_forms.q8 | written by the launch before its reader
+pack_forms_alloc.q8e1 | scratch | exact mode's int8 rows (FMT_Q8E), scales, sums; an attention's partial sums | max K x OC_MAX_CHUNK and two eighths of it, twice for Gemma, Inkling and Blackwell's mixtures | requests side by side have a part each, or take turns (slots.inc sl_part_holds)
+moe_alloc | scratch | fast mode's router and the lists by expert | MOE_ROW a token of a chunk, and two tables by expert | one mixture at a time writes and reads it
+x_moe_alloc.size | scratch | exact mode's router, the lists by expert, the experts' converted rows and activations | XM_LISTS, XM_WORDS and XM_LOGITS a token, XM_CODES, XM_SCALES, XM_CV | the same
+steer_upload.n | table | the host: the directions before the first request; a slot's strengths and records before its request starts, between two passes | steer_sizes: the plans' bytes, a strength and a bias for each slot and record, a record for each slot, place and layer | the directions are the owner's files, the same for all; a slot's strengths are its request's alone (tests/steer, mix of files side by side)
+steer_upload.list | host | the host, before each pass (steer_pass, steer_lone) | STEER_LIST rows, as many as a pass has at most (BIG_CHUNK) | written for all rows of the pass
+sl_head.slot | scratch | the head, a row for each request of the pass | SL_MAX rows | written in the pass that reads it
+go_split | join | gpt-oss's attention of one token, when several CTAs share its positions | HF_SPLIT_BYTES for each request that runs at the same time, and one | a part for each (hl_lane); the last CTA to come sets the arrivals to 0
+p_hl.mem | join | the attention of one token after a long prompt | HL_BYTES, and HL_LANE for each request that runs at the same time | the same
+x_keep_n.k | scratch | exact mode's attention of one token, a CTA's partial sums | 512 positions' for each SM, and 4,096 bytes of marks that are 0 between launches | an SM's part is used by one CTA at a time (its marks)
+rope_static.nodivs | table | the host, once | cos and sin for each position of the context, and a row behind them | the same for every request
+logscale | table | the host, once | a number for each position | the same for every request
+rope_angles_init | host | the host, before each pass | 1,024 bytes a token of a chunk, and 4,096 | a request's rows are its own (sl_angles)
+alloc_runtime | host | the host | 16 MiB of staging | the GPU copies out of it before the host writes the next piece
+alloc_forms.state | host | the host, before each pass; argmax writes the token | 16,384 bytes: a block for each request and for its head, then the ids | a block for each request (SL_BLOCK)
+enc_init | host | the host: launches, their constants, semaphores | MAX_SLOTS launches | a graph's launches are written whole before it starts
+p_plerows | host | the host: Qwen4's n-gram rows of the pass | a row of M floats a token of a chunk | written for the pass's tokens before it starts
+ck_alloc.a | copy | k_copy, from and to the state of place 0 | a request's states | goes with its owner's prompt (prefix.inc: another owner's request drops it)
+dr_alloc.lane | scratch | the draft block's activations | a row for each of the pass's tokens | one request at a time drafts; written by the launch before its reader, or, for a draft, by the request's pass before (test_left.py --drafts)
+dr_alloc.s_a | copy | the recurrent states before a draft | the state, for each token of a pass but the last (dr_most - 1) | written before each draft that reads it; dr_reset at a new text
+sg_alloc.s | copy | the recurrent state behind each row of a pass that a guess follows, in its request's lane | the state, times the copies (sg_pooled) | written in the pass before it is copied back, into the place of the request that it was made of (sg_restore; test_slots.py with TIE_GUESS and TIE_DRAFT)
+mt_alloc | state | the last outputs of each request, for the layer for drafts | two rows of the model's width for each request | each place has its own part (mt_at), zeros at a new text (mt_reset)
+mt_alloc.first | scratch | the first output of a prompt's piece | a row of the model's width | written by the pass and read right behind it (mt_piece)
+dr_record_go.log | scratch | the logits of a pass's later tokens | a row of the vocabulary each | written by the pass that reads it
+pack_draft_alloc | scratch | the second lane's one-row form | 2 x max K | written by the launch before its reader
+r8_alloc.one | scratch | Blackwell's int8 rows for a prompt, a second set, and the delta rule's records | as alloc_forms.q8, and R8_RECORD for 32 tokens and a head | written by the launch before its reader
+
+# tie-metal: one request at a time.  All of it lies in one buffer of Metal's; the strips of build.sh guard lie between the pieces.
+# gpu/metal/tests/ranges.py holds each launch against the piece that its arguments name; after_test.py writes over all but the tables between requests.
+metal:AR_OFF | scratch | each op of the graph, a row or a chunk's rows (ops_act, opsrt.s) | the activation's row times its rows, as the program says | written before it is read, in the graph's order; after_test.py
+metal:AR_SSQ | scratch | a norm's or a product's partial sums of squares, for the next norm | SSQN numbers an activation, for one row | written by the launch before its reader
+metal:g_rope | table | the host, once (ropes.inc) | the context times half the values that turn, cos and sin | the same for every request
+metal:prog_xcs | table | the host, once (xrope_tables) | the context times half the values that turn, cos and sin | the same for every request
+metal:g_stva | state | attention, RoPE, the mixers and delta rules, at the request's position | the program's expression for the context, times the layers that have one | a request that keeps nothing clears it (prog_clear), and after a queued step that nobody wanted, too
+metal:st_off | table | the host, once (steer_upload) | the plan's bytes, for each file | the owner's files, the same for every request
+metal:st_coef | host | the host, when a request starts (steer_use) | ST_MOST strengths and biases, and a plan has no more records (steer_check) | written before the request's first pass; one request runs at a time
+metal:g_xq | scratch | exact mode: a chunk's rows as int8, scales and sums | the widest input (g_kmax) times a chunk | written by the launch before its reader
+metal:g_state | host | the host, before each pass | the state block | written whole for each pass
+metal:g_ids | host | the host: a prompt's ids | 4 bytes a position of the context, MAXPROMPT of them at least | written for the request's tokens before a pass reads them; a pass reads those of its rows, by number
+metal:dr_ids | host | the host: the tokens that a pass with guesses, or the guessing layer, reads | 64 bytes, and DR_LANES of 4 are used | written before the pass that reads them; cleared at the request's end (dr_end)
+metal:dr_picks | scratch | the guessing layer's picks, by row | 64 bytes, and DR_LANES of 4 are used | written by the launch before its reader, and cleared at the request's end (dr_end); guess_test.py
+metal:g_outs | host | argmax: the tokens of the steps under way | MAXGEN tokens | read by the host for the request that asked; the queued step's is dropped with it (worker.s)
+metal:OC_SCRATCH | scratch | every op in turn: partial sums, the experts' lists, argmax's pairs | the largest of heads, context, vocabulary and experts (prog.s) | written by the launch before its reader; shapes_test.py

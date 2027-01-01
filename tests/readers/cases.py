@@ -15,14 +15,15 @@ import re
 import struct
 import sys
 
-sys.path[:0] = [os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "scripts"), os.path.dirname(os.path.abspath(__file__))]
+sys.path[:0] = [os.path.join(os.path.dirname(os.path.abspath(__file__)), x) for x in (os.path.join("..", "..", "scripts"), ".", os.path.join("..", "gate"))]
 import fuzz_gguf as fuzz    # noqa: E402
+import gate_test as gate    # noqa: E402
 import keys     # noqa: E402
 
 U32, I32, F32, BOOL, STR, ARR, U64 = 4, 5, 6, 7, 8, 9, 10
 # keys that no small file has: what they are, and a value that a file of that family could have
 ABSENT = {
-    "general.file_type": (U32, 15), "general.name": (STR, b"a model"), "tokenizer.ggml.scores": None, "tokenizer.ggml.add_space_prefix": (BOOL, 0),
+    "general.file_type": (U32, 15), "general.name": (STR, b"a model"), "general.type": (STR, b"model"), "tokenizer.ggml.scores": None, "tokenizer.ggml.add_space_prefix": (BOOL, 0),
     "tokenizer.ggml.add_bos_token": (BOOL, 0), "tokenizer.ggml.bos_token_id": (U32, 1), "tokenizer.ggml.pre": (STR, b"qwen2"), "general.alignment": (U32, 32),
     "attention.head_count_kv": (U32, None), "attention.key_length": (U32, None), "attention.value_length": (U32, None), "attention.key_length_swa": (U32, None),
     "attention.value_length_swa": (U32, None), "attention.scale": (F32, 1.0), "attention.shared_kv_layers": (U32, 0), "attention.sliding_window": (U32, 64),
@@ -42,6 +43,8 @@ ABSENT = {
 }
 TOKENS = "tokenizer.ggml.tokens"
 TEXTS = ("tokenizer.chat_template", "general.name")
+# changes of a "file" that change nothing of the model: whoever takes the file as it is takes these, with the same answer (run.py)
+SAME = ("every tensor 16 bytes behind a line", "the architecture's key last", "the keys in the opposite order")
 
 
 def pack(t, v):
@@ -166,6 +169,11 @@ def of_tensor(g, x):
     name, d, t, off = x; end = len(g.b) - g.data; size = fuzz.size(d, t); room = (end - size) // 32 * 32
     yield "none", [["tdel", name]]
     yield "twice", [["tdup", name]]
+    yield "twice, in two places", [["tdup", name], ["toff", name, room if room != off else 0]]
+    for y in [y for y in g.tn if y[0] != name and y[3] != off and fuzz.size(y[1], y[2]) >= size][:1]:
+        yield "over another one", [["toff", name, y[3]]]
+    if off + 32 <= room:
+        yield "32 bytes on", [["toff", name, off + 32]]
     for i, n in enumerate(d):
         for y in sorted({0, 1, n - 1, n + 1, n + 32, n + 256, 2 * n} | {(n + (1 << j)) % (1 << 64) for j in (24, 26, 27, 28, 29, 30, 31, 32, 33, 48, 56, 58, 59, 60, 61, 62, 63)}):
             if y != n:
@@ -182,6 +190,38 @@ def of_tensor(g, x):
     for u in list(fuzz.TYPES) + [4, 5, 9, 16, 24, 31, 77, 255, 256 + t, (1 << 31) + t]:
         if u != t:
             yield "type %d" % u, [["ttype", name, u], ["again"]]
+
+
+def of_unused(g):
+    """tensors that no engine reads, beside those that it does, each with data of its own: the gate looks at them as at all others, and what it
+    lets through may not matter to anybody"""
+    end = len(g.b) - g.data; layers = 1 + max([int(m[1]) for m in (re.match(r"blk\.(\d+)\.", x[0]) for x in g.tn) if m] or [-1])
+    used = next((x for x in g.tn if re.match(r"blk\.0\.", x[0]) and len(x[1]) > 1), g.tn[0]); name, d, t, off = used; kind = name[6:]; add = lambda *a: [["tnew", *a]]
+    here = fuzz.size(d, t); room = max(0, end - here) // 32 * 32
+    for what, n in (("of no layer", "extra.weight"), ("of a layer", "blk.0.extra.weight"), ("of a layer too many", "blk.%d.%s" % (layers, kind)), ("of layer 254", "blk.254." + kind), ("of layer 255", "blk.255." + kind),
+                    ("of layer 2^32", "blk.4294967296." + kind), ("of layer 2^64", "blk.18446744073709551616." + kind), ("of another part of the model", "v." + name), ("with no name", ""), ("of 64 letters", "x" * 64),
+                    ("of 65536 letters", "x" * 65536), ("with a control character", "extra\x1b[2J"), ("with a used one's name and more", name + ".x")):
+        yield what, add(n, d, t, None)
+        yield what + ", twice", add(n, d, t, None) + add(n, [32], 0, None)
+    n = "blk.0.extra.weight"
+    for what, y in (("on a used one's end", off + here // 2 // 32 * 32), ("to the last byte", room), ("32 bytes past the end", room + 32), ("behind the end", end + 32), ("not on a line", off + 4), ("at 2^32", (1 << 32) + off),
+                    ("at 2^63", (1 << 63) + off), ("32 before 2^64", (1 << 64) - 32), ("the header", (1 << 64) - g.data)):
+        yield what, add(n, d, t, y)
+    for what, y in (("no dimensions", []), ("a dimension of 0", [32, 0]), ("a width of 0", [0, 32]), ("a width of 1", [1, 32]), ("a width of 33", [33, 32]), ("four dimensions", [32, 1, 1, 1]), ("five dimensions", [32, 1, 1, 1, 1]),
+                    ("2^31 dimensions", None), ("a product of 2^64", [1 << 32, 1 << 32]), ("a product of 2^64 and 32", [(1 << 59) + 1, 32]), ("a width of 2^63", [1 << 63, 1]), ("rows of 2^64 - 1", [32, (1 << 64) - 1])):
+        for u in (0, t):
+            yield "%s, type %d" % (what, u), add(n, y, u, None) if y is not None else add(n, [32], u, None) + [["tcount", n, 1 << 31]]
+    for u in (4, 5, 31, 77, 255, 256 + t, (1 << 31) + t, (1 << 32) - 1):
+        yield "of type %d" % u, add(n, d, u, None)
+    # rows without end: the place is the file's last bytes, so that no wrong number in between ends a reader that goes on before it is out of the file
+    last = max(0, end - 512) // 32 * 32; block = max(fuzz.TYPES[t][0], 32)
+    yield "2^40 rows of a block and a half, type %d" % t, add(n, [block * 3 // 2, 1 << 40], t, last)
+    for u in [*fuzz.TYPES, 16, 17, 18, 19, 22, 29, 41, 42]:
+        yield "2^40 rows of 256, type %d" % u, add(n, [256, 1 << 40], u, last)
+    # and a used one under a name that says the same number in another way
+    for what, y in () if not name.startswith("blk.") else (("layer 00", "blk.00." + kind), ("layer +0", "blk.+0." + kind), ("layer 2^32", "blk.4294967296." + kind), ("layer ' 0'", "blk. 0." + kind)):
+        yield "a used one as " + what, [["tname", name, y]]
+        yield "a used one as %s, too" % what, add(y, d, t, None)
 
 
 def header(g):
@@ -206,21 +246,51 @@ def together(g):
             yield " and ".join(names), "%d fitted" % y, [["raw", n, pack(U32, y).hex()] for n in names] + [["fit"], ["again"]]
 
 
+def drafts(g):
+    """Layers for drafts come off the length of every list that has an entry for each layer: two of them, with each list in turn one
+    number, empty or an entry long, and last with all lists as long as they have to be"""
+    kv = dict(map(tuple, g.kv)); at = lambda k: "%s.%s" % (g.arch, k); more = at("nextn_predict_layers")
+    n = int(fuzz.number(kv, g.arch, "block_count")); was = int(fuzz.number(kv, g.arch, "nextn_predict_layers"))
+    lists = [k for k, v in kv.items() if k.startswith(g.arch + ".") and struct.unpack_from("<I", v, 0)[0] == ARR and struct.unpack_from("<Q", v, 8)[0] >= n > 1]
+    if "cpu" not in keys.every().get((g.arch, "nextn_predict_layers"), ()):
+        return
+    if n:                                           # no layer is left for the model: no engine has anything to run
+        yield more, "all layers", [["raw", more, pack(U32, n).hex()]]
+        yield more, "the only layer", [["raw", at("block_count"), pack(U32, 1).hex()], ["raw", more, pack(U32, 1).hex()]]
+    if not lists:
+        return
+    ops = [["raw", at("block_count"), pack(U32, n + 2).hex()], ["raw", more, pack(U32, was + 2).hex()]]
+    for k in lists:
+        v = kv[k]; e, = struct.unpack_from("<I", v, 4); ops.append(["raw", k, (v[:8] + struct.pack("<Q", n + 2) + v[16:16 + n * fuzz.SZ[e]] + bytes(2 * fuzz.SZ[e])).hex()])
+    for k in lists:
+        size = fuzz.SZ[struct.unpack_from("<I", kv[k], 4)[0]]; most = max(int.from_bytes(kv[k][16 + i * size:16 + (i + 1) * size], "little") for i in range(n))
+        yield "%s with a shorter %s" % (more, k), "one number", ops + [["raw", k, (kv[k][4:8] + most.to_bytes(size, "little")).hex()]]
+        for m in (0, 1):
+            yield "%s with a shorter %s" % (more, k), "%d of %d" % (m, n + 2), ops + [["short", k, m]]
+    yield more + " and a longer list each", "2 more", ops
+
+
 def cases(g):
     """(what is changed, how, the changes for fuzz_gguf.apply)"""
     yield "file", "as it is", []
     for how, ops in header(g):
         yield "file", how, ops
+    yield "file", "every tensor 16 bytes behind a line", [["behind", 16]]      # (the least that a GPU engine takes; --edges looks at the loads)
     if g.arch:
+        yield "file", "the architecture's key last", [["last", "general.architecture"]]
+        yield "file", "the keys in the opposite order", [["turn"]]
         for name in wanted(g):
             for how, ops in of_key(g, name):
                 yield name, how, ops
             if any(k == name for k, _ in g.kv):
                 yield name, "twice", [["dup", name]]
         yield from together(g)
+        yield from drafts(g)
     for kind, x in kinds(g).items():
         for how, ops in of_tensor(g, x):
             yield "tensor " + kind, how, ops
+    for how, ops in of_unused(g):
+        yield "unused tensor", how, ops
 
 
 class Bin:
@@ -251,6 +321,38 @@ class Bin:
         return out
 
 
+class Marks(gate.Reader):
+    """where the header's numbers stand; of a list of texts the first two lengths and the last one"""
+    def values(self, t, n):
+        if t != 8:
+            return super().values(t, n)
+        for i in range(n):
+            keep = len(self.marks); skip = self.length(); self.at += skip
+            if 2 <= i < n - 1:
+                del self.marks[keep:]
+
+
+class Numbers(Bin):
+    """a GGUF file whose header gets every one of its numbers changed, one by one, where it stands: also those that no key and no tensor of
+    cases() has, as a name's length, a value's type, how many entries a list says it has.  What each engine says of it goes by the gate alone
+    (shared/model_rules.inc MR_GATE) and by what tie check says, not by accepted.txt"""
+    def __init__(self, path):
+        g = fuzz.Gguf(path); self.b, self.arch, self.name = g.b, g.arch, os.path.basename(path)
+
+    def cases(self):
+        yield "file", "as it is", []
+        m = Marks(self.b, len(self.b), 0, gate.LIMIT["GATE_MAX_TENSORS"]); m.read()
+        for at, size in m.marks:
+            x = int.from_bytes(self.b[at:at + size], "little"); top = 1 << 8 * size
+            for y in sorted({v % top for v in (*gate.NUMBERS[size], x - 32, x - 16, x - 1, x + 1, x + 8, x + 16, x + 32, 2 * x, x // 2)} - {x}):
+                yield "number", "%d of %d at %d" % (y, size, at), [[at, y.to_bytes(size, "little").hex()]]
+
+    def pick(self, how):
+        """one of each kind: none, one more, one past 2^20 or 2^32, and the largest"""
+        y, _, size, _, at = map(lambda s: int(s) if s.isdigit() else s, how.split(" ")); x = int.from_bytes(self.b[at:at + size], "little")
+        return y in (0, x + 1, x - 16, 9, (1 << 20) + 1, (1 << 8 * size) - 1, 1 << 63, (1 << 32) + 1)
+
+
 def cases_bin(g):
     yield "file", "as it is", []
     for n in (0, 4, 127, 128, 255, 256, len(g.b) // 2, len(g.b) - 64, len(g.b) - 1):
@@ -264,13 +366,15 @@ def cases_bin(g):
 
 def pick(what, how, g):
     """is a case in the part that runs for every change? One of the limits, one of 32 bits, one of 64, and what is short"""
-    if what == "file" or g.arch.startswith("asmbin") or how in ("none", "as other files have it", "2^20 + 1 bytes", "32 bytes past the end", "32 before 2^64", "at 2^63", "twice"):
+    if what == "number":
+        return g.pick(how)
+    if what in ("file", "unused tensor") or " with a shorter " in what or how == "2 more" or g.arch.startswith("asmbin") or how in ("all layers", "the only layer", "none", "as other files have it", "2^20 + 1 bytes", "32 bytes past the end", "32 before 2^64", "at 2^63", "twice", "twice, in two places", "over another one"):
         return True
     m = re.fullmatch(r"(?:\[\d+\] = |dim \d is )?(\d+)( fitted)?", how)
     if m:
         n = int(m.group(1))
         if m.group(2):
-            return n in (1, 32, 256, 512, 2048, 4096, 8192, 32768, 32800, 65536, 1 << 20)
+            return n in (1, 8, 32, 256, 512, 2048, 4096, 8192, 32768, 32800, 65536, 1 << 20)
         return n in (0, 1, (1 << 32) - 1, (1 << 64) - 1) or n >> 31 == 1 or n >> 28 == 1 or n >> 24 == 1 or n >> 32 == 1 or n >> 59 == 1 or n >> 63 == 1 or n < 1 << 13
     return how.startswith(("2^32", "says 23", "says 46", "type 256", "bits 7f", "[0]", "0 of", "an array"))
 

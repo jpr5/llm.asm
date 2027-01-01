@@ -14,7 +14,7 @@
 ;         the AVX2 and VNNI batched kernels (fastest of reps calls over all
 ;         M rows, n tokens) and of the AVX2 and VNNI 1-token kernels (all M
 ;         rows, token 0)
-; Limits: K <= MODEL_MAX_K (32768), n * M <= 2^18, M * row stride <= 2^25.
+; Limits: K <= MODEL_MAX_K (32768), n * M <= 2^18, M * row stride <= 2^25; outside of them it ends with status 3.
 ; ============================================================================
 
 bits 64
@@ -41,31 +41,7 @@ extern q8b_out_stride
 section .text
 global _start
 
-; read_all(buf=rdi, len=rsi) from stdin
-read_all:
-    push    rbx
-    push    r12
-    mov     rbx, rdi
-    mov     r12, rsi
-.lp:
-    test    r12, r12
-    jz      .done
-    xor     edi, edi
-    mov     rsi, rbx
-    mov     rdx, r12
-    mov     eax, SYS_read
-    syscall
-    cmp     rax, -4
-    je      .lp
-    test    rax, rax
-    jle     .done
-    add     rbx, rax
-    sub     r12, rax
-    jmp     .lp
-.done:
-    pop     r12
-    pop     rbx
-    ret
+%include "test_in.inc"
 
 ; quant_all: every token into its batch slot (q8v_quant, as bb_quant)
 quant_all:
@@ -228,14 +204,31 @@ _start:
     and     rsp, -16
     lea     rdi, [rel hdr]
     mov     esi, 48
-    call    read_all
+    lea     rdx, [rel hdr + 48]
+    mov     ecx, TEST_SHORT
+    call    test_in
     mov     r12, [rel hdr]              ; M
     mov     r13, [rel hdr + 8]          ; K
+    FITS    r12, MAX_OUT
+    FITS    r13, MODEL_MAX_K
+    test    r13, r13
+    jz      test_large
+    test    r13d, 31                    ; blocks of 32
+    jnz     test_large
+    FITS    [rel hdr + 32], r12         ; split
+    mov     rax, [rel hdr + 16]         ; n: 1..PREFILL_BATCH_MAX
+    dec     rax
+    FITS    rax, PREFILL_BATCH_MAX - 1
+    inc     rax
+    imul    rax, r12
+    FITS    rax, MAX_OUT
     lea     rdi, [rel xbuf]
     mov     rsi, r13
     imul    rsi, [rel hdr + 16]
     shl     rsi, 2
-    call    read_all
+    lea     rdx, [rel xbuf + PREFILL_BATCH_MAX * MODEL_MAX_K * 4]
+    mov     ecx, TEST_SHORT
+    call    test_in
     mov     rax, r13
     shr     rax, 3
     movzx   ecx, byte [rel hdr + 24]
@@ -255,7 +248,9 @@ _start:
     imul    rax, r12
     mov     rsi, rax
     lea     rdi, [rel wbuf]
-    call    read_all
+    lea     rdx, [rel wbuf + MAX_W]
+    mov     ecx, TEST_SHORT
+    call    test_in
 
     mov     rax, [rel hdr + 24]
     mov     rcx, rax

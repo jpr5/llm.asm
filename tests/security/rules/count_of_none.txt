@@ -1,0 +1,357 @@
+01-qwen3-inference/main.asm | ws_piece | only the worker's slots come here, and ws_init has made one of them or more
+02-baremetal-os/fbcon.asm | 2 x fb_draw_cell | the scale and the lines of a point on the screen, 1 or more where the screen is set up
+02-baremetal-os/pcicmd.inc | pci_put_hex | its callers give a constant
+02-baremetal-os/uefi_loader.asm | 2 x load_kernel | a file without program headers is refused above, before g_phnum is written
+03-minigpt-train/main.asm | write_f64_ndp | digits after the point: its callers give a constant
+03-minigpt-train/tui.asm | 2 x tb_f64_ndp | digits after the point: its callers give a constant
+aarch64/baremetal/engine/echo.s | engine_init | csel puts DEF_SLOTS in the place of 0
+aarch64/baremetal/platform/api.s | js_num | the number's digits: a number without one is refused where it is read, and the sum of both parts' digits is that count
+aarch64/baremetal/platform/cfg.s | put | its callers give the size of the place, a constant
+aarch64/baremetal/platform/console.s | TX_WAIT | TX_ROUNDS or 1
+aarch64/baremetal/platform/decide.s | 2 x answer_room | an answer has at least one question (F_NONE refuses an empty list), and q_check gives each question two options or more
+aarch64/baremetal/platform/decide.s | put_cands | the same
+aarch64/baremetal/platform/decide.s | put_own | q_check: two options or more
+aarch64/baremetal/platform/sha256.s | blocks_plain | the same
+aarch64/baremetal/platform/sha256.s | blocks_sha2 | sha256_update calls it with whole blocks only when there are some; sha256_test.py has texts of 0 to 200 bytes
+aarch64/baremetal/platform/steer.s | st_whole | the number of files less 1 is compared with STEER_FILES above
+aarch64/baremetal/platform/unused.s | un_value | the bytes of a name that request_fields has, and it has none without a letter
+aarch64/chat.inc | chat_render | the text of a token that the family's table names: none of them is empty (gen_chat.py makes the table)
+aarch64/chat.inc | chat_trim | a text without anything in it goes back at the first line, and one of spaces alone in the loop before
+aarch64/cr.inc | cr5k_range_x | a row in blocks: the width of a matrix, which the loaders refuse as 0 and unless it is a multiple of the block
+aarch64/deepseek.inc | 2 x ds_keep4 | values of a vector as long as the model's width or a part of it, never 0 (tests/readers)
+aarch64/deepseek.inc | ds_act | values of a vector as long as the model's width or a part of it, never 0 (tests/readers)
+aarch64/deepseek.inc | ds_keep8 | values of a vector as long as the model's width or a part of it, never 0 (tests/readers)
+aarch64/deepseek.inc | ds_keepr | values of a vector as long as the model's width or a part of it, never 0 (tests/readers)
+aarch64/deepseek.inc | ds_sound | values of a vector as long as the model's width or a part of it, never 0 (tests/readers)
+aarch64/deepseek.inc | ds_unsound | values of a vector as long as the model's width or a part of it, never 0 (tests/readers)
+aarch64/deepseek.inc | 2 x ds_score | numbers of DeepSeek V4.1's own (rounds, turned values, heads, width of the index): the loaders take only the file's own values, none of them 0
+aarch64/deepseek.inc | ds_coef1 | numbers of DeepSeek V4.1's own (rounds, turned values, heads, width of the index): the loaders take only the file's own values, none of them 0
+aarch64/deepseek.inc | ds_tables | numbers of DeepSeek V4.1's own (rounds, turned values, heads, width of the index): the loaders take only the file's own values, none of them 0
+aarch64/deepseek.inc | 3 x ds_choose | tokens of a chunk, one or more, and the heads of the index, a number of the model
+aarch64/deepseek.inc | 3 x ds_weigh | rows or parts of a group: its callers give the numbers of the model's groups, one or more
+aarch64/deepseek.inc | ds_turn | rows or parts of a group: its callers give the numbers of the model's groups, one or more
+aarch64/deepseek.inc | ds_outs | tokens of a chunk: whoever makes one puts one in, or more
+aarch64/gablock.inc | 2 x ga_attend_rows | tokens of a chunk: whoever makes one puts one in, or more
+aarch64/gablock.inc | 3 x ga_chunk | tokens of a chunk: whoever makes one puts one in, or more
+aarch64/gablock.inc | ga_attend_tfb | tokens of a chunk: whoever makes one puts one in, or more
+aarch64/gablock.inc | ga_chunk | tokens of a chunk: whoever makes one puts one in, or more
+aarch64/gablock.inc | 2 x gb_v4 | rows of a block that has cells: ga_block_range leaves out a block without any for a token
+aarch64/gablock.inc | gb_kt | rows of a block that has cells: ga_block_range leaves out a block without any for a token
+aarch64/gablock.inc | gb_sc4 | rows of a block that has cells: ga_block_range leaves out a block without any for a token
+aarch64/gablock.inc | gb_v1 | rows of a block that has cells: ga_block_range leaves out a block without any for a token
+aarch64/gablock.inc | 6 x ga_block_range | tokens of a group: 1 to GB_ROWS, for the item exists; heads are 1 shifted; bytes of a head, and of a cached row of one: 4 for each value, as Qwen4's cache is always float32
+aarch64/gemma.inc | 2 x gm_prep | heads, or bytes of a head: numbers of the model that both loaders refuse as 0 (tests/readers)
+aarch64/gemma.inc | GM_HEADS | heads, or bytes of a head: numbers of the model that both loaders refuse as 0 (tests/readers)
+aarch64/gemma.inc | gm_setup | heads, or bytes of a head: numbers of the model that both loaders refuse as 0 (tests/readers)
+aarch64/gemma.inc | gemma_chunk | tokens of a chunk: whoever makes one puts one in, or more
+aarch64/gemma.inc | gm_rows_logits | tokens of a chunk: whoever makes one puts one in, or more
+aarch64/gemma.inc | gm_j_gu | items of a list that has just been filled: the loop above ends when there is none left
+aarch64/gguf.s | 2 x gg_item_tab | the values of a tensor by its distances, both from its shape, which gg_plan has compared
+aarch64/gguf.s | 2 x gg_mxg_rows | a row in blocks: the width of a matrix, which the loaders refuse as 0 and unless it is a multiple of the block
+aarch64/gguf.s | 2 x gg_q40g_rows | a row in blocks: the width of a matrix, which the loaders refuse as 0 and unless it is a multiple of the block
+aarch64/gguf.s | cr5k_put | a row in blocks: the width of a matrix, which the loaders refuse as 0 and unless it is a multiple of the block
+aarch64/gguf.s | gg_conv_rows | a row in blocks: the width of a matrix, which the loaders refuse as 0 and unless it is a multiple of the block
+aarch64/gguf.s | gg_d_codes | a row in blocks: the width of a matrix, which the loaders refuse as 0 and unless it is a multiple of the block
+aarch64/gguf.s | gg_f32_q8 | a row in blocks: the width of a matrix, which the loaders refuse as 0 and unless it is a multiple of the block
+aarch64/gguf.s | gg_mx_rows | a row in blocks: the width of a matrix, which the loaders refuse as 0 and unless it is a multiple of the block
+aarch64/gguf.s | gg_mxq_rows | a row in blocks: the width of a matrix, which the loaders refuse as 0 and unless it is a multiple of the block
+aarch64/gguf.s | gg_nv_rows | a row in blocks: the width of a matrix, which the loaders refuse as 0 and unless it is a multiple of the block
+aarch64/gguf.s | gg_q10_rows | a row in blocks: the width of a matrix, which the loaders refuse as 0 and unless it is a multiple of the block
+aarch64/gguf.s | gg_q20_rows | a row in blocks: the width of a matrix, which the loaders refuse as 0 and unless it is a multiple of the block
+aarch64/gguf.s | gg_q40_rows | a row in blocks: the width of a matrix, which the loaders refuse as 0 and unless it is a multiple of the block
+aarch64/gguf.s | gg_q4k_rows | a row in blocks: the width of a matrix, which the loaders refuse as 0 and unless it is a multiple of the block
+aarch64/gguf.s | gg_q5_rows | a row in blocks: the width of a matrix, which the loaders refuse as 0 and unless it is a multiple of the block
+aarch64/gguf.s | gg_q8_rows | a row in blocks: the width of a matrix, which the loaders refuse as 0 and unless it is a multiple of the block
+aarch64/gguf.s | q4g_put | a row in blocks: the width of a matrix, which the loaders refuse as 0 and unless it is a multiple of the block
+aarch64/gguf.s | gg_alias_q3m | the name's rest from its point on, which has been read
+aarch64/gguf.s | gg_fail_key | a family's name out of a table of ours, none of them empty
+aarch64/gguf.s | gg_plan | a product of two constants
+aarch64/gguf.s | gg_spm_post | the vocabulary's size: a file without tokens is refused before
+aarch64/gguf.s | ht_runs | the places of a hash table, a power of two that the loader has made or compared
+aarch64/gguf_ds.inc | gg_ds_shape | the smaller of two that are looked at above: the first of them isn't 0 there, the second is a constant
+aarch64/gptoss.inc | 2 x go_moe_chunk | tokens of a chunk times the model's width
+aarch64/gptoss.inc | go_j_mm | tokens of a piece: a job has no piece without one
+aarch64/inkling.inc | 2 x ik_need | a number of the model, which both loaders refuse as 0 (tests/readers)
+aarch64/inkling.inc | ik_j_sum | a number of the model, which both loaders refuse as 0 (tests/readers)
+aarch64/inkling.inc | ik_dots | rows of a matrix that the loader has compared, or the experts chosen for a token
+aarch64/inkling.inc | ik_mul | values of a vector as long as the model's width or a part of it, never 0 (tests/readers)
+aarch64/inkling.inc | ik_scale | values of a vector as long as the model's width or a part of it, never 0 (tests/readers)
+aarch64/jgram.s | 2 x g_order | cs_obj calls it for an object with properties
+aarch64/jgram.s | cs_lit | the bytes of a text as it stands in the schema, with its two quotation marks
+aarch64/jgram.s | types_mask | the list's length less 1 is compared with 7 above
+aarch64/jgram.s | x_enum | the smaller of two texts' bytes, and each has END_PAR behind it
+aarch64/jgram.s | x_object | the bytes of a name as JSON, with its two quotation marks
+aarch64/main.s | spec_begin | the same for the record of a guess-ahead's sequence (ks_rec_end)
+aarch64/main.s | w_send_prompt | the smaller of W_PROMPT_IDS and what is left, which is looked at three lines above
+aarch64/scores.inc | ws_dbegin | two markers or more: a request with another number of them is refused (WE_BAD) before
+aarch64/math.s | SSM_HEAD | a number of the model, which both loaders refuse as 0 (tests/readers)
+aarch64/math.s | result_ok | the numbers less one: fewer than two go back at the compare above
+aarch64/moe.inc | 2 x moe_bdn_range | tokens of a chunk, and those of an expert that are left, looked at above
+aarch64/moe.inc | tfb_moe | tokens of a chunk times the model's width
+aarch64/mx.inc | 2 x mxf4_batch | a row in blocks: the width of a matrix, which the loaders refuse as 0 and unless it is a multiple of the block; and rows between two compared ends
+aarch64/nv.inc | 5 x nvf4_tiles | a row in blocks: the width of a matrix, which the loaders refuse as 0 and unless it is a multiple of the block; activations and rows: nvf4_batch goes back without any
+aarch64/parts.inc | files_at | the files of a model in several parts: PV_NFILES is 0 for one file, and that way never comes here
+aarch64/parts.inc | files_open | the files of a model in several parts: PV_NFILES is 0 for one file, and that way never comes here
+aarch64/parts.inc | pt_unmap | the files of a model in several parts: PV_NFILES is 0 for one file, and that way never comes here
+aarch64/ple.inc | 3 x ple_values | values of a row: ple_open refuses a table with none, and one that isn't a multiple of 32
+aarch64/load_ahead.inc | ld_ahead | a constant: the steps of a piece
+aarch64/ple.inc | ple_ahead | the family's sets of rows: Qwen4 has one, and ds_ahead asks whether there are any
+aarch64/ple_rows.inc | 2 x ple_addrs | heads for each length: ple_open refuses a table with none; n-grams of two and more (gguf.s, ds_rules.inc)
+aarch64/q4.inc | matmul_q4k_range_x | a row in blocks: the width of a matrix, which the loaders refuse as 0 and unless it is a multiple of the block
+aarch64/q4ck.inc | ck_F | a row in blocks: the width of a matrix, which the loaders refuse as 0 and unless it is a multiple of the block
+aarch64/q4ck.inc | ck_G | a row in blocks: the width of a matrix, which the loaders refuse as 0 and unless it is a multiple of the block
+aarch64/q4ck.inc | ck_enter | a row in blocks: the width of a matrix, which the loaders refuse as 0 and unless it is a multiple of the block
+aarch64/q4cm.inc | cm_F | a row in blocks: the width of a matrix, which the loaders refuse as 0 and unless it is a multiple of the block
+aarch64/q4g.inc | 3 x q4g_rows | tokens and super-blocks: the function goes back without rows or tokens, and a row has super-blocks
+aarch64/q4il.inc | q4_repack_rows_0 | a row in blocks: the width of a matrix, which the loaders refuse as 0 and unless it is a multiple of the block
+aarch64/q4il.inc | q4_repack_rows_k | a row in blocks: the width of a matrix, which the loaders refuse as 0 and unless it is a multiple of the block
+aarch64/q4il.inc | q4_unpack_row_0 | a row in blocks: the width of a matrix, which the loaders refuse as 0 and unless it is a multiple of the block
+aarch64/q4il.inc | q4_unpack_row_k | a row in blocks: the width of a matrix, which the loaders refuse as 0 and unless it is a multiple of the block
+aarch64/q4il.inc | q4i_range_k_x | a row in blocks: the width of a matrix, which the loaders refuse as 0 and unless it is a multiple of the block
+aarch64/q4kb.inc | qb_core | a row in blocks: the width of a matrix, which the loaders refuse as 0 and unless it is a multiple of the block
+aarch64/q4kb.inc | 3 x qb_kind | the pairs of a chunk, which has a token or more, and a block's groups of rows: the function goes back before if there are no rows
+aarch64/q4kb.inc | qb_un_copy | a row in blocks: the width of a matrix, which the loaders refuse as 0 and unless it is a multiple of the block
+aarch64/q4kb.inc | qb_un_file | a row in blocks: the width of a matrix, which the loaders refuse as 0 and unless it is a multiple of the block
+aarch64/q6k.inc | q6_repack_rows | a row in blocks: the width of a matrix, which the loaders refuse as 0 and unless it is a multiple of the block
+aarch64/q6k.inc | q6_unpack_row | a row in blocks: the width of a matrix, which the loaders refuse as 0 and unless it is a multiple of the block
+aarch64/q6k.inc | q6i_range_x | a row in blocks: the width of a matrix, which the loaders refuse as 0 and unless it is a multiple of the block
+aarch64/q6k.inc | q6v_range_x | a row in blocks: the width of a matrix, which the loaders refuse as 0 and unless it is a multiple of the block
+aarch64/q8il.inc | 6 x Q8IL_FUNCS | a row in blocks: the width of a matrix, which the loaders refuse as 0 and unless it is a multiple of the block
+aarch64/q8il.inc | Q8BRANGE | a row in blocks: the width of a matrix, which the loaders refuse as 0 and unless it is a multiple of the block
+aarch64/qwen4.inc | ga_attend_lists | tokens of a chunk: whoever makes one puts one in, or more
+aarch64/qwen4.inc | q4_comb | the streams of a Qwen4 file: the loaders refuse 0
+aarch64/qwen4.inc | q4_lo_inj | the streams of a Qwen4 file: the loaders refuse 0
+aarch64/qwen4.inc | q4_norms | the streams of a Qwen4 file: the loaders refuse 0
+aarch64/qwen4.inc | q4_tile | the streams of a Qwen4 file: the loaders refuse 0
+aarch64/qwen4.inc | q4_copy | values of a vector as long as the model's width or a part of it, never 0 (tests/readers)
+aarch64/qwen4.inc | q4_gather_rows | values of a vector as long as the model's width or a part of it, never 0 (tests/readers)
+aarch64/qwen4.inc | q4_pick | cells for each block of the index: the loaders refuse 0
+aarch64/qwen4.inc | q4_seq_start | values of a vector as long as the model's width or a part of it, never 0 (tests/readers)
+aarch64/qwen4.inc | q4_setup | a buffer's size, or the layers of a kind, which a Qwen4 file has to have
+aarch64/split.inc | sp_pieces | outputs of an exchange: one, or a chunk's tokens
+aarch64/steer.inc | 4 x STEER_LEAF | records of a plan's layer, one or more: a layer without any has no entry in the table; and the model's width
+aarch64/steercheck.inc | steer_list | a list without plans is refused above: the first step of the loop looks
+aarch64/steerload.inc | steer_ask | records of a plan's layer, one or more: a layer without any has no entry in the table
+aarch64/steerload.inc | steer_load | plans: 1, or as many as the list has, and a list without any is refused above
+aarch64/dn_replay.inc | dn_ready | the bytes of so many guesses, or of a layer's states: a model without a DeltaNet or Mamba-2 layer has gone out above
+aarch64/dn_replay.inc | 2 x ssm_step | a head's width and its states: numbers of the model, which both loaders refuse as 0 (tests/readers)
+aarch64/guess_rows.inc | gr_keep | a pass with guesses has one or more
+aarch64/guess_rows.inc | gr_lates | ws_step asks gr_add with one request or more
+aarch64/dn_replay.inc | dn_forget | the same: dn_used says that a guess was kept
+shared/dn_replay.inc | dn_ready | as on ARM64
+aarch64/transformer.s | KV_STORE_H | heads, or bytes of a head: numbers of the model that both loaders refuse as 0 (tests/readers)
+aarch64/transformer.s | KV_STORE_Q | heads, or bytes of a head: numbers of the model that both loaders refuse as 0 (tests/readers)
+aarch64/transformer.s | ssm_post_one | a number of the model, which both loaders refuse as 0 (tests/readers)
+aarch64/transformer.s | tfb_phase_one | a number of the model, which both loaders refuse as 0 (tests/readers)
+aarch64/transformer.s | tfb_copy | values of a vector as long as the model's width or a part of it, never 0 (tests/readers)
+aarch64/transformer.s | tfb_prefill_init | made 1 above where it is 0
+aarch64/transformer.s | transformer_forward_batch | tokens of a chunk: whoever makes one puts one in, or more
+aarch64/longrope.inc | lr_init | rotated dimensions, two at a time: gg_phi3 takes 16, 32, .., or the whole head
+gpu/amd/virt.inc | sriov_checksum | its callers give constants
+gpu/arm64/enc.s | enc_run | a graph without launches isn't run: enc_run goes back above
+gpu/arm64/enc.s | prof_write | a graph without launches isn't run: enc_run goes back above
+gpu/arm64/main.s | note | the bytes of a row of the vocabulary's scores
+gpu/arm64/moe.s | keep_make | x_kbytes is looked at above, and it grows only together with x_nkept
+gpu/arm64/prog_nv.inc | buffers | half the numbers of a turn: a head has 32 or more (the runtime's shapes)
+gpu/arm64/prog_nv.inc | mine_rows | a matrix of the file: the reader refuses a tensor without rows (tests/readers)
+gpu/arm64/prog_nv.inc | nv_floor | its callers give a constant
+gpu/arm64/prog_nv.inc | nv_prefill | a prompt has a token: main.s looks before it
+gpu/arm64/rec.s | emit | made 1 right above where it is 0
+gpu/bm/gb20x/cc/gb20x_cc.inc | cc_signed | its callers put one method or more into cc_ops right before
+gpu/bm/gb20x/cc/gb20x_cc_work.inc | w_dma | no bytes: .ok in its fifth line; the copy of the count is what is compared
+gpu/bm/gb20x/family.asm | ms_cfg_rd | this program is the firmware's side of a test: our own driver asks it
+gpu/bm/gb20x/family.asm | ms_mem_rd | .where refuses a count of 0
+gpu/bm/gb20x/family.asm | ms_mem_wr | the same
+gpu/bm/kernels/gfx11/moe_layouts.inc | cv_bf16x | a row: the width of a matrix, which the loaders refuse as 0
+gpu/bm/kernels/sm86/dense_args.inc | cv_q8 | a row in blocks: the width of a matrix, which the loaders refuse as 0 and unless it is a multiple of the block
+gpu/bm/kernels/sm86/gptoss_args.inc | cv_mxfp4 | a row in blocks: the width of a matrix, which the loaders refuse as 0 and unless it is a multiple of the block
+gpu/bm/kernels/sm86/ink_args.inc | cv_bf16f | a row in blocks: the width of a matrix, which the loaders refuse as 0 and unless it is a multiple of the block
+gpu/bm/kernels/sm86/ink_args.inc | cv_nvfp4 | a row in blocks: the width of a matrix, which the loaders refuse as 0 and unless it is a multiple of the block
+gpu/bm/kernels/sm86/nmoe_args.inc | cv_q40 | a row in blocks: the width of a matrix, which the loaders refuse as 0 and unless it is a multiple of the block
+gpu/bm/kernels/sm86/ops_pack.asm | kq_ctas | the loop's first step ends it where no more are left than a whole tile takes, and that is one or more
+gpu/bm/kernels/sm86/q5_conv.inc | cv_bf16q | a row in blocks: the width of a matrix, which the loaders refuse as 0 and unless it is a multiple of the block
+gpu/bm/kernels/sm86/q5_conv.inc | cv_q50 | a row in blocks: the width of a matrix, which the loaders refuse as 0 and unless it is a multiple of the block
+gpu/bm/kernels/sm86/q5_conv.inc | cv_q51 | a row in blocks: the width of a matrix, which the loaders refuse as 0 and unless it is a multiple of the block
+gpu/bm/kernels/sm86/q5_conv.inc | cv_q51r | a row in blocks: the width of a matrix, which the loaders refuse as 0 and unless it is a multiple of the block
+gpu/bm/kernels/sm86/q5_conv.inc | cv_q5k80 | a row in blocks: the width of a matrix, which the loaders refuse as 0 and unless it is a multiple of the block
+gpu/bm/kernels/sm86/q5_conv.inc | cv_q6k80 | a row in blocks: the width of a matrix, which the loaders refuse as 0 and unless it is a multiple of the block
+gpu/bm/pickfast.inc | pf_sample | the vocabulary's size and 511, divided by 512
+gpu/bm/runtime/ops/encoders/qmd3.asm | enc_end | a graph without launches goes to .ok above
+gpu/bm/runtime/ops/encoders/qmd3_lanes.inc | enc_end_lanes | a pass has two lanes of two launches each at least, or it is refused at the function's start
+gpu/bm/runtime/ops/encoders/qmd3_side.inc | enc_end_side | a graph without launches goes to .ok in enc_end, before the call
+gpu/bm/runtime/ops/finite.inc | fin_planted | looked at right above, and the jump leads on, not back
+gpu/bm/runtime/ops/finite.inc | fin_tokens | fin_n is compared with 0 in the function's first line
+gpu/bm/runtime/ops/recode.inc | 2 x rc_one | a row in values or blocks: the width of a matrix, which the gate refuses as 0 and unless it is a multiple of the block
+gpu/bm/runtime/ops/prog.asm | up_one | the smaller of what is left, looked at above, and the rows of the staging buffer: 16 MiB hold more than one row of any type
+gpu/bm/runtime/ops/steer.inc | steer_sizes | steer_open has read steer_n files, one or more; steer_upload goes back before it if there are none
+gpu/bm/runtime/ops/steer.inc | steer_upload | the same
+gpu/metal/args.s | args_read | no option of the table takes several numbers; a row that does says AR_NUMS and how many, 1 or more
+gpu/metal/prog.s | xrope_tables | places times half a head, both from the shapes that the runtime takes
+gpu/metal/standin.s | 4 x si_piece | rows of a piece: a matrix's rows divided into pieces, none without any; and a row in blocks: the width of a matrix, which the loaders refuse as 0 and unless it is a multiple of the block
+gpu/spark/big.s | window | a loop of the measuring program over a constant list
+gpu/spark/gemm.s | results | a buffer without bytes is left out right above
+gpu/spark/nvrm.s | own_given | the model's memory is among them, always
+gpu/spark/steps.s | part | the size of a state, from the arguments that steps.py writes
+gpu/upstream/shared/tokenizer.asm | tok_bpe_piece | leaves less one, and there are BPE_TREE_MIN or more
+gpu/vfio/plat.asm | hexn | its callers give 1 to 4 digits
+shared/att_heads.inc | GAH_SCZ | heads, or bytes of a head: numbers of the model that both loaders refuse as 0 (tests/readers)
+shared/att_heads.inc | gah_qstage | heads, or bytes of a head: numbers of the model that both loaders refuse as 0 (tests/readers)
+shared/chat.inc | chat_trim | .b compares it with 1 at the top of each turn
+shared/ctxshift.asm | cs_kv_shift | heads, or bytes of a head: numbers of the model that both loaders refuse as 0 (tests/readers)
+shared/deepseek.inc | 3 x ds_weigh | rows or parts of a group: its callers give the numbers of the model's groups, one or more
+shared/deepseek.inc | ds_turn | rows or parts of a group: its callers give the numbers of the model's groups, one or more
+shared/deepseek.inc | ds_keep4 | values of a vector as long as the model's width or a part of it, never 0 (tests/readers)
+shared/deepseek.inc | ds_keep8 | values of a vector as long as the model's width or a part of it, never 0 (tests/readers)
+shared/deepseek.inc | ds_keepr | values of a vector as long as the model's width or a part of it, never 0 (tests/readers)
+shared/deepseek.inc | ds_setup | the cells of the context and a block less one, divided by a block: 1 or more
+shared/gemma.inc | gm_heads | heads, or bytes of a head: numbers of the model that both loaders refuse as 0 (tests/readers)
+shared/gemma.inc | gm_setup | heads, or bytes of a head: numbers of the model that both loaders refuse as 0 (tests/readers)
+shared/gguf.asm | 2 x gg_q40g_row | a row in blocks: the width of a matrix, which the loaders refuse as 0 and unless it is a multiple of the block
+shared/gguf.asm | 2 x gg_q5g_row | a row in blocks: the width of a matrix, which the loaders refuse as 0 and unless it is a multiple of the block
+shared/gguf.asm | 2 x gg_q8g_row | a row in blocks: the width of a matrix, which the loaders refuse as 0 and unless it is a multiple of the block
+shared/gguf.asm | gg_e_mat, gg_adv_own | the matrices of a stack: gg_stack gives 1 or more
+shared/gguf.asm | 3 x gg_e_mx | a row in blocks: the width of a matrix, which the loaders refuse as 0 and unless it is a multiple of the block
+shared/gguf.asm | gg_e_nvm | a row in blocks: the width of a matrix, which the loaders refuse as 0 and unless it is a multiple of the block
+shared/gguf.asm | gg_e_tab | a row in blocks: the width of a matrix, which the loaders refuse as 0 and unless it is a multiple of the block
+shared/gguf.asm | gg_e_trn | a row in blocks: the width of a matrix, which the loaders refuse as 0 and unless it is a multiple of the block
+shared/gguf.asm | gg_q40_q50 | a row in blocks: the width of a matrix, which the loaders refuse as 0 and unless it is a multiple of the block
+shared/gguf.asm | gg_q4g_row | a row in blocks: the width of a matrix, which the loaders refuse as 0 and unless it is a multiple of the block
+shared/gguf.asm | 3 x gg_beside | a file without layers is refused before
+shared/gguf_cr.inc | 2 x gg_cr_row | a row in blocks: the width of a matrix, which the loaders refuse as 0 and unless it is a multiple of the block
+shared/gguf_cr.inc | 3 x gg_cr_row | a row in blocks: the width of a matrix, which the loaders refuse as 0 and unless it is a multiple of the block
+shared/gguf_cr.inc | gg_q3_q6 | a row in blocks: the width of a matrix, which the loaders refuse as 0 and unless it is a multiple of the block
+shared/gguf_ds.inc | gg_ds_publish | a file without layers is refused before
+shared/gguf_iq.inc | IQ_LOOP | a row in blocks: the width of a matrix, which the loaders refuse as 0 and unless it is a multiple of the block (gg_row_bytes)
+shared/gguf_rows.inc | 2 x gg_vdec | a row in blocks: the width of a matrix, which the loaders refuse as 0 and unless it is a multiple of the block
+shared/gguf_rows.inc | 9 x gg_fdec | a row in blocks: the width of a matrix, which the loaders refuse as 0 and unless it is a multiple of the block
+shared/gguf_rows.inc | gg_f32_q8 | a row in blocks: the width of a matrix, which the loaders refuse as 0 and unless it is a multiple of the block
+shared/gguf_rows.inc | gg_q40_row | a row in blocks: the width of a matrix, which the loaders refuse as 0 and unless it is a multiple of the block
+shared/gguf_rows.inc | gg_q4k_row | a row in blocks: the width of a matrix, which the loaders refuse as 0 and unless it is a multiple of the block
+shared/gguf_rows.inc | gg_q5_row | a row in blocks: the width of a matrix, which the loaders refuse as 0 and unless it is a multiple of the block
+shared/gguf_rows.inc | gg_q8_row | a row in blocks: the width of a matrix, which the loaders refuse as 0 and unless it is a multiple of the block
+shared/gguf_rows.inc | gg_mxq_row | a row in blocks: the width of a matrix, which the loaders refuse as 0 and unless it is a multiple of the block (gg_row_bytes)
+shared/gguf_rows.inc | gg_q10_row | a row in blocks: the width of a matrix, which the loaders refuse as 0 and unless it is a multiple of the block (gg_row_bytes)
+shared/gguf_rows.inc | gg_q20_row | a row in blocks: the width of a matrix, which the loaders refuse as 0 and unless it is a multiple of the block (gg_row_bytes)
+shared/granite.inc | gh_j_post | a number of the model, which both loaders refuse as 0 (tests/readers)
+shared/granite.inc | gh_mamba | a number of the model, which both loaders refuse as 0 (tests/readers)
+shared/granite.inc | gh_setup | a number of the model, which both loaders refuse as 0 (tests/readers)
+shared/granite.inc | gh_win | tokens of a chunk: whoever makes one puts one in, or more
+shared/ht_runs.inc | ht_runs | the places of a hash table, a power of two that the loader has made or compared
+shared/inkling.inc | ik_dots | rows of a matrix that the loader has compared, or the experts chosen for a token
+shared/inkling.inc | ik_moe | tokens of a chunk: whoever makes one puts one in, or more
+shared/jgram.asm | cs_lit | the bytes of a text as it stands in the schema, with its two quotation marks
+shared/jgram.asm | types_mask | the list's length less 1 is compared with 7 above
+shared/jgram.asm | x_enum | the smaller of two texts' bytes, and each has END_PAR behind it
+shared/matmul.asm | 2 x q8v_fix | rows of a piece of work: the function, or the one that calls it, goes back before if there are none
+shared/matmul.asm | Q5_ROWS | rows of a piece of work: the function, or the one that calls it, goes back before if there are none
+shared/matmul.asm | Q8B_ROWS | rows of a piece of work: the function, or the one that calls it, goes back before if there are none
+shared/matmul.asm | q5_rows_q8 | rows of a piece of work: the function, or the one that calls it, goes back before if there are none
+shared/matmul_cr.inc | 2 x CR1 | groups to do, one or more, as the line above it says, and a row in blocks: the width of a matrix, which the loaders refuse as 0 and unless it is a multiple of the block
+shared/matmul_cr.inc | 2 x CRB | groups to do, one or more, as the line above it says, and a row in blocks: the width of a matrix, which the loaders refuse as 0 and unless it is a multiple of the block
+shared/matmul_cr.inc | CRD | groups to do, one or more, as the line above it says, and a row in blocks: the width of a matrix, which the loaders refuse as 0 and unless it is a multiple of the block
+shared/matmul_fast.inc | Q8R_PASS | rows of a piece of work: the function, or the one that calls it, goes back before if there are none; and a row in blocks: the width of a matrix, which the loaders refuse as 0 and unless it is a multiple of the block
+shared/matmul_fast.inc | QA_RANGE | rows of a piece of work: the function, or the one that calls it, goes back before if there are none; and a row in blocks: the width of a matrix, which the loaders refuse as 0 and unless it is a multiple of the block
+shared/matmul_fast.inc | q8f_amx_prep | rows of a piece of work: the function, or the one that calls it, goes back before if there are none; and a row in blocks: the width of a matrix, which the loaders refuse as 0 and unless it is a multiple of the block
+shared/guess_rows.inc | gr_room | the bytes of a state's rest x DN_MOST: a model without a state goes on above
+shared/guess_rows.inc | gr_outs | a pass with guesses has two rows or more
+shared/matmul_mx.inc | mxf4_vrange | rows of a piece of work: the function, or the one that calls it, goes back before if there are none
+shared/matmul_nv.inc | 4 x nvf4_rows | a row in blocks: the width of a matrix, which the loaders refuse as 0 and unless it is a multiple of the block; activations and rows: the function goes back without any
+shared/matmul_q40.inc | Q40_GROUPS | tokens of a pass over a block's tokens: the pass is made for those that are left, one or more
+shared/matmul_q40.inc | q40_rows | tokens of a pass over a block's tokens: the pass is made for those that are left, one or more
+shared/matmul_q4g.inc | 5 x q4g_rows | tokens and super-blocks: the function goes back without rows or tokens, and a row has super-blocks
+shared/matmul_q4k1v.inc | 2 x Q4K1V_LOOP | rows of a piece of work: the function, or the one that calls it, goes back before if there are none; and a row in blocks: the width of a matrix, which the loaders refuse as 0 and unless it is a multiple of the block
+shared/matmul_q4k8.inc | Q4K8_SUB | tokens of a pass over a block's tokens: the pass is made for those that are left, one or more
+shared/matmul_q4ka.inc | q4ka_range | rows of a piece of work: the function, or the one that calls it, goes back before if there are none
+shared/matmul_q4kf.inc | q4kf_batch_range | a row in blocks: the width of a matrix, which the loaders refuse as 0 and unless it is a multiple of the block
+shared/matmul_q4kf.inc | QR_TOKS | a row in blocks: the width of a matrix, which the loaders refuse as 0 and unless it is a multiple of the block
+shared/matmul_q4kf2.inc | 2 x q4kf2_batch_range | tokens of a pass over a block's tokens: the pass is made for those that are left, one or more
+shared/matmul_q4kf2.inc | q6c2_rows | a row in blocks: the width of a matrix, which the loaders refuse as 0 and unless it is a multiple of the block
+shared/matmul_q4kf2.inc | q6v2_body | a row in blocks: the width of a matrix, which the loaders refuse as 0 and unless it is a multiple of the block
+shared/matmul_q4kfa.inc | 2 x q4kfa_range | tokens of a pass over a block's tokens: the pass is made for those that are left, one or more
+shared/matmul_q4kv.inc | Q4E_SUB | tokens of a pass over a block's tokens: the pass is made for those that are left, one or more
+shared/matmul_q4x.inc | Q4X_SUB | tokens of a pass over a block's tokens: the pass is made for those that are left, one or more
+shared/matmul_q4x.inc | q4x_range | a row in blocks: the width of a matrix, which the loaders refuse as 0 and unless it is a multiple of the block
+shared/matmul_q4x.inc | q4x_repack | a row in blocks: the width of a matrix, which the loaders refuse as 0 and unless it is a multiple of the block
+shared/matmul_q6k.inc | Q6V_ROWS | a row in blocks: the width of a matrix, which the loaders refuse as 0 and unless it is a multiple of the block
+shared/matmul_q6k.inc | q6c_rows | a row in blocks: the width of a matrix, which the loaders refuse as 0 and unless it is a multiple of the block
+shared/matmul_q8e.inc | Q8E_BLK | tokens of a pass over a block's tokens: the pass is made for those that are left, one or more
+shared/nemoe.inc | nme_chunk_g | tokens of a chunk: whoever makes one puts one in, or more
+shared/net/drivers/i219.asm | mdelay | its callers give a constant
+shared/net/nettest/nettest.asm | hex | the same; a program for a person at a machine
+shared/net/nicutil.asm | nic_udelay | the same
+shared/parts.inc | files_at | its callers ask it only if pt_n isn't 0
+shared/parts.inc | pt_unmap | the same, and pt_look sets it before it maps
+shared/ple.inc | 3 x ple_values | values of a row: ple_open refuses a table with none, and one that isn't a multiple of 32
+shared/ple.inc | ple_ahead | the family's sets of rows: Qwen4 has one, and ds_ahead asks whether there are any
+shared/qwen4.inc | q4_comb | the streams of a Qwen4 file: the loaders refuse 0
+shared/qwen4.inc | q4_norms | the streams of a Qwen4 file: the loaders refuse 0
+shared/qwen4.inc | q4_tile | the streams of a Qwen4 file: the loaders refuse 0
+shared/qwen4.inc | q4_idx_pick | cells for each block of the index: the loaders refuse 0
+shared/qwen4.inc | q4_setup | a buffer's size, or the layers of a kind, which a Qwen4 file has to have
+shared/split.inc | sp_pieces | outputs of an exchange: one, or a chunk's tokens
+shared/steerload.inc | steer_ask | records of a plan's layer, one or more: a layer without any has no entry in the table
+shared/threads.asm | pl_home | a list of processors without one leaves the function before (.cpu goes to .none)
+shared/threads.asm | tp_matmul_q8_0 | WAIT_SPIN or WAIT_SPIN_FAST
+shared/threads.asm | tp_pin_tid | tp_pin is set only where the list of processors has some
+shared/transformer.asm | 2 x bb_j_prep | query heads for each KV head: a number of the model
+shared/transformer.asm | 2 x gbz_kstage | rows of a block that has cells; and bytes of a head
+shared/transformer.asm | 2 x gbz_vstage | rows of a block that has cells; and bytes of a head
+shared/transformer.asm | 2 x kvq_widen | rows of a block that has cells; and bytes of a head
+shared/transformer.asm | bb_qparts | tokens of a chunk: whoever makes one puts one in, or more
+shared/transformer.asm | bb_split | tokens of a chunk: whoever makes one puts one in, or more
+shared/transformer.asm | deltanet_layer | a number of the model, which both loaders refuse as 0 (tests/readers)
+shared/transformer.asm | kvq_row | heads, or bytes of a head: numbers of the model that both loaders refuse as 0 (tests/readers)
+shared/transformer.asm | model_check | layers: compared with 0 in the shape's checks above, which end the function
+shared/usb/xhci.asm | mmio_wait | its callers give a constant, or the controller's own time with 500 ms at least
+shared/usb/xhci.asm | usb_map_mmio | the controller's window: 0 bytes become 64 KiB in front of the call
+shared/usb/xhci.asm | usb_mdelay | its callers give a constant
+shared/usb/xhci.asm | usb_udelay | the same
+shared/longrope.inc | lr_chunk | tokens of a chunk: whoever makes one puts one in, or more
+shared/longrope.inc | lr_init | rotated dimensions: gg_phi3 takes 16, 32, ..; 0 stands for the whole head, a size that both loaders refuse as 0 (tests/readers)
+x86/baremetal/engine/echo.asm | engine_init | cmovz puts DEF_SLOTS in the place of 0
+x86/baremetal/platform/api.asm | js_skip | the depth: the text's first character is a bracket, which counts one up
+x86/baremetal/platform/cfg.asm | put | the same
+x86/baremetal/platform/decide.asm | 2 x answer_room | an answer has at least one question (F_NONE refuses an empty list), and q_check gives each question two options or more
+x86/baremetal/platform/decide.asm | put_cands | the same
+x86/baremetal/platform/decide.asm | put_own | q_check: two options or more
+x86/baremetal/platform/decide.asm | q_check | an option of no bytes is refused three lines above (its length less 1 is compared)
+x86/baremetal/platform/metadata.asm | md_public | 7 to 15 bytes, compared above
+x86/baremetal/platform/pager.asm | frames | the chunks that the firmware was asked for, one or more: 0 goes to .done
+x86/baremetal/platform/sha256.asm | blocks_ni | the same
+x86/baremetal/platform/sha256.asm | blocks_plain | the same
+x86/baremetal/platform/steer.asm | st_whole | the number of files less 1 is compared with STEER_FILES above
+x86/baremetal/platform/tdx.asm | log_len | 1 to 8 digests, compared above
+x86/baremetal/platform/tis.asm | tis_cmd | the chip's count of 0 goes to .fail, and what is left is one or more
+x86/baremetal/platform/tis.asm | tis_in | the same
+x86/baremetal/platform/unused.asm | value | the same
+gpu/metal/cpuparts.s | parts_map | the files of a model in several parts: files_open has counted one or more, or this isn't called
+gpu/metal/draft.s | dr_end | the key and value heads of the model: a file with none is refused at the start
+shared/model_gate.asm | gt_name | a piece of a name: a name of nothing goes past this, and each piece has one byte or more
+aarch64/guess_rows.inc | 2 x gr_snaps | the same, and so many copies: 3 or more
+aarch64/mtp.inc | 2 x mtp_wipe | the model's keys-and-values heads x 2, which the loaders refuse as 0, and a constant
+shared/mtp.inc | mtp_wipe | the same
+shared/guess.asm | 2 x gs_ask | tokens of a rest, compared with 0 just above; and so many guesses as the layer may make, one or more, or it has gone past
+aarch64/guess.s | gs_ask | the second of these
+aarch64/gemma_mtp.inc | gmm_is | the letters of a constant, as many as the name has
+aarch64/gemma_mtp.inc | 2 x gmm_key | the letters of a family's name and of a key's, constants
+aarch64/gemma_mtp.inc, shared/gemma_mtp.inc | gmm_ready | the small model's layers: gmm_look refuses 0
+aarch64/gemma_mtp.inc | gmm_saw, 2 x gmm_wipe | the big model's width, a multiple of 32 from 32 on (gmm_look), and with it the bytes of the buffers
+aarch64/gemma_mtp.inc, shared/gemma_mtp.inc | gmm_guess | the small model's layers: gmm_look refuses 0
+aarch64/gemma.inc | gm_rowouts | the rows of a chunk, one or more
+aarch64/q4cp.inc | q4cp_range | a row in blocks: the width of a matrix, which the loaders refuse as 0 and unless it is a multiple of the block
+shared/model_gate.asm | 2 x model_gate, gt_fit | the rows of MR_RANGE and the letters of their names: our own table, which has some of both
+aarch64/model_gate.s | 2 x model_gate | a piece of a name, and the rows' names: as on x86-64
+aarch64/mtp.inc | mtp_saw | an output's values: the model's width, or Qwen4's 2 to 8 streams of it, which the loaders refuse as 0
+aarch64/q4_mtp.inc | q4_mtp_in | the model's streams, 2 to 8 (gg_q4_check)
+shared/q4_mtp.inc | q4_mtp_in | the same
+shared/ple_rows.inc | PLE_ADDRS | heads of a size: the file is refused where it has none (p_plerows in gpu/bm/kernels/sm86/qwen4_args.inc)
+shared/ple_rows.inc | PLE_IS_COLD | PLE_PROBES, a constant
+aarch64/parts_mtp.inc | mf_look | the model's files: PV_NFILES, one or more, or this isn't called
+aarch64/parts_mtp.inc | mf_equal | a text's length, one or more: its callers have a name of ours, a value that the gate has measured, or a key longer than its family's name
+aarch64/parts_mtp.inc | mf_own | a constant's letters
+aarch64/parts_mtp.inc, shared/parts_mtp.inc | mf_same | a key's letters: more than its family's name has
+aarch64/parts_mtp.inc | mf_row | values of a row: the gate refuses a dimension of 0
+aarch64/parts_mtp.inc | mf_keys | the letters of the family's name and of a constant
+aarch64/parts_mtp.inc | mf_entries | a tensor's name, longer than "blk.N." (mf_ours)
+aarch64/mtp.inc | 2 x mtp_keep | so many outputs as its two callers say, two constants; and those x the model's width, which the loaders refuse as 0
+gpu/bm/runtime/ops/slots_draft.inc | mt_plan | the writers: two or more (sl_draft)

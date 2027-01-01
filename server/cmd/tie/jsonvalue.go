@@ -209,29 +209,44 @@ func equal(a, b any) bool {
 
 // dump writes a value as Python's json.dumps does; comma and colon are its separators.
 func dump(v any, comma, colon string) string {
+	var b strings.Builder
+	dumpTo(&b, v, comma, colon)
+	return b.String()
+}
+
+// dumpTo writes each byte once, however deep it stands in the value: that can be a server's.
+func dumpTo(b *strings.Builder, v any, comma, colon string) {
 	switch x := v.(type) {
 	case nil:
-		return "null"
+		b.WriteString("null")
 	case bool:
-		return strconv.FormatBool(x)
+		b.WriteString(strconv.FormatBool(x))
 	case string:
-		return quote(x)
+		b.WriteString(quote(x))
 	case json.Number:
-		return dumpNumber(x)
+		b.WriteString(dumpNumber(x))
 	case []any:
-		var l []string
-		for _, e := range x {
-			l = append(l, dump(e, comma, colon))
+		b.WriteByte('[')
+		for i, e := range x {
+			if i > 0 {
+				b.WriteString(comma)
+			}
+			dumpTo(b, e, comma, colon)
 		}
-		return "[" + strings.Join(l, comma) + "]"
+		b.WriteByte(']')
 	case *object:
-		var l []string
-		for _, k := range x.keys {
-			l = append(l, quote(k)+colon+dump(x.at[k], comma, colon))
+		b.WriteByte('{')
+		for i, k := range x.keys {
+			if i > 0 {
+				b.WriteString(comma)
+			}
+			b.WriteString(quote(k) + colon)
+			dumpTo(b, x.at[k], comma, colon)
 		}
-		return "{" + strings.Join(l, comma) + "}"
+		b.WriteByte('}')
+	default:
+		fmt.Fprint(b, v)
 	}
-	return fmt.Sprint(v)
 }
 
 func dumpNumber(n json.Number) string {

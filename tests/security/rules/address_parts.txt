@@ -1,0 +1,25 @@
+# Numbers of an address part's size in the no-OS images that are no such part (bm.inc has them all).
+aarch64/baremetal/platform/mmu.s | 0x0000FFFFFFFFF000 | the address bits of a page table's entry
+aarch64/baremetal/platform/smmu.s | 0x0000100000000000 | a field of the SMMU's stream table, no address
+aarch64/baremetal/platform/smp.s | 0xFF00FFFFFF | the parts of a core's number in MPIDR_EL1
+x86/baremetal/platform/bm.inc | VA_ROOM | the size of a part, and the end of the first
+x86/baremetal/platform/bm.inc | PG_ROOM | the size of the pager's part: one PML4 entry
+x86/baremetal/platform/netvsc.asm | 0x4E5600000000 | a transaction's number, with letters in front
+x86/baremetal/platform/netvsc.asm | 0x435400000000 | a transaction's number, with letters in front
+x86/baremetal/platform/netvsc.asm | 0x545800000000 | a transaction's number, with letters in front
+# In the engines:
+shared/gguf.asm | 4 x 0x100000001b3 | FNV-1a's prime, no address
+shared/tokenizer.asm | 2 x 0x100000001b3 | FNV-1a's prime, no address
+shared/gguf.asm | 0xC3AFC2BFC2BD | three characters in UTF-8, no address
+shared/jgram.asm | 0x060503020100 | a table of small numbers in one register, no address
+aarch64/gguf.s | 2 x 1 << 40 | a flag in the word that says how a matrix is read, no address
+gpu/bm/gb20x/cc/gb20x_cc.inc | 1 << 40 | the size of the card's own address space of which this takes the place's number
+gpu/amd/layout.inc | VRAM_ALIAS | the card's memory once more, for the card and the CPU at the same number: the one such place, given out here
+gpu/vfio/amd/kfd_shim.asm | AMDVF_BAR0_FIXED | the emulated card's registers, for a test
+gpu/vfio/amd/tests.inc | GART_VA, 0x7FFF00000000 | addresses that the tests of the driver make up
+gpu/spark/big.s | 1 << 40 | a size: as good as no limit
+gpu/spark/nvrm.s | 1 << 41 | a field of a ring's entry, no address
+gpu/spark/nvrm.s | 2 x 0xffff00000000 | the upper halves of the card's two windows, which are its own
+gpu/spark/steps.s | 0x100000001b3 | FNV-1a's prime, no address
+shared/model_gate.asm | GATE_FNV | FNV-1a's prime
+shared/gate_find.inc | 0x100000001b3 | FNV-1a's prime, no address

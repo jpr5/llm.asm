@@ -6,12 +6,12 @@
 ; stdin : u64 M, u64 K, u64 n (tokens, 1..PREFILL_BATCH_MAX), u64 nf (tokens
 ;         through q4kf, 0..n), u64 split (row where a 2nd call starts),
 ;         u64 reps, n * K f32 x, M Q4_K rows (asm layout, stride K/2 + K/16)
-; stdout: u64 on (1: q4kf ran: the VNNI kernels, or q4kf2: nf bit 33), then n * M f32
+; stdout: u64 on (1: q4kf ran: the VNNI kernels, or q4kf2: nf bit 33; 3: on AMX), then n * M f32
 ;         of the batched call (tokens < nf: q4kf; the rest: the exact
 ;         kernel) and n * M f32 of the exact 1-token kernel per token; then,
 ;         reps > 0: u64 ns of the exact batched kernel and of q4kf (fastest
 ;         of reps calls over all M rows, all n tokens)
-; Limits: K <= 16384, n * M <= 2^18, M * row stride <= 2^25.
+; Limits: K <= 16384, n * M <= 2^18, M * row stride <= 2^25; outside of them it ends with status 3.
 ; ============================================================================
 
 bits 64
@@ -21,6 +21,7 @@ default rel
 
 %define MAX_OUT  (1 << 18)
 %define MAX_W    (1 << 25)
+%define MAX_K    16384
 
 extern sys_write_all
 extern sys_exit_group
@@ -34,35 +35,13 @@ extern matmul_q8_0_range
 extern matmul_q8_0_batch_range
 extern q8v_quant
 extern q8b_n
+extern g_q8amx
 extern q8b_out_stride
 
 section .text
 global _start
 
-read_all:
-    push    rbx
-    push    r12
-    mov     rbx, rdi
-    mov     r12, rsi
-.lp:
-    test    r12, r12
-    jz      .done
-    xor     edi, edi
-    mov     rsi, rbx
-    mov     rdx, r12
-    mov     eax, SYS_read
-    syscall
-    cmp     rax, -4
-    je      .lp
-    test    rax, rax
-    jle     .done
-    add     rbx, rax
-    sub     r12, rax
-    jmp     .lp
-.done:
-    pop     r12
-    pop     rbx
-    ret
+%include "test_in.inc"
 
 ; quant_all: every token into its batch slot (q8v_quant, as bb_quant)
 quant_all:
@@ -181,14 +160,33 @@ _start:
     and     rsp, -16
     lea     rdi, [rel hdr]
     mov     esi, 48
-    call    read_all
+    lea     rdx, [rel hdr + 48]
+    mov     ecx, TEST_SHORT
+    call    test_in
     mov     r12, [rel hdr]              ; M
     mov     r13, [rel hdr + 8]          ; K
+    FITS    r12, MAX_OUT
+    FITS    r13, MAX_K
+    test    r13, r13
+    jz      test_large
+    test    r13d, 31                    ; blocks of 32
+    jnz     test_large
+    FITS    [rel hdr + 32], r12         ; split
+    mov     rax, [rel hdr + 16]         ; n: 1..PREFILL_BATCH_MAX
+    dec     rax
+    FITS    rax, PREFILL_BATCH_MAX - 1
+    inc     rax
+    imul    rax, r12
+    FITS    rax, MAX_OUT
+    mov     eax, [rel hdr + 24]         ; nf, without its bits 32 and 33
+    FITS    rax, [rel hdr + 16]
     lea     rdi, [rel xbuf]
     mov     rsi, r13
     imul    rsi, [rel hdr + 16]
     shl     rsi, 2
-    call    read_all
+    lea     rdx, [rel xbuf + PREFILL_BATCH_MAX * MAX_K * 4]
+    mov     ecx, TEST_SHORT
+    call    test_in
     mov     rax, r13
     shr     rax, 4
     mov     rcx, r13
@@ -197,7 +195,9 @@ _start:
     imul    rax, r12
     mov     rsi, rax
     lea     rdi, [rel wbuf]
-    call    read_all
+    lea     rdx, [rel wbuf + MAX_W]
+    mov     ecx, TEST_SHORT
+    call    test_in
 
     mov     edi, 1
     call    matmul_set_fp16
@@ -226,6 +226,10 @@ _start:
     mov     edi, 1
     mov     rsi, [rel hdr + 24]
     call    matmul_q4kf_set
+    cmp     dword [rel g_q8amx], 0
+    je      .fine
+    or      eax, 2                      ; AMX: inputs of its own
+.fine:
     mov     [rel on], rax
     call    quant_all
     lea     rdi, [rel outa]
@@ -291,7 +295,7 @@ hdr:     resq 6
 on:      resq 1
 tm:      resq 2
 alignb 64
-xbuf:    resd PREFILL_BATCH_MAX * 16384
+xbuf:    resd PREFILL_BATCH_MAX * MAX_K
 alignb 64
 outa:    resd MAX_OUT
 outc:    resd MAX_OUT

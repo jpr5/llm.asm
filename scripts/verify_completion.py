@@ -7,6 +7,7 @@ import subprocess
 import time
 import tempfile
 from pathlib import Path
+from qemu_file import qemu_file
 from test_qemu_boot import PipeReader
 import json
 import socket
@@ -118,7 +119,7 @@ def main():
         cmd += [
             '-bios', a.ovmf,
             '-drive',
-            f'file={a.iso},format=raw,if=virtio,snapshot=on',
+            f'file={qemu_file(a.iso)},format=raw,if=virtio,snapshot=on',
             '-boot', 'c',
         ]
     else:

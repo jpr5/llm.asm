@@ -1,0 +1,12 @@
+# What the server and tie answer or ask before what they need is there, and why that's right (rules/asked_early.py)
+server/api.go | GET /v1/models | the model's name is the server's own; what only the engine knows is left out until it has said it (TestRequestsWhileLoading)
+server/api.go | GET /v1/build, GET /v1/attestation | the build's manifest and the proof were there before the server listened: no word of the engine
+server/api.go | GET /healthz | the process is there
+server/api.go | GET /readyz | whether the engine is there is the question itself
+server/api.go | GET /metrics | counts, whose gauges ask what is there at that moment
+server/api.go | / | an address or a method that there isn't
+server/split.go | GET /healthz | the process is there
+server/split.go | GET /readyz | whether the engine is there is the question itself
+server/split.go | / | that another machine answers
+server/internal/attest/verify/nitroroot_tpmsim.go | init | tests alone are built with it; it puts a function in the place of another, which asks when it's called
+server/internal/start/livetest.go | init | tests alone are built with it; it puts a function in the place of another, which asks when it's called

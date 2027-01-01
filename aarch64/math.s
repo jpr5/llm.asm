@@ -68,8 +68,8 @@
         .global sigmoid_mul_avx2
         .global scale_f32_avx2
         .global conv4_step_avx2
-        .global deltanet_head_avx2
-        .global ssm_scan_head
+        .global deltanet_head_avx2, deltanet_head_to, deltanet_head_on
+        .global ssm_scan_head, ssm_scan_head_to, ssm_scan_head_on
         .global relu2_f32
         .global vec_add_avx2
         .global argmax_f32
@@ -617,110 +617,265 @@ rmsnorm_avx2:
 // ----------------------------------------------------------------------------
 // void softmax_avx2(float *x, uint64 n)
 // x0 = x, x1 = n (arbitrary n >= 1)
-// max in v16 (broadcast), sum in (v17, v18): both survive fast_expf_avx2.
 // void softmax_ml_avx2(float *x, uint64 n, float ml[2]): the same, and
 // ml[0] = max(x), ml[1] = the sum of exp(x - max) that it divides by
-// (ml = 0: nothing stored). ml is kept at [sp, #40].
+// (ml = 0: nothing stored).
+// The operations are x86's: the maximum of all, exp of each x - max as
+// fast_expf_avx2 has it, eight sums (element i in sum i mod 8), added up
+// (0 + 4, 1 + 5, ...), then two pairwise additions, then the last n mod 8
+// one by one; each times 1 / sum.  Leaf; clobbers x9, x10, v0-v7, v16-v31
+// (d8-d15 stay).
+// SM_EXP r, t, p, q, m: r = exp(r), bit for bit fast_expf_avx2's.  Its lower
+// clamp changes nothing (what is below exp_lo becomes 0 after it); t = x * log2e + 1.5 * 2^23 rounds as frintn does and has k in its
+// low bits, and k added to the exponent of a number near 1 is the product by
+// 2^k.  Constants in v19-v27.  SM_EXP4: the same for the 16 values in sr0-sr3,
+// their instructions side by side (each step of one waits for the step before).
 // ----------------------------------------------------------------------------
+.macro  SM_EXP r, t, p, q, m
+        fcmge   \m\().4s, \r\().4s, v21.4s      // x >= exp_lo (NaN: no)
+        fmin    \r\().4s, \r\().4s, v19.4s
+        fmul    \t\().4s, \r\().4s, v20.s[0]    // x * log2e
+        fadd    \t\().4s, \t\().4s, v22.4s
+        fsub    \q\().4s, \t\().4s, v22.4s      // k
+        fmls    \r\().4s, \q\().4s, v20.s[1]    // r = (x - k ln2_hi) - k ln2_lo
+        fmls    \r\().4s, \q\().4s, v20.s[2]
+        mov     \p\().16b, v23.16b
+        mov     \q\().16b, v24.16b
+        fmla    \p\().4s, \r\().4s, v20.s[3]    // c5 + c6 r
+        shl     \t\().4s, \t\().4s, #23
+        fmla    \q\().4s, \p\().4s, \r\().4s    // c4 + ..
+        mov     \p\().16b, v25.16b
+        fmla    \p\().4s, \q\().4s, \r\().4s    // c3 + ..
+        mov     \q\().16b, v26.16b
+        fmla    \q\().4s, \p\().4s, \r\().4s    // c2 + ..
+        mov     \p\().16b, v27.16b
+        fmla    \p\().4s, \q\().4s, \r\().4s    // 1 + ..
+        mov     \q\().16b, v27.16b
+        fmla    \q\().4s, \p\().4s, \r\().4s    // 1 + ..
+        add     \r\().4s, \q\().4s, \t\().4s    // times 2^k
+        and     \r\().16b, \r\().16b, \m\().16b
+.endm
+
+sr0     .req    v0
+sr1     .req    v1
+sr2     .req    v2
+sr3     .req    v3
+st0     .req    v4
+st1     .req    v5
+st2     .req    v6
+st3     .req    v7
+sp0     .req    v8
+sp1     .req    v9
+sp2     .req    v10
+sp3     .req    v11
+sq0     .req    v12
+sq1     .req    v13
+sq2     .req    v14
+sq3     .req    v15
+sm0     .req    v28
+sm1     .req    v29
+sm2     .req    v30
+sm3     .req    v31
+// S4C op, d, a, c: op on four vectors with the constant c; S4 op, d, a, b
+.macro  S4C op, d, a, c:vararg
+        \op     \d\()0.4s, \a\()0.4s, \c
+        \op     \d\()1.4s, \a\()1.4s, \c
+        \op     \d\()2.4s, \a\()2.4s, \c
+        \op     \d\()3.4s, \a\()3.4s, \c
+.endm
+.macro  S4 op, d, a, b, t=4s
+        \op     \d\()0.\t, \a\()0.\t, \b\()0.\t
+        \op     \d\()1.\t, \a\()1.\t, \b\()1.\t
+        \op     \d\()2.\t, \a\()2.\t, \b\()2.\t
+        \op     \d\()3.\t, \a\()3.\t, \b\()3.\t
+.endm
+.macro  S4M d, c
+        mov     \d\()0.16b, \c\().16b
+        mov     \d\()1.16b, \c\().16b
+        mov     \d\()2.16b, \c\().16b
+        mov     \d\()3.16b, \c\().16b
+.endm
+.macro  SM_EXP4
+        S4C     fcmge, sm, sr, v21.4s
+        S4C     fmin, sr, sr, v19.4s
+        S4C     fmul, st, sr, v20.s[0]
+        S4C     fadd, st, st, v22.4s
+        S4C     fsub, sq, st, v22.4s
+        S4C     fmls, sr, sq, v20.s[1]
+        S4C     fmls, sr, sq, v20.s[2]
+        S4M     sp, v23
+        S4C     fmla, sp, sr, v20.s[3]
+        S4M     sq, v24
+        S4C     shl, st, st, #23
+        S4      fmla, sq, sp, sr
+        S4M     sp, v25
+        S4      fmla, sp, sq, sr
+        S4M     sq, v26
+        S4      fmla, sq, sp, sr
+        S4M     sp, v27
+        S4      fmla, sp, sq, sr
+        S4M     sq, v27
+        S4      fmla, sq, sp, sr
+        S4      add, sr, sq, st
+        S4      and, sr, sr, sm, 16b
+.endm
+
         .type softmax_avx2, %function
 softmax_avx2:
-        stp     x29, x30, [sp, #-48]!
-        str     xzr, [sp, #40]
-        b       11f
+        mov     x2, #0
         .type softmax_ml_avx2, %function
 softmax_ml_avx2:
-        stp     x29, x30, [sp, #-48]!
-        str     x2, [sp, #40]
-11:
-        mov     x29, sp
-        stp     x19, x20, [sp, #16]
-        str     x21, [sp, #32]
-        mov     x19, x0                         // x
-        mov     x20, x1                         // n
-
-        // Pass 1: max_val = vmaxss chain: m = (m > x[i]) ? m : x[i]
-        ldr     s16, [x19]
-        mov     x21, #1
+        // the maximum.  x86's chain m = (m > x[i]) ? m : x[i] gives the same but
+        // for a NaN (what comes after one starts again) and the sign of a zero:
+        // then the chain itself
+        ldr     s16, [x0]
+        mov     x9, x0
+        mov     x10, x1
+        dup     v16.4s, v16.s[0]
+        subs    x10, x10, #16
+        b.lo    2f
+        mov     v17.16b, v16.16b
+        mov     v18.16b, v16.16b
+        mov     v19.16b, v16.16b
 1:
-        cmp     x21, x20
-        b.hs    2f
-        ldr     s1, [x19, x21, lsl #2]
-        fcmp    s16, s1
-        fcsel   s16, s16, s1, gt
-        add     x21, x21, #1
-        b       1b
+        ldp     q0, q1, [x9]
+        ldp     q2, q3, [x9, #32]
+        add     x9, x9, #64
+        fmax    v16.4s, v16.4s, v0.4s
+        fmax    v17.4s, v17.4s, v1.4s
+        fmax    v18.4s, v18.4s, v2.4s
+        fmax    v19.4s, v19.4s, v3.4s
+        subs    x10, x10, #16
+        b.hs    1b
+        fmax    v16.4s, v16.4s, v17.4s
+        fmax    v18.4s, v18.4s, v19.4s
+        fmax    v16.4s, v16.4s, v18.4s
 2:
+        fmaxv   s16, v16.4s
+        adds    x10, x10, #16
+        b.eq    4f
+3:
+        ldr     s0, [x9], #4
+        fmax    s16, s16, s0
+        subs    x10, x10, #1
+        b.ne    3b
+4:
+        fcmp    s16, #0.0
+        b.eq    20f
+        b.vs    20f                             // NaN
+5:
+        adrp    x9, .Lexpc
+        add     x9, x9, :lo12:.Lexpc
+        ldp     q4, q5, [x9]                    // {lo, hi, log2e, ln2_hi}, {ln2_lo, c6, c5, c4}
+        ldr     q6, [x9, #32]                   // {c3, c2, one, int 127}
+        dup     v21.4s, v4.s[0]
+        dup     v19.4s, v4.s[1]
+        ext     v20.16b, v4.16b, v5.16b, #8     // {log2e, ln2_hi, ln2_lo, c6}
+        movz    w10, #0x4B40, lsl #16           // 1.5 * 2^23
+        dup     v22.4s, w10
+        dup     v23.4s, v5.s[2]
+        dup     v24.4s, v5.s[3]
+        dup     v25.4s, v6.s[0]
+        dup     v26.4s, v6.s[1]
+        dup     v27.4s, v6.s[2]
         dup     v16.4s, v16.s[0]
         movi    v17.2d, #0
         movi    v18.2d, #0
-        mov     x21, #0
-
-        // Pass 2a: 8-wide exp(x - max)
-3:
-        add     x9, x21, #8
-        cmp     x9, x20
-        b.hi    4f
-        add     x9, x19, x21, lsl #2
+        mov     x9, x0
+        subs    x10, x1, #16
+        b.lo    61f
+        stp     d8, d9, [sp, #-64]!
+        stp     d10, d11, [sp, #16]
+        stp     d12, d13, [sp, #32]
+        stp     d14, d15, [sp, #48]
+60:
+        ldp     q0, q1, [x9]
+        ldp     q2, q3, [x9, #32]
+        S4C     fsub, sr, sr, v16.4s
+        SM_EXP4
+        fadd    v17.4s, v17.4s, v0.4s
+        fadd    v18.4s, v18.4s, v1.4s
+        fadd    v17.4s, v17.4s, v2.4s
+        fadd    v18.4s, v18.4s, v3.4s
+        stp     q0, q1, [x9]
+        stp     q2, q3, [x9, #32]
+        add     x9, x9, #64
+        subs    x10, x10, #16
+        b.hs    60b
+        ldp     d10, d11, [sp, #16]
+        ldp     d12, d13, [sp, #32]
+        ldp     d14, d15, [sp, #48]
+        ldp     d8, d9, [sp], #64
+61:
+        adds    x10, x10, #8
+        b.mi    7f
         ldp     q0, q1, [x9]
         fsub    v0.4s, v0.4s, v16.4s
         fsub    v1.4s, v1.4s, v16.4s
-        bl      fast_expf_avx2
-        add     x9, x19, x21, lsl #2
-        stp     q0, q1, [x9]
+        SM_EXP  v0, v2, v3, v4, v5
+        SM_EXP  v1, v6, v7, v30, v28
         fadd    v17.4s, v17.4s, v0.4s
         fadd    v18.4s, v18.4s, v1.4s
-        add     x21, x21, #8
-        b       3b
-4:
+        stp     q0, q1, [x9], #32
+        sub     x10, x10, #8
+7:
         fadd    v17.4s, v17.4s, v18.4s          // lo + hi
         faddp   v17.4s, v17.4s, v17.4s
         faddp   s17, v17.2s
-
-        // Pass 2b: scalar tail
-5:
-        cmp     x21, x20
-        b.hs    6f
-        ldr     s0, [x19, x21, lsl #2]
+        // the last n mod 8: in a vector each, added one by one
+        adds    x10, x10, #8
+        b.eq    9f
+8:
+        ldr     s0, [x9]
         fsub    s0, s0, s16
-        bl      fast_expf_scalar
-        str     s0, [x19, x21, lsl #2]
+        SM_EXP  v0, v2, v3, v4, v5
+        str     s0, [x9], #4
         fadd    s17, s17, s0
-        add     x21, x21, #1
-        b       5b
-
-        // Pass 3: multiply by 1/sum
-6:
-        ldr     x9, [sp, #40]
-        cbz     x9, 10f
-        stp     s16, s17, [x9]                  // ml: max, sum
+        subs    x10, x10, #1
+        b.ne    8b
+9:
+        cbz     x2, 10f
+        stp     s16, s17, [x2]                  // ml: max, sum
 10:
         fmov    s0, #1.0
         fdiv    s17, s0, s17                    // inv_sum
-        mov     x21, #0
-7:
-        add     x9, x21, #8
-        cmp     x9, x20
-        b.hi    8f
-        add     x9, x19, x21, lsl #2
+        mov     x9, x0
+        subs    x10, x1, #16
+        b.lo    12f
+11:
         ldp     q0, q1, [x9]
+        ldp     q2, q3, [x9, #32]
         fmul    v0.4s, v0.4s, v17.s[0]
         fmul    v1.4s, v1.4s, v17.s[0]
+        fmul    v2.4s, v2.4s, v17.s[0]
+        fmul    v3.4s, v3.4s, v17.s[0]
         stp     q0, q1, [x9]
-        add     x21, x21, #8
-        b       7b
-8:
-        cmp     x21, x20
-        b.hs    9f
-        ldr     s0, [x19, x21, lsl #2]
+        stp     q2, q3, [x9, #32]
+        add     x9, x9, #64
+        subs    x10, x10, #16
+        b.hs    11b
+12:
+        adds    x10, x10, #16
+        b.eq    14f
+13:
+        ldr     s0, [x9]
         fmul    s0, s0, s17
-        str     s0, [x19, x21, lsl #2]
-        add     x21, x21, #1
-        b       8b
-9:
-        ldr     x21, [sp, #32]
-        ldp     x19, x20, [sp, #16]
-        ldp     x29, x30, [sp], #48
+        str     s0, [x9], #4
+        subs    x10, x10, #1
+        b.ne    13b
+14:
         ret
+20:
+        ldr     s16, [x0]
+        mov     x9, #1
+21:
+        cmp     x9, x1
+        b.hs    5b
+        ldr     s1, [x0, x9, lsl #2]
+        fcmp    s16, s1
+        fcsel   s16, s16, s1, gt
+        add     x9, x9, #1
+        b       21b
         .size softmax_avx2, . - softmax_avx2
         .size softmax_ml_avx2, . - softmax_ml_avx2
 
@@ -786,7 +941,10 @@ silu_mul_avx2:
 // void sigmoid_mul_avx2(float *dst_inout, const float *gate, uint64 n)
 // x0 = dst, x1 = gate, x2 = n (multiple of 8): dst[i] = dst[i] * sigmoid(gate[i])
 // Same branchless form as silu_mul: e = exp(-|g|); num = (g < 0) ? e : 1;
-// out = (num * dst) / (1 + e). State in v19-v23 (preserved by fast_expf_avx2).
+// out = (num * dst) / (1 + e). State in v18-v23 (preserved by fast_expf_avx2).
+// With a gate that is not finite (a damaged file) all of dst is NaN: the check of the
+// logits sees that, where one NaN among other numbers could be lost when the row is
+// quantized (docs/EXACT.md).
 // ----------------------------------------------------------------------------
         .type sigmoid_mul_avx2, %function
 sigmoid_mul_avx2:
@@ -798,6 +956,7 @@ sigmoid_mul_avx2:
         mov     x20, x1                         // gate
         lsl     x21, x2, #2                     // n_bytes
         fmov    v19.4s, #1.0
+        movi    v18.4s, #0
         mov     x22, #0
 1:
         cmp     x22, x21
@@ -821,11 +980,25 @@ sigmoid_mul_avx2:
         fmul    v3.4s, v3.4s, v23.4s
         fdiv    v2.4s, v2.4s, v0.4s
         fdiv    v3.4s, v3.4s, v1.4s
+        fsub    v20.4s, v20.4s, v20.4s          // 0, or a NaN where g is not finite
+        fsub    v21.4s, v21.4s, v21.4s
+        orr     v20.16b, v20.16b, v21.16b
+        orr     v18.16b, v18.16b, v20.16b
         add     x9, x19, x22
         stp     q2, q3, [x9]
         add     x22, x22, #32
         b       1b
 2:
+        umaxv   s18, v18.4s
+        fmov    w9, s18
+        cbz     w9, 4f
+        movi    v0.16b, #0xFF
+3:
+        cbz     x21, 4f
+        sub     x21, x21, #16
+        str     q0, [x19, x21]
+        b       3b
+4:
         ldp     x21, x22, [sp, #32]
         ldp     x19, x20, [sp, #16]
         ldp     x29, x30, [sp], #48
@@ -953,7 +1126,7 @@ conv4_range:
         fmul    v5.4s, v5.4s, v1.4s
         stp     q4, q5, [x13, #\off]
 .endm
-.macro  DH_UPD a, b, off                        // S' = dec*S + k[i]*delta ; o += q[i]*S'
+.macro  DH_UPD0 a, b, off                        // S' = dec*S + k[i]*delta ; o += q[i]*S'
         ldp     q4, q5, [x10, #\off]
         ldp     q6, q7, [x13, #\off]
         fmul    v4.4s, v4.4s, v0.4s
@@ -963,6 +1136,26 @@ conv4_range:
         stp     q4, q5, [x10, #\off]
         fmla    v\a\().4s, v3.4s, v4.4s
         fmla    v\b\().4s, v3.4s, v5.4s
+.endm
+.macro  DH_UPD1 a, b, off                        // S' = dec*S + k[i]*delta ; o += q[i]*S'
+        ldp     q4, q5, [x10, #\off]
+        ldp     q6, q7, [x13, #\off]
+        fmul    v4.4s, v4.4s, v0.4s
+        fmul    v5.4s, v5.4s, v0.4s
+        fmla    v4.4s, v2.4s, v6.4s
+        fmla    v5.4s, v2.4s, v7.4s
+        stp     q4, q5, [x14, #\off]
+        fmla    v\a\().4s, v3.4s, v4.4s
+        fmla    v\b\().4s, v3.4s, v5.4s
+.endm
+.macro  DH_UPD2 a, b, off                        // S' = dec*S + k[i]*delta ; o += q[i]*S'
+        ldp     q4, q5, [x10, #\off]
+        ldp     q6, q7, [x13, #\off]
+        fmul    v4.4s, v4.4s, v0.4s
+        fmul    v5.4s, v5.4s, v0.4s
+        fmla    v4.4s, v2.4s, v6.4s
+        fmla    v5.4s, v2.4s, v7.4s
+        stp     q4, q5, [x10, #\off]
 .endm
 .macro  DH_ZERO
         movi    v16.2d, #0
@@ -993,8 +1186,8 @@ conv4_range:
         \m      30, 31, 224
 .endm
 
-        .type deltanet_head_avx2, %function
-deltanet_head_avx2:
+// DH_HEAD which: 0: S' goes where S is, 1: to x6 (and clobbers x14), 2: where S is, and there is no output
+.macro  DH_HEAD which
         dup     v0.4s, v0.s[0]                  // dec
         dup     v1.4s, v1.s[0]                  // beta
         mov     x9, #0                          // column-half byte offset (0, 256)
@@ -1013,19 +1206,30 @@ deltanet_head_avx2:
         add     x12, x3, x9                     // v, this half
         add     x13, x5, x9                     // delta, this half
         DH_ALL  DH_DELTA
+        .if     \which != 2
         DH_ZERO
+        .endif
         add     x10, x0, x9
+        .if     \which == 1
+        add     x14, x6, x9
+        .endif
         mov     x11, #0
 3:
         add     x12, x2, x11, lsl #2
         ld1r    {v2.4s}, [x12]                  // k[i]
+        .if     \which != 2
         add     x12, x1, x11, lsl #2
         ld1r    {v3.4s}, [x12]                  // q[i]
-        DH_ALL  DH_UPD
+        .endif
+        DH_ALL  DH_UPD\which
+        .if     \which == 1
+        add     x14, x14, #512
+        .endif
         add     x10, x10, #512
         add     x11, x11, #1
         cmp     x11, #128
         b.lo    3b
+        .if     \which != 2
         add     x12, x4, x9                     // o, this half
         stp     q16, q17, [x12]
         stp     q18, q19, [x12, #32]
@@ -1035,11 +1239,26 @@ deltanet_head_avx2:
         stp     q26, q27, [x12, #160]
         stp     q28, q29, [x12, #192]
         stp     q30, q31, [x12, #224]
+        .endif
         add     x9, x9, #256
         cmp     x9, #512
         b.lo    1b
+.endm
+        .type deltanet_head_avx2, %function
+deltanet_head_avx2:
+        DH_HEAD 0
         ret
         .size deltanet_head_avx2, . - deltanet_head_avx2
+        .type deltanet_head_to, %function
+deltanet_head_to:                               // the same, S' to x6: a guess's (dn_replay.inc)
+        DH_HEAD 1
+        ret
+        .size deltanet_head_to, . - deltanet_head_to
+        .type deltanet_head_on, %function
+deltanet_head_on:                               // S' alone: a guess's that was right (x1 and x4 aren't read)
+        DH_HEAD 2
+        ret
+        .size deltanet_head_on, . - deltanet_head_on
 
 // ----------------------------------------------------------------------------
 // void ssm_scan_head(float *S, const float *x, const float *B, const float *C,
@@ -1055,8 +1274,8 @@ deltanet_head_avx2:
 // vector width (x86: the same operations, 8 lanes). Leaf; clobbers x9-x15,
 // v0-v7, v16-v31.
 // ----------------------------------------------------------------------------
-        .type ssm_scan_head, %function
-ssm_scan_head:
+// SSM_HEAD which: 0: S' goes where S is, 1: to x7 (and clobbers x16), 2: where S is, and there is no output
+.macro  SSM_HEAD which
         dup     v28.4s, v0.s[0]                 // dA
         dup     v29.4s, v1.s[0]                 // dt
         dup     v30.4s, v2.s[0]                 // D
@@ -1076,13 +1295,18 @@ ssm_scan_head:
         movi    v26.2d, #0
         movi    v27.2d, #0
         add     x12, x0, x10
+        .if     \which == 1
+        add     x16, x7, x10
+        .endif
         mov     x13, x2
         mov     x14, x3
         mov     x15, x6
 2:
         ld1     {v4.4s, v5.4s, v6.4s, v7.4s}, [x12]
         ld1r    {v1.4s}, [x13], #4              // B[n]
+        .if     \which != 2
         ld1r    {v2.4s}, [x14], #4              // C[n]
+        .endif
         fmul    v4.4s, v4.4s, v28.4s
         fmul    v5.4s, v5.4s, v28.4s
         fmul    v6.4s, v6.4s, v28.4s
@@ -1091,14 +1315,22 @@ ssm_scan_head:
         fmla    v5.4s, v21.4s, v1.4s
         fmla    v6.4s, v22.4s, v1.4s
         fmla    v7.4s, v23.4s, v1.4s
+        .if     \which == 1
+        st1     {v4.4s, v5.4s, v6.4s, v7.4s}, [x16]
+        add     x16, x16, x9
+        .else
         st1     {v4.4s, v5.4s, v6.4s, v7.4s}, [x12]
+        .endif
+        .if     \which != 2
         fmla    v24.4s, v4.4s, v2.4s
         fmla    v25.4s, v5.4s, v2.4s
         fmla    v26.4s, v6.4s, v2.4s
         fmla    v27.4s, v7.4s, v2.4s
+        .endif
         add     x12, x12, x9
         subs    x15, x15, #1
         b.ne    2b
+        .if     \which != 2
         fmul    v16.4s, v16.4s, v30.4s          // x * D
         fmul    v17.4s, v17.4s, v30.4s
         fmul    v18.4s, v18.4s, v30.4s
@@ -1109,11 +1341,26 @@ ssm_scan_head:
         fadd    v27.4s, v27.4s, v19.4s
         add     x11, x4, x10
         st1     {v24.4s, v25.4s, v26.4s, v27.4s}, [x11]
+        .endif
         add     x10, x10, #64
         b       1b
 4:
+.endm
+        .type ssm_scan_head, %function
+ssm_scan_head:
+        SSM_HEAD 0
         ret
         .size ssm_scan_head, . - ssm_scan_head
+        .type ssm_scan_head_to, %function
+ssm_scan_head_to:                               // the same, S' to x7: a guess's (dn_replay.inc)
+        SSM_HEAD 1
+        ret
+        .size ssm_scan_head_to, . - ssm_scan_head_to
+        .type ssm_scan_head_on, %function
+ssm_scan_head_on:                               // S' alone: a guess's that was right (x3, x4 and s2 aren't read)
+        SSM_HEAD 2
+        ret
+        .size ssm_scan_head_on, . - ssm_scan_head_on
 
 // ----------------------------------------------------------------------------
 // void relu2_f32(float *x, uint64 n): x[i] = max(x[i], 0)^2 in place (Nemotron-H's
@@ -1209,6 +1456,35 @@ all_finite:
         and     w0, w0, #1
         ret
         .size all_finite, . - all_finite
+
+// ----------------------------------------------------------------------------
+// uint32 result_ok(const float *x, uint64 n)
+// x0 = x, x1 = n -> x0 = 1 when x can be an answer's: logits that a token or a score is taken from, a vector that leaves the
+// engine. All finite, and not all the same number (one value alone is fine), as shared/math.asm's. Clobbers x1, x9-x11, v0-v2.
+// ----------------------------------------------------------------------------
+        .global result_ok
+        .type result_ok, %function
+result_ok:
+        mov     x9, x0
+        mov     x10, x1
+        mov     x11, x30
+        bl      all_finite
+        mov     x30, x11
+        cbz     w0, 2f
+        cmp     x10, #2
+        b.lo    2f
+        ldr     s0, [x9], #4
+        sub     x10, x10, #1
+1:                                      // (the second one differs, as a rule)
+        ldr     s1, [x9], #4
+        fcmp    s0, s1
+        b.ne    2f
+        subs    x10, x10, #1
+        b.ne    1b
+        mov     x0, #0
+2:
+        ret
+        .size result_ok, . - result_ok
 
 // ----------------------------------------------------------------------------
 // uint64 argmax_f32(const float *x, uint64 n)

@@ -18,6 +18,7 @@ import (
 	"slices"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 type admitKey struct{}
@@ -26,7 +27,7 @@ type admitKey struct{}
 // is none.
 func (s *Server) admit(next, busy http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		p := s.pending.take(r.Context(), s.clientOf(r))
+		p := s.pending.take(r.Context(), s.clientOf(r).turn())
 		if p == nil {
 			busy(w, r)
 			return
@@ -52,11 +53,6 @@ func (s *Server) whenReady(next, loading http.HandlerFunc) http.HandlerFunc {
 func (s *Server) loadingAPI(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Connection", "close")
 	s.fail(w, r, s.engineFailure(r.Context(), errEngineUnavailable))
-}
-
-func (s *Server) loadingKev(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Connection", "close")
-	s.kevFail(w, r, http.StatusServiceUnavailable, "engine_unavailable", "the engine is not ready")
 }
 
 // admitted hands the request's place back; called once its body is parsed.
@@ -92,7 +88,7 @@ const handover = 2 * time.Second
 
 // placeWait is how long a request waits for a place when all are taken: bodies are read in
 // moments, and one that comes slowly has bodyGrace.
-const placeWait = 10 * time.Second
+var placeWait = 10 * time.Second // (a variable so tests can replace it)
 
 func newPlaces(n, line int) *places { return &places{max: n, line: line} }
 
@@ -111,15 +107,17 @@ func (ps *places) take(ctx context.Context, who string) *place {
 		ps.mu.Unlock()
 		return n
 	}
-	holds := map[string]int{}
-	for _, p := range ps.held {
-		holds[p.who]++
-	}
-	at, most := -1, holds[who]+1
+	holds, at := counts{}, -1
+	var reading []int // the ones whose body is on its way
+	var whos []string
 	for i, p := range ps.held {
-		if p.reading != nil && holds[p.who] >= most && holds[p.who] > holds[who]+1 {
-			at, most = i, holds[p.who]
+		holds.add(p.who, 1)
+		if p.reading != nil {
+			reading, whos = append(reading, i), append(whos, p.who)
 		}
+	}
+	if i := makesRoom(func(l string) int { return int(holds[l]) }, who, whos); i >= 0 {
+		at = reading[i]
 	}
 	if at < 0 {
 		if len(ps.waiting) >= ps.line {
@@ -206,11 +204,6 @@ func (s *Server) busyAPI(w http.ResponseWriter, r *http.Request) {
 	s.fail(w, r, &apiError{http.StatusServiceUnavailable, "server_error", "server_busy", "", "too many requests being read; retry later"})
 }
 
-func (s *Server) busyKev(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Connection", "close")
-	s.kevFail(w, r, http.StatusServiceUnavailable, "server_busy", "too many requests being read; retry later")
-}
-
 // pendingLimit: places for requests being read and parsed. Default: as many
 // as the engines run at once, and pendingBodies.
 func pendingLimit(c Config) int {
@@ -228,10 +221,10 @@ func pendingLimit(c Config) int {
 // ids, a schema's lists; not where built says). Decoding costs at most a small multiple of these, so a body of many
 // tiny elements is refused before anything is built from it.
 type jsonLimits struct {
-	depth, containers, values, elements int
+	depth, containers, values, elements, members int
 	// built: down to this depth the decoder makes something of every element and member, whatever it is, and most of
 	// that is far larger than its text. There an element of an array counts as an object does, whatever it is,
-	// and an object has as many members as an array has elements. 0: for lists of token ids.
+	// and an object has at most so many members. 0: for lists of token ids.
 	built int
 }
 
@@ -241,13 +234,14 @@ const builtDepth = 4
 
 const maxJSONDepth = 64
 
-// bodyLimits scales with the body size; at the default (1 MiB): 16384
-// objects and arrays, 262144 values, 4096 elements in an array of anything
-// but numbers. No request the API accepts comes near them (256 messages, 2048
-// embedding inputs, 1024 documents, 64 questions of 64 options).
+// bodyLimits scales with the body size; at 1 MiB: 21845 objects and arrays, 262144 values, as many elements in an array
+// of anything but numbers as objects, 32768 members of an object that is decoded.  A message is one object, or three with a
+// list of parts, and three tokens or more: as many as fill a context of 65,536 tokens (limits.go) are fewer than that, but
+// for lists of parts of nine tokens and less.  What such an object costs in memory sets the limit (TestBodies).
 func bodyLimits(maxBody int64) jsonLimits {
-	return jsonLimits{depth: maxJSONDepth, containers: int(max(8192, maxBody/64)),
-		values: int(max(16384, maxBody/4)), elements: int(max(4096, maxBody/256))}
+	containers := int(max(8192, maxBody/48))
+	return jsonLimits{depth: maxJSONDepth, containers: containers,
+		values: int(max(16384, maxBody/4)), elements: containers, members: int(max(4096, maxBody/32))}
 }
 
 type shapeError struct{ msg string }
@@ -271,8 +265,8 @@ func checkShape(b []byte, lim jsonLimits) error {
 		}
 		l := &stack[depth]
 		if !l.array {
-			if l.n++; l.n > 2*lim.elements && depth <= lim.built { // (names and values)
-				return &shapeError{fmt.Sprintf("an object has more than %d members", lim.elements)}
+			if l.n++; l.n > 2*lim.members && depth <= lim.built { // (names and values)
+				return &shapeError{fmt.Sprintf("an object has more than %d members", lim.members)}
 			}
 			return nil
 		}
@@ -401,13 +395,16 @@ var (
 // errOthersWait: this client has more in work than others who wait.
 var errOthersWait = &apiError{http.StatusTooManyRequests, "invalid_request_error", "rate_limited", "", "other clients are waiting, and this one has more requests in work than they have; retry later"}
 
+// errNotUTF8: JSON is UTF-8 (RFC 8259).  A text whose bytes aren't would be answered as another one.
+var errNotUTF8 = errors.New("the request body is not UTF-8")
+
 var errBodyTooSlow = &apiError{http.StatusRequestTimeout, "invalid_request_error", "body_too_slow", "", "the request body came too slowly"}
 
-// readBody reads the whole body, at most MaxBodyBytes (an *http.MaxBytesError
-// beyond), and checks its shape (a *shapeError). A body that comes too slowly
+// readBody reads the whole body, at most bodyMost (an *http.MaxBytesError
+// beyond), and checks that it is UTF-8 (errNotUTF8) and its shape (a *shapeError). A body that comes too slowly
 // is an os.ErrDeadlineExceeded.
 func (s *Server) readBody(w http.ResponseWriter, r *http.Request) ([]byte, error) {
-	limit := s.cfg.MaxBodyBytes
+	limit := s.bodyMost()
 	body := http.MaxBytesReader(w, r.Body, limit)
 	n := int64(512)
 	if r.ContentLength > 0 && r.ContentLength <= limit {
@@ -442,7 +439,13 @@ func (s *Server) readBody(w http.ResponseWriter, r *http.Request) ([]byte, error
 	if p.read(nil); p.isLost() { // just now: its connection can't be read any more
 		return nil, errOverShare
 	}
+	if !utf8.Valid(b) { // (Go's decoder would put U+FFFD in its place, without a word)
+		return nil, errNotUTF8
+	}
 	lim := bodyLimits(limit)
+	if r.URL.Path == "/v1/systemone" {
+		lim.values /= 2 // (each is kept by itself there, an object's with their names)
+	}
 	if r.URL.Path != "/v1/embeddings" {
 		lim.built = builtDepth
 	}

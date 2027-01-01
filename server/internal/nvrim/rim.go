@@ -5,13 +5,16 @@ package nvrim
 // over the whole document, ECDSA P-384 with SHA-384, C14N 1.1.
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/sha512"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/xml"
 	"errors"
 	"fmt"
+	"io"
 	"math/big"
 	"strconv"
 	"strings"
@@ -149,8 +152,49 @@ func value(e *etree.Element, tag string) ([]byte, error) {
 	return base64.StdEncoding.DecodeString(strings.Join(strings.Fields(c.Text()), ""))
 }
 
+// The most that a reference file has: NVIDIA's are 4 elements deep, and have some hundred.  C14N copies everything below an element once for
+// each element above it, before the signature has been looked at, so a small file could ask for any amount of memory.
+const (
+	deepest    = 16
+	mostParts  = 1 << 14 // elements, attributes, texts
+	mostSpaces = 64      // namespaces
+)
+
+// shape is asked before a file becomes a tree.
+func shape(b []byte) error {
+	d := xml.NewDecoder(bytes.NewReader(b))
+	deep, parts, spaces := 0, 0, 0
+	for {
+		t, err := d.RawToken()
+		if err == io.EOF {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		parts++
+		switch e := t.(type) {
+		case xml.StartElement:
+			deep++
+			parts += len(e.Attr)
+			for _, a := range e.Attr {
+				if a.Name.Space == "xmlns" || a.Name.Local == "xmlns" {
+					spaces++
+				}
+			}
+		case xml.EndElement:
+			deep--
+		}
+		if deep > deepest || parts > mostParts || spaces > mostSpaces {
+			return errors.New("it is larger or deeper than such a file can be")
+		}
+	}
+}
+
 // parse reads one element and nothing beside it.
 func parse(b []byte) (*etree.Element, error) {
+	if err := shape(b); err != nil {
+		return nil, err
+	}
 	doc := etree.NewDocument()
 	if err := doc.ReadFromBytes(b); err != nil {
 		return nil, err

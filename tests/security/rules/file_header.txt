@@ -1,0 +1,10 @@
+# Who reads a model file's header beside the gate (rules/file_header.py), and why.  FILE | FUNCTION | why
+shared/model_gate.asm | gt_align, model_gate | the gate
+aarch64/model_gate.s | model_gate | the gate
+aarch64/loader.s | model_load | which kind of file it is, a GGUF or an .asmbin one: gg_parse, which begins with the gate, reads the first
+shared/transformer.asm | model_init | as aarch64/loader.s
+shared/constants.inc | - | the number itself
+x86/baremetal/engine/asmllm.asm | -, engine_load | which kind of file the image has: the engine's loader goes through the gate
+aarch64/parts.inc | 2 x files_open | pt_look has refused the file: one that is no GGUF file at all is left to the loader's own line
+shared/parts.inc | pt_keys | behind the gate, which pt_look calls: the alignment as the gate has it, read once more
+shared/parts_mtp.inc | mf_s_align | a name alone: under it the joined file says at which step its data begins, and the gate reads it there

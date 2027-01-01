@@ -11,6 +11,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"math/big"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -146,5 +147,60 @@ func TestTLSKeyDigest(t *testing.T) {
 	a, b, c := TLSKeyDigest(cert(k1, 1)), TLSKeyDigest(cert(k1, 2)), TLSKeyDigest(cert(k2, 1))
 	if len(a) != 32 || hex.EncodeToString(a) != hex.EncodeToString(b) || hex.EncodeToString(a) == hex.EncodeToString(c) {
 		t.Fatal("digest does not follow the key")
+	}
+}
+
+func TestSteeredImage(t *testing.T) {
+	event := func(names ...string) (l []Event) {
+		for _, n := range names {
+			l = append(l, Event{Name: n})
+		}
+		return
+	}
+	for _, c := range []struct {
+		events  []Event
+		steered bool
+		ok      bool
+	}{
+		{event("config", "manifest", "model"), false, true},
+		{event("config", "manifest", "model", "tls"), false, true},
+		{event("config", "manifest", "model", "steer"), true, true},
+		{event("config", "manifest", "model", "steer", "tls"), true, true},
+		{event("config", "manifest", "model", "tls", "steer"), true, false},
+		{event("config", "manifest", "steer", "model"), false, false},
+		{event("config", "manifest", "steer"), true, false},
+		{event("config", "manifest", "model", "steer", "steer"), true, false},
+		{event("config", "manifest", "model", "firmware"), false, false},
+		{[]Event{{Name: "config"}, {Name: "manifest"}, {Name: "model"}, {Name: "steer", Absent: true}}, false, false},
+	} {
+		_, steered := ImageFiles(c.events)
+		if err := CheckBareMetalEvents(c.events); (err == nil) != c.ok || steered != c.steered {
+			t.Errorf("%v: %v, steered %v", c.events, err, steered)
+		}
+	}
+}
+
+// Evidence comes from whoever is to be checked: what it takes to read is bounded by counting it first.
+func TestReadEvidenceBounded(t *testing.T) {
+	if ev, err := ReadEvidence([]byte(`{"nonce":"00","events":[{"name":"a, [b {","sha256":"\","}]}`)); err != nil || len(ev.Events) != 1 {
+		t.Fatal(ev, err)
+	}
+	list := func(e string, size int) []byte { // as large as evidence may be, or as many as fit
+		return []byte(`{"events":[` + strings.Repeat(e+",", (size-20)/(len(e)+1)-1) + e + `]}`)
+	}
+	for _, e := range []string{"0", `""`, "{}", "[]", "null", `{"name":""}`} {
+		var before, after runtime.MemStats
+		b := list(e, maxEvidence)
+		runtime.ReadMemStats(&before)
+		_, err := ReadEvidence(b)
+		runtime.ReadMemStats(&after)
+		if took := after.TotalAlloc - before.TotalAlloc; err == nil || took > 1<<20 {
+			t.Errorf("a list of %s: %v, %d MiB", e, err, took>>20)
+		}
+	}
+	for what, b := range map[string][]byte{"too long": []byte(`{"nonce":"` + strings.Repeat("a", maxEvidence) + `"}`), "not UTF-8": []byte("{\"nonce\":\"\xff\"}")} {
+		if _, err := ReadEvidence(b); err == nil {
+			t.Error(what, "is taken")
+		}
 	}
 }

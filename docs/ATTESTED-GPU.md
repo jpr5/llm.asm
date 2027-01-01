@@ -78,7 +78,7 @@ Put `"receipt": true` in the request, and keep the request and the answer as the
 ```bash
 S=~/.tie/tie-proof
 URL=https://$(jq -r .address $S/server.json):8443
-export TIE_TOKEN=$(jq -r .token $S/server.json)
+export TIE_API_KEY=$(jq -r .token $S/server.json)
 
 echo '{"messages":[{"role":"user","content":"Name three rivers."}],"max_tokens":60,"receipt":true}' > request.json
 curl -s -K $S/curl.conf $URL/v1/chat/completions --data-binary @request.json > answer.json
@@ -106,7 +106,7 @@ Now without trusting AWS.  The GPU gives the CPU's answers bit for bit, so any c
 
 ```bash
 V=$(jq -r .receipt.engine.version answer.json)
-docker run -d --rm --name tie-replay -p 127.0.0.1:8081:8080 -e TIE_EXACT=1 -e NO_API_KEY=1 \
+docker run -d --rm --name tie-replay -p 127.0.0.1:8081:8080 -e TIE_EXACT=1 -e TIE_NO_API_KEY=1 \
     ghcr.io/jpr5/tie:server-qwen3-4b-q4_k_m-v$V
 until curl -sf localhost:8081/readyz > /dev/null; do sleep 1; done
 tie replay answer.json request.json --url http://localhost:8081

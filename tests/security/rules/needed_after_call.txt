@@ -1,0 +1,27 @@
+# Registers of the engines that a function changes and its caller needs behind the call: each is what the function gives back, or a place that it moves on.
+shared/jgram.asm | p_ws:r13, p_digits:r13, p_strspan:r13, p_value:r13 | the reader's place in the text: read and moved on by every function that reads a piece, for its caller
+aarch64/jgram.s | p_ws:x26, p_digits:x26, p_strspan:x26, p_value:x26 | the reader's place in the text: read and moved on by every function that reads a piece, for its caller
+aarch64/jgram.s | ref_char:x24, ref_point:x24, ref_in:x24 | the reader's place in a reference: said above the three functions
+shared/parts.inc | pt_entries:r12 | the reader's place in the file: moved on, as its head says
+gpu/bm/runtime/ops/prog.asm | index_rec:r14 | the tensor's record, which it makes for its caller, as its head says
+gpu/arm64/enc.s | fk_chain:x20 | the launch that comes next: moved on, as its head says
+gpu/arm64/enc.s | fk_open:x20, fk_open:x21, fk_open:x23, fk_open:x24, fk_open:x28, fk_place:x24 | what the next call of fk_chain and fk_place goes on with, as the head of each says
+gpu/arm64/prog_nv.inc | mem_need2:x19 | mem_both keeps it: mem_at saves x19 to x28 (enter)
+shared/chat.inc | chat_esc:r12 | the writer's place in the segments: moved on for the caller
+shared/gguf.asm | gg_mx_mine:r13 | the rows of the matrix that are this machine's: what it is called for
+shared/gguf.asm | gg_stack:r15 | what it gives back, as its head says: how many matrices a stack has
+shared/threads.asm | cg_walk:r12, ma_cg:r12 | the smallest limit so far, over all groups: what it is called for
+aarch64/threads.s | tp_cg_walk:x21 | the smallest limit so far, over all groups: what it is called for
+gpu/amd/psp.inc | fw_section:r14 | what it gives back, as its head says
+gpu/bm/gb20x/cc/gb20x_cc.inc | cc_ch_fill:rbx | what it gives back, as its head says
+gpu/bm/linux/main.asm | read_ids:rbx | what it gives back: how many ids it has read
+gpu/bm/linux/main.asm | slots_drafts:rbx | what it gives back: the rows of the pass
+gpu/bm/runtime/ops/prog.asm | ctx_at:rbx | what it gives back, as its head says
+gpu/bm/runtime/ops/slots.inc | sl_find:rbx | what it gives back, as its head says
+gpu/metal/prog.s | state_len:x23, state_len:x25 | what it gives back, as its head says
+gpu/metal/pack.s | norm_first:x23 | what it gives back, as its head says
+gpu/metal/worker.s | w_mark:x27 | what it gives back, as its head says
+gpu/vfio/worker.asm | steer_take:r15 | the payload's bytes without what it has taken off their end, as its head says
+gpu/arm64/main.s | line:x20, line:x21 | what it gives back, as its head says
+gpu/metal/cpuglue.s | tok_file:x19 | g_ld, which it gives its caller, as its head says
+shared/model_gate.asm | gt_past:rbx, gt_text:rbx, gt_u64:rbx | the reader's place in the file: moved on for the caller by every function that reads a piece

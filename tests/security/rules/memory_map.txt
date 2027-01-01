@@ -1,0 +1,9 @@
+# Ends of ranges of the firmware's memory map that are worked out by hand (rules/memory_map.py), and why that does no harm.  FILE | FUNCTION | why
+aarch64/baremetal/platform/bm.inc | MEM_RANGE | this is the look itself: the end counts only where start + pages has an address
+x86/baremetal/platform/kernel.asm | map_range | this is the look itself: the pages are held against the last address before they are shifted
+aarch64/baremetal/platform/acpi.s, x86/baremetal/platform/acpi.asm | fw_device, fw_regs | one address is held against the range: an end that wraps makes it smaller, and such a range is given to nobody (mem_init), so nothing of the image's is in it
+x86/baremetal/platform/cvm.asm | cvm_mmap_type | one address is held against the range, and only memory that plat_alloc gave out counts, which comes from no range that wraps
+x86/baremetal/platform/efi.asm | efi_alloc_high | the firmware is asked for the address then, and refuses one that it doesn't have; bytes below the range's start are never chosen
+x86/baremetal/platform/pager.asm | frames | as in efi.asm: AllocateAddress gives it or the pager goes without
+x86/baremetal/platform/tdx.asm | mmap_sum | a sum of bytes for a line that is printed
+x86/baremetal/platform/tdx.asm | tdx_fw_mem | the range has to hold the address and all behind it up to an end that is in the map: one that wraps holds less

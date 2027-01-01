@@ -9,6 +9,9 @@
 #           card has an RTX PRO 6000's 96 GB (GB20X_SIM_96G, bmb_gb20x.py)
 #   fault   (GB20X_FAULT=27: the GPU ignores its doorbell) the driver unloads
 #           by itself, the family says so, and the machine ends with status 2
+#   FAULTS="2 13": those of the simulated GPU's faults alone (00-engine/baremetal/drivers/nvidia_gb20x/bmb_sim.inc names them; 2 and 13:
+#           a card that still has what a start before this one left): a start that went wrong never says that it is ready.  (1 to 17,
+#           19, 20, 24 to 28, 30 to 32 and 34 to 36 were run, December 30, 2026; 18 goes wrong behind the start, 29 and 33 are other cards)
 # The simulated GPU does not run the model engine's launches: a launch, the
 # engine HAL and a real chip need a card. Needs what bm.sh needs,
 # qemu-system-x86_64 with OVMF, mtools or not (the disk is a directory).
@@ -39,12 +42,13 @@ boot() { # FAULT UNTIL: build, boot, stop at a line or when the machine ends
 	cp build/gpu/bm/nvidia-gb20x/BOOTX64.EFI "$t/disk/EFI/BOOT/"
 	cp build/gpu/bm/nvidia-gb20x/GSP.DAT "$t/disk/"
 	cp build/gguf/synth-g4-mix.gguf "$t/disk/MODEL.GGUF"
-	printf 'mode=server\nmodel=MODEL.GGUF\n' > "$t/disk/LLM.CFG"
+	printf 'mode=server\nmodel_path=MODEL.GGUF\n' > "$t/disk/LLM.CFG"
 	cp "$vars" "$t/vars"
 	: > "$t/serial"
+	q_code=$(python3 scripts/qemu_file.py "$code") q_t=$(python3 scripts/qemu_file.py "$t")
 	qemu-system-x86_64 -machine q35,accel=tcg -cpu max -m 3G -smp 1 -display none -monitor none -no-reboot \
-		-drive "if=pflash,format=raw,readonly=on,file=$code" -drive "if=pflash,format=raw,file=$t/vars" \
-		-drive "if=none,id=d0,format=raw,file=fat:rw:$t/disk" -device nvme,drive=d0,serial=bm0,bootindex=0 \
+		-drive "if=pflash,format=raw,readonly=on,file=$q_code" -drive "if=pflash,format=raw,file=$q_t/vars" \
+		-drive "if=none,id=d0,format=raw,file=fat:rw:$q_t/disk" -device nvme,drive=d0,serial=bm0,bootindex=0 \
 		-netdev user,id=n0 -device virtio-net-pci,netdev=n0 -device edu -serial "file:$t/serial" &
 	q=$!
 	n=0
@@ -54,6 +58,15 @@ boot() { # FAULT UNTIL: build, boot, stop at a line or when the machine ends
 	wait "$q" 2>/dev/null || :
 	q=
 }
+if [ -n "${FAULTS:-}" ]; then
+	for f in $FAULTS; do
+		boot "$f" "[exit "
+		if tr -d '\r' < "$t/serial" | grep -qF "nvidia-gb20x ready:"; then echo "FAIL  fault $f: it says that it is ready"; rc=1; fi
+		want "fault $f" "gpu: nvidia-gb20x bring-up stopped" "[exit 2]"
+	done
+	rm -rf build/gpu/bm/nvidia-gb20x
+	exit $rc
+fi
 export GB20X_SIM_96G=1
 boot "" "ops: qwen3"
 unset GB20X_SIM_96G

@@ -5,6 +5,7 @@ Each rule below is about a mistake that is easy to make again in a new file, whe
 that breaks a rule stops the build, unless tests/security/allowed.txt says why it's right as it is.  An entry there that fits
 no line any more stops it too.  --self-test plants each mistake and looks that its rule finds it, and nothing in good lines.
 
+New kinds: rules/NAME.py, with their reasons in rules/NAME.txt (base.py says how).
 Not looked at: 00-engine/ and the other folders of upstream's, documents.  Python's standard library only.
 """
 import ast
@@ -18,49 +19,12 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.dont_write_bytecode = True
 import shell  # noqa: E402  (beside this file)
-
-UPSTREAM = re.compile(r"^(00-engine|01-qwen3-inference|02-baremetal-os|03-minigpt-train|rock-4d|licenses|docs|assets|scripts/site)/|\.md$")
-OURS = {"tests/security/source.py", "tests/security/allowed.txt", "tests/security/shell.py"}
-TEST = re.compile(r"(^|/)(test_[^/]*|[^/]*_test\.(go|py|sh)|tests?\.sh|[^/]*test\.py)$|(^|/)(tests?|testdata|gpucctest|nitrotest)/")
-RULES = []
+import base  # noqa: E402
+from known import cached  # noqa: E402
+from base import PLANTED, RULES, TEST, TREE, balanced, lines, matching, number_of, rule  # noqa: E402, F401
 
 
-def rule(kind, says, files, tests=False, docs=False):
-    """tests: also in tests; docs: in the documents, which the other rules don't look at"""
-    def add(fn):
-        RULES.append((fn.__name__.replace("_", "-"), kind, says, re.compile(files), tests, docs, fn))
-        return fn
-    return add
-
-
-def lines(text, pattern, comment="#"):
-    """(number, line) of each line that has the pattern and is no comment; a line that goes on with \\ counts as one"""
-    whole, start = "", 1
-    for number, line in enumerate(text.split("\n"), 1):
-        whole += line
-        if whole.endswith("\\"):
-            whole = whole[:-1]
-            continue
-        if not whole.lstrip().startswith(comment) and re.search(pattern, whole):
-            yield start, whole.strip()
-        whole, start = "", number + 1
-
-
-def balanced(text, at):
-    """the text from the { at `at` to its }"""
-    depth = 0
-    for i in range(at, len(text)):
-        depth += {"{": 1, "}": -1}.get(text[i], 0)
-        if depth == 0:
-            return text[at:i + 1]
-    return text[at:]
-
-
-def number_of(text, at):
-    return text.count("\n", 0, at) + 1
-
-
-@functools.lru_cache(maxsize=None)
+@cached
 def read_shell(path, text):
     """[(its commands, the functions that it knows)] of each script in the file"""
     out = []
@@ -78,7 +42,7 @@ def sourced(commands):
     return {os.path.basename(shell.plain(c.words[1])).rstrip(")") for c in commands if c.name in (".", "source") and len(c.words) > 1}
 
 
-@functools.lru_cache(maxsize=None)
+@cached
 def functions_of(text):
     commands, functions = shell.commands(text)
     for name in sourced(commands):
@@ -96,7 +60,7 @@ def read_python(text):
         return ast.parse("")
 
 
-SHELL = r"(\.sh|^\.github/.*\.yml|Dockerfile|(^|/)Makefile|/tie-import)$"
+SHELL = r"(\.sh|^\.github/.*\.yml|Dockerfile|(^|/)Makefile|^mk/.*\.mk|/tie-import)$"
 RELEASE = r"^(scripts/dist/.*\.sh|\.github/workflows/(release|gpu-amis|signing)\.yml|docker/import/tie-import)$"
 HERE_ONLY = r"(https?://)?(localhost|127\.0\.0\.\d+|\[::1\]|0\.0\.0\.0|169\.254\.169\.254|metadata\.google\.internal)\b"      # this machine, and its cloud's word to it
 SECRET = re.compile(r"(?i)^(.*_)?(token|secret|passwo?rd|passwd|api_?key|private_key|access_key|sas|credentials?|bearer)$")
@@ -165,6 +129,11 @@ def python_redirect(path, text):
         yield from lines(text, r"(urllib\.request\.|request\.)urlopen\(|requests\.(get|post|request|Session)\(")
 
 
+@rule("secret-destination", "a Python program that sends a login has its reason written down: who gets it, and why nobody on the way reads it", r"\.py$")
+def python_login(path, text):
+    yield from lines(text, r"""["']Authorization(["']|: Bearer)""")
+
+
 @rule("secret-destination", "curl with a token asks one known host: no http:// to another machine, no -k without a pinned key, no redirect with it", SHELL)
 def token_to_anybody(path, text):
     for c, secret in curls(path, text):
@@ -176,11 +145,25 @@ def token_to_anybody(path, text):
             yield c.line, c.text()
 
 
-@rule("secret-destination", "a certificate that isn't checked has its reason written down", r"^(server/.*\.go|.*\.(py|sh|yml|rb)|Makefile)$")
+@rule("secret-destination", "a Go program that sends a login has its reason written down: who gets it, and why it's encrypted", r"^server/.*\.go$")
+def go_login(path, text):
+    yield from lines(text, r'Header\.(Set|Add)\("Authorization"|SetBasicAuth|"Authorization: ', "//")
+
+
+@rule("secret-destination",
+      "the token of a server goes out through proved (server/cmd/tie/proved.go) alone, which exists only once the server has shown what it is", r"^server/(cmd/tie|internal/start)/.*\.go$")
+def token_past_the_proof(path, text):
+    if path.endswith("cmd/tie/proved.go"):
+        return
+    yield from lines(text, r"\b\w+\.Token\b(?!\()", "//")
+
+
+@rule("secret-destination", "a certificate or a machine's ssh key that isn't checked has its reason written down", r"^(server/.*\.go|.*\.(py|sh|yml|rb)|Makefile|mk/.*\.mk)$")
 def certificate(path, text):
     go = path.endswith(".go")
     yield from lines(text, r"InsecureSkipVerify: *true" if go else
-                     r"\bcurl\b.* (-[a-zA-Z]*k[a-zA-Z]*|--insecure)\b|CERT_NONE|_create_unverified_context|verify=False|--no-check-certificate", "//" if go else "#")
+                     r"\bcurl\b.* (-[a-zA-Z]*k[a-zA-Z]*|--insecure)\b|CERT_NONE|_create_unverified_context|verify=False|--no-check-certificate"
+                     r"|StrictHostKeyChecking[= ]\\?[\"']?(no|off|accept-new)\b|\bUserKnownHostsFile[= ]/dev/null|AutoAddPolicy", "//" if go else "#")
 
 
 # ---- a secret lies where others can see it
@@ -237,7 +220,7 @@ def token_in_an_open_file(path, text):
                 yield c.line, c.text()
 
 
-@rule("secret-exposed", "whatever makes a thing public, or opens it to everybody, is written down", r"(\.(sh|yml|py|go)|(^|/)Makefile|/tie-import)$")
+@rule("secret-exposed", "whatever makes a thing public, or opens it to everybody, is written down", r"(\.(sh|yml|py|go)|(^|/)Makefile|^mk/.*\.mk|/tie-import)$")
 def made_public(path, text):
     public = r"""Group=all\b|--group-names[ =]all\b|allUsers|allAuthenticatedUsers|--visibility[ =]public|--permissions[ =]Community|0\.0\.0\.0/0|"\*/0"|::/0|chmod (-R )?([ao]?\+\w*w|0?77[67]|0?666)|--allow-blob-public-access[ =]true|--source-address-prefixes[ =]"?\*"""
     if re.search(SHELL, path):
@@ -251,6 +234,34 @@ def example_over_http(path, text):
     for n, line in lines(text, r"\bcurl\b.*Authorization"):
         if re.search(r"http://", line) and not re.search(r"http://(localhost|127\.0\.0\.1)\b", line):
             yield n, line
+
+
+@rule("secret-exposed", "an example of a server without a token opens its port to this machine alone", r"(\.md|^scripts/site/.*\.yml)$", docs=True)
+def example_open_to_all(path, text):
+    for n, line in lines(text, r"\bdocker run\b.*TIE_NO_API_KEY=1"):
+        if re.search(r"\s(-p|--publish)[ =](?!127\.0\.0\.1:)", line) or re.search(r"--(net|network)[ =]host\b", line):
+            yield n, line
+
+
+@rule("secret-exposed", "an example writes a token into a file that is its user's alone from the start", r"(\.md|^scripts/site/.*\.yml)$", docs=True)
+def example_token_file(path, text):
+    for n, line in lines(text, r"(openssl rand|\$\{?\w*(TOKEN|TIE_API_KEY|SECRET)\b).*[^-<=0-9]>>? *[\w./~$\"]"):
+        if not re.search(r"umask 0?77|install -m 0?600|/dev/null|\bcurl\b", line):      # (what curl writes is the answer)
+            yield n, line
+
+
+@rule("unsigned-trust", "an example that checks a download's checksum checks who made the file, too", r"(\.md|^scripts/site/.*\.yml)$", docs=True)
+def example_checksum_alone(path, text):
+    for m in re.finditer(r"^```.*?^```", text, re.S | re.M):
+        sums = re.search(r"^.*\b(sha256sum|shasum)\b.*(\s-c\b|--check).*$", m.group(0), re.M)
+        if sums and re.search(r"releases/|gh release download", m.group(0)) and not re.search(r"cosign verify|tie verify|gh attestation verify", m.group(0)):
+            yield number_of(text, m.start() + sums.start()), sums.group(0).strip()
+
+
+@rule("file-numbers", "what we release builds and starts none of upstream's own engines and media tools, whose faults nobody repairs here",
+      r"^(scripts/dist/.*\.(sh|py)|docker/.*|\.github/workflows/(release|gpu-\w+)\.yml|scripts/gpu/(image|bm|vfio|null_linux|ops\w*)\.sh)$")
+def upstreams_own(path, text):
+    yield from lines(text, r"baremetal/tests/(media|bmload_manifest|fixtures)\b|\basm-llm-(gpu|qwen4|rdna3)\b|\bamdvf(\.sh )?-?engine|gpu/build\.sh|\bmake\b[^\n;&|]* gpu(\s|$)")
 
 
 # ---- cleaning up by name
@@ -559,6 +570,103 @@ def go_server_timeout(path, text):
 
 # ---- after an error the wrong thing goes on
 
+@functools.lru_cache(maxsize=None)
+def go_variables(text):
+    """a Go file without its variables, and their names: those that belong to the package"""
+    names = []
+
+    def block(m):
+        names.extend(re.findall(r"^\t(\w+)[ ,]", m.group(0), re.M))
+        return re.sub(r"[^\n]", "", m.group(0))
+    text = re.sub(r"^var \(\n.*?^\)", block, text, flags=re.M | re.S)
+    names += re.findall(r"^var (\w+)", text, re.M)
+    return re.sub(r"^var [^\n]*", "", text, flags=re.M), names
+
+
+@rule("one-place-for-all", "what belongs to a request isn't in a variable of the server's: no function writes to one of the package", r"^server/[^/]+\.go$")
+def go_shared_variable(path, text):
+    code, _ = go_variables(text)
+    names = {n for p, t in matching(r"^server/[^/]+\.go$") if not TEST.search(p) for n in go_variables(t)[1]}
+    for number, line in enumerate(code.split("\n"), 1):
+        m = re.match(r"\t+(?:[\w.]+, )*\*?(\w+)(?:\[[^\]]*\])?(?:\.\w+)*(?:, [\w.]+)* *(?:=(?!=)|\+=|\+\+|--)|\t+(?:delete|clear)\((\w+)", line)
+        if m and (m[1] or m[2]) in names and not re.search(r"\t(?:var )?%s(?:, \w+)* :?= |\A[^\n]*[(,] *%s[, ]" % ((m[1] or m[2],) * 2), "\n".join(code.split("\n")[:number - 1]).rpartition("\nfunc ")[2]):
+            yield number, line.strip()
+
+
+@rule("name-as-code", "a file's name in QEMU's options comes from scripts/qemu_file.py (in the shell: a variable q_...): a comma in it begins another option",
+      r"(\.(py|sh|go|mk|yml)|(^|/)Makefile)$", tests=True)
+def qemu_file_name(path, text):
+    for number, line in lines(text, r"\bfile=", "//" if path.endswith(".go") else "#"):
+        if not re.search(r"-drive|\bif=|format=raw|-blockdev", line):
+            continue
+        for m in re.finditer(r"\bfile=(?:fat:(?:rw:)?)?", line):
+            rest = line[m.end():]
+            if re.match(r"""["']? *\+ *(?! |qemu_?[fF]ile\()|\{(?!qemu_file\()|["']?\$(?!\{?q_)""", rest) or rest.startswith("%s") and "qemu_file(" not in rest:
+                yield number, line
+                break
+
+
+@rule("access", "a file that takes another's place has no more readers than that one: atomic_output.py, internal/access; or it's written down why that doesn't matter",
+      r"\.(py|go)$")
+def takes_a_place(path, text):
+    yield from lines(text, r"\bos\.(replace|rename|Rename)\(", "//" if path.endswith(".go") else "#")
+
+
+@rule("links", "a file is written under no fixed name beside another (X.part, X.tmp, X.new): that can be a link, or another run's; or it's written down why nobody else gets there",
+      r"(\.(py|go|sh|yml)|(^|/)Makefile)$")
+def fixed_side_name(path, text):
+    side = r"""\.(?:part|partial|tmp|temp|new)["']"""
+    writes = r"""open\([^)]*SIDE\s*,\s*["'][wax]|(?:Create|WriteFile|OpenFile|Join)\([^)]*SIDE|(?:>|\s-o|--output)\s*"?\$[^ ]*\.(?:part|partial|tmp|temp|new)\b""".replace("SIDE", side)
+    yield from lines(text, writes, "//" if path.endswith(".go") else "#")
+
+
+@rule("ownership", "a disk to write to is known by its id, not by its place in a list", r"(\.sh|\.py|Dockerfile|\.yml)$", tests=True)
+def disk_by_its_place(path, text):
+    yield from lines(text, r"\blsblk\b.*\|.*(\bhead\b|\btail\b|\bsed\b.*\d+p|NR *==)")
+
+
+@rule("ownership", "a container's or a machine's name with a process number can be another one's: a mark of random bytes, and what has it is ours",
+      r"(\.sh|\.py|\.go|\.yml)$", tests=True)
+def name_by_process(path, text):
+    yield from lines(text, r"""--name[ ="',]+[^#]*(\$\$|getpid)|\b(?i:name|box|container|instance)\w* *:?= *["'f][^#]*(\$\$|getpid\(\)|Getpid\(\))""", "//" if path.endswith(".go") else "#")
+
+
+@rule("fixed-share", "a part of a buffer, so big for every shape, says why it's enough: the largest write into it is checked where it's made",
+      r"\.(asm|inc|s|h|metal)$", tests=False)
+def fixed_share(path, text):
+    size = r"\w*(?:SCR|SCRATCH|BUF|STAGE|ARENA|POOL|RING|HEAP|FMT)\w*"
+    share = r"(?:%s\)? */ *(?:\d+|\w*(?:MAX|TIE_SLOTS|LANES|TIE_THREADS|ROWS|CARDS|PARTS)\w*))|(?:%s\)? *>> *\d+)" % (size, size)
+    for number, line in enumerate(text.split("\n"), 1):
+        code = re.split(r";|//|@@", line)[0]
+        # (a shift by a register says what it's for in its comment, if at all)
+        if re.search(r"^\s+(?:shr\s+\w+, *[1-6]|lsr\s+\w+, *\w+, *#[1-6])\b[^;/]*(?:;|//).*\b(?:\w*_(?:MAX|LANES)|parts|slots?|lanes|shares?|threads)\b", line):
+            yield number, line.strip()
+        # (a count of words to copy or clear is no share)
+        if re.search(share, code) and not re.search(r"\bmov\s+(ecx|x\d+)\s*,|\brep\b|%error|\bdb\b|- 1\s*$", code):
+            yield number, line.strip()
+
+
+@rule("unbounded-before-its-turn", "no function of the server makes a text by calling itself for its parts: it's copied at every depth, and has no limit before it's done",
+      r"^server/[^/]+\.go$")
+def text_out_of_itself(path, text):
+    for m in re.finditer(r"^func (?:\([^)]*\) )?(\w+)\([^\n]*\) (?:string|\[\]byte|\(string, \w+\)|\(\[\]byte, \w+\)) \{\n(.*?)^\}", text, re.M | re.S):
+        if re.search(r"\brange\b|\bfor\b", m[2]) and re.search(r"\b%s\(" % m[1], m[2]):
+            yield number_of(text, m.start()), "func %s calls itself" % m[1]
+
+
+@rule("unbounded-before-its-turn", "JSON inside a request's text is counted before anything is made of it (parseSome)", r"^server/[^/]+\.go$")
+def json_in_a_text(path, text):
+    yield from lines(text, r"json\.(Unmarshal\(\[\]byte\(|NewDecoder\(strings\.)|(?<!func )\bparseJSON\(", "//")
+
+
+@rule("unbounded-before-its-turn", "a server has a limit for a request's head, and one that speaks TLS for the requests of an HTTP/2 connection", r"^server/.*\.go$")
+def go_server_heads(path, text):
+    for m in re.finditer(r"http\.Server\{", text):
+        its = balanced(text, m.end() - 1)
+        if "MaxHeaderBytes" not in its or "TLSConfig" in its and "MaxConcurrentStreams" not in its:
+            yield number_of(text, m.start()), "http.Server{"
+
+
 @rule("bad-recovery", "a shell script stops at the first command that fails (set -e, its own or that of the file it reads in)", r"\.sh$")
 def goes_on_after_an_error(path, text):
     stops = r"^\s*set -[a-z]*e|^#!.*sh -[a-z]*e"
@@ -567,6 +675,51 @@ def goes_on_after_an_error(path, text):
         read_in = [t for name in sourced(commands) for p, t in TREE.items() if p.endswith("/" + name) and os.path.dirname(p).split("/")[0] == path.split("/")[0]]
         if not any(re.search(stops, t, re.M) for t in read_in) and [c.name for c in commands] != ["exec"] and commands[-1].name != "exec":
             yield 1, text.split("\n")[0]
+
+
+SLOW = r"(?<![\w./-])(curl|aws|az|gcloud|gsutil|gh|docker|cosign|crane|kubectl|helm|ssh)(?![\w./=-])|4-console\.sh"
+
+
+def loops(text, start, end):
+    """(number, a loop's text) by its indentation: from a line that `start` matches to the one that `end` matches"""
+    ls = text.split("\n")
+    for i, l in enumerate(ls):
+        if re.match(start, l):
+            deep, body = len(l) - len(l.lstrip()), [l]
+            if not re.search(r"\bdone\b", l) or end is None:
+                for k in ls[i + 1:]:
+                    if k.strip() and len(k) - len(k.lstrip()) <= deep:
+                        body += [k] if end else []
+                        break
+                    body.append(k)
+            yield i + 1, "\n".join(b for b in body if not b.lstrip().startswith("#"))
+
+
+@rule("bad-recovery", "a wait goes by the clock: not by a number of looks at something that can take its own time, or hang", r"\.(sh|py|go|yml)$", tests=True)
+def wait_by_counted_looks(path, text):
+    if path.endswith(".py"):
+        for n, loop in loops(text, r"\s*for \w+ in range\(", None):
+            head = loop.split("\n")[0]
+            most = re.search(r"range\((\d+)\)", head)
+            if "time.sleep(" in loop and loop.count("\n") < 30 and re.search(r"urlopen\(|subprocess\.|\b(docker|az|aws|http)\(|timeout=", loop) and re.search(r"\b(break|return)\b", loop) \
+                    and not re.search(r"\btime\.(time|monotonic)\(\)", loop) and (not most or int(most.group(1)) >= 20) and "range(len(" not in head:
+                yield n, head
+        return
+    if path.endswith(".go"):
+        for n, loop in loops(text, r"\s*for\b.*\{$", r"\}"):
+            head = loop.split("\n")[0]
+            most = re.search(r"range (\d+) \{|<=? (\d+)\b", head)
+            if "time.Sleep(" in loop and re.search(r"\bfor (range|\w+ := range) \w+ \{|\w <=? \w+|for .*-= ", head) and re.search(r"\.(Do|Run|Output|CombinedOutput|Get|request)\(|\bdone\(\)", loop) \
+                    and not re.search(r"time\.(Now|Since|Until)\(", loop) and (not most or int(most.group(1) or most.group(2)) >= 20):
+                yield n, head
+        return
+    slow = {m.group(1) for t in [text] + [TREE[p] for name in re.findall(r"^\s*\. .*?([\w.-]+\.sh)", text, re.M) for p in TREE if p.endswith("/" + name)]
+            for m in re.finditer(r"^(\w+)\(\) *[{(](.*?)(?:^[})]|[})]$)", t, re.M | re.S) if re.search(SLOW, m.group(2))}
+    asks = SLOW + "".join(r"|(?<![\w$-])%s(?![\w=(-])" % f for f in slow)
+    for n, loop in loops(text, r"\s*([^#'\"]*;\s*|- run: )?(while|until|for)\b.*\bdo\b|\s*(while|until|for)\b.*;\s*do$", r"done"):
+        most = [int(x) if x.isdigit() else 99 for x in re.findall(r"-(?:lt|le|gt) (?:\"?\$\(\()?\"?([$\w{(]+)|seq (?:1 )?(\d+)", loop) for x in x if x]
+        if re.search(r"\bsleep\b", loop) and re.search(asks, loop) and not re.search(r"date (-u )?\+%s|\bagain \d", loop) and max(most or [0]) >= 20:
+            yield n, loop.split("\n")[0].strip()
 
 
 @rule("bad-recovery", "a failed command's status isn't lost in export X=$( ), local X=$( ) or readonly X=$( )", SHELL, tests=True)
@@ -630,27 +783,192 @@ def go_goes_on(path, text):
     yield from lines(text, r"^\s*(_ = )?((os\.(WriteFile|Rename|Truncate|Chmod|Symlink|Link))\(|exec\.Command.*\)\.(Run|Start)\(\)|(?!wg\.|syscall\.)\w+\.(Run|Start|Wait|Sync)\(\)\s*(//.*)?$)", "//")
 
 
-PLANTED = {     # rule: (a file's name, what has to be found, each by itself; what must not be)
+@rule("wrong-end", "who looks for an answer's end knows both tokens that end one; a message's end is tpl_eom's (gpt-oss, Inkling 2)", r"\.(inc|asm|s)$")
+def one_end_for_another(path, text):
+    rows = [re.sub(r"\s*(;|//).*", "", row) for row in text.split("\n")]
+    for n, row in enumerate(rows, 1):
+        if re.match(r"\s*(mov|cmp|ldr|ldp)\b.*\b(CTX_EOS_1|FI_EOS1)\b", row) and not re.match(r"\s*mov\s+(dword |qword )?\[", row) and \
+                not re.search(r"EOS_?2|tpl_eom", "\n".join(rows[n:n + 8])):
+            yield n, text.split("\n")[n - 1].strip()
+
+
+@rule("bad-recovery", "what Metal gives is looked at before it is used: a message to nil does nothing and says nothing, and a pass sent there never ran", r"^gpu/metal/.*\.s$")
+def metal_gives_nil(path, text):
+    rows = [r.split("//")[0].strip() for r in text.split("\n")]
+    for i, row in enumerate(rows):
+        if re.search(r"^(\w+:)?\s*SEL\s+x1, S_(new\w+|commandBuffer|computeEncoder|contents)$", row):
+            after = [r for r in rows[i + 1:i + 16] if r and not re.fullmatch(r"\w+:", r)][:8]
+            if not any(re.search(r"\bcbn?z\s+x0,", r) for r in after):
+                yield i + 1, row
+        if re.search(r"^(\w+:)?\s*SEL\s+x1, S_wait$", row) and not any(re.search(r"\bS_status$", r) for r in rows[i + 1:i + 8]):
+            yield i + 1, row
+
+
+@rule("input-bounds", "whoever writes into an image's answer asks for the room first (ob_need, ob_into) or looks whether there is any (g_ob_end)", r"^(aarch64|x86)/baremetal/platform/.*\.(s|asm)$")
+def answer_room(path, text):
+    store = r"^\s*(STG\s+\w+,\s*g_ob\b|(mov|add|sub|inc|dec)\s+(qword\s+)?\[(rel )?g_ob\]|(ADRL\s+\w+,|lea\s+\w+,\s*\[(rel )?)\s*g_ob\b)"
+    for part in re.finditer(r"^[A-Za-z_]\w*:.*?(?=^[A-Za-z_]\w*:|\Z)", text, re.M | re.S):
+        if not re.search(r"\b(ob_need|ob_into|ob_full|g_ob_end)\b", re.sub(r"(//|;).*", "", part[0])) and not re.match(r"ob_(to|back|into):", part[0]):
+            for number, line in lines(part[0], store, ("//", ";")):
+                yield number_of(text, part.start()) + number - 1, line
+
+
+# ---- a test is green, and nothing ran
+
+@rule("green-without-running", "a workflow's step sees that a program of ours failed in front of a | (shell: bash for the step, or set -o pipefail)", r"^\.github/.*\.yml$|(^|/)(test_[^/]*|[^/]*_test|test|bench)\.sh$|^scripts/ci/.*\.sh$", tests=True)
+def pipe_loses_a_test(path, text):
+    rows = text.split("\n")
+    step = r"\s*- (name|uses|run|id|if|env|shell):|  \S"
+    whole = re.search(r"^defaults:\s*\n\s+run:\s*\n\s+shell: bash", text, re.M)
+    for commands, functions in read_shell(path, text):
+        if whole or any(c.name == "set" and "pipefail" in c.words for c in commands):
+            continue
+        for c in commands:
+            ours = re.match(r"((python3?|sh|bash|make|go|qemu-\S+)\s|(\.\.?/|build/|scripts/|\$\{?(MAKE|PYTHON|TM|bin|x|TIE)\b)\S*)", " ".join(c.words))
+            if c.after != "|" or not ours or re.search(r"\bgit\b|--version", " ".join(c.words)):
+                continue
+            if path.endswith(".yml"):
+                first = next((i for i in range(c.line - 1, 0, -1) if re.match(step, rows[i])), 0)
+                last = next((i for i in range(c.line, len(rows)) if re.match(step, rows[i])), len(rows))
+                if any(re.match(r"\s*(- )?shell: bash", r) for r in rows[first:last]):
+                    continue
+            yield c.line, c.text() + " |"
+
+
+@rule("green-without-running", "a unittest that leaves something out has it written down here, and where that part does run (what a program prints: scripts/ci/skips.py)", r"\.py$", tests=True)
+def leaves_out_quietly(path, text):
+    if TEST.search(path):
+        yield from lines(text, r"^(?!\s*#).*(unittest\.skip|\.skipTest\(|SkipTest\()")
+
+
+@rule("green-without-running", "a test whose cases are the files that it finds has it written down what happens when it finds none", r"\.(py|sh)$", tests=True)
+def finds_its_cases(path, text):
+    if path.endswith(".sh"):
+        if TEST.search(path) or re.search(r"^scripts/(ci/.*|check_\w+\.sh|fuzz\w*\.sh|gpu/hostile\.sh)$", path):
+            yield from lines(text, r"^\s*for \w+ in (?!.*;\s*do .*;\s*done).*(\$\([^)]*\b(find|grep|ls|ls-files)\b|[\w\"}]/[^ ;]*\*)")
+    elif TEST.search(path):
+        yield from lines(text, r"^\s*(for \w+ in|\w+ =) .*\bsorted\((glob\.glob\(|.*\bfor \w+ in (os\.listdir|glob\.glob)\()")
+
+
+# ---- what others chose becomes a path, or a line of a file
+
+def from_others(tree):
+    """[(line, call)] where a Python program makes a path, a command or an address out of what a file or an answer says"""
+    read = r"(json\.loads?|(urllib\.)?request\.urlopen|yaml\.\w*load|csv\.\w+|\w+\.(json|namelist|getnames|getmembers|getheader))$"
+    sink = r"(open|os\.(path\.join|remove|unlink|rename|replace|makedirs|mkdir|symlink|link|chmod|open|exec\w*)|shutil\.\w+|(pathlib\.)?Path|np\.(memmap|fromfile|load|save)|subprocess\.\w+|(urllib\.)?request\.\w+|OPEN)$"
+    tame = r"(int|float|len|bool|sum|max|min|round|ord|isinstance|enumerate_of)$"
+
+    def told(e, bad):
+        if isinstance(e, ast.Call) and re.match(read, dotted(e.func)):
+            return True
+        if isinstance(e, ast.Call) and re.match(tame, dotted(e.func)) or isinstance(e, (ast.Compare, ast.Constant, ast.Lambda)):
+            return False
+        return e.id in bad if isinstance(e, ast.Name) else any(told(c, bad) for c in ast.iter_child_nodes(e) if isinstance(c, (ast.expr, ast.comprehension, ast.keyword)))
+    out = set()
+    for f in ast.walk(tree):
+        if not isinstance(f, (ast.FunctionDef, ast.Module)):
+            continue
+        nodes = [n for s in f.body if not isinstance(s, (ast.FunctionDef, ast.ClassDef)) for n in ast.walk(s)]
+        bad = set()
+        for _ in range(4):
+            for n in nodes:
+                if isinstance(n, ast.Assign) and told(n.value, bad):
+                    bad |= {x.id for t in n.targets for x in ast.walk(t) if isinstance(x, ast.Name) and isinstance(x.ctx, ast.Store)}
+                elif isinstance(n, (ast.For, ast.comprehension)) and told(n.iter, bad):
+                    bad |= {x.id for x in ast.walk(n.target) if isinstance(x, ast.Name)}
+        out |= {n.lineno for n in nodes if isinstance(n, ast.Call) and re.match(sink, dotted(n.func)) and any(told(a, bad) for a in n.args if not (isinstance(a, ast.Call) and re.match(read, dotted(a.func))))}
+    return sorted(out)
+
+
+@rule("name-as-code", "a path, a command or an address that a program takes out of a file or an answer has it written down why it leads nowhere else", r"\.py$")
+def name_of_others(path, text):
+    rows = text.split("\n")
+    for n in from_others(read_python(text)):
+        yield n, rows[n - 1].strip()
+
+
+@rule("name-as-code", "a setting that a script writes into a file of lines (a Dockerfile, a unit, LLM.CFG, a grub.cfg) can't begin another line there", SHELL)
+def setting_in_a_file(path, text):
+    for commands, functions in read_shell(path, text):
+        good, blocks = None, [(number_of(text, m.start()), number_of(text, m.end()), m[3]) for m in re.finditer(r"^([ \t]*)(?:\{|(?:for|while) .*; do)[ \t]*\n(?:(?!\1(?:\}|done)).*\n)*\1(\}|done)[^\n]*?>>? *([^\n]*)", text, re.M)]
+        for c in commands:
+            # (its own file, or that of the { } or the loop around it)
+            to = " ".join([w for op, w in c.redirects if op in (">", ">>")] or [w for first, last, w in blocks if first < c.line < last])
+            if to and c.name in ("cat", "echo", "printf") and re.search(r"(?i)Dockerfile|\.(cfg|conf|service|ya?ml|toml|ini|env)\b|authorized_keys|/etc/|sources\.list|user-?data", to):
+                good = tame(commands) if good is None else good
+                said = " ".join(c.words) if c.name != "cat" else ""
+                if (set(shell.variables(outer(said))) | {v for h, quoted in c.heredocs if not quoted for v in shell.variables(outer(h))}) - good:
+                    yield c.line, c.text()
+
+
+@rule("secret-exposed", "a Python program prints no token", r"\.py$")
+def token_in_the_log_of_python(path, text):
+    for n in ast.walk(read_python(text)):
+        if isinstance(n, ast.Call) and re.match(r"(print|say|die|sys\.exit|log\.\w+|logging\.\w+|sys\.std\w+\.write)$", dotted(n.func)):
+            todo = list(n.args)
+            while todo:
+                x = todo.pop()
+                name = x.id if isinstance(x, ast.Name) else x.attr if isinstance(x, ast.Attribute) else ""
+                if SECRET.match(name):
+                    yield n.lineno, text.split("\n")[n.lineno - 1].strip()
+                    break
+                todo += [] if isinstance(x, ast.Call) and dotted(x.func) != "str" and not dotted(x.func).endswith(".format") else list(ast.iter_child_nodes(x))
+
+
+@rule("input-bounds", "on ARM what a device or a host wrote in front of its mark is read behind a barrier (DEV_SEEN)", r"^aarch64/baremetal/platform/.*\.s$")
+def device_order(path, text):
+    for part in re.finditer(r"^[A-Za-z_]\w*:.*?(?=^[A-Za-z_]\w*:|\Z)", text, re.M | re.S):
+        body = re.sub(r"//.*", "", part[0])
+        for m in re.finditer(r"\bldp?r?\s+(\w+)[^\n]*#(E_ACQ|E_TX_CQ|E_RX_CQ|G_TX_CMPL|G_RX_CMPL|Q_USED|CH_IN)\]", body):
+            after = body[m.end():]
+            over = re.search(r"^\s+(?!st|cm|tst|cb|tb|add\s+%s, %s\b)\w+\s+%s," % (m[1], m[1], m[1]), after, re.M)   # (the register gets another job)
+            after = after[:over.start()] if over else after                             # (the mark alone is no order)
+            if not re.search(r"\bDEV_SEEN\b", after) and len(re.findall(r"\b(?:ldr[bh]?|ldp|add)\s+(?:\w+, )+\[?%s\b" % m[1], after)) > 1:
+                yield number_of(text, part.start()) + body.count("\n", 0, m.start()), "%s: %s" % (part[0].split(":")[0], m[0].strip())
+                break
+
+
+PLANTED.update({     # rule: (a file's name, what has to be found, each by itself; what must not be)
+    "pipe-loses-a-test": (".github/workflows/x.yml", ["jobs:\n  a:\n    steps:\n      - run: python3 test.py | tee log\n", "jobs:\n  a:\n    steps:\n      - run: |\n          make test | tail -5\n      - run: x\n        shell: bash\n"],
+                          "jobs:\n  a:\n    steps:\n      - run: |\n          set -o pipefail\n          make test | tail -5\n      - run: python3 test.py | tee log\n        shell: bash\n      - run: cat a | sort\n"),
+    "leaves-out-quietly": ("scripts/test_x.py", ["@unittest.skipUnless(TOOL, 'no tool')\ndef test_a(self):\n", "def test_a(self):\n    self.skipTest('no x')\n"], "if not x:\n    sys.exit('no x')\n# unittest.skip\n"),
+    "finds-its-cases": ("scripts/test_x.py", ["for f in sorted(glob.glob(d + '/*.gguf')):\n", "names = sorted(n for n in os.listdir(d) if n.endswith('.x'))\n"], "for f in NAMES:\n    x(os.listdir(f))\n"),
+    "name-of-others": ("scripts/x.py", ["def f(p):\n    m = json.load(p)\n    for x in m['files']:\n        open(os.path.join(d, x['name']))\n", "a = json.loads(b)\nsubprocess.run(['tool', a['x']])\n"],
+                       "m = json.load(p)\nn = int(m['n'])\nopen('f%d' % n)\nsubprocess.run(['x', p])\n"),
+    "setting-in-a-file": ("scripts/x.sh", ['cat > "$D/Dockerfile" <<E\nCOPY $MODEL /m\nE\n', 'printf "name=%s\\n" "$NAME" >> "$O/llm.cfg"\n', '{\n\techo "name=$NAME"\n} > "$O/llm.cfg"\n'], "N=$(wc -l < f)\necho \"n=$N\" > a.cfg\ncat > x.conf <<'E'\na=$B\nE\necho \"$X\" > note\n"),
+    "token-in-the-log-of-python": ("scripts/x.py", ["print('token ' + token)\n", "sys.exit('no: %s' % a.api_key)\n"], "print(ask(url, token))\nprint(tokens)\n"),
     "go-redirect": ("server/x.go", ["c := &http.Client{Timeout: 5}\n", "r, err := http.Get(u)\n", "c := http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return nil }}\n"],
                     "c := &http.Client{CheckRedirect: none, T: T{}}\n// http.Get(x)\n"),
     "python-redirect": ("scripts/x.py", ['r.add_header("Authorization", t)\nurllib.request.urlopen(r)\n', 'h = {"X-Aws-Ec2-Metadata-Token": t}\nrequests.get(u, headers=h)\n'],
                         'r.add_unredirected_header("Authorization", t)\nurllib.request.urlopen(r)\n'),
-    "certificate": ("scripts/x.sh", ['curl -sk "$URL"\n', 'curl --insecure "$URL"\n'], 'curl -s "$URL"\n# curl -k\n'),
-    "token-to-anybody": ("scripts/x.sh", ['printf \'header = "Authorization: Bearer %s"\' "$TOKEN" | curl -K - http://tie.example/v1\n', 'curl -k -H "X: $API_KEY" https://h/\n',
+    "one-end-for-another": ("gpu/x.asm", ["    mov edx,[rdx+FI_EOS1]\n    call f\n", "    cmp r14,[rbp + CTX_EOS_1]\n    je .end\n", "        ldr     x11, [x9, #CTX_EOS_1]\n"],
+                            "    cmp r14,[rbp + CTX_EOS_1]\n    je .end\n    cmp r14,[rbp + CTX_EOS_2]\n    mov rax,[rax + CTX_EOS_1]\n    call tpl_eom\n    mov [r8+CTX_EOS_1],rax\n; [CTX_EOS_1]\n"),
+    "certificate": ("scripts/x.sh", ['curl -sk "$URL"\n', 'curl --insecure "$URL"\n', 'ssh -o StrictHostKeyChecking=no "$H" run\n'], 'curl -s "$URL"\n# curl -k\nssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=k h\n'),
+    "token-to-anybody": ("scripts/x.sh", ['printf \'header = "Authorization: Bearer %s"\' "$TOKEN" | curl -K - http://tie.example/v1\n', 'curl -k -H "X: $TIE_API_KEY" https://h/\n',
                                           'curl -L --location-trusted -u "me:$PASSWORD" https://h/\n'],
                          'printf \'header = "Authorization: Bearer %s"\' "$TOKEN" | curl -K - http://127.0.0.1:8080/v1\ncurl -k https://h/\n'),
-    "token-on-a-command-line": ("scripts/x.sh", ['curl -s \\\n  -H "Authorization: Bearer $TOKEN" "$URL"\n', 'docker run -e API_KEY="$API_KEY" tie\n', 'A=(-H "K: $HF_TOKEN")\ncurl "${A[@]}" "$U"\n',
+    "token-on-a-command-line": ("scripts/x.sh", ['curl -s \\\n  -H "Authorization: Bearer $TOKEN" "$URL"\n', 'docker run -e TIE_API_KEY="$TIE_API_KEY" tie\n', 'A=(-H "K: $HF_TOKEN")\ncurl "${A[@]}" "$U"\n',
                                                  'f() { set -- "$@" --pass "$MY_PASSWORD"; tool "$@"; }\n', 'ssh h "TOKEN=$TOKEN run"\n'],
-                                'curl -s -K - "$URL"\nTOKEN="$TOKEN" run\necho "${#TOKEN}"\ndocker run -e API_KEY tie\nf() { :; }\nf "$TOKEN"\n'),
+                                'curl -s -K - "$URL"\nTOKEN="$TOKEN" run\necho "${#TOKEN}"\ndocker run -e TIE_API_KEY tie\nf() { :; }\nf "$TOKEN"\n'),
     "token-in-an-argument": ("scripts/x.py", ['subprocess.run(["curl", "-H", "Authorization: Bearer " + token, url], check=True)\n', 'subprocess.Popen(["tool", "--key", args.api_key])\n'],
                              'subprocess.run(["curl", "-K", "-"], input=token, check=True)\n'),
-    "token-in-an-argument-go": ("server/x.go", ['c := exec.Command("docker", "run", "-e", "API_KEY="+s.Token)\n', 'c := exec.CommandContext(ctx, "x", password)\n'], 'c := exec.Command("docker", "--token-file", f)\n'),
+    "python-login": ("scripts/x.py", ['r.add_header("Authorization", "Bearer " + t)\n', "h = {'Authorization': 'Bearer ' + t}\n"], 'x = h.get(name)\n# "Authorization"\n'),
+    "go-login": ("server/x.go", ['req.Header.Set("Authorization", "Bearer "+token)\n', 'req.SetBasicAuth(user, pass)\n'], 'req.Header.Del("Authorization")\nif r.Header.Get("Authorization") == "" {\n'),
+    "token-past-the-proof": ("server/cmd/tie/x.go", ['got, err := cl.request("POST", u, s.Token, body)\n', 'args = append(args, "--token", srv.Token)\n'], 't, err := d.Token()\ngot, _, err := server.ask(ctx, body)\n'),
+    "token-in-an-argument-go": ("server/x.go", ['c := exec.Command("docker", "run", "-e", "TIE_API_KEY="+s.Token)\n', 'c := exec.CommandContext(ctx, "x", password)\n'], 'c := exec.Command("docker", "--token-file", f)\n'),
     "token-in-the-log": ("scripts/x.sh", ['echo "the token is $TOKEN"\n', 'set -x\nK="k=$SECRET"\n'], 'echo "::add-mask::$TOKEN"\necho "$TOKEN" | tool\necho "$TOKEN" > "$F"\n'),
     "token-in-an-open-file": ("scripts/x.sh", ['echo "$TOKEN" > "$D/token"\n', 'cat > cfg <<E\ntoken=$TOKEN\nE\n'], 'F=$(mktemp)\necho "$TOKEN" > "$F"\n( umask 077; echo "$TOKEN" > t )\n'),
     "made-public": ("scripts/x.sh", ["aws ec2 modify-image-attribute --image-id $I --launch-permission 'Add=[{Group=all}]'\n", "az sig create -n g --permissions Community\n", "chmod 666 f\n"],
                     "aws ec2 describe-images\nchmod 600 f\n"),
     "example-over-http": ("docs/x.md", ['curl http://203.0.113.5:8080/v1 -H "Authorization: Bearer $T"\n', 'curl -H "Authorization: Bearer $T" \\\n  http://my-server/v1\n'],
                           'curl http://localhost:8080/v1 -H "Authorization: Bearer $T"\ncurl https://h/v1 -H "Authorization: Bearer $T"\n'),
+    "example-open-to-all": ("docs/x.md", ["docker run --rm -p 8080:8080 -e TIE_NO_API_KEY=1 tie\n", "docker run -e TIE_NO_API_KEY=1 \\\n  -p 0.0.0.0:80:8080 tie\n", "docker run --network host -e TIE_NO_API_KEY=1 tie\n"],
+                            "docker run --rm -p 127.0.0.1:8080:8080 -e TIE_NO_API_KEY=1 tie\ndocker run -p 8443:8080 -e TIE_API_KEY tie\n"),
+    "example-token-file": ("docs/x.md", ["openssl rand -hex 32 > token\n", 'printf %s "$TIE_API_KEY" > /etc/tie/key\n'], "(umask 077; openssl rand -hex 32 > token)\nexport TIE_API_KEY=$(openssl rand -hex 32)\n"),
+    "example-checksum-alone": ("docs/x.md", ["```\ncurl -LO https://github.com/o/r/releases/download/v1/x.gz\nsha256sum -c x.gz.sha256\n```\n", "```\ngh release download v1 -p x.gz\nshasum -a 256 -c x.gz.sha256\n```\n"],
+                               "```\ncurl -LO https://github.com/o/r/releases/download/v1/x.gz\ncosign verify-blob x.gz --bundle b\nsha256sum -c x.gz.sha256\n```\n"),
+    "upstreams-own": ("scripts/dist/x.sh", ["sh scripts/gpu/build.sh linux\n", "make -j8 gpu\n", 'cp build/asm-llm-qwen4 "$D"\n', "sh 00-engine/baremetal/tests/media.sh d.img\n"],
+                      "make gpu-tools\nsh scripts/gpu/ops.sh\ncp build/asm-llm x\n"),
     "cloud-delete": ("scripts/new-rig.sh", ['aws ec2 terminate-instances --instance-ids "$I"\n', 'gcloud compute disks delete "$N"\n'], "aws ec2 describe-instances\n"),
     "delete-by-name": ("scripts/x.sh", ["for i in $(aws ec2 describe-instances --filters Name=tag:Name,Values=tie --output text); do aws ec2 terminate-instances --instance-ids $i; done\n",
                                         'az group delete -n tie-test --yes\n', 'gcloud compute disks delete "$NAME" --quiet\n', "pkill tie\n"],
@@ -680,18 +998,53 @@ PLANTED = {     # rule: (a file's name, what has to be found, each by itself; wh
     "error-thrown-away": ("server/internal/attest/x.go", ["c, _ := x509.ParseCertificate(b)\n", "_ = json.Unmarshal(b, &v)\n"], "c, err := x509.ParseCertificate(b)\nk, v, _ := strings.Cut(a, b)\n"),
     "go-unlimited-read": ("server/x.go", ["b, _ := io.ReadAll(resp.Body)\n", "err := json.NewDecoder(r.Body).Decode(&v)\n"], "b, _ := io.ReadAll(io.LimitReader(resp.Body, 9))\n"),
     "go-server-timeout": ("server/x.go", ["s := http.Server{Handler: h}\n", "http.ListenAndServe(a, h)\n"], "s := http.Server{Handler: h, ReadHeaderTimeout: t}\n"),
+    "go-shared-variable": ("server/x.go", ["var last string\n\nfunc f(r *R) {\n\tlast = r.Name\n}\n", "var (\n\tseen = map[string]int{}\n)\n\nfunc f(k string) {\n\tif x {\n\t\tseen[k]++\n\t}\n}\n",
+                                         "var tmp []byte\n\nfunc f(b []byte) {\n\ttmp = append(tmp[:0], b...)\n}\n"],
+                           "var limit = 5\n\nfunc f() {\n\tlast := g(limit)\n\tlast = 3\n}\n\nfunc g(limit int) {\n\tlimit = 4\n}\n"),
+    "qemu-file-name": ("scripts/test_x.py", ['a = ["-drive", "if=virtio,format=raw,snapshot=on,file=" + disk]\n', 'a = ["-drive", f"file={a.iso},format=raw"]\n', 'a = ["-drive", "if=none,file=%s,format=raw" % img]\n',
+                       'qemu-system-x86_64 -drive if=virtio,file="$IMG",format=raw\n'],
+                       'a = ["-drive", "if=none,format=raw,file=" + qemu_file(disk), "-drive", f"if=none,file={qemu_file(a)}", "-drive", "if=none,file=%s" % qemu_file(b)]\nqemu -drive "if=none,file=$q_img"\n'),
+    "takes-a-place": ("scripts/x.py", ["os.replace(t, p)\n", "    os.rename(a, b)\n"], "with atomic_output(p) as f:\n    f.write(b)\n"),
+    "fixed-side-name": ("scripts/x.sh", ['curl -o "$F.part" "$U"\n', 'gzip -c a > "$F.tmp"\n'], 'F=$(mktemp "$D/x.XXXXXX")\ngzip -c a > "$F"\n'),
+    "disk-by-its-place": ("scripts/x.sh", ["D=$(lsblk -dn -o NAME | grep -v nvme0 | head -1)\n", "lsblk -dn -o NAME | sed -n 2p\n"], "lsblk -dn -o NAME,SERIAL | awk -v s=\"$S\" '$2 == s {print $1}'\n"),
+    "name-by-process": ("scripts/x.py", ['name = "tie-test-%d" % os.getpid()\n', 'run(["docker", "run", "--name", "t%d" % os.getpid()])\n', 'docker run --name tie-$$ img\n'], 'mark = "tie-test=" + secrets.token_hex(16)\n'),
+    "fixed-share": ("gpu/x.inc", ["%define PART (SCRATCH_BYTES / 8)\n", "        .equ LANE_SZ, KV_BUF_SZ / MAX_LANES\n", "    lea rsi,[rdi+POOL_SZ/2]\n", "    mov rax,WORK_SCR_BYTES >> 3\n", "    shr r9d,3                  ; a lane's: 8 lanes\n",
+                                  "        lsr     x9, x9, #2              // a quarter for each of the threads\n"],
+                    "    mov ecx,SCRATCH_BYTES / 8\n    and eax,(RING_BYTES / 4) - 1\n%define SCRATCH_BYTES (N_ROWS * ROW_SZ)\n"),
+    "text-out-of-itself": ("server/x.go", ["func show(v any) string {\n\ts := \"\"\n\tfor _, e := range v.([]any) {\n\t\ts += show(e)\n\t}\n\treturn s\n}\n",
+                                         "func (n *node) text(in int) []byte {\n\tfor _, c := range n.kids {\n\t\tb = append(b, c.text(in+1)...)\n\t}\n\treturn b\n}\n"],
+                           "func (t *out) show(v any) {\n\tfor _, e := range v.([]any) {\n\t\tt.show(e)\n\t}\n}\n"),
+    "answer-room": ("x86/baremetal/platform/x.asm", ["put:\n    mov     rdi, [rel g_ob]\n    stosb\n    mov     [rel g_ob], rdi\n    ret\n", "put:\n    mov     rax, [g_ob]\n    mov     byte [rax], 0\n    inc     qword [g_ob]\n    ret     ; no ob_need\n",
+                                                     "put:    LDG     x9, g_ob\n        strb    w0, [x9], #1\n        STG     x9, g_ob\n        ret\n", "put:\n        ADRL    x9, g_ob\n        str     x0, [x9]\n"],
+                    "put:\n    mov     edi, 3\n    call    ob_need\n    jc      .r\n    mov     [rel g_ob], rax\n.r: ret\nlen:\n    mov     rax, [rel g_ob]\n    ret\n"),
+    "device-order": ("aarch64/baremetal/platform/x.s", ["poll:\n        ldr     x12, [x19, #E_RX_CQ]\n        ldrb    w13, [x12, #3]\n        tbz     w13, #0, 9f\n        ldrh    w21, [x12, #4]\n9:      ret\n",
+                                                       "next:\n        ldr     x22, [x19, #CH_IN]\n        dmb     ish\n        ldr     w25, [x22]\n        add     x0, x22, #4096\n        bl      ring_get // DEV_SEEN\n        ret\n"],
+                     "poll:\n        ldr     x12, [x19, #E_RX_CQ]\n        ldrb    w13, [x12, #3]\n        tbz     w13, #0, 9f\n        DEV_SEEN\n        ldrh    w21, [x12, #4]\n9:      ret\nmake:\n        ldr     x1, [x19, #E_TX_CQ]\n        b       create\n"),
+    "json-in-a-text": ("server/x.go", ["\terr := json.Unmarshal([]byte(c.Arguments), &v)\n", "\td := json.NewDecoder(strings.NewReader(s))\n", "\tv, err := parseJSON(m.Content)\n"], "\tv, err := parseSome(s, &left)\n\terr = json.Unmarshal(raw, &v)\n"),
+    "go-server-heads": ("server/x.go", ["s := &http.Server{Handler: h, ReadHeaderTimeout: t}\n", "s := &http.Server{Handler: h, MaxHeaderBytes: 9, TLSConfig: c}\n"],
+                        "s := &http.Server{MaxHeaderBytes: 9}\nt := &http.Server{MaxHeaderBytes: 9, TLSConfig: c, HTTP2: &http.HTTP2Config{MaxConcurrentStreams: 9}}\n"),
     "goes-on-after-an-error": ("scripts/x.sh", ["#!/bin/sh\nrm a\n", "#!/bin/bash\nset -u\n. ./other.sh\nrm a\n"], "#!/bin/sh\nset -eu\nrm a\n"),
+    "wait-by-counted-looks": ("scripts/x.sh", ['i=0\nwhile [ $i -lt 60 ]; do\n\tcurl -fs "$U" && break\n\ti=$((i + 1)); sleep 1\ndone\n', 'st() { aws s3 cp "$S/status" -; }\nwhile :; do\n\tST=$(st)\n\ti=$((i + 1)); [ "$i" -le "$MOST" ] || die "not done after $MOST minutes"\n\tsleep 60\ndone\n',
+                                           'for _ in $(seq 30); do gh run view "$R" && break; sleep 1; done\n'],
+                              'within 60\nwhile :; do\n\tcurl -fs "$U" && break\n\tagain 1 || die "not there after a minute"\ndone\nfor N in 1 2 3; do gh run view "$R" && break; sleep $((N * 10)); done\nwhile [ ! -e x ] && [ $n -lt 50 ]; do sleep 1; n=$((n + 1)); done\n'),
     "status-lost": ("scripts/x.sh", ["export DIGEST=$(crane digest x)\n", "f() { local d=$(sha256sum f); }\n"], "DIGEST=$(crane digest x)\nexport DIGEST\nexport N=$((1 + 2))\n"),
     "failure-ignored": ("scripts/dist/x.sh", ['cosign sign "$I" || true\n', "sh verify.sh || :\n"], 'tool || die "no"\n: "${A:=1}"\n'),
     "pipe-hides-a-failure": ("scripts/dist/x.sh", ["X=$(aws ec2 describe-images | head -1)\n", 'echo "digest=$(crane digest x)" >> "$GITHUB_OUTPUT"\n'], 'X=$(aws ec2 describe-images)\necho "digest=$X" >> "$GITHUB_OUTPUT"\n'),
     "silence-is-no-answer": ("scripts/dist/x.sh", ['if ! docker manifest inspect "$T" > /dev/null 2>&1; then push; fi\n', 'V=$(az vm show -n x 2>/dev/null) || V=""\n'], 'aws ec2 wait instance-running 2>/dev/null\nif docker inspect x; then :; fi\n'),
     "python-goes-on": ("scripts/x.py", ["subprocess.run(['make'])\n", "try:\n    f()\nexcept Exception:\n    pass\n"], "subprocess.run(['make'], check=True)\nr = subprocess.run(['a'])\n"),
+    "metal-gives-nil": ("gpu/metal/x.s", ["        SEL     x1, S_commandBuffer\n        bl      _objc_msgSend\n        str     x0, [x1]\n        bl      next\n",
+                                          "        SEL     x1, S_computeEncoder\n        bl      _objc_msgSend\n        mov     x21, x0\n",
+                                          "        SEL     x1, S_newBufferWithLength\n        bl      _objc_msgSend\n        bl      mtl_resident\n",
+                                          "        SEL     x1, S_contents\n        bl      _objc_msgSend\n        mov     x1, x0\n        ret\n",
+                                          "        SEL     x1, S_wait\n        bl      _objc_msgSend\n        ret\n"],
+                        "        SEL     x1, S_newCommandQueue\n        bl      _objc_msgSend\n        cbnz    x0, 1f\n        bl      die\n1:      SEL     x1, S_wait\n        bl      _objc_msgSend\n        mov     x0, x19\n        SEL     x1, S_status\n"),
     "go-goes-on": ("server/x.go", ["\tos.WriteFile(p, b, 0o600)\n", "\tcmd.Run()\n", "\t_ = os.Rename(a, b)\n"], "\tif err := cmd.Run(); err != nil {\n\twg.Wait()\n"),
-}
+})
 
+# (a rule that no file of the tree can be asked by finds nothing for ever: main() looks for that, too)
 # The same in files that there are: (rule, file, a line of it, what is planted behind that line). Another mistake each time than
 # the ones that were once found here. If the line has gone, choose another
-IN_THE_TREE = [
+base.IN_THE_TREE += [
     ("go-redirect", "server/internal/imagebuild/registry.go", "func ", "\nvar probe = &http.Client{Timeout: 5}\n"),
     ("token-to-anybody", "scripts/dist/smoke.sh", "ask() {\n", "\tprintf 'header = \"Authorization: Bearer %s\"' \"$TOKEN\" | curl -K - http://tie.example/v1/models\n"),
     ("token-on-a-command-line", "scripts/dist/sign.sh", '. "$(dirname "$0")/config.sh"\n', 'cosign login ghcr.io -u me -p "$GITHUB_TOKEN"\n'),
@@ -707,118 +1060,25 @@ IN_THE_TREE = [
     ("failure-ignored", "scripts/dist/promote.sh", '. "$(dirname "$0")/config.sh"\n', 'sh "$DIST/verify.sh" "$IMAGE" || true\n'),
     ("silence-is-no-answer", "scripts/dist/mirror.sh", '. "$(dirname "$0")/config.sh"\n', 'docker manifest inspect "$T" > /dev/null 2>&1 || NEW=1\n'),
     ("folder-of-anybody", "scripts/load/run.sh", 'own_dir "$WORK"\n', 'S=/var/tmp/scratch; mkdir -p "$S"\n'),
+    ("go-shared-variable", "server/rulevm.go", "\nfunc ", "\nvar lastRule string\n\nfunc x(r *ruleRun) {\n\tlastRule = r.get(\"tools\").text\n}\n\nfunc "),
+    ("text-out-of-itself", "server/tools.go", "\nfunc ", "\nfunc x(v *jsonValue) string {\n\ts := \"\"\n\tfor _, m := range v.items {\n\t\ts += x(m)\n\t}\n\treturn s\n}\n\nfunc "),
+    ("json-in-a-text", "server/toolcalls.go", "\nfunc ", "\nfunc x(c messageCall, v any) error {\n\treturn json.Unmarshal([]byte(*c.Function.Arguments), v)\n}\n\nfunc "),
+    ("fixed-share", "gpu/bm/runtime/ops/slots.inc", "sl_part_holds:\n", "%define SL_KV_PART (KV_POOL_BYTES / SL_MAX)\n"),
+    ("fixed-share", "aarch64/loader.s", "        .equ    L_CNT, 112\n", "        .equ    TFB_PART, GA_SCR_BYTES / MAX_THREADS\n"),
+    ("qemu-file-name", "aarch64/baremetal/tests/bm_test.py", "import time\n", "X = ['-drive', 'if=none,id=d1,format=raw,file=' + sys.argv[1]]\n"),
+    ("takes-a-place", "scripts/export_weights.py", "import argparse\n", "def x(a, b):\n    os.replace(a, b)\n"),
+    ("fixed-side-name", "scripts/tiecrc.py", "import tempfile\n", "def x(p):\n    open(p + '.new', 'wb')\n"),
+    ("disk-by-its-place", "scripts/baremetal/helper-userdata.sh", "set -e\n", "D=$(lsblk -dn -o NAME | tail -1)\n"),
+    ("name-by-process", "gpu/spark/versus.py", "import time\n", 'NAME = "tie-versus-%d" % os.getpid()\n'),
+    ("answer-room", "x86/baremetal/platform/receipt.asm", "rc_close:\n", "    call    rc_mark\n    ret\nrc_mark:\n    mov     rdi, [g_ob]\n    mov     byte [rdi], ' '\n    inc     qword [g_ob]\n    ret\nrc_closed:\n"),
+    ("answer-room", "aarch64/baremetal/platform/api.s", "sse_send:\n", "        LDG     x9, g_ob\n        strb    wzr, [x9], #1\n        STG     x9, g_ob\n        b       sse_sent\nsse_sent:\n"),
+    ("device-order", "aarch64/baremetal/platform/ena.s", "// ena_tx_done: collect", "\nena_tx_left:\n        ldr     x12, [x19, #E_TX_CQ]\n        ldrb    w13, [x12, #3]\n        ldrh    w0, [x12]\n        ret\n"),
+    ("wait-by-counted-looks", "scripts/dist/publish-aws.sh", '. "$(dirname "$0")/config.sh"\n', 'for _ in $(seq 100); do aws ec2 describe-images --image-ids "$1" && break; sleep 5; done\n'),
+    ("wait-by-counted-looks", "scripts/test_receipt.py", "import argparse\n", "def x(u):\n    for _ in range(100):\n        try:\n            return urllib.request.urlopen(u, timeout=5)\n        except OSError:\n            time.sleep(1)\n"),
+    ("wait-by-counted-looks", "server/internal/imagebuild/ami.go", "\nfunc ", "\nfunc x(done func() bool) {\n\tfor range tries {\n\t\tif done() {\n\t\t\treturn\n\t\t}\n\t\ttime.Sleep(time.Second)\n\t}\n}\n\nfunc "),
     ("goes-on-after-an-error", "scripts/ci/cosign.sh", None, "#!/bin/sh\ncurl -o a b\n"),
 ]
-TREE = {}
-
-
-def look(tree, only=None):
-    """[(rule, file, number, line)] of all files, or of one"""
-    TREE.clear()
-    TREE.update(tree)
-    out = []
-    for path in [only] if only else sorted(tree):
-        if path in OURS:
-            continue
-        for name, _, _, files, tests, docs, fn in RULES:
-            if files.search(path) and (tests or not TEST.search(path) or path.startswith(".github/")) and (docs and not path.startswith("00-engine/") or not UPSTREAM.search(path)):
-                out += [(name, path, n, line) for n, line in fn(path, tree[path])]
-    return out
-
-
-def planted_in(tree):
-    """how many of the mistakes of IN_THE_TREE got through"""
-    bad = 0
-    for name, path, after, text in IN_THE_TREE:
-        was = tree.get(path, "")
-        if after is not None and after not in was or not was:
-            print("source.py: IN_THE_TREE: %s has no line %r any more" % (path, after))
-            bad += 1
-            continue
-        now = text if after is None else was.replace(after, after + text if not text.endswith(after.lstrip("\n")) or after == "func " else text, 1)
-        if name == "go-redirect":
-            now = was + text
-        count = [sum(1 for r in look(dict(tree, **{path: t}), path) if r[0] == name) for t in (was, now)]
-        if count[1] <= count[0]:
-            print("source.py: a planted mistake got through: %s in %s" % (name, path))
-            bad += 1
-    return bad
-
-
-def allowed():
-    out = []
-    with open(os.path.join(HERE, "allowed.txt"), encoding="utf-8") as f:
-        for number, line in enumerate(f, 1):
-            if line.strip() and not line.startswith("#"):
-                fields = [x.strip() for x in line.split(" | ")]
-                if len(fields) != 4 or len(fields[3]) < 8 or fields[0] not in [r[0] for r in RULES]:
-                    sys.exit("allowed.txt:%d: rule | file | text of the line, or 3 x TEXT, or 3 x * | why" % number)
-                times = re.match(r"(\d+) x (.*)$", fields[2])
-                if times:
-                    fields[2] = times.group(2)
-                elif fields[2] == "*":
-                    sys.exit("allowed.txt:%d: * needs its number: 3 x *" % number)
-                out.append(fields + [int(times.group(1)) if times else 1])
-    return out
-
-
-def self_test(show):
-    bad = 0
-    for name, *_ in RULES:
-        path, wrongs, right = PLANTED[name]
-        missed = [w for w in wrongs if name not in [r[0] for r in look({path: w})]]
-        quiet = [r for r in look({path: right}) if r[0] == name]
-        ok = not missed and not quiet and len(wrongs) > 1
-        bad += not ok
-        if show or not ok:
-            print("%-5s %s: %s" % ("ok" if ok else "FAIL", name, "finds %d planted mistakes, and nothing in the right lines" % len(wrongs) if ok else ("missed", missed, "found", quiet)))
-    return 1 if bad else 0
-
-
-def main():
-    args = sys.argv[1:]
-    if args == ["--self-test"]:
-        return self_test(True)
-    root = os.path.dirname(os.path.dirname(HERE))
-    if len(args) == 2 and args[0] == "--root":
-        root = args[1]
-    elif args:
-        sys.exit(__doc__)
-    if self_test(False):
-        return 1
-    if os.path.exists(os.path.join(root, ".git")):
-        names = subprocess.run(["git", "-C", root, "ls-files", "-co", "--exclude-standard", "-z"], check=True, capture_output=True, text=True).stdout.split("\0")
-    else:
-        names = [os.path.relpath(os.path.join(d, f), root) for d, _, fs in os.walk(root) if not re.search(r"/(build|\.git)(/|$)", d) for f in fs]
-    tree = {}
-    for name in names:
-        path = os.path.join(root, name)
-        if re.search(r"\.(go|py|sh|yml|rb|md)$|Dockerfile$|(^|/)Makefile$|/tie-import$", name) and os.path.isfile(path) and not os.path.islink(path):
-            with open(path, encoding="utf-8", errors="replace") as f:
-                tree[name] = f.read()
-    if len(tree) < 300:
-        sys.exit("source.py: only %d files in %s: is that the whole source?" % (len(tree), root))
-    reasons, used, wrong = allowed(), {}, 0
-    for name, path, number, line in look(tree):
-        i = next((i for i, (r, p, t, _, most) in enumerate(reasons) if r == name and p == path and (t == "*" or t in line) and used.get(i, 0) < most), None)
-        if i is None:
-            wrong += 1
-            print("%s:%d: %s\n    %s" % (path, number, name, line[:200]))
-        else:
-            used[i] = used.get(i, 0) + 1
-    for i, (r, p, t, _, most) in enumerate(reasons):
-        if used.get(i, 0) != most:
-            wrong += 1
-            print("allowed.txt: %d times and not %d: %s | %s | %s" % (used.get(i, 0), most, r, p, t))
-    wrong += planted_in(tree)
-    if wrong:
-        print("\nThe rules:")
-        for name, _, says, *_ in RULES:
-            print("  %-24s %s" % (name, says))
-        print("Put it right, or write into tests/security/allowed.txt why it is right as it is.")
-    print("source.py: %d files, %d rules, %d reasons written down, %d wrong" % (len(tree), len(RULES), len(reasons), wrong))
-    return 1 if wrong else 0
-
+base.load_rules()
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(base.main(__doc__))

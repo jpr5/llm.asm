@@ -13,7 +13,7 @@
 ;         two calls) per token; reps > 0: u64 ns of the fast batched, the
 ;         exact batched, the fast 1-token and the exact 1-token kernel over all
 ;         M rows (fastest of reps; batched n tokens, 1-token token 0)
-; Limits: K <= 16384, n * M <= 2^18, M * row stride <= 2^25.
+; Limits: K <= 16384, n * M <= 2^18, M * row stride <= 2^25; outside of them it ends with status 3.
 ; ============================================================================
 
 bits 64
@@ -23,6 +23,7 @@ default rel
 
 %define MAX_OUT  (1 << 18)
 %define MAX_W    (1 << 25)
+%define MAX_K    16384
 %define XQS      (PREFILL_MAX_K + 64)               ; = Q8B_XQ_STRIDE
 %define XSS      ((PREFILL_MAX_K / 32) * 4 + 64)    ; = Q8B_XS_STRIDE
 
@@ -45,30 +46,7 @@ extern q8v_xc
 section .text
 global _start
 
-read_all:
-    push    rbx
-    push    r12
-    mov     rbx, rdi
-    mov     r12, rsi
-.lp:
-    test    r12, r12
-    jz      .done
-    xor     edi, edi
-    mov     rsi, rbx
-    mov     rdx, r12
-    mov     eax, SYS_read
-    syscall
-    cmp     rax, -4
-    je      .lp
-    test    rax, rax
-    jle     .done
-    add     rbx, rax
-    sub     r12, rax
-    jmp     .lp
-.done:
-    pop     r12
-    pop     rbx
-    ret
+%include "test_in.inc"
 
 ; isa(fast=rdi): matmul_isa_init(mode, fast)
 isa:
@@ -216,14 +194,31 @@ _start:
     and     rsp, -16
     lea     rdi, [rel hdr]
     mov     esi, 56
-    call    read_all
+    lea     rdx, [rel hdr + 56]
+    mov     ecx, TEST_SHORT
+    call    test_in
     mov     r12, [rel hdr]              ; M
     mov     r13, [rel hdr + 8]          ; K
+    FITS    r12, MAX_OUT
+    FITS    r13, MAX_K
+    test    r13, r13
+    jz      test_large
+    test    r13d, 31                    ; blocks of 32
+    jnz     test_large
+    FITS    [rel hdr + 32], r12         ; split
+    mov     rax, [rel hdr + 16]         ; n: 1..PREFILL_BATCH_MAX
+    dec     rax
+    FITS    rax, PREFILL_BATCH_MAX - 1
+    inc     rax
+    imul    rax, r12
+    FITS    rax, MAX_OUT
     lea     rdi, [rel xbuf]
     mov     rsi, r13
     imul    rsi, [rel hdr + 16]
     shl     rsi, 2
-    call    read_all
+    lea     rdx, [rel xbuf + PREFILL_BATCH_MAX * MAX_K * 4]
+    mov     ecx, TEST_SHORT
+    call    test_in
     mov     rax, r13
     shr     rax, 3
     cmp     qword [rel hdr + 24], 0
@@ -235,7 +230,9 @@ _start:
     imul    rax, r12
     mov     rsi, rax
     lea     rdi, [rel wbuf]
-    call    read_all
+    lea     rdx, [rel wbuf + MAX_W]
+    mov     ecx, TEST_SHORT
+    call    test_in
     mov     rdi, [rel hdr + 24]
     call    matmul_set_fp16
 
@@ -372,7 +369,7 @@ isar:    resq 1
 rstride: resq 1
 tm:      resq 4
 alignb 64
-xbuf:    resd PREFILL_BATCH_MAX * 16384
+xbuf:    resd PREFILL_BATCH_MAX * MAX_K
 alignb 64
 outg:    resd MAX_OUT
 outb:    resd MAX_OUT

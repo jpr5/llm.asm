@@ -17,6 +17,8 @@ import (
 
 	"llm-asm/server/internal/attest"
 	"llm-asm/server/internal/attest/verify"
+	"regexp"
+	"slices"
 )
 
 // The test binary stands in for tie when a test runs it.
@@ -37,7 +39,7 @@ const testdata = "../../internal/attest/verify/testdata/"
 func runWith(t *testing.T, name string, args ...string) (int, string) {
 	t.Helper()
 	c := exec.Command(name, args...)
-	c.Env = append(os.Environ(), "TIE_TEST_MAIN=1", "TIE_TOKEN=")
+	c.Env = append(os.Environ(), "TIE_TEST_MAIN=1", "TIE_API_KEY=")
 	out, _ := c.CombinedOutput()
 	return c.ProcessState.ExitCode(), string(out)
 }
@@ -88,6 +90,11 @@ func TestOptionsNeverDropped(t *testing.T) {
 		{"empty", tdx, []string{"--collateral", ""}, 2, "it is empty"},
 		{"empty", receipt, []string{"--request", ""}, 2, "it is empty"},
 		{"empty", azure, []string{"--pcr", "4="}, 2, "want N=HEX"},
+		{"no such register", azure, []string{"--pcr", "4294967300=" + wrong}, 2, "there are 0 to 23"},
+		{"no such register", azure, []string{"--pcr", "24=" + wrong}, 2, "there are 0 to 23"},
+		{"no such register", azure, []string{"--pcr", "-4294967292=" + wrong}, 2, "there are 0 to 23"},
+		{"no such register", tdx, []string{"--rtmr", "4=" + wrong}, 2, "there are 0 to 3"},
+		{"no value", azure, []string{"--pcr", "4=xy"}, 2, "want N=HEX"},
 		// what follows a word that is no option
 		{"left over", aws, []string{"true", "--engine-sha256", wrong}, 2, `"true" is no option`},
 		{"left over", receipt, []string{"x", "--engine-sha256", wrong}, 2, `"x" is no option`},
@@ -142,6 +149,8 @@ func TestTieOptionsNeverDropped(t *testing.T) {
 		{append(rec, "--at", "2026-12-23", "--model", model+"x"), 2, "modelx: no such file"},
 		{append(rec, "--at", "2026-12-23", "--model-sha256", "14dc92c18dfd4182be6627558f716b9e7c5ebf9bc657b0ff700304e5a6502796"), 0, "ok   measured model is the expected one"},
 		{append(rec, "--at", "2026-12-23", "--ple", model), 1, "FAIL measured PLE table (there is none) is the expected one"},
+		{append(rec, "--at", "2026-12-23", "--mtp", model), 1, "FAIL measured guessing layer (there is none) is the expected one"},
+		{append(rec, "--at", "2026-12-23", "--mtp", model, "--mtp-sha256", strings.Repeat("5a", 32)), 2, "give --mtp or --mtp-sha256, one of them"},
 		{append(rec, "--at", "2026-12-23", "--draft-sha256", strings.Repeat("5a", 32)), 1, "FAIL measured draft model (there is none)"},
 		{append(rec, "--at", "2026-12-23", "--kev-sha256", strings.Repeat("5a", 32)), 1, "FAIL measured Kev head (there is none)"},
 		{append(nitro, "--image-digest", "b084e3506fbeace36311f2205069a4f1f1388bf1606fc57ca616252d7e44764c58af285c7dfafeb7246085d6ca4e62a3",
@@ -150,6 +159,11 @@ func TestTieOptionsNeverDropped(t *testing.T) {
 		{append(nitro, "--config", testdata+"gcp-bm-LLM.CFG"), 1, "FAIL measured LLM.CFG is the expected one"},
 		{append(nitro, "--efi", model), 2, model},
 		{append(nitro[:2:2], "--evidence", testdata+"nitrotpm-bm-evidence.json", "--attest-platform", "nitrotpm", "--at", "2026-12-23"), 1, "made for a nonce alone"},
+		{append(rec, "--at", "2026-12-23", "--rerun"), 2, "--rerun needs --image: nothing here checks it"},
+		{append(rec, "--at", "2026-12-23", "--platform", "linux/arm64"), 2, "--platform needs --image: nothing here checks it"},
+		{[]string{"--attest", "http://127.0.0.1:1", "--rerun"}, 2, "--rerun needs --image: nothing here checks it"},
+		{append(rec[:2:2], "--attest", "http://127.0.0.1:1", "--platform", "linux/arm64"), 2, "--platform needs --image: nothing here checks it"},
+		{append(rec[:2:2], "--attest", "http://127.0.0.1:1", "--request", rec[1]), 2, "connection refused"}, // (both kinds of options)
 		{append(rec, "--save", "x"), 2, "--save and --insecure-tls need --attest URL"},
 		{append(rec, "--insecure-tls"), 2, "--save and --insecure-tls need --attest URL"},
 		{append(rec, "--attest", "http://x"), 2, "--evidence and --at go with --receipt alone"},
@@ -162,12 +176,29 @@ func TestTieOptionsNeverDropped(t *testing.T) {
 		{[]string{"--attest", ""}, 2, "for flag -attest: it is empty"},
 		{[]string{"--model", model, "--manifest", model, "--rerun"}, 2, "--rerun needs --image"},
 		{[]string{"--model", model, "--pcr", "4=aa"}, 2, "--pcr needs --attest URL or --receipt FILE"},
+		{[]string{"--model", model, "--manifest", model, "--need-gpu"}, 2, "--need-gpu needs --attest URL or --receipt FILE: nothing here checks it"},
+		{[]string{"--image", "x", "--need-gpu"}, 2, "--need-gpu needs --attest URL or --receipt FILE: nothing here checks it"},
+		{[]string{"--url", "http://127.0.0.1:1", "--need-gpu"}, 2, "--need-gpu needs --attest URL or --receipt FILE: nothing here checks it"},
 		{[]string{"--manifest", model}, 2, "what to check: "},
 		{nil, 2, "what to check: "},
 	} {
 		if code, out := runWith(t, os.Args[0], append([]string{"verify"}, c.args...)...); code != c.code || !strings.Contains(out, c.want) {
 			t.Errorf("%q: exit %d, want %d and %q:\n%s", c.args, code, c.code, c.want, out)
 		}
+	}
+}
+
+// Each option of tie verify stands in the table that says what it goes with: one that doesn't would be dropped without a word.
+func TestVerifyOptionsAllKnown(t *testing.T) {
+	_, help := runWith(t, os.Args[0], "verify", "-h")
+	n := 0
+	for _, m := range regexp.MustCompile(`(?m)^  -([a-z0-9-]+)`).FindAllStringSubmatch(help, -1) {
+		if n++; m[1] != "token" && !slices.Contains(verifyOrder, m[1]) { // (the token may be there for nothing: it comes from TIE_API_KEY too)
+			t.Errorf("--%s isn't in verifyOrder", m[1])
+		}
+	}
+	if n < len(verifyOrder) {
+		t.Errorf("%d options in the help, %d in verifyOrder:\n%s", n, len(verifyOrder), help)
 	}
 }
 
@@ -337,7 +368,7 @@ func TestExpectFile(t *testing.T) {
 			{good, 0, "ok   boot image is the expected"},
 			{good, 0, "ok   measured LLM.CFG is the expected one"},
 			{file(func(x *verify.ImageExpect) { x.ImageDigest = strings.Repeat("5a", 48) }, "", ""), 1, "FAIL boot image is the expected"},
-			{file(func(x *verify.ImageExpect) { x.Config += "name=other\n" }, "", ""), 1, "FAIL measured LLM.CFG is the expected one"},
+			{file(func(x *verify.ImageExpect) { x.Config += "model_name=other\n" }, "", ""), 1, "FAIL measured LLM.CFG is the expected one"},
 			{file(func(x *verify.ImageExpect) { x.Manifest += "\n" }, "", ""), 1, "FAIL "},
 			{append(good, "--config", testdata+"nitrotpm-bm-LLM.CFG"), 2, "give --expect or --config, one of them"},
 			{append(good, "--manifest", testdata+"nitrotpm-bm-BUILD.JSON"), 2, "give --expect or --manifest, one of them"},
@@ -346,7 +377,7 @@ func TestExpectFile(t *testing.T) {
 			{file(func(x *verify.ImageExpect) { x.Manifest = "" }, "", ""), 2, "config and manifest are both needed"},
 			{file(func(x *verify.ImageExpect) { x.Config = "" }, "", ""), 2, "config and manifest are both needed"},
 			{file(func(x *verify.ImageExpect) { x.ImageDigest = strings.Repeat("5a", 32) }, "", ""), 2, "no SHA-384"},
-			{file(func(x *verify.ImageExpect) { x.Config += "token=x\n" }, "", ""), 2, "sets token="},
+			{file(func(x *verify.ImageExpect) { x.Config += "api_key=x\n" }, "", ""), 2, "sets api_key="},
 			{file(nil, "image_digest_sha384", "image_digest"), 2, "unknown field"},
 			{file(nil, "}\n", "}{}\n"), 2, "something follows"},
 			{[]string{"--expect", testdata + "none"}, 2, "no such file"},

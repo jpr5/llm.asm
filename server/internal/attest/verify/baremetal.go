@@ -12,7 +12,10 @@ package verify
 
 import (
 	"bytes"
+	"cmp"
 	"crypto"
+	"debug/pe"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/pem"
 	"errors"
@@ -53,23 +56,61 @@ var (
 	ReplayLog     = attest.ReplayLog
 )
 
-// ImageDigest is the Authenticode SHA-256 of a PE/COFF image (what UEFI
-// firmware measures into PCR 4 for a boot application), hex.
-func ImageDigest(r io.ReaderAt) (string, error) {
-	p, err := authenticode.Parse(r)
-	if err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(p.Hash(crypto.SHA256)), nil
-}
+// mostSections is what Windows loads at most; the boot files that we know have fewer than 20.
+const mostSections = 96
 
-// ImageDigestFile is ImageDigest of a file.
-func ImageDigestFile(path string) (string, error) {
-	d, err := ImageDigestsFile(path)
-	if err != nil {
-		return "", err
+// readBoot reads a boot file (PE/COFF).  authenticode takes the header at its word: a size in it that is larger than the file ends the
+// program, and sections that lie over each other are read as often as there are of them.  So the header is held to the file first.
+func readBoot(b []byte) (*authenticode.PECOFFBinary, error) {
+	bad := func(why string) (*authenticode.PECOFFBinary, error) {
+		return nil, errors.New("it is no boot file: " + why)
 	}
-	return d[0], nil
+	le := binary.LittleEndian
+	if len(b) < 96 || string(b[:2]) != "MZ" {
+		return bad("it doesn't begin like one")
+	}
+	at := int64(le.Uint32(b[0x3c:]))
+	if at+24 > int64(len(b)) || string(b[at:at+4]) != "PE\x00\x00" {
+		return bad("it has no PE header")
+	}
+	if n := le.Uint16(b[at+6:]); n > mostSections { // before debug/pe reads what each of them names
+		return bad(fmt.Sprintf("%d sections", n))
+	}
+	f, err := pe.NewFile(bytes.NewReader(b))
+	if err != nil {
+		return nil, err
+	}
+	var sum, tables int64
+	var signatures pe.DataDirectory // where they are in the file
+	switch o := f.OptionalHeader.(type) {
+	case *pe.OptionalHeader32:
+		sum, tables, signatures = int64(o.SizeOfHeaders), int64(o.NumberOfRvaAndSizes), o.DataDirectory[4]
+	case *pe.OptionalHeader64:
+		sum, tables, signatures = int64(o.SizeOfHeaders), int64(o.NumberOfRvaAndSizes), o.DataDirectory[4]
+	default:
+		return bad("it has no optional header")
+	}
+	if tables < 5 {
+		return bad("its header names no place for signatures")
+	}
+	if first := at + 24 + int64(f.SizeOfOptionalHeader) + 40*int64(len(f.Sections)); sum < first || sum > int64(len(b)) {
+		return bad("the size of its header")
+	}
+	end := sum
+	for _, s := range slices.SortedFunc(slices.Values(f.Sections), func(a, b *pe.Section) int { return cmp.Compare(a.Offset, b.Offset) }) {
+		if s.Size == 0 {
+			continue
+		}
+		if int64(s.Offset) < end || int64(s.Offset)+int64(s.Size) > int64(len(b)) {
+			return bad(fmt.Sprintf("section %q lies over something else, or past the end", s.Name))
+		}
+		end = int64(s.Offset) + int64(s.Size)
+		sum += int64(s.Size)
+	}
+	if n := int64(signatures.Size); n > 0 && (n > int64(len(b))-end || int64(signatures.VirtualAddress)+n > int64(len(b))) {
+		return bad("the size of its signatures")
+	}
+	return authenticode.Parse(bytes.NewReader(b))
 }
 
 // ImageDigestsFile is ImageDigests of a file.
@@ -84,11 +125,15 @@ func ImageDigestsFile(path string) ([]string, error) {
 // ImageDigests are the digests of a boot file that a check may need: its
 // Authenticode SHA-256 (PCR 4) and SHA-384 (RTMR1 on Intel TDX), hex.
 func ImageDigests(program []byte) ([]string, error) {
-	p, err := authenticode.Parse(bytes.NewReader(program))
+	p, err := readBoot(program)
 	if err != nil {
 		return nil, err
 	}
-	return []string{hex.EncodeToString(p.Hash(crypto.SHA256)), hex.EncodeToString(p.Hash(crypto.SHA384))}, nil
+	d := []string{hex.EncodeToString(p.Hash(crypto.SHA256)), hex.EncodeToString(p.Hash(crypto.SHA384))}
+	if len(d[0]) != 64 || len(d[1]) != 96 {
+		return nil, errors.New("the boot file has no digest")
+	}
+	return d, nil
 }
 
 // FillVCEK: for azure-sev-snp evidence without the chip's certificate (the
@@ -245,22 +290,28 @@ func checkConfig(r *Result, ev *attest.Evidence, exp Expect) {
 	}
 }
 
-// CheckBareMetalConfig refuses an LLM.CFG that sets token=: the confidential
+// CheckBareMetalConfig refuses an LLM.CFG that sets api_key=: the confidential
 // VM image measures LLM.CFG into PCR 15 and does not start with a token in it
 // (x86/baremetal/platform/efi.asm), so the measurement stays the same across
 // deployments and the token is never part of measured data; the image takes
-// it as TIE_TOKEN from the VM's user data. Lines are read as cfg.asm reads
-// them: CR or LF ends a line, '#' starts a comment, the key is what comes
-// before the first '=' (a NUL before it makes the line no key at all).
+// it as TIE_API_KEY from the VM's user data.
 func CheckBareMetalConfig(b []byte) error {
-	for _, line := range bytes.FieldsFunc(b, func(r rune) bool { return r == '\n' || r == '\r' }) {
-		if line[0] == '#' {
-			continue
-		}
-		k, _, ok := bytes.Cut(line, []byte("="))
-		if ok && bytes.IndexByte(k, 0) < 0 && string(k) == "token" {
-			return errors.New("LLM.CFG sets token=: the confidential VM image measures LLM.CFG and refuses a token in it; give TIE_TOKEN in the user data")
-		}
+	if _, ok := Settings(b)["api_key"]; ok {
+		return errors.New("LLM.CFG sets api_key=: the confidential VM image measures LLM.CFG and refuses a token in it; give TIE_API_KEY in the user data")
 	}
 	return nil
+}
+
+// Settings are what an LLM.CFG sets, as the images read it (cfg.asm, cfg.s; TestSettingsAsm holds them to it): CR or LF ends a line, one with
+// '#' in front is a comment, the key is what comes before the first '=' and the value the rest of the line, blanks and all, up to a zero
+// byte. A zero byte before the '=' makes the line none at all. The last line of a key counts.
+func Settings(b []byte) map[string]string {
+	m := map[string]string{}
+	for _, line := range bytes.FieldsFunc(b, func(r rune) bool { return r == '\n' || r == '\r' }) {
+		line, _, _ = bytes.Cut(line, []byte{0})
+		if k, v, ok := bytes.Cut(line, []byte("=")); ok && line[0] != '#' {
+			m[string(k)] = string(v)
+		}
+	}
+	return m
 }

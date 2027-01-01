@@ -70,6 +70,12 @@ default rel
 
 section .text
 
+; where a call ends to a part that this build is without (scripts/nasm_split.py --cut); the no-OS images have their own
+; (platform/kernel.asm).  In a file that no part is in: nasm would bind a jump in its own file to this one.
+global tie_absent:weak
+tie_absent:
+    ud2
+
 %if !SSE2
 global fast_expf_avx2
 global f_2m64
@@ -96,7 +102,11 @@ global scale_f32_avx2
 global conv4_step_avx2
 global conv4_step_ld
 global deltanet_head_avx2
+global deltanet_head_to
+global deltanet_head_on
 global ssm_scan_head
+global ssm_scan_head_to
+global ssm_scan_head_on
 %endif
 global argmax_f32
 global all_finite
@@ -1055,6 +1065,8 @@ silu_mul_avx2:
 ; void sigmoid_mul_avx2(float *dst_inout, const float *gate, uint64 n)
 ; rdi = dst, rsi = gate, rdx = n (multiple of 8): dst[i] = dst[i] * sigmoid(gate[i])
 ; Same branchless form as silu_mul: e = exp(-|g|); num = (g < 0) ? e : 1; out = dst*num/(1+e)
+; With a gate that is not finite (a damaged file) all of dst is NaN: the check of the logits sees that, where one
+; NaN among other numbers could be lost when the row is quantized (docs/EXACT.md)
 ; ----------------------------------------------------------------------------
 sigmoid_mul_avx2:
     push    rbx
@@ -1067,6 +1079,7 @@ sigmoid_mul_avx2:
     vpbroadcastd ymm8, [rel i_abs_mask]
     vpbroadcastd ymm9, [rel i_sign_mask]
     vbroadcastss ymm10, [rel f_one]
+    vxorps  ymm11, ymm11, ymm11
     xor     ecx, ecx
 .lp:
     cmp     rcx, rbx
@@ -1080,10 +1093,23 @@ sigmoid_mul_avx2:
     vaddps  ymm0, ymm0, ymm10           ; 1 + e
     vmulps  ymm1, ymm1, ymm7            ; dst * num
     vdivps  ymm1, ymm1, ymm0
+    vsubps  ymm6, ymm6, ymm6            ; 0, or a NaN where g is not finite
+    vorps   ymm11, ymm11, ymm6
     vmovups [r12 + rcx], ymm1
     add     rcx, 32
     jmp     .lp
 .done:
+    vcmpps  ymm11, ymm11, ymm11, 3      ; all ones where there was one
+    vmovmskps eax, ymm11
+    test    eax, eax
+    jz      .ret
+    vpcmpeqd ymm0, ymm0, ymm0
+.nan:
+    sub     rbx, 32
+    jb      .ret
+    vmovups [r12 + rbx], ymm0
+    jmp     .nan
+.ret:
     pop     r13
     pop     r12
     pop     rbx
@@ -1168,11 +1194,16 @@ conv4_step_ld:
 ; (decay is a scalar, so S_dec^T k == dec * S_old^T k: pass 1 only reads S.)
 ; Two passes per 64-column half, 8 ymm accumulators. Clobbers ymm0-13, rax, r10, r11.
 ; ----------------------------------------------------------------------------
-deltanet_head_avx2:
+%macro DN_HEAD 1                        ; 0: S' goes where S is, 1: to rax, 2: where S is, and there is no output
+%if %1 == 1
+    push    rbx
+    mov     rbx, rax
+    sub     rbx, rdi
+%endif
     vbroadcastss ymm8, xmm0             ; dec
     vbroadcastss ymm9, xmm1             ; beta
     xor     eax, eax                    ; column-half byte offset (0, 256)
-.half:
+%%half:
     vxorps  ymm0, ymm0, ymm0
     vxorps  ymm1, ymm1, ymm1
     vxorps  ymm2, ymm2, ymm2
@@ -1183,7 +1214,7 @@ deltanet_head_avx2:
     vxorps  ymm7, ymm7, ymm7
     lea     r11, [rdi + rax]
     xor     r10d, r10d
-.p1:
+%%p1:
     vbroadcastss ymm10, [rdx + r10*4]
 %assign j 0
 %rep 8
@@ -1193,7 +1224,7 @@ deltanet_head_avx2:
     add     r11, 512
     inc     r10d
     cmp     r10d, 128
-    jb      .p1
+    jb      %%p1
 %assign j 0
 %rep 8
     vmulps  ymm %+ j, ymm %+ j, ymm8            ; dec * kv
@@ -1213,30 +1244,52 @@ deltanet_head_avx2:
     vxorps  ymm7, ymm7, ymm7
     lea     r11, [rdi + rax]
     xor     r10d, r10d
-.p2:
+%%p2:
     vbroadcastss ymm10, [rdx + r10*4]           ; k[i]
+%if %1 != 2
     vbroadcastss ymm11, [rsi + r10*4]           ; q[i]
+%endif
 %assign j 0
 %rep 8
     vmovups ymm12, [r11 + 32*j]
     vmulps  ymm12, ymm12, ymm8                  ; dec * S
     vfmadd231ps ymm12, ymm10, [r9 + rax + 32*j] ; + k[i] * delta
+%if %1 == 1
+    vmovups [r11 + rbx + 32*j], ymm12
+%else
     vmovups [r11 + 32*j], ymm12
+%endif
+%if %1 != 2
     vfmadd231ps ymm %+ j, ymm11, ymm12          ; o += q[i] * S'[i]
+%endif
 %assign j j+1
 %endrep
     add     r11, 512
     inc     r10d
     cmp     r10d, 128
-    jb      .p2
+    jb      %%p2
+%if %1 != 2
 %assign j 0
 %rep 8
     vmovups [r8 + rax + 32*j], ymm %+ j
 %assign j j+1
 %endrep
+%endif
     add     eax, 256
     cmp     eax, 512
-    jb      .half
+    jb      %%half
+%if %1 == 1
+    pop     rbx
+%endif
+%endmacro
+deltanet_head_avx2:
+    DN_HEAD 0
+    ret
+deltanet_head_to:                       ; the same, S' to rax: a guess's (dn_replay.inc)
+    DN_HEAD 1
+    ret
+deltanet_head_on:                       ; S' alone: a guess's that was right (rsi and r8 aren't read)
+    DN_HEAD 2
 %endif
     ret
 
@@ -1253,16 +1306,21 @@ deltanet_head_avx2:
 ; The operations of aarch64/math.s ssm_scan_head, lane for lane, so the bytes
 ; are the same. Clobbers rax, r9, r11, ymm0-9, ymm13-15.
 ; ----------------------------------------------------------------------------
-ssm_scan_head:
+%macro SSM_HEAD 1                       ; 0: S' goes where S is, 1: S' to r12, 2: where S is, and there is no output
     push    rbx
+%if %1 == 1
+    sub     r12, rdi
+%endif
     vbroadcastss ymm13, xmm0            ; dA
     vbroadcastss ymm14, xmm1            ; dt
+%if %1 != 2
     vbroadcastss ymm15, xmm2            ; D
+%endif
     lea     r11, [r9*4]                 ; row bytes
     xor     eax, eax                    ; channel byte offset
-.ch:
+%%ch:
     cmp     rax, r11
-    jae     .done
+    jae     %%done
     vmovups ymm0, [rsi + rax]
     vmovups ymm1, [rsi + rax + 32]
     vmulps  ymm2, ymm0, ymm14           ; xdt
@@ -1271,34 +1329,57 @@ ssm_scan_head:
     vxorps  ymm5, ymm5, ymm5
     lea     r9, [rdi + rax]
     xor     ebx, ebx
-.n:
+%%n:
     vmovups ymm6, [r9]
     vmovups ymm7, [r9 + 32]
     vbroadcastss ymm8, [rdx + rbx*4]    ; B[n]
+%if %1 != 2
     vbroadcastss ymm9, [rcx + rbx*4]    ; C[n]
+%endif
     vmulps  ymm6, ymm6, ymm13
     vmulps  ymm7, ymm7, ymm13
     vfmadd231ps ymm6, ymm2, ymm8
     vfmadd231ps ymm7, ymm3, ymm8
+%if %1 == 1
+    vmovups [r9 + r12], ymm6
+    vmovups [r9 + r12 + 32], ymm7
+%else
     vmovups [r9], ymm6
     vmovups [r9 + 32], ymm7
+%endif
+%if %1 != 2
     vfmadd231ps ymm4, ymm6, ymm9
     vfmadd231ps ymm5, ymm7, ymm9
+%endif
     add     r9, r11
     inc     rbx
     cmp     rbx, r10
-    jb      .n
+    jb      %%n
+%if %1 != 2
     vmulps  ymm0, ymm0, ymm15           ; x * D
     vmulps  ymm1, ymm1, ymm15
     vaddps  ymm4, ymm4, ymm0
     vaddps  ymm5, ymm5, ymm1
     vmovups [r8 + rax], ymm4
     vmovups [r8 + rax + 32], ymm5
+%endif
     add     rax, 64
-    jmp     .ch
-.done:
+    jmp     %%ch
+%%done:
     pop     rbx
+%if %1 == 1
+    add     r12, rdi
+%endif
     vzeroupper
+%endmacro
+ssm_scan_head:
+    SSM_HEAD 0
+    ret
+ssm_scan_head_to:                       ; the same, S' to r12: a guess's (dn_replay.inc)
+    SSM_HEAD 1
+    ret
+ssm_scan_head_on:                       ; S' alone: a guess's that was right (rcx, r8 and xmm2 aren't read)
+    SSM_HEAD 2
     ret
 %endif
 
@@ -1351,6 +1432,45 @@ vec_add_avx2:
     ret
 
 %endif
+; ----------------------------------------------------------------------------
+; uint32 result_ok(const float *x, uint64 n)
+; rdi = x, rsi = n -> eax = 1 when x can be an answer's: logits that a token or a score is taken from, a vector that leaves the
+; engine. All finite, and not all the same number (one value alone is fine): that's what a pass leaves that didn't run, or that lost
+; its numbers on the way, and argmax would make token 0 of it (docs/EXACT.md, "Results that are not finite"). For every engine
+; ----------------------------------------------------------------------------
+global result_ok, result_differs
+result_ok:
+    push    rdi
+    push    rsi
+    call    all_finite
+    pop     rsi
+    pop     rdi
+    test    eax, eax
+    jnz     result_differs
+    ret
+result_differs:                         ; its second half, eax = 1: for who has looked at them already (gpu/bm/pickfast.inc)
+    cmp     rsi, 2
+    jb      .ret
+%if SSE2
+    movss   xmm0, [rdi]
+%else
+    vmovss  xmm0, [rdi]
+%endif
+    mov     ecx, 1
+.lp:                                    ; (the second one differs, as a rule)
+%if SSE2
+    ucomiss xmm0, [rdi + rcx*4]
+%else
+    vucomiss xmm0, [rdi + rcx*4]
+%endif
+    jne     .ret
+    inc     rcx
+    cmp     rcx, rsi
+    jb      .lp
+    xor     eax, eax
+.ret:
+    ret
+
 ; ----------------------------------------------------------------------------
 ; uint32 all_finite(const float *x, uint64 n)
 ; rdi = x, rsi = n -> eax = 1 when no x is infinite or NaN, else 0

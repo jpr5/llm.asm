@@ -1,0 +1,73 @@
+# The two CPU engines' loaders, comparison by comparison (two_loaders.py): what only one of the two has by this name, and why the other one
+# refuses the same files all the same.  A number that can't be followed is a ?: then it is counted, and what a file can bring there both
+# engines are run with, tests/readers/accepted.txt (cpus_apart.py: no difference between the two without its reason).
+# --- shared/gguf.asm
+shared/gguf.asm | gg_e_alllin:full_attention_interval>block_count | ARM64 says it in model_check_v3 (me_alllin)
+shared/gguf.asm | gg_e_bytetok:tok_off!=6, gg_e_bytetok:'<0'!=(8+tok_off), gg_e_bytetok:'x'!=(8+tok_off), gg_e_bytetok:'>'!=(8+tok_off) | a byte's token is <0xNN>: x86-64 compares two of its characters at a time
+shared/gguf.asm | gg_e_dsrope:ds!=0, 4 x gg_e_dslist:? | DeepSeek's lists, walked by registers, the same four questions there; gpt-oss's shape has the first line for a DeepSeek file
+shared/gguf.asm | gg_e_embq4:tens.n=0 | an embedding in Q4_K without an output matrix: x86-64 asks for the matrix, ARM64 for the piece's format
+shared/gguf.asm | gg_e_fambuild:arch>=GA_LLAMA | a file for the other one of the two x86-64 builds; ARM64 is one build
+shared/gguf.asm | gg_e_gh:ghx.5>len(head_count_kv), gg_e_gh:(ghexp_or_ghrope)!=0, gg_e_gh:len(head_count_kv)=0, gg_e_gh:gm_kvh.n!=0 | the lists of nemotron_h hold a number for each block (ARM64: one ccmp for the length and none; tests/readers, "with a shorter"), and the other hybrid's two keys are not there
+shared/gguf.asm | gg_e_gmhead:tens.n!=0 | a tied file has no output matrix: its record, by name here and by address there
+shared/gguf.asm | gg_e_gmrank:1>=mg_off, 2 x gg_e_gmrank:? | a merge's texts are tokens, with a blank between them: a search that found nothing (ARM64: tbnz)
+shared/gguf.asm | gg_e_gmshape:gm.10>block_count, gg_e_gmshape:gm_swa.n=0, gg_e_gmshape:gm_swa.n!=0 | the layers that share a cache are fewer than all, and each has one of its kind before it: ARM64 walks the list backwards by address
+shared/gguf.asm | 1 x gg_e_ikshape:(((ik.1-ik.0)*(ik.2-1))+block_count)>128 | visits of layers, the same sum in another order: the layers and the loop's, count - 1 times more
+shared/gguf.asm | gg_e_isa:families.2=0 | a family that runs only with AVX-512 on x86-64; ARM64 has one set of kernels
+shared/gguf.asm | 2 x gg_e_lin:?!=0, gg_e_lin:?=0, gg_e_lin:header.LIN_VH_outside_1..64, gg_e_lin:header.LIN_KD!=128, gg_e_lin:header.LIN_VD!=128, gg_e_lin:header.CONV_K!=4 | what ARM64's model_check_v3 refuses with the same line (me_lin), before the image's sizes are made of it
+shared/gguf.asm | gg_e_lingroup:ssm.group_count!=ssm.time_step_rank | the build without Qwen3.5 has no groups of heads; ARM64 is one build, which has them
+shared/gguf.asm | gg_e_mem:?=0 | the system gives no memory: each engine asks for its own blocks (x86-64 for the one that conversion runs in, ARM64 for the tokenizer's and conversion's)
+shared/gguf.asm | 3 x gg_e_merge:? | a merge's texts are tokens: a search that found nothing (ARM64: tbnz)
+shared/gguf.asm | gg_e_meta:?>(ld_size-(pos-base)), gg_e_meta:?>1048576, 2 x gg_e_meta:?, 3 x gg_e_meta:?!=0, gg_e_meta:val.n>2147483647, gg_e_meta:0>4294967295, gg_e_meta:?_past_64_bits | the file's place, a length, the file's end and the sums of them in 64 bits, a tensor's bytes: ARM64 has them in its macros and as two instructions; the texts' bytes in 32 bits are gg_tokenizer's there
+shared/gguf.asm | gg_e_mixed:? | a matrix of several pieces with Q4_K in one of them only: x86-64 compares two records, ARM64 each piece with the first
+shared/gguf.asm | gg_e_nm:ghx.5>len(feed_forward_length), 2 x gg_e_nm:?, gg_e_nm:tens.n!=0 | a block is a mixer or an FFN, and one follows the other: ARM64's walk has a bit for it (tbz, tbnz) and leaves for the same line
+shared/gguf.asm | gg_e_nobyte:? | a byte's character is a token: a search that found nothing (ARM64: tbz)
+shared/gguf.asm | gg_e_notbpe:((8+tok_off)&224)!=192, gg_e_notbpe:((8+tok_off)+1)>=((8+tok_off)+tok_off), gg_e_notbpe:(((8+tok_off)+1)&192)!=128, 1 x gg_e_notbpe:((((8+tok_off)&31)*64)_or_(((8+tok_off)+1)&63))!=323 | a character of two bytes up to U+0143: the same four steps, one more register there
+shared/gguf.asm | gg_e_outq4:muse=0 | an output matrix in Q4_K, which only Muse Glimmer has: ARM64 leaves before for that family
+shared/gguf.asm | gg_e_phi3freqs:tens.n!=0 | one of the two lists of factors without the other: a record, by name here and by address there
+shared/gguf.asm | gg_e_q4shape:q4k.NEXTN>=block_count, 1 x gg_e_q4shape:(((q4k.NG-1)*q4k.PER)*q4k.PHD)!=? | fewer drafts than blocks (the subtraction's own flags on ARM64); heads x width is the model's width: r14 has it here
+shared/gguf.asm | 2 x gg_e_range:?_past_64_bits, gg_e_range:?>ld_size, gg_e_range:?>32768, 2 x gg_e_range:?>imgsz | a tensor lies in the file (gg_tensor) and its rows in the image, which only x86-64 builds in one piece
+shared/gguf.asm | gg_e_read:?!=0, gg_e_read:?=0 | a read that fails: each engine has its own places that read a file
+shared/gguf.asm | 2 x gg_e_ropescale:?=0 | the text of the scaling's type is compared with each that the family has, one after the other: a family more is a comparison more
+shared/gguf.asm | gg_e_scale:GA_INKLING!=arch | Inkling's own scale: ARM64 has the two families in one ccmp
+shared/gguf.asm | gg_e_scores:sc_n!=tokens | a score for each token: ARM64 has the number of tokens in x22
+shared/gguf.asm | gg_e_specials35:spec.n=0 | a token that the chat needs isn't there: the same list, walked by a register here and by an address there
+shared/gguf.asm | gg_e_spmbig:tokens>=(spm.11>>1) | the tokens fill half of SentencePiece's table at most: ARM64 has the number of tokens in x22
+shared/gguf.asm | gg_e_spmbos:bos>=tokens | the first token's number is one of the vocabulary's: ARM64 has the number of tokens in x22
+shared/gguf.asm | gg_e_ssm:ssm.inner_size>32768, gg_e_ssm:(wpos-wpos)>gh_ext | the same limit: here the sum of the channels, at most 32768 and a multiple of 32, which is more than the mixer's width by 64 at least; and the image has the room that was counted for it
+shared/gguf.asm | gg_e_template:templates_n=0, gg_e_template:GA_QWEN35!=arch, gg_e_template:(next_or_q3m)!=0, gg_e_template:(32&64)!=0 | which template belongs to which family: x86-64 has the flags in one word
+shared/gguf.asm | gg_e_tplspecial:tpl_on=0, 2 x gg_e_tplspecial:? | a template's special token is in the vocabulary: a search that found nothing (ARM64: tbnz)
+shared/gguf.asm | gg_e_twice:? | the bit of the key was set already: bts here, a load and a test there
+shared/gguf.asm | 9 x gg_fail_key:?!=0, gg_fail_key:ghx.5=0, gg_fail_key:KEY_DS_TMAP_-_KEY_DS_QLORA>=? | a key's type, an array's type and length, a bit for each key that has to be there: ARM64 has the same with bic and ccmp; a type looked at in one place for two keys counts once
+shared/gguf.asm | 8 x gg_fail_key:? | the type of a value where a family takes fewer types than the gate (model_gate.asm has looked at all of them), and the length of a list: the same looks on ARM64, a type taken from two keys counts once
+# --- aarch64/gguf.s
+aarch64/gguf.s | gg_e_bytetok:?!=6, gg_e_bytetok:'<'!=?, gg_e_bytetok:'0'!=?, gg_e_bytetok:'x'!=?, gg_e_bytetok:'>'!=? | a byte's token is <0xNN>: x86-64 compares two of its characters at a time
+aarch64/gguf.s | gg_e_dsrope:go.9!=key_length, gg_e_dsrope:key_length=0, gg_e_dsrope:(key_length&31)!=0, gg_e_dsrope:key_length>256, gg_e_dsrope:go.3=0, gg_e_dsrope:go.5<1065353216, gg_e_dsrope:go.5>2139095039, gg_e_dsrope:go.6=0, gg_e_dsrope:go.8=0, gg_e_dsrope:go.7>2139095039, gg_e_dsrope:go.8>=go.7, gg_e_dslist:?!=0, gg_e_dslist:? | gpt-oss's shape (gg_header_go) has this line for a DeepSeek file: x86-64 has the same comparisons with gg_e_goshape; the lists are walked by registers
+aarch64/gguf.s | gg_e_embq4:?=2 | an embedding in Q4_K without an output matrix: x86-64 asks for the matrix, ARM64 for the piece's format
+aarch64/gguf.s | gg_e_gh:?!=0, gg_e_gh:? | the same as on x86-64: the rope key's flag, and a list's length with one ccmp
+aarch64/gguf.s | gg_e_gmhead:?!=0 | a tied file has no output matrix: its record, by name here and by address there
+aarch64/gguf.s | gg_e_gmrank:1>=? | a merge's texts are tokens, with a blank between them: a search that found nothing (ARM64: tbnz)
+aarch64/gguf.s | gg_e_gmshape:(block_count-gm.10)>block_count, gg_e_gmshape:?=0, gg_e_gmshape:?!=0 | the same as on x86-64: the difference is above the layers if it went below 0; the list is walked by address
+aarch64/gguf.s | gg_e_goshape:ds=0 | the choice between gpt-oss's line and DeepSeek's: x86-64 makes it with a jump to gg_ds_shape
+aarch64/gguf.s | 1 x gg_e_ikshape:((((ik.1-ik.0)*ik.2)+block_count)-(ik.1-ik.0))>128 | visits of layers, the same sum in another order: the layers and the loop's, count - 1 times more
+aarch64/gguf.s | gg_e_lin:(ssm.inner_size%ssm.time_step_rank)!=0 | a whole width for each value head; the rest of the shape is model_check_v3's (me_lin)
+aarch64/gguf.s | 3 x gg_e_mem:?=0 | the system gives no memory: each engine asks for its own blocks (x86-64 for the one that conversion runs in, ARM64 for the tokenizer's and conversion's)
+aarch64/gguf.s | 3 x gg_e_meta:?_past_64_bits, gg_e_meta:?>4194304, gg_e_meta:pos>ld.3, gg_e_meta:?>(ld.3-pos), gg_e_meta:?>ld.3, 3 x gg_e_meta:?>1048576, 7 x gg_e_meta:?!=0, gg_e_meta:0>3, gg_e_meta:ld.12>2806, gg_e_meta:asked!=0 | the same as on x86-64, in the macros that read and in gg_adv; the texts' bytes in 32 bits are looked at where they are written; our own list of matrices has its room; gguf_why's own way out
+aarch64/gguf.s | 2 x gg_e_mixed:? | a matrix of several pieces with Q4_K in one of them only: x86-64 compares two records, ARM64 each piece with the first
+aarch64/gguf.s | gg_e_nm:?!=0 | a tensor that this kind of block doesn't have: x86-64 looks at its record by name
+aarch64/gguf.s | gg_e_notbpe:?!=192, gg_e_notbpe:?, gg_e_notbpe:?!=128, gg_e_notbpe:?!=323 | a character of two bytes up to U+0143: the same four steps, one more register there
+aarch64/gguf.s | gg_e_outq4:?=GT_Q4_K | an output matrix in Q4_K, which only Muse Glimmer has: ARM64 leaves before for that family
+aarch64/gguf.s | gg_e_phi3freqs:?!=0 | one of the two lists of factors without the other: a record, by name here and by address there
+aarch64/gguf.s | gg_e_q4shape:(block_count-q4k.NEXTN)=0, 1 x gg_e_q4shape:(((q4k.NG-1)*q4k.PER)*q4k.PHD)!=embedding_length | fewer drafts than blocks (cmp on x86-64); heads x width is the model's width
+aarch64/gguf.s | 17 x gg_e_range:?!=0 | a tensor lies in the file: ld_add_item says it for each piece of the plan, x86-64's gg_tensor once for all
+aarch64/gguf.s | 3 x gg_e_read:?!=0, gg_e_read:?<0, gg_e_read:? | a read that fails: each engine has its own places that read a file; and ARM64 reads the tokens a second time, so it looks at their lengths again (x86-64 takes them from the header that it has in its memory)
+aarch64/gguf.s | 3 x gg_e_ropescale:?=0 | the text of the scaling's type is compared with each that the family has, one after the other: a family more is a comparison more
+aarch64/gguf.s | gg_e_runs:?>2048, gg_e_runs:?!=0 | gg_runs has the line on ARM64; on x86-64 each caller of it has, and the limit is ht_runs.inc's
+aarch64/gguf.s | gg_e_scores:?!=sc_n | a score for each token: ARM64 has the number of tokens in x22
+aarch64/gguf.s | gg_e_specials35:spec=0 | a token that the chat needs isn't there: the same list, walked by a register here and by an address there
+aarch64/gguf.s | gg_e_spmbig:?>=(spm.11>>1) | the tokens fill half of SentencePiece's table at most: ARM64 has the number of tokens in x22
+aarch64/gguf.s | gg_e_spmbos:bos>=? | the first token's number is one of the vocabulary's: ARM64 has the number of tokens in x22
+aarch64/gguf.s | gg_e_ssm:ssm.inner_size>32767 | the mixer's width below 32768: with the state's channels, looked at below, it can't have 32768 (at least 64 are theirs)
+aarch64/gguf.s | gg_e_template:tplk!=6, gg_e_template:q3m=0, gg_e_template:arch!=2, gg_e_template:q3m!=0 | which template belongs to which family: ARM64 asks for each flag by itself
+aarch64/gguf.s | gg_e_twice:(gg_+_GG_KSEEN.n&1)!=0 | the bit of the key was set already: bts here, a load and a test there
+aarch64/gguf.s | 3 x gg_fail_key:?!=0, gg_fail_key:(block_count-ghx.5)=0, gg_fail_key:moe=0, gg_fail_key:q3m!=0, gg_fail_key:GA_LLAMA!=arch, gg_fail_key:ds!=0, gg_fail_key:(KEY_DS_TMAP_-_KEY_DS_QLORA)>=?, gg_fail_key:GA_INKLING!=arch | a key's type, an array's type and length, a bit for each key that has to be there: x86-64 has the same with masks; a family's own list of keys is chosen here right before the refusal
+aarch64/gguf.s | 7 x gg_fail_key:? | the same

@@ -1,0 +1,51 @@
+# A step that a function takes in another GPU engine and not in this one.
+gpu/arm64/prog_nv.inc | keep_rows:enc_run, keep_rows:eval, keep_rows:opa_clear, keep_rows:ops_begin, keep_rows:ops_end, keep_rows:ops_record | it only finds the room there: mine_rows, right behind it in nv_setup, makes the rows
+gpu/arm64/rec.s | emit:enc_end | a graph goes to the GPU whole there; x86-64's sends what it has so far (enc_maybe_split)
+gpu/metal/prog.s | type_ok:stand_in | the Mac's plan asks for the stand-in itself where type_ok says no (standin.s)
+gpu/bm/runtime/ops/recode.inc | src_stride:layout_of | a rewritten tensor's row in the file is the loaders' own gg_row_bytes, every other's is in its record
+gpu/metal/prog.s | record_stacked:ops_act | its views are made by ops_view, which never takes one away
+gpu/metal/prog.s | run_code:disown, run_code:ensure_fmt, run_code:has_fmt, run_code:ops_act, run_code:ops_act_set, run_code:ops_as_chunk, run_code:ops_settle, run_code:select, run_code:view_of | the look at a prompt's rows (fin_layer there) is a call of the layers' loop here, too: finite, before the last layer; run_code, which a layer is made of, has nothing to do with it
+gpu/metal/draft.s | dr_alloc:eval, dr_alloc:ops_act | it only takes room for the tokens and the picks: the layer's rows are the program's own activations (prog.s), made with those of the other layers
+gpu/metal/draft.s | dr_block:ops_begin, dr_block:ops_end | its caller opens and closes the graph: dr_make's holds the hidden rows before it and the picks behind it, too
+gpu/metal/draft.s | dr_record:dr_block, dr_record:ops_begin, dr_record:ops_end | it records the model's own rows alone: the layer runs in dr_make when the rule asks for it, and dr_pass opens and closes the graph
+gpu/arm64/draft_nv.inc | dr_record:dr_block, dr_record:ops_acts_keep | it runs a pass over written tokens, whose graph dr_graph has recorded and kept; the layer's own launches are other graphs, which dr_block runs
+gpu/bm/runtime/ops/graph.asm | ensure_fmt:opa_clear | the same few lines (rep stosb)
+gpu/bm/runtime/ops/graph.asm | ops_flush:ops_begin | nothing waits there to be sent: ops_run sends
+gpu/bm/runtime/ops/prog.asm | do_op:ops_record, record_stacked:ops_record | REC_CALL, through a pointer: several requests have another one (slots.inc sl_apart)
+gpu/bm/runtime/ops/prog.asm | run_code:acts_mode, run_code:ops_begin, run_code:ops_end | no step: finite ends the engine at no_row (gpu/arm64/prog_nv.inc), and record_step stands right behind that
+gpu/bm/runtime/ops/prog.asm | run_code:enc_reset, record_chunk:enc_reset, do_op:enc_reset | no step: on the ARM64 engine a call without a kernel goes back into kernels, which looks at a prompt's lengths (no_row, less_rows); here it is an error that pc_check gets
+gpu/bm/runtime/ops/prog.asm | record_chunk:dr_copy, record_chunk:ops_settle | here nv_prefill copies the row that the guessing layer goes on from, behind the chunk (dr_chunk); the ARM64 engine's chunk does it itself (dr_copyrow)
+gpu/bm/runtime/ops/draft.inc | dr_block:enc_reset | no step: on the ARM64 engine a call without a kernel goes back into kernels, which looks at a prompt's lengths (no_row, less_rows); here dr_step gets the error
+gpu/bm/runtime/ops/prog.asm | place:type_ok | the type was compared with the program's line where the file's tensors are looked up, before this
+gpu/bm/runtime/ops/prog.asm | do_op:acts_mode, do_op:ops_act_set, do_op:ops_begin, do_op:ops_end, do_op:run_code | no step: a call that has no row ends the ARM64 engine at no_row, and record_step stands right behind that
+gpu/bm/runtime/ops/draft.inc | dr_record:enc_reset, dr_record:enc_run, dr_record:out_token, dr_record:set_state | here it only records: dr_step gives the tokens, runs the graph and takes what it chose; the ARM64 engine's graphs are recorded before (dr_graph)
+gpu/bm/runtime/ops/draft.inc | dr_block:acts_mode, dr_block:dr_copy, dr_block:dr_record, dr_block:enc_run, dr_block:ops_act_set, dr_block:ops_settle, dr_block:set_state | here it only records the layer; dr_step and dr_chunk_go set the state and run it, the ARM64 engine's does that itself
+gpu/bm/runtime/ops/prog.asm | run_code:ops_flush | a Mac sends a command buffer when it is long; here the encoder splits
+gpu/bm/runtime/ops/encoders/qmd3.asm | enc_run:fam_send | the words that a card in confidential mode is told by the host (enc_turn), which sm120 alone can be
+gpu/bm/kernels/gfx11/ops_pack.asm | pack_state:pack_bpad | AMD's kernels take any number of rows
+gpu/bm/kernels/sm86/dense_args.inc | x_steers:kh_sm89 | which kernels a card has or has run, asked where the build doesn't settle it
+gpu/bm/kernels/sm86/exact_args.inc | p_x_k256:x_ran_here, pack_derive_alt:fx_w8 | which kernels a card has or has run, asked where the build doesn't settle it
+gpu/bm/kernels/sm86/exact_moe_args.inc | p_h_gs_h:p_gr_n, p_h_gs_h:p_xmr, x_lists:fx_on, x_mg:x_rkept, x_mg:fx_on, x_gm_lists:ml_ahead, x_gm_lists:x_gl_on, x_gm_q80l:fx_lists, x_mg_grp:fx_many, x_mg_grp:x_gl_new, x_mg_grp:x_gl_on, x_new:kh_sm89, x_new:x_ran_here, x_newn:x_ran_here, x_newn:x_ran_in, x_ran_in:kh_sm89 | which kernels a card has or has run, asked where the build doesn't settle it
+gpu/bm/kernels/sm86/exact_q35_args.inc | x35_delta_new:x_new | which kernels a card has or has run, asked where the build doesn't settle it
+gpu/bm/kernels/sm86/heads_args.inc | p_h_width:p_h_rope | it returns before that: what stands between them are Blackwell's predicates, each made by a macro
+gpu/bm/kernels/sm86/mamba_args.inc | p_nh:x_moe_ran, p_nh:x_ran_here | which kernels a card has or has run, asked where the build doesn't settle it
+gpu/bm/kernels/sm86/moe_args.inc | mg6_down:xge_ahead | rows fetched ahead: a kernel of one card's
+gpu/bm/kernels/sm86/moe_args.inc | ah_gpu:ah_ran, ah_gpu:kh_sm89, s_q3_attn:kh_sm89 | which kernels a card has or has run, asked where the build doesn't settle it
+gpu/bm/kernels/sm86/moe_args.inc | s_q3_attn:patch_kernel | a kernel of another card in the same launch; the others' schedules are written whole
+gpu/bm/kernels/sm86/moe_lists_args.inc | x_ml_few:x_new | its launch is there already: rdi and rcx are its bank and its QMD
+gpu/bm/kernels/sm86/moe_lists_args.inc | x_ml_glu:x_fx_glu, x_ml_glu:x_fx_sum | the int8 kernels' own schedule
+gpu/bm/kernels/sm86/moe_lists_args.inc | ml_ahead:ah_ran, x_ml_glu:ah_gpu, x_ml_glu:fx_many | which kernels a card has or has run, asked where the build doesn't settle it
+gpu/bm/kernels/sm86/exact_moe_args.inc | x_mg_grp:x_fx_glu | the int8 kernels' own schedule
+gpu/bm/kernels/sm86/moe_lists_args.inc | ml_slot:tile_gap | the room between tiles of the list kernels, which sm120 hasn't
+gpu/bm/kernels/sm86/ops_pack.asm | p_attn_pair:p_rope_plain | looks for the bits by itself
+gpu/bm/kernels/sm86/ops_pack.asm | s_attn_f16p:kh_sm89, s_attn_q8:kh_sm89 | which kernels a card has or has run, asked where the build doesn't settle it
+gpu/bm/kernels/sm86/ops_pack.asm | pack_derive:r8_scan | sm120's prompts in 8 bits
+gpu/bm/kernels/sm86/ops_pack.asm | s_attn_f16p:patch_kernel, s_attn_q8:patch_kernel, s_gemm_q4k:patch_kernel | a kernel of another card in the same launch; the others' schedules are written whole
+gpu/bm/kernels/sm86/qwen35_args.inc | q_flash:q_new | a launch of its own for the last positions, sm86's kernel
+gpu/bm/kernels/sm86/qwen35_args.inc | q_delta_pf:kh_sm89 | which kernels a card has or has run, asked where the build doesn't settle it
+gpu/bm/kernels/sm86/qwen35_args.inc | q_glu_small:q_glu_swiglu120 | sm120's own kernel for it
+gpu/bm/kernels/sm86/qwen4_args.inc | p_hc4:x_ran_here, q4_delta:kh_sm89 | which kernels a card has or has run, asked where the build doesn't settle it
+gpu/bm/kernels/gfx11/draft_args.inc | pack_state_plain:pack_state | its block has three words and no rows of a family's own; the fourth, the token's, is the one that it leaves out
+gpu/bm/kernels/gfx11/draft_args.inc | pack_draft_alloc:pack_forms_alloc | pack_forms_alloc has made the one form that its rows read, FMT_Q8E, in both modes; a lane has a part of it
+gpu/arm64/prog_nv.inc | do_op:view_of | gate and up as two products (rec_glu) is for a pack without a kernel for both, AMD's: NVIDIA's has one for each type
+gpu/metal/prog.s | do_op:ops_act | the same: a Mac's kernels have one, too

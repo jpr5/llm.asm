@@ -1,0 +1,108 @@
+# What the CPU engines' worker writes outside the request's record (shared/request_rules.inc), and whose it is.
+# --- ARM64: the engine's own, set at its start and never by a request
+aarch64/main.s | 2 x w_nslots, 2 x sl_tab, 2 x w_fconsts, cl_midr_path | ws_init and the line about the processor, before the first frame; w_fconsts is read
+aarch64/main.s | 3 x ws_owner | which buffers each slot has: a place, not what lies there
+aarch64/main.s | 2 x w_active | how many slots have a request: one more where a slot takes one, one less at its one end (ws_finish)
+aarch64/scores.inc | w_active | how many slots have a request: one more where a slot takes one, one less at its one end (ws_finish)
+aarch64/main.s | sp_false | with --split: whose numbers were wrong, forgotten when a request begins
+aarch64/keep_many.inc | 3 x km_n, km_row, km_floor, km_budget, km_quota, 2 x km_shares, kp_ok | km_init, before READY
+aarch64/keep_state.inc | kc_bytes | kc_init, before READY
+aarch64/jgpick.inc | w_gram_arenas | a slot's room for grammars, kept for the next one: jg_compile fills it anew, and w_gram_new says whether this request has one
+aarch64/prove.inc | 4 x pv_state, pv_first, pv_next, pv_slot | the known prompt after a result that isn't finite: the worker's own, between requests
+aarch64/prove.inc | sp_false | with --split: whose rows weren't finite in the known prompt
+aarch64/prove.inc | g_chat_pos | the conversation is over
+# --- ARM64: the conversation, which goes on from one request to the next, and what is kept of a prompt
+aarch64/main.s | g_chat_pos | where the conversation is: 0 with RESET, and where a request ended
+aarch64/scores.inc | 2 x g_chat_pos | where the conversation is: 0 with RESET, and where a request ended
+aarch64/main.s | 2 x opt_rng | each request that begins a conversation sets it, to its seed or the engine's own, w_seed, which the start sets; a conversation that goes on draws on (DESIGN.md)
+aarch64/keep.inc | kc_on, 4 x kp_recs | the kept record's: kp_begin opens it, kp_end closes it
+aarch64/keep_many.inc | 2 x g_ctx, kc_mem, 2 x kc_pos, kc_words, km_at, 3 x km_busy, km_cred, km_cur, 2 x km_due, 3 x km_hw, 3 x km_kv, 6 x km_sh, km_tick, km_use, km_who | the kept record's: which cache has whose prompt
+aarch64/keep_state.inc | 2 x kc_mem, kc_on, 4 x kc_pos, 2 x kc_want | the kept record's: copies of a running state
+# --- ARM64: a slot's request, in the slot's own record (rq_slot_end clears it)
+aarch64/main.s | sl_bias | a slot's lists
+aarch64/scores.inc | 2 x sl_lps, sl_marks | a slot's lists
+# --- ARM64: a step's or a frame's: written right before they are read, in one function or its caller
+aarch64/main.s | g_ctx, 2 x g_steer_rows, ws_order, 2 x ws_pos, ws_steer, 3 x ws_tok | ws_step: the rows of one pass
+aarch64/main.s | g_steer_cur | the slot whose turn it is; with one slot steer_ask sets it for each request, to none as well
+aarch64/main.s | 2 x g_tpl_force | set for one message and taken back right behind it
+aarch64/scores.inc | 2 x rs_snapb, w_snap | rs_snap_map: room for a state, made once; what lies in it a SCORE writes before it reads it
+aarch64/main.s | w_marks | the lists of one SCORE or POINT: rq_end clears them
+aarch64/scores.inc | 2 x w_lps | the lists of one SCORE or POINT: rq_end clears them
+aarch64/main.s | 26 x w_tx, 2 x w_lpb | a frame on its way out
+aarch64/scores.inc | 22 x w_tx | a frame on its way out
+aarch64/main.s | 2 x pf_after | pf_read: how much of the prompt lies behind a piece, set before each and 0 behind it
+aarch64/logprobs.inc | 5 x w_lpb | a frame on its way out
+aarch64/guess_rows.inc | 3 x g_ctx, 2 x gr_at, gr_buf, gr_first, 4 x gr_left, 2 x gr_n, 5 x gr_ns, 2 x gr_open, gr_own, gr_plain, 2 x gr_pos, gr_rows, gr_snap, gr_src, 3 x gr_st, 2 x spec_tok, ws_pos, ws_steer, ws_tok | the guesses of one pass: gr_start and gr_add set them before gr_forward reads them, gr_end closes them
+aarch64/guess_rows.inc | gr_snapb, gr_copies | gr_snaps: room for copies of the state's rest, made once
+aarch64/guess_rows.inc | gr_pool | where the copies are: places, not what lies there
+aarch64/guess_rows.inc | 2 x gr_lays, 2 x gr_used, gr_copy | the pass of gr_add: it sets them anew each time, before gr_more reads them
+aarch64/guess_rows.inc | 5 x g_dn_snapv, gr_kept, 4 x gr_snapv | gr_keep, or gr_add for several requests, sets them before a pass with guesses; gr_forward, gr_state and gr_pass take g_dn_snapv back behind it
+aarch64/guess_rows.inc | 3 x mtp_on, 3 x mtp_at, 6 x gr_outp, 4 x gs_layer, mtp_out | the guessing layer's text, a record for each slot (mtp_use): gr_lbegin sets them for each, and gr_lend clears them at its end, with all that the layer has of it (mtp_wipe)
+aarch64/guess_rows.inc | 4 x dn_way, dn_rn, dn_used, 3 x dn_pf, 6 x dn_pn, 3 x gr_late, gr_lfrom, gr_ls, gr_front, gr_snapb, 2 x gr_busy, 3 x gr_stale | a pass with guesses on DeltaNet or Mamba-2 states (dn_replay.inc): gr_keep or gr_add sets them before it, gr_kept_all and gr_pass say behind it that it is over, dn_settle and gr_stales end what is kept (gr_late: by slot, until its next token); gr_front is a number of the model
+# --- x86-64: the engine's own, set at its start and never by a request
+01-qwen3-inference/main.asm | w_nslots, 5 x sl_tab, ws_logits, ws_prompt0 | ws_init and what makes room once: before the first frame, or for whoever comes first
+01-qwen3-inference/main.asm | spec_lbuf | room for the scores of a guess-ahead's step, made once
+01-qwen3-inference/main.asm | 2 x w_active | how many slots have a request: one more where a slot takes one, one less at its one end (ws_finish)
+shared/scores.inc | w_active | how many slots have a request: one more where a slot takes one, one less at its one end (ws_finish)
+01-qwen3-inference/main.asm | 2 x dump_all_fd, 2 x g_stdin_end, g_stdin_pos, 6 x go_fin, 6 x go_hdr, 2 x go_shown, 10 x go_state, msg_ptoks, 2 x tm_tmp, 2 x w_close_i, w_close_n | the command line's: no worker comes there
+01-qwen3-inference/main.asm | sp_false | with --split: whose numbers were wrong, forgotten when a request begins
+shared/keep_many.inc | 3 x km_n, km_row, km_floor, km_budget, km_quota, 2 x km_shares, kp_ok, km_tab | km_init, before READY
+shared/keep_state.inc | kc_bytes | kc_init, before READY
+shared/prove.inc | 4 x pv_state, 2 x pv_first, pv_next, pv_slot, 2 x w_rx_hdr | the known prompt after a result that isn't finite: the worker's own, between requests, and its own frame
+shared/prove.inc | sp_false | with --split: whose rows weren't finite in the known prompt
+shared/prove.inc | g_chat_pos | the conversation is over
+# --- x86-64: the conversation, which goes on from one request to the next, and what is kept of a prompt
+01-qwen3-inference/main.asm | 10 x g_chat_pos | where the conversation is: 0 with RESET, and where a request ended
+shared/scores.inc | 2 x g_chat_pos | where the conversation is: 0 with RESET, and where a request ended
+01-qwen3-inference/main.asm | 2 x opt_rng, 3 x w_pick | the generator, which each request that begins a conversation sets, to its seed or the engine's own, w_seed, which the start sets (DESIGN.md), and the engine's two buffers for scores
+shared/keep.inc | kc_on, km_hw | the kept record's: kp_begin opens it, kp_end closes it
+shared/keep_many.inc | 2 x g_ctx, kc_mem, 4 x kc_pos, kc_words, km_at, 3 x km_busy, 2 x km_cred, km_cur, 2 x km_due, 2 x km_hw, 2 x km_tab, 6 x km_sh, km_tick, km_use, 2 x km_who | the kept record's: which cache has whose prompt
+shared/keep_state.inc | 2 x kc_mem, kc_on, 6 x kc_pos, 4 x kc_want | the kept record's: copies of a running state
+# --- x86-64: a step's or a frame's: written right before they are read, in one function or its caller
+01-qwen3-inference/main.asm | 7 x g_ctx, 2 x g_steer_rows, ws_kv, ws_pos, 2 x ws_rows, ws_st, ws_steer, ws_tok | ws_step: the rows of one pass, and the buffers of the slot whose turn it is
+shared/scores.inc | g_ctx | ws_step: the rows of one pass, and the buffers of the slot whose turn it is
+01-qwen3-inference/main.asm | 4 x pf_more, 3 x pf_whole | run_tokens: what a piece of the prompt is, set before each and 0 behind the last
+shared/scores.inc | 2 x pf_more | run_tokens: what a piece of the prompt is, set before each and 0 behind the last
+01-qwen3-inference/main.asm | 4 x spec_acc, 3 x spec_ids, 2 x spec_nemit, spec_rkv, spec_rpos, 2 x spec_tok | run_spec: one step's, set at its beginning
+01-qwen3-inference/main.asm | g_steer_cur | the slot whose turn it is; with one slot steer_ask sets it for each request, to none as well
+01-qwen3-inference/main.asm | 2 x g_tpl_force, 2 x g_tpl_new, 2 x opt_raw | set for one message or one prompt and taken back right behind it
+shared/scores.inc | 2 x rs_snapb, w_snap | rs_snap_map: room for a state, made once; what lies in it a SCORE writes before it reads it
+01-qwen3-inference/main.asm | 2 x w_marks | the lists of one SCORE or POINT: rq_end and rq_slot_end clear them
+shared/scores.inc | 2 x w_lps, 2 x sl_lps | the lists of one SCORE or POINT: rq_end and rq_slot_end clear them
+01-qwen3-inference/main.asm | 34 x w_tx, 2 x w_lpb | a frame on its way out
+shared/scores.inc | 22 x w_tx | a frame on its way out
+shared/pick.inc | 5 x w_lpb | a frame on its way out
+shared/guess_rows.inc | gr_snap, 2 x gr_snapb, gr_copies, gr_pool, spec_lbuf | gr_room: room for copies of the state's rest and for the scores of a pass, made once
+shared/guess_rows.inc | gr_x | the outputs of the pass at hand: gr_verify writes them, and gr_forward and gr_undo read them behind it
+shared/guess_rows.inc | 3 x dn_snapv, 5 x dn_snapn, gr_kept | gr_keep, or gr_add for several requests, sets them before a pass with guesses; gr_forward, gr_state and gr_pass take dn_snapn back behind it
+shared/guess_rows.inc | 2 x gr_lays, 2 x gr_used, ws_st | the pass of gr_add: it sets them anew each time, before gr_more reads them
+shared/guess_rows.inc | 3 x mtp_on, 3 x mtp_at, 6 x gr_outp, 4 x gs_layer, mtp_out | the guessing layer's text, a record for each slot (mtp_use): gr_lbegin sets them for each, and gr_lend clears them at its end, with all that the layer has of it (mtp_wipe)
+shared/guess_rows.inc | 3 x g_ctx, 2 x gr_at, 4 x gr_left, 4 x gr_n, 5 x gr_ns, 2 x gr_open, gr_own, gr_plain, 2 x gr_pos, gr_rows, 3 x gr_st, 2 x spec_rkv, 2 x spec_rpos, 2 x spec_tok, ws_kv, ws_pos, ws_steer, ws_tok | the guesses of one pass: gr_start and gr_add set them before gr_forward reads them, gr_end closes them
+shared/guess_rows.inc | gr_front, gr_snapb, 7 x dn_way, dn_rn, dn_used, 3 x dn_pf, 7 x dn_pn, 2 x gr_late, gr_ls, 2 x gr_busy, 3 x gr_stale | a pass with guesses on DeltaNet or Mamba-2 states (dn_replay.inc): gr_keep or gr_add sets them before it, gr_kept_all and gr_pass say behind it that it is over, dn_settle and gr_stales end what is kept (gr_late: by slot, until its next token); gr_front is a number of the model
+# --- the Mac's GPU engine: its own, set at its start and never by a request
+gpu/metal/cpukeep.s | 2 x g_ctx, kp_step, kp_eom | keep_ready, before READY
+gpu/metal/steer.s | st_file, st_bytes, st_n, st_many, st_plans, st_off | steer_load and steer_setup, before READY: the plans that the command line names
+gpu/metal/worker.s | g_ctx, g_maxreq | worker_main and w_room, before READY
+gpu/metal/worker.s | 2 x g_exit, w_proved | what a stop means from READY on, and when the GPU was last held against a known prompt
+# --- the Mac's: goes on from one request to the next
+gpu/metal/worker.s | opt_rng | each request sets it, to its seed or the engine's own
+# --- the Mac's: written right before it is read
+gpu/metal/steer.s | 3 x st_now, st_coef | steer_take sets it for each request, to none as well, before anything reads it
+gpu/metal/worker.s | g_ctx | w_logits: where the last pass's logits are
+gpu/metal/worker.s | 2 x w_until | up to which step greedy steps are queued: each greedy answer sets it before it is read
+gpu/metal/worker.s | 27 x g_out, 6 x g_shdr | a frame on its way out
+gpu/metal/worker.s | 3 x g_pfd | the question to poll()
+# --- the Mac's: the request's lists, which rq_end clears as far as the record says that they reach
+gpu/metal/worker.s | 2 x g_cbuf, 9 x g_toks, g_marks, g_first | its text, its tokens, its markers and their first tokens
+aarch64/keep_calls.inc | 2 x km_lim, 2 x km_idle, km_shares, g_mem_copies | the command line's, before the worker begins
+aarch64/keep_calls.inc | kp_ok, kp_ans, kp_eom | KEPT_READY, before READY
+aarch64/keep_calls.inc | 2 x g_chat_pos | where the conversation is: behind what was kept of a prompt, and 0 once an owner's request is over
+aarch64/keep_calls.inc | km_hw | the kept record's: how much memory a cache has, and where it wants copies of a state
+aarch64/keep_calls.inc | w_tx | a frame on its way out
+aarch64/keep_ended.inc | kc_want | the kept record's: how much memory a cache has, and where it wants copies of a state
+shared/keep_calls.inc | 2 x km_lim, 2 x km_idle, km_shares, g_mem_copies | the command line's, before the worker begins
+shared/keep_calls.inc | 2 x kp_ok, kp_ans, kp_eom | KEPT_READY, before READY
+shared/keep_calls.inc | 2 x g_chat_pos | where the conversation is: behind what was kept of a prompt, and 0 once an owner's request is over
+shared/keep_calls.inc | pf_whole | what a piece of the prompt is, set before each and 0 behind the last
+shared/keep_calls.inc | km_hw | the kept record's: how much memory a cache has, and where it wants copies of a state
+shared/keep_ended.inc | kc_want | the kept record's: how much memory a cache has, and where it wants copies of a state

@@ -1,0 +1,11 @@
+# Where a program asks the environment past the table (settings_table.py), and why it may.
+# FILE | text of the line | why
+server/internal/imagebuild/build.go | os.Getenv(key), otherwise) } | what other programs define, GitHub's, Amazon's and Hugging Face's: ours go by setting()
+server/internal/start/region.go | if v := os.Getenv(k); v != "" { | the two names that Amazon's own programs have for a region
+server/internal/start/livetest.go | os.Getenv("TIE_LIVE_MINUTES") | in a build for tests alone (go build -tags livetest)
+server/internal/start/livetest.go | os.Getenv("TIE_LIVE_DOCKERFILE") | in a build for tests alone (go build -tags livetest)
+server/internal/gpucc/card/host.go | if os.Getenv(hostChild) != "" { | the program's mark for its own child
+server/internal/gpucc/card/probe.go | if os.Getenv("GPUCC_CHILD") != "" { | the program's mark for its own child
+server/cmd/gpucc-engine/main_linux.go | os.Getenv("TIE_CC_RUNS") | a program for measuring, which no image has
+server/cmd/gpucc-engine/main_linux.go | os.Getenv("TIE_CC_PROF") | a program for measuring, which no image has
+server/cmd/gpucc-engine/main_linux.go | os.Getenv("TIE_CC_KEYS") | a program for measuring, which no image has

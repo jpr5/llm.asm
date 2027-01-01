@@ -1,0 +1,344 @@
+# Each kind of mistake (kinds.txt) and each engine: what looks for it there.  tests/security/kinds.py holds this file.
+#   kind | engines, with commas, or `others` for all that the kind has no line for | how
+# How: as in kinds.txt (rule: make: file: go: read:), one or more; a rule counts only where it reads files of that engine; or
+#   never: WHY        it can't occur there
+#   open: WHAT        nobody has looked: what would have to be done.  The count of these goes down to 0 before a release
+#   part HOW | WHAT   (a fourth field) it looks at some of it: what is missing.  Counts as open, too
+# Engines: x86-64 and arm64 (the CPU engines), nvidia (its engine under x86-64 Linux), spark (the same under ARM64), amd, mac, images
+# (their own part: network, start, HTTP, answers; what the engine does in them is the CPU engines'), server (with tie and the scripts)
+file-number | x86-64, arm64 | rule:sizes, rule:two-loaders, make:test-readers-cpu
+file-number | nvidia | rule:sizes, make:test-readers-gpu
+file-number | spark | rule:sizes, make:test-readers-nv
+file-number | amd | rule:sizes, make:test-amd-files
+file-number | mac | rule:sizes, rule:type-tables, make:test-readers-mac, make:test-metal-types, make:test-metal-fuzz, make:test-metal-hostile
+file-number | images | make:test-gate-image-x86, make:test-gate-image-a64, make:test-firmware-x86, make:test-firmware-a64
+file-number | server | file:tests/readers/run.py
+
+wraps-first | x86-64, arm64 | rule:sizes
+wraps-first | nvidia, spark, amd, mac | rule:sizes
+wraps-first | images | make:test-firmware-x86, make:test-firmware-a64
+wraps-first | server | rule:sum-compared, rule:numpy-product
+
+buffer-some-shapes | x86-64, arm64 | rule:fixed-share, make:test-guarded, make:fuzz-rooms
+buffer-some-shapes | nvidia | rule:fixed-share, make:test-gpu-file-edges, make:test-gpu-kernel-widths
+buffer-some-shapes | spark | rule:fixed-share, make:test-spark-file-rooms
+buffer-some-shapes | amd | rule:fixed-share, make:test-amd-files, make:test-amd-left
+buffer-some-shapes | mac | rule:fixed-share, make:test-metal-shapes
+buffer-some-shapes | images | rule:fixed-share, file:tests/security/buffers.py
+buffer-some-shapes | server | never: Go and Python hold every index against its slice
+
+address-behind-a-buffer | x86-64, arm64, nvidia, spark, amd, mac, images | rule:jumps
+address-behind-a-buffer | server | never: Go and Python have no such buffer
+address-in-two-halves | arm64, spark, mac | rule:page-apart
+address-in-two-halves | images | rule:page-apart, make:test-baremetal-load-a64
+address-in-two-halves | x86-64, nvidia, amd | never: x86-64 names a whole address in one instruction (rip-relative)
+address-in-two-halves | server | never: Go's own linker makes its addresses
+
+entry-missing-or-twice | x86-64, arm64 | file:tests/readers/run.py
+entry-missing-or-twice | nvidia | make:test-gpu-missing, make:test-readers-gpu
+entry-missing-or-twice | spark | make:test-readers-nv
+entry-missing-or-twice | amd | make:test-amd-files
+entry-missing-or-twice | mac | make:test-readers-mac
+entry-missing-or-twice | images | make:test-answer-x86, make:test-answer-a64
+entry-missing-or-twice | server | rule:json-once, go:TestFieldTwice, go:TestOnce, go:TestFolded, go:TestSecondFile, make:test-gate-go, make:test-readers-cpu
+
+two-readers | x86-64, arm64 | make:test-row-sizes, make:fuzz-jgram-x86
+two-readers | nvidia, spark, amd, mac | rule:type-tables, file:tests/readers/run.py
+two-readers | images | make:test-answer-x86, make:test-answer-a64
+two-readers | server | rule:one-client, rule:json-once, go:TestReadOnce, go:TestProxySpelling, go:TestSpelling, go:TestEveryFieldSaysItsName
+
+end-of-input | x86-64, arm64 | make:test-frames-cpu
+end-of-input | nvidia | make:test-gpu-frames-fuzz
+end-of-input | spark | file:tests/readers/tables.py, make:test-spark-frames
+end-of-input | amd | file:scripts/test_driver_input.py
+end-of-input | mac | make:test-metal-fuzz
+end-of-input | images | rule:answer-room, make:test-input-attack-x86, make:test-vec-attack-x86, make:test-firmware-x86
+end-of-input | server | go:TestBodiesAreBounded
+
+reply-believed | x86-64, arm64, server | never: no card, firmware or driver answers them
+reply-believed | nvidia, spark | never: NVIDIA's driver is the kernel that the engine runs on: whoever answers falsely there has its memory already; a refusal, or another version's answer, ends the start (gpu/spark/hello_test.py, gpu/vfio/refuse_test.py)
+reply-believed | amd | make:test-amd-host
+reply-believed | mac | rule:metal-gives-nil
+reply-believed | images | file:tests/security/device_values.py, make:test-gpu-lying-card, read:network cards, NVMe, VMBus and TPM of both no-OS platforms 2026-12-30
+
+address-from-outside | x86-64, arm64, mac, server | never: nobody hands them an address in memory
+address-from-outside | nvidia, spark | never: NVIDIA's driver is the kernel that the engine runs on: whoever answers falsely there has its memory already; a refusal, or another version's answer, ends the start (gpu/spark/hello_test.py, gpu/vfio/refuse_test.py)
+address-from-outside | amd | rule:card-says, make:test-amd-host
+address-from-outside | images | file:tests/security/addresses.py, make:test-firmware-x86, make:test-firmware-a64, make:test-pci-a64, make:test-gpu-lying-card
+
+one-place-two-uses | x86-64, arm64 | rule:number-taken, rule:bare-number, rule:key-by-number, rule:needed-after-call, rule:buffer-read-again, rule:below-the-stack
+one-place-two-uses | nvidia, spark | rule:number-taken, rule:bare-number, rule:needed-after-call, rule:buffer-read-again, rule:below-the-stack, make:test-exact-gpu-moe120, make:test-gpu-memo
+one-place-two-uses | amd | rule:number-taken, rule:bare-number, rule:needed-after-call, rule:buffer-read-again, rule:below-the-stack, make:test-gfx11-kernels, make:test-gfx10-kernels, make:test-gfx12-kernels
+one-place-two-uses | mac | rule:number-taken, rule:bare-number, rule:needed-after-call, rule:buffer-read-again, rule:below-the-stack, read:threadgroup memory with two uses in turn (the compiler gives out the registers) 2026-12-30
+one-place-two-uses | images | rule:callers-register, rule:buffer-filled-twice, rule:address-parts
+one-place-two-uses | server | rule:bare-number-go
+
+left-from-before | x86-64, arm64 | rule:request-record, rule:kept-record, make:test-carry, make:test-frames-cpu, make:test-behind
+left-from-before | nvidia | rule:request-gpu, file:scripts/gpu/test_left.py, make:test-behind-gpu, make:test-gpu-text-new
+left-from-before | spark | make:test-spark-left, make:test-spark-kept, make:test-arm64-engine-emu
+left-from-before | amd | make:test-amd-left, make:test-behind-gpu
+left-from-before | mac | rule:request-record, make:test-metal-behind, make:test-metal-after
+left-from-before | images | make:test-baremetal-multi-x86, make:test-baremetal-multi-a64
+left-from-before | server | go:TestSupervisorOneAnswerOneWorker
+
+layer-for-drafts | x86-64 | make:test-guess-x86
+layer-for-drafts | arm64 | make:test-guess-a64
+layer-for-drafts | nvidia | make:test-gpu-draft, make:test-gpu-draft-blackwell, file:scripts/gpu/test_left.py, make:test-gpu-left-drafts-blackwell
+layer-for-drafts | spark | make:test-spark-guesses, make:test-spark-room
+layer-for-drafts | amd | make:test-gfx11-q35, make:test-amd-left
+layer-for-drafts | mac | make:test-metal-guess
+layer-for-drafts | images | never: the engines' own code runs in them, and their tests hold it
+layer-for-drafts | server | never: it knows how many guesses were right and nothing of the layer
+
+shared-side-by-side | x86-64, arm64 | make:test-together
+shared-side-by-side | nvidia | make:test-gpu-slots, make:test-gpu-slots-server
+shared-side-by-side | spark | never: it serves one request at a time
+shared-side-by-side | amd | make:test-amd-engine
+shared-side-by-side | mac | never: it serves one request at a time
+shared-side-by-side | images | make:test-baremetal-multi-x86, make:test-baremetal-multi-a64
+shared-side-by-side | server | rule:go-shared-variable, make:test-together-server
+
+own-offset-twice | x86-64, arm64 | open: a planted write into the next slot's part of the caches, to see whether test-together or test-guarded finds it
+own-offset-twice | nvidia | file:scripts/gpu/test_left.py, make:test-gpu-slots-guesses | the emulator's look at whose memory a launch touches has not run with Blackwell's kernels yet
+own-offset-twice | spark | never: it serves one request at a time
+own-offset-twice | amd | open: a gap behind each buffer in its emulator, and whose memory a launch touches
+own-offset-twice | mac | never: it serves one request at a time
+own-offset-twice | images | open: the CPU engines' slots in them, as x86-64 and arm64
+own-offset-twice | server | never: it runs no launch and holds no caches
+
+one-decides-alone | x86-64, arm64 | make:test-split
+one-decides-alone | nvidia, spark, amd, mac, images, server | never: only the CPU engines split a model over machines
+
+made-for-another | x86-64, arm64 | rule:made-for, rule:remembered, file:tests/guess/test_engine.py
+made-for-another | nvidia | rule:made-for, rule:remembered, file:gpu/vfio/state_test.py
+made-for-another | spark, mac, images | rule:made-for, rule:remembered
+made-for-another | amd | rule:remembered
+made-for-another | server | go:TestOwnerOf, go:TestSteerChoice, go:TestPoolKeepsOwners, go:TestFetchChecksTheDisk
+
+launch-unlike-kernel | x86-64, arm64, server | never: they launch nothing on a card
+launch-unlike-kernel | nvidia | make:test-gpu-file-edges, make:test-gpu-hostile-nv, file:scripts/gpu/cut.py
+launch-unlike-kernel | spark | make:test-arm64-engine
+launch-unlike-kernel | amd | make:test-gfx11-kernels, make:test-amd-left
+launch-unlike-kernel | mac | make:test-metal-validate
+launch-unlike-kernel | images | never: the GPU images have the NVIDIA engine's launches
+
+need-not-counted | x86-64, arm64 | make:test-context-auto
+need-not-counted | nvidia | make:test-gpu-slots-memory
+need-not-counted | spark | make:test-spark-room
+need-not-counted | amd | make:test-amd-memory, make:test-amd-engine
+need-not-counted | mac | make:test-metal-room
+need-not-counted | images | make:test-baremetal-room-x86, make:test-baremetal-room-a64
+need-not-counted | server | never: it holds no model; what a request may take is memory-without-limit
+
+read-before-its-there | x86-64, arm64 | never: a CPU waits for its registers and flags by itself
+read-before-its-there | nvidia, spark, images | make:test-gpu-early-reads, make:test-gpu-load-barriers
+read-before-its-there | amd | make:test-gfx-hazards
+read-before-its-there | mac | never: Apple's compiler orders the instructions
+read-before-its-there | server | never: it runs on CPUs
+
+failed-counts-as-done | x86-64, arm64 | rule:verdict, make:test-writes
+failed-counts-as-done | nvidia | rule:gpu-results, make:test-gpu-writes, make:test-gpu-lost
+failed-counts-as-done | spark | rule:gpu-results
+failed-counts-as-done | amd | make:test-amd-host, read:AMD's copies, loads and waits 2026-12-30
+failed-counts-as-done | mac | rule:metal-gives-nil
+failed-counts-as-done | images | rule:verdict, rule:device-order, make:test-gpu-lying-card
+failed-counts-as-done | server | rule:go-goes-on, rule:python-goes-on, rule:status-lost, rule:failure-ignored, rule:pipe-hides-a-failure, rule:goes-on-after-an-error, rule:output-unseen
+
+silence-is-no | x86-64, arm64, nvidia, spark, amd, mac, images | rule:silence
+silence-is-no | server | rule:silence-is-no-answer, rule:silence-go
+
+not-a-number | x86-64, arm64 | make:test-exact-finite
+not-a-number | nvidia | make:test-gpu-gate-weights, make:test-gpu-lost-rows, make:ci-tree-look
+not-a-number | spark | rule:host-looks, make:test-arm64-engine-emu, make:test-arm64-engine
+not-a-number | amd | make:test-gpu-finite
+not-a-number | mac | make:test-metal-finite, make:test-metal-weights, rule:host-looks
+not-a-number | images | never: their numbers are the engine's, which looks
+not-a-number | server | rule:nan-is-lost
+
+rare-value | x86-64, arm64 | make:test-exact-contract, make:test-exact-rare
+rare-value | nvidia | make:test-gpu-rows, make:test-gpu-rows-small, make:test-gpu-file-shapes, make:test-gpu-rare, make:test-gpu-rare-sm120
+rare-value | spark | make:test-gpu-rows, make:test-gpu-rows-small, make:test-gpu-file-shapes, make:test-gpu-rare-sm120, make:test-arm64-engine
+rare-value | amd | make:test-gpu-rows, make:test-gpu-rows-small, make:test-gpu-file-shapes, make:test-gpu-rare-gfx11
+rare-value | mac | make:test-exact-rare-metal, make:test-unused-ids-metal
+rare-value | images, server | never: they reckon with no weights
+
+one-way-lacks-a-step | x86-64, arm64 | rule:engine-ways, rule:cpus-apart
+one-way-lacks-a-step | nvidia | rule:gpu-ways, rule:gpu-siblings
+one-way-lacks-a-step | spark | rule:gpu-ways, rule:gpu-siblings, make:test-arm64-engine
+one-way-lacks-a-step | amd | rule:gpu-ways, rule:gpu-siblings, rule:family-table
+one-way-lacks-a-step | mac | rule:metal-steps
+one-way-lacks-a-step | images | rule:ways, rule:siblings, make:test-answer-x86
+one-way-lacks-a-step | server | go:TestEveryWayTakesEveryStep
+
+before-its-answerer | x86-64 | make:test-start-order-x86
+before-its-answerer | arm64, spark | make:test-start-order-a64
+before-its-answerer | nvidia | make:test-gpu-pick-card, make:test-start-order-gpu
+before-its-answerer | amd | make:test-start-order-gpu
+before-its-answerer | mac | make:test-start-order-mac
+before-its-answerer | images | make:test-early-calls-x86, make:test-early-calls-a64
+before-its-answerer | server | rule:asked-early, go:TestRequestsWhileLoading, go:TestReceiptWhileLoading, go:TestPoolInfoOfAnEngineThatRan, go:TestLateOnes
+
+kernel-for-another-type | x86-64, arm64 | make:test-widths, make:test-exact-contract
+kernel-for-another-type | nvidia, amd | make:test-gpu-launch-types, make:test-gpu-launch-types-more
+kernel-for-another-type | spark | make:test-spark-launch-types
+kernel-for-another-type | mac | make:test-metal-shapes
+kernel-for-another-type | images, server | never: they start no kernel by themselves
+
+starts-then-fails | x86-64, arm64 | never: a type that the loader takes has a routine for every length of a prompt
+starts-then-fails | nvidia, amd | make:test-gpu-launch-types, make:test-gpu-launch-types-more
+starts-then-fails | spark | make:test-spark-launch-types
+starts-then-fails | mac | make:test-metal-shapes
+starts-then-fails | images, server | never: the engine in them says what it can't do, and they pass it on
+
+two-of-one-row | x86-64, arm64 | make:test-exact-contract, make:test-gpu-code-sums
+two-of-one-row | nvidia | make:test-gpu-code-sums
+two-of-one-row | spark | make:test-gpu-code-sums, make:test-spark-code-sums
+two-of-one-row | amd | make:test-gpu-v710, make:test-gpu-code-sums
+two-of-one-row | mac | make:test-exact-rare-metal, make:test-gpu-code-sums
+two-of-one-row | images, server | never: they reckon with no weights
+
+equal-for-most | x86-64, arm64 | rule:one-end-for-another, make:test-exact-models
+equal-for-most | nvidia | rule:one-end-for-another, make:test-gpu-apart, make:test-gpu-apart-sm120
+equal-for-most | spark | rule:one-end-for-another, make:test-arm64-engine
+equal-for-most | amd | rule:one-end-for-another, make:test-gpu-apart-gfx11
+equal-for-most | mac | rule:one-end-for-another, make:test-metal-apart
+equal-for-most | images | rule:one-end-for-another
+equal-for-most | server | never: it reckons with none of a model's sizes
+
+reference-shares-it | x86-64, arm64 | make:test-exact-models
+reference-shares-it | mac | make:test-exact-metal-near
+reference-shares-it | nvidia | make:test-gpu-launch-types
+reference-shares-it | amd | make:test-gpu-launch-types-more
+reference-shares-it | spark | make:test-spark-launch-types
+reference-shares-it | images, server | never: the engines compute, and are what the reference is held against
+decided-by-the-unread | x86-64, arm64 | make:test-exact-models, make:test-near-fast
+decided-by-the-unread | mac | make:test-exact-metal-near, make:test-metal-near-fast
+decided-by-the-unread | nvidia | make:test-gpu-launch-types, make:test-exact-gpu-prompts-gemma
+decided-by-the-unread | amd | make:test-gpu-launch-types-more
+decided-by-the-unread | spark | make:test-spark-launch-types
+decided-by-the-unread | images, server | never: they choose no kernel by a type
+
+asked-by-name | x86-64, arm64, nvidia, spark, amd, mac, images, server | rule:by-name
+
+two-places-one-number | x86-64 | rule:number-by-hand, rule:cpus-apart, file:shared/model_rules.inc
+two-places-one-number | arm64 | rule:cpus-apart, file:shared/model_rules.inc
+two-places-one-number | nvidia, spark, amd, mac | rule:gpu-apart, file:shared/model_rules.inc, file:tests/readers/run.py
+two-places-one-number | images | make:test-refused-x86, make:test-refused-a64, rule:image-numbers
+two-places-one-number | server | make:test-refused-x86, make:test-refused-a64, go:TestLimitsOfEngines, go:TestModelLimits
+
+list-left-behind | x86-64, arm64, nvidia, spark, amd, mac, images, server | rule:listed-twice
+
+not-a-module | x86-64, arm64, nvidia, spark, amd, mac, images, server | make:ci-tree-modules | the features that server/internal/modules/files.tsv calls open
+
+zero-or-empty | x86-64, arm64 | rule:divisor, make:test-readers-cpu
+zero-or-empty | nvidia | rule:divisor, make:test-readers-gpu
+zero-or-empty | spark | rule:divisor, make:test-readers-nv
+zero-or-empty | amd | rule:divisor
+zero-or-empty | mac | rule:divisor, make:test-metal-fuzz
+zero-or-empty | images | rule:count-of-none, file:tests/security/device_values.py, make:test-firmware-x86, make:test-firmware-a64
+zero-or-empty | server | rule:divisor-go, rule:python-or-number, go:TestNothingIsNotZero, go:TestSettingsOfNothing
+
+prompt-unlike-models | x86-64, arm64 | go:TestChatAsm, make:test-chat-templates
+prompt-unlike-models | nvidia, spark, amd | never: the server writes their prompts
+prompt-unlike-models | mac | make:test-metal-chat-forms
+prompt-unlike-models | images | go:TestChatAsm
+prompt-unlike-models | server | make:test-tie, make:test-chat-templates
+
+image-unlike-server | x86-64, arm64, nvidia, spark, amd, mac | never: they answer no client by themselves
+image-unlike-server | images | make:test-answer-x86, make:test-answer-a64, make:test-refused-x86, make:test-refused-a64
+image-unlike-server | server | go:TestAnswerAsm
+
+refuses-what-it-runs | x86-64, arm64 | make:test-real-headers, make:test-same-model
+refuses-what-it-runs | spark | make:test-real-headers-spark
+refuses-what-it-runs | nvidia | make:test-real-headers-nvidia, make:test-real-headers-blackwell
+refuses-what-it-runs | amd | make:test-real-headers-amd
+refuses-what-it-runs | mac | make:test-real-headers-mac
+refuses-what-it-runs | images | never: the engine takes the file or not
+refuses-what-it-runs | server | make:test-real-headers-check
+
+fixed-limit | x86-64, arm64 | rule:limits, rule:cpu-mask, rule:two-loaders, make:test-widths, make:test-long-text-x86, make:test-long-text-a64
+fixed-limit | nvidia, spark, amd, mac | rule:limits, rule:bare-limits
+fixed-limit | images | rule:limits, make:test-baremetal-long-text-x86
+fixed-limit | server | rule:limits, rule:scanner-stops, go:TestLimitsFollowTheContext
+
+time-out-of-proportion | x86-64, arm64 | file:scripts/test_jgram_growth.py, make:test-text-growth-x86
+time-out-of-proportion | nvidia | make:test-gpu-engine-rows, file:scripts/gpu/test_vocab_runs.py
+time-out-of-proportion | spark | make:test-spark-growth
+time-out-of-proportion | amd | make:test-amd-engine, file:scripts/gpu/test_vocab_runs.py
+time-out-of-proportion | mac | make:test-text-growth-mac, make:test-metal-tables
+time-out-of-proportion | images | make:test-image-growth-x86, make:test-image-growth-a64
+time-out-of-proportion | server | go:TestAnswersGrow, go:TestBodiesAreBounded
+
+memory-without-limit | x86-64, arm64, nvidia, spark, amd, mac | never: they take their memory at the start
+memory-without-limit | images | make:test-baremetal-multi-x86, make:test-baremetal-multi-a64
+memory-without-limit | server | rule:go-unlimited-read, rule:text-out-of-itself, rule:json-in-a-text, rule:go-server-heads, make:test-bodies
+
+place-held | x86-64, arm64, nvidia, spark, amd, mac | never: their one client is our server
+place-held | images | make:test-baremetal-multi-x86, make:test-baremetal-multi-a64
+place-held | server | rule:go-server-timeout, go:TestNoRouteHoldsTheOthers
+
+waits-one-by-one | x86-64 | make:test-table-rows-x86, read:the loader's windows, the experts and Gemma 4's per-layer table, which lie in memory once a model is loaded 2026-12-31
+waits-one-by-one | arm64 | make:test-table-rows-a64, read:the loader's windows, the experts and Gemma 4's per-layer table, which lie in memory once a model is loaded 2026-12-31
+waits-one-by-one | nvidia | make:test-gpu-ple-rows, make:test-gpu-hostile-files
+waits-one-by-one | spark | read:gpu/metal/gguf.s look_at, which looks at every number of both files at the start, so the table lies in memory before the first prompt 2026-12-31
+waits-one-by-one | amd | never: no model with such a table runs there
+waits-one-by-one | mac | read:k_ple_rows, where the GPU reads the rows itself, a threadgroup a row side by side 2026-12-31
+waits-one-by-one | images | read:x86/baremetal/platform/ple.asm, which reads the whole table before it answers 2026-12-31
+waits-one-by-one | server | never: it hands the file's name on and reads no row
+
+same-choice | x86-64, arm64 | make:test-threads-x86, read:every place that binds a thread to a CPU 2026-12-30
+same-choice | nvidia, amd | make:test-gpu-pick-card
+same-choice | spark | never: a DGX Spark has one GPU
+same-choice | mac, images | never: one GPU, or none; an image has its machine to itself
+same-choice | server | go:TestPlanWorkers, go:TestReplaysAtOnce, rule:picked-by-number
+
+says-by-timing | x86-64, arm64 | read:kept prompts and guess-ahead of the CPU engines and the server 2026-12-29, make:test-others-text
+says-by-timing | nvidia | make:test-gpu-slots-server
+says-by-timing | spark | make:test-spark-others-text
+says-by-timing | amd | make:test-gfx11-prefix
+says-by-timing | mac | make:test-others-metal-null, make:test-metal-others
+says-by-timing | images | make:test-refused-x86, make:test-refused-a64, make:test-baremetal-others-x86, make:test-baremetal-others-a64
+says-by-timing | server | make:test-others-text
+
+old-one-reaches-the-new | x86-64, arm64 | never: an ended engine leaves nothing but memory, which the system takes back
+old-one-reaches-the-new | nvidia | make:test-gpu-ended, make:test-gpu-gb20x-faults
+old-one-reaches-the-new | spark | make:test-spark-ended
+old-one-reaches-the-new | amd | make:test-amd-engine, make:test-amd-host, read:the answers of every start after 16 forced ends on a V710 2026-12-31
+old-one-reaches-the-new | mac | never: an ended engine's buffers are its own process's, and macOS takes them back with it; the next one has buffers of its own
+old-one-reaches-the-new | images | make:test-baremetal-wd-x86, make:test-gpu-ended
+old-one-reaches-the-new | server | go:TestSupervisorOneAnswerOneWorker
+
+two-ways-are-one | x86-64, arm64 | rule:second-way, make:test-ways-x86, make:test-ways-a64
+two-ways-are-one | nvidia | rule:second-way, make:test-gpu-ways, make:test-gpu-ways-more
+two-ways-are-one | spark | make:test-arm64-engine
+two-ways-are-one | amd | make:test-gpu-ways-more
+two-ways-are-one | mac | rule:second-way
+two-ways-are-one | images, server | rule:setting-ways
+
+setting-without-effect | x86-64, arm64, mac | rule:option-never-read
+setting-without-effect | nvidia | rule:option-never-read, make:test-gpu-engine-rows
+setting-without-effect | spark | rule:shared-option-unread
+setting-without-effect | amd | rule:option-never-read, make:test-amd-engine
+setting-without-effect | images | make:test-refused-x86, make:test-refused-a64
+setting-without-effect | server | rule:set-and-never-read, file:scripts/check_attack_surface.py
+
+words-unlike-program | x86-64, arm64, nvidia, spark, amd, mac, images, server | file:tests/security/promises.py
+
+# What only the server, tie, the scripts, the images' own part and the tests can have: kinds.txt says how it's looked for
+secret-sent-unchecked | outside of the engines
+secret-visible | outside of the engines
+proof-lacks-its-part | outside of the engines
+says-more-than-checked | outside of the engines
+known-by-name | outside of the engines
+others-hole | outside of the engines
+checked-isnt-used | outside of the engines
+not-ours-deleted | outside of the engines
+one-name-for-two | outside of the engines
+name-as-code | outside of the engines
+through-a-link | outside of the engines
+wider-access | outside of the engines
+wait-by-counting | outside of the engines
+made-by-nobody | outside of the engines
+test-that-cant-fail | outside of the engines
+test-by-the-clock | outside of the engines
+build-nobody-runs | outside of the engines

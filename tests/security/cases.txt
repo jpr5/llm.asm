@@ -7,14 +7,48 @@
 # A fix of a security fault adds its line here. A line goes only when the thing that it is about goes.
 
 # --- the server in the containers
+engine | no number in an answer, and not the time that it took, says what another client has asked | worker test-others-text | make test-others-text
+noos | nor does an image's with the real engine, whose slots keep prompts | baremetal test-baremetal-others-x86 | make test-baremetal-others-{arch}
+gpu | nor does one that a GPU engine's several slots worked out | gpu test-gpu-slots-server | make test-gpu-slots-server ONLY=others
+gpu@x86 | what a GPU is given for a request is what a new engine gives it, whatever request came before | security test-gpu-state-requests | make test-gpu-state-requests
+gpu@x86 | no kernel writes into the state block but where its answer is | gpu test-gpu-state | make test-gpu-state FILES=synth-ll-g4
+go | no word of what is asked or answered is in the server's log, whatever becomes of the request | ci race | go . TestLogsHaveNoText
 go | a slow reader of /metrics holds nobody up | ci race | go . TestMetricsSlowReaderHoldsNobody
 go | a late failure leaves the engine started after it alone | ci race | go . TestSupervisorLateFailureLeavesNewWorker TestSupervisorOneAnswerOneWorker TestSupervisorGivenUpEngineLeavesNothing
+go | many connections of one client leave the others theirs, and a request in work its own | ci race | go . TestConnectionFlood TestConnectionLimitKeepsWork
 go | the memory for answers has a limit | ci race | go . TestAnswerBudget TestChatAnswerHasALimit TestFrameRoom TestWriteAnswer
+go | a token has one spelling in logit_bias, so an answer doesn't hang on an order | ci race | go . TestChatValidation
+go | a name in a request is itself alone: one in other letters is no field | ci race | go . TestReadOnce
+go | a load balancer that is named as ours is ours however its address is written | ci race | go . TestProxySpelling
+go | null in a list of token ids is refused, and isn't the token 0 | ci race | go . TestEmbeddingsValidation
 go | embeddings that nobody reads keep to that limit | ci race | go . TestEmbeddingsKeepTheirMemory TestRerankAndDecideKeepTheirMemory TestSupervisorPointKeepsNoMore
 go | clients that don't read hold no connection for ever | ci race | go . TestHTTP2StalledConnectionEnds TestStalledOutputsMakeRoom TestAnswerHasToKeepGoing TestOutputPlaces
 go | on no route does a client that doesn't read, or doesn't send, hold up another | ci race | go . TestNoRouteHoldsTheOthers
+go | every way of answering takes every step that the others take, and says so in the answer, the log and the metrics | ci race | go . TestEveryWayTakesEveryStep
+go | tie knows the size of every type that the engines read | ci race | go ./internal/modelgate TestRules
+go | tie check takes a model with as many layers, tokens and numbers in a row as the engines, and no more | ci race | go ./internal/imagebuild TestModelLimits
+go | what an engine writes to its log is read to its end, a line that is too long too | ci race | go . TestSupervisorRefusedModel
+go | an engine that ended because its processor computes wrongly has to prove itself before the next one serves | ci race | go . TestSupervisorWrongEngineProvesItself
+go | a field of evidence, a receipt or another file is one by its exact spelling, and every structure says how that is | ci race | go ./internal/once TestSpelling TestEveryFieldSaysItsName
+go | evidence, receipts and the other files that are checked have each name once | ci race | go ./internal/once TestOnce TestFolded
+go | what tie gets from somebody else's server ends, whether the server ends it or not | ci race | go ./internal/imagebuild TestAnswersEnd
+go | a model's host that doesn't say how large its file is fills nobody's disk | ci race | go . TestFetchHasASize
+go | a field that is there twice in a request is refused, however it is written | ci race | go . TestFieldTwice
 go | an engine whose files changed after they were measured isn't used | ci race | go . TestFilesStay TestSupervisorFilesChanged
 go | what a request says of tools can't take the server's memory | ci race | go . TestPreAdmissionMemoryBounded TestToolsManyValues
+go | lists of numbers where messages, parts, calls or questions belong can't take it either | ci race | go . TestPreAdmissionMemoryBounded TestCheckShape
+go | no body of any route does, whatever is in which field, and what a request that waits keeps has a limit | ci race | go . TestBodiesAreBounded TestBodiesHaveEveryField TestQueueMemoryBounded
+go | all of those bodies, not one in a thousand | nightly test-bodies-1 | make test-bodies
+go | the work for an answer grows no faster than the answer, whatever its tokens are | ci race | go . TestAnswersGrow
+go | a text of /v1/systemone has its limit while it's written, and a body that isn't UTF-8 is refused | ci race | go . TestKevTextRoom TestBodyNotUTF8
+go | what a connection says before anybody knows who it is, and never ends, has a limit for all of them together | ci race | go . TestHeadsAreBounded TestHeadsMakeRoom TestManyClientsAtOnce
+go | a model's download writes into no other file of the configuration, and into none that has a second name | ci race | go . TestFetchNamesApart TestFetchWritesIntoNoOtherFile
+go | a model that nobody checked isn't called verified, whatever the draft model is | ci race | go . TestCheckModels
+go | a model file that tie or the server writes over an old one keeps the old one's readers | ci race | go ./internal/access TestLike
+go | nobody finds out from another address what somebody has asked, with the same token, whatever he writes into the request | ci race | go . TestOwnerIsOneClient
+go | 0, false, an empty text or list and null in a request are what they say, or are refused | ci race | go . TestNothingIsNotZero
+go | a setting of the server that is empty is refused, and one of 0 is refused or its line says what 0 does | ci race | go . TestSettingsOfNothing
+go | nobody takes the turns, the places or the memory of others by making up clients behind a load balancer | ci race | go . TestMadeUpClientsAreOne TestLogNamesTheClient
 go | loadgen follows no redirect | ci race | go ./cmd/loadgen TestNoRedirect
 
 # --- tie, and what checks a server
@@ -22,83 +56,388 @@ go | a login goes to its registry alone | ci race | go ./internal/imagebuild Tes
 go | a download tells nobody the address it came from | ci race | go ./internal/imagebuild TestDownloadTellsNobodyTheAddress
 go | an AMI is made of the disk that was uploaded | ci race | go ./internal/imagebuild TestMachineImage
 go | the token goes only to a server that has passed | ci race | go ./cmd/tie TestTokenAfterThePass
+go | a setting that nobody reads is said at the start, and its value never | ci race | go . TestSettingsOfNobody
+go | a setting is read by its own name alone, and a wrong name is said without its value | ci race | go ./internal/settings TestTable TestUnknown
 go | a version tag isn't moved | ci race | go ./cmd/tie TestBuildPush
+go | an image has the model that was measured, or there is no image, whatever is under the file's name by then | ci race | go ./internal/imagebuild TestModelStaysTheOneThatWasMeasured
+go | a file is asked in one opening what it is, how large it is and what it holds, and nobody waits for a pipe | ci race | go ./internal/onefile TestOpen
+go | a model file that isn't the pinned one any more gets no check file that agrees with it | ci race | go . TestFetchNoCheckFileOfAnotherFile
+go | a guessing layer that can't be downloaded is left out, and one that isn't the pinned file stops the start | ci race | go . TestFetchWithoutTheLayer TestFetchFilesLeavesTheLayerOut
+go | a receipt and /v1/models name the model's second file with its hash only where the engine says that it uses it, and else say why it doesn't | ci race | go . TestSecondFilesAreSaidAsRead
+go | a receipt that says that a file wasn't used names no hash for it | ci race | go ./internal/attest/verify TestSNPReceipt
 go | tie build reads the model once, into its own copy | ci race | go ./cmd/tie TestBuildFromItsOwnCopy
-go | tie start cleans up only what is its own | ci race | go ./cmd/tie TestTwoStartsOfOneName TestStartOfANameAtWork TestDiskOfTheSameName TestNoAnswerIsNoAnswer
+go | a command of tie whose output can't be written says so and doesn't end with 0 | ci race | go ./cmd/tie TestOutputThatIsLost
+go | tie start cleans up only what is its own | ci race | go ./cmd/tie TestTwoStartsOfOneName TestCopiedMarks TestStartOfANameAtWork TestDiskOfTheSameName TestNoAnswerIsNoAnswer
 go | tie replay talks only to the server that it started | ci race | go ./cmd/tie TestReplayStartsAServer
+go | until the engine has said which model it runs, no request is read and nothing is said about the model | ci race | go . TestRequestsWhileLoading
+go | tie replays that start at once have a server each | ci race | go ./cmd/tie TestReplaysAtOnce
 go | names in a proof count only when they are measured | ci race | go ./internal/attest/verify TestNamesNobodySigned TestStartsFrom TestImageKeyNobodyCompared
 go | Google's boot log is read inside its bounds, and only the firmware's part counts | ci race | go ./internal/attest/verify TestGoogleLogLengths TestGoogleFirmwarePart
+go | a receipt for decisions doesn't pass for a chat's answer, nor the other way | ci race | go ./internal/attest/verify TestReadDecisions
+go | a quote counts only when the TPM made it itself | ci race | go ./internal/attest/verify TestQuoteIsTheTPMsOwn
+go | the name of the machine in Intel's quote counts with the no-OS image only | ci race | go ./internal/attest/verify TestGoogleOwner
+go | whatever a maker's hardware signs is looked at, or the list says why not | ci race | go ./internal/attest/verify TestEverySignedFieldCounts TestSNPFirmwareLevels
+go | tie verify says what of the VM's operating system nothing shows | ci race | go ./internal/attest/verify TestSystemIsNamed
 go | every part of a proof and of a receipt counts, or says that nobody signed it | ci race | go ./internal/attest/verify TestEveryFieldCounts
+go | evidence that takes far more memory than its text is refused before it is read | ci race | go ./internal/attest TestReadEvidenceBounded
+go | an engine that isn't the manifest's is never taken for it, whatever the server says of its machine | ci race | go ./internal/attest/verify TestEngineComparedWhateverTheServerSays
 go | a measured manifest has to be in the proof | ci race | go ./internal/attest/verify TestManifestLeftOut TestNoManifestMeasured
 go | words given to the sealed image's kernel are looked at | ci race | go ./internal/attest/verify TestGoogleBesideTheBootFile
 go | a receipt and a replay compare the whole answer | ci race | go ./internal/attest/verify TestReceiptAnswerReadOneWay
 go | tie replay sees every change of an answer | ci race | go ./cmd/tie TestReplayChangedAnswer
+go | a server gets the token and a question only when its proof has passed, over the key that passed | ci race | go ./cmd/tie TestTokenGoesToTheProvedKeyOnly TestNotProvedGetsNothing TestOwnFolder
+go | no way of tie's sends a token to another machine without encryption, unless the user has said so | ci race | go ./cmd/tie TestTokenIsNotSentInTheOpen
+go | on AWS the machine that start made is known by AWS's id for it, not by marks that others can copy | ci race | go ./cmd/tie TestMachineWithOurMarks
+go | what tie stop deletes, and which machine tie asks for, goes by an id or by what a cloud never changes, not by marks that others can put onto anything | ci race | go ./cmd/tie TestStopGoesByNoMarks TestAnotherMachineOfTheName TestIdsAreKept
+go | a machine gets no token for an image that somebody else can put in its place: digest, AWS's id, or a copy that AWS says is the release's | ci race | go ./cmd/tie TestImageIsNamedBeforeAnyToken TestCopyImageOnAWS TestOwnImageIsTheUsers
+go | evidence makes the checking computer ask no address but one of Google's certificate service | ci race | go ./internal/attest TestFetchGoogleCARefuses
+go | a register that doesn't exist, and an option that nothing would read, are refused | ci race | go ./cmd/tie TestOptionsNeverDropped TestTieOptionsNeverDropped TestVerifyOptionsAllKnown
+go | a boot file's header is held to the file before anything believes it | ci race | go ./internal/attest/verify TestBootFileHeader
+go | NVIDIA's reference file has a shape that can't take the memory, before its signature is looked at | ci race | go ./internal/nvrim TestRefused
+go | a GPU's report counts only when what the machine had signed names it, on every platform | ci race | go ./internal/attest/verify TestGPUBoundToTDX TestGPUBoundToSNP TestGPUBoundToGoogle
+go | a reference run without tokens is none | ci race | go ./internal/imagebuild TestHostileEngine
+go | tie check says what a file is in the engines' words | ci race | go ./internal/imagebuild TestWhatAFileIs
+go | the engine is told exact mode in words wherever a receipt could say so | ci race | go . TestChoosePromptMode TestDefaultMode
+go | an answer's cost grows with its length, also where white space waits | ci race | go . TestToolsWhiteSpaceWaits
+go | the engine reads the files that are checked, measured and named in a receipt | ci race | go . TestEngineArgsNameNoFile
+go | an address that opens a file for whoever has it is in no error | ci race | go ./internal/imagebuild TestSignedAddressIsNotShown
+go | an error of a request shows no address with its signature or its login | ci race | go ./internal/shown TestErrorHidesTheAddress
+go | no character of a model's name begins another line in LLM.CFG | ci race | go ./internal/imagebuild TestNoNameBecomesASetting
+go | no character of a server's settings begins another line in the unit that starts it, or is more than itself there | ci race | go ./internal/start TestNoNameBecomesAUnitsLine
+scripts | the name of a file that is given to make runs nothing, by make or by the shell | ci tree | make ci-tree-names
 go | tie runs nothing out of the folder that it is started in | ci race | go ./cmd/tie TestNothingRunsFromHere
-go | a build runs nothing out of that folder either | ci race | go ./internal/imagebuild TestFirmwareReadme
+go | a build runs nothing out of that folder either | ci race | go ./internal/imagebuild TestFirmwareOfAFolder TestFirmwareReadme
 go | the engine out of an image can fill no disk, and only the manifest's runs | ci race | go ./internal/imagebuild TestHostileEngine
 go | tie verify runs only the manifest's engine | ci race | go ./cmd/tie TestVerify
 go | a registry leads its client to no address of this machine | ci race | go ./internal/imagebuild TestRegistryNamesOfThisMachine
 go | the memory that a model needs counts its recurrent state | ci race | go ./internal/imagebuild TestRawMemoryOfState
+go | the server and tie verify know the NVIDIA drivers with published holes | ci race | go ./internal/nvdriver TestOld TestRepaired TestInProc
+go | an error of the TPM means neither that Azure's key isn't there nor that an index has to be made | ci race | go ./internal/attest TestTPMErrorIsNoNo
+go | a login that can't be read, and a checkout that git can't judge, are no missing login and no clean checkout | ci race | go ./internal/imagebuild TestUnreadIsntMissing
+go | an address that breaks off opens the firewall to nobody | ci race | go ./cmd/tie TestAddressCutOff
+go | a file whose access list can't be asked for counts as one that has a list | ci race | go ./internal/access TestListedUnknown
 go@x86 | a GPU in confidential mode starts on no forged or old answer | gpu test-gpu-cc | go ./internal/gpucc/card TestForgedAnswer TestOldAnswer
+go@x86 | a GPU in confidential mode has its clocks up before its first work | gpu test-gpu-cc | go ./internal/gpucc/card TestClocks TestProbe
 
 # --- scripts: the release, the build, the tools
+scripts | what README and docs promise has its test on each engine that the promise speaks of, and a new promise is seen | ci tree | make ci-tree-promises
+scripts | each source file belongs to a feature, and what a build can do without is entered by its entry points alone | ci tree | make ci-tree-modules
+scripts | the docs name the cards on which nobody looks at a prompt's rows, and they are those of the engines' table | ci tree | make ci-tree-look
 scripts | no source file has a mistake of the kinds that were found before | ci tests/security/source.py | python3 tests/security/source.py
 scripts | CI believes only its own workflow's records | gpu scripts/ci/needed/test_needed.sh | sh scripts/ci/needed/test_needed.sh
 scripts | the release takes, signs and publishes only its own | ci test-dist | sh scripts/dist/test.sh
 scripts | the cloud test rigs delete only what they made | ci test-dist | inside scripts/dist/test.sh scripts/baremetal/test_cleanup.py
+scripts | the AWS rig writes its image onto the volume that it made, whatever other disks the machine has | ci test-dist | inside scripts/dist/test.sh scripts/baremetal/test_cleanup.py
+scripts | the DGX Spark comparison removes no container but its own | - | make test-spark-versus
+scripts | the registry of tie build's test gives out blobs, and no other file of the computer | - | cd scripts/dist && python3 -B -m unittest test_tie_build_registry
+scripts | a disk's file name sets nothing in QEMU's options but the file | ci test-eval | cd scripts && python3 -B -m unittest test_qemu_file
+engine | no test program takes a case that is larger than its room for it | suites test-driver-input-x86 | make test-driver-input-{arch}
 scripts | what the release publishes, and when | ci test-dist | inside scripts/dist/test.sh scripts/dist/release_test.py
 scripts | the USB installer writes to no disk that it can't check | ci scripts/test_buildusb.sh | bash scripts/test_buildusb.sh
+scripts | a disk image has the name and the release that were signed with it | ci test-dist | inside scripts/dist/test.sh whose name nobody signed
 scripts | a download's index names files beside it alone | ci test-dist | inside scripts/dist/test.sh docker/test_export_weights.py
 scripts | start-images.py asks for a token over https alone | ci test-dist | inside scripts/dist/test.sh scripts/dist/start_images_test.py
 scripts | a layer that ends early ends the packer | ci test-dist | inside scripts/dist/test.sh scripts/gpu/test_image_kit.py
+scripts | a model file's name sets nothing in the GPU container but the model's name | ci test-dist | inside scripts/dist/test.sh scripts/gpu/test_container_names.sh
+scripts | tie build takes the programs that run in the signed image, and none that a later layer covers | ci test-dist | inside scripts/dist/test.sh scripts/dist/parts_test.py
+scripts | the list for tie start names the programs that run in the image | ci test-dist | inside scripts/dist/test.sh scripts/dist/start_images_test.py
+scripts | before an image is signed, what tie build would take of it is compared with what runs in it | ci test-dist | inside scripts/dist/test.sh scripts/dist/check_image_test.py
+scripts | a changed program isn't the same because another file looks like it | ci test-dist | inside scripts/dist/test.sh scripts/dist/image_diff_test.py
+scripts | a model file written over an old one can be read by nobody who couldn't read that, and what is written beside it goes through no link | ci test-eval | cd scripts && python3 -B -m unittest test_artifact_access
+scripts | the exact contract's test fails when a driver doesn't answer, or when nothing was compared | - | python3 tests/exact/run_exact_test.py
+scripts | the exporter ends with a word and no file on a checkpoint that somebody made to break it, and takes no weight that isn't finite | suites test-export-hostile | make test-export-hostile
+scripts | an exported file with a scale that isn't a number doesn't pass its check | security test-left-scripts | python3 scripts/test_verify_export_qwen35.py --work build/security/verify
 scripts | a small checkpoint can't ask for all memory | suites test-kev-export | python3 scripts/kev/test_kev_export.py --work build/security/kev
 scripts | tie_fidelity.py works in a folder of its user's own | ci test-eval | cd scripts && python3 -B -m unittest test_tie_fidelity
 scripts | a golden pack is data | ci test-eval | cd scripts && python3 -B -m unittest test_golden_pack
 scripts | the token log's receiver follows no links | ci scripts/test_tokhost.py | python3 scripts/test_tokhost.py
+scripts | the token log's receiver takes no more logs and bytes than it has room for | ci scripts/test_tokhost.py | inside scripts/test_tokhost.py test_no_more_names_than_that
+scripts | the guard behind every block of memory is there, or the run under it stops | ci scripts/test_guard_run.py | python3 scripts/test_guard_run.py
 scripts | the tools that send a token follow no redirect with it | ci test-eval | cd scripts && python3 -B -m unittest test_token_redirect
 scripts | the tests' nasm cache gives nasm's own bytes | gpu scripts/ci/cache/test_nasm_cache.sh | sh scripts/ci/cache/test_nasm_cache.sh
+scripts | a published hole in what others made, and a part that nobody looks up, are found | holes test_known_holes_others | python3 scripts/ci/test_known_holes_others.py
 scripts | HTTPS's crates are those that Cargo.lock names | baremetal test-tls | sh shared/tls/tests/test_get.sh
 
 # --- the CPU engines and what loads a model
 engine@x86 | a trainer checkpoint's shape is bounded, its text shown as text | ci scripts/test_train_checkpoint.py | make train && python3 scripts/test_train_checkpoint.py
-engine@x86 | an .asmbin flag without a meaning is refused | ci scripts/test_model_check.py | make inference && python3 scripts/test_model_check.py build/asm-llm
+engine | an .asmbin flag without a meaning is refused | ci test-hostile-files | make test-model-check
 engine@x86 | the bare-metal Qwen3.5 kernel checks its model | - | make os-qwen35 && python3 scripts/test_model_check_v3.py --accel tcg --no-build
+engine | a machine of a split model that reads other tokens than the rest is found out before an answer goes out, however they are read | nightly test-split | make test-split-worker SPLIT_PARTS=slots
+engine | a machine of a split model that gets no memory while it runs ends at once, and the others with it | nightly test-split | make test-split-worker SPLIT_PARTS=room
 engine | an answer whose grammar allows no token ends | ci test-jgram-x86 | make test-jgram-{arch}
+engine | a class in a schema's pattern takes the characters that it says, those outside of ASCII too | ci test-jgram-x86 | inside scripts/test_jgram.py the class %s
+engine | a schema, a request's functions and an answer reach nothing beside the grammar's own pieces of memory | nightly test-jgram-guard-x86 | make test-jgram-guard-{arch}
+engine | a name in a schema leads to what has that name, however it is written | ci test-jgram-x86 | inside scripts/test_jgram.py one_name
+engine | no token tells more than there is room for | ci test-jgram-x86 | inside scripts/test_jgram.py most_events
+engine | no schema of a request's functions keeps the engine from its other requests for long, whatever is wrong inside of it | ci test-jgram-x86 | inside scripts/test_jgram.py errors_inside
+engine | the work for a schema, a request's functions or an answer grows no faster than its size | ci test-jgram-x86 | scripts/test_jgram_growth.py
+engine | a context that somebody asks for is cut to what the memory holds, a prompt's scratch counted with the caches | suites test-context-auto | make test-context-auto-{arch}
+engine@x86 | where memory is short, both CPU engines give a model the same context, whatever file it is | nightly test-arch-parity | make test-arch-parity
+engine | the work for a text or for a request of many parts grows no faster than its size, in each tokenizer | models test-text-growth-x86 | make test-text-growth-{arch}
+noos | the work of an image for a request grows no faster than its size, in each reader | baremetal test-image-growth-x86 | make test-image-growth-{arch}
+engine | a text that is no UTF-8 has no more symbols than the SentencePiece tokenizer has room for | suites test-long-text-x86 | make test-long-text-{arch}
 engine | model files made to do harm are refused | ci test-hostile-files | make test-hostile-files
 engine | every number of a model file ends in the answer that it had before or in a refusal, on both CPU engines and in tie check | ci test-readers-cpu | make test-readers-cpu
+engine | a model file whose tokens' texts have 4 GiB together is refused, whether or not a table has them | ci test-hostile-files | make test-long-texts
+engine | no row of a model file is longer than the buffers for one, also where its length is a product of two of the file's numbers | ci test-hostile-files | make test-widths
+engine | a head that is wider than the model has its values, not zeros, on both CPUs | exact-contract test-exact-models | make test-exact-models EXACT_MODELS_OPTS=--only=inkling-wide-heads
+engine | a model file has no more experts, no more of them a token and no wider ones than the engines' tables hold, and no wider mixer | ci test-hostile-files | make test-widths
+scripts | no address that the CPU engines call or jump to lies behind a buffer | ci tests/security/source.py | python3 tests/security/source.py
+scripts | every multiplication in the code that reads a model file, on a CPU or for a GPU, has a line that says what holds its product | ci tests/security/source.py | python3 tests/security/source.py
+engine | no array of the engines' own is read or written past its end, by any small model, file or request | nightly test-guarded | make test-guarded
+engine | no product of a file's numbers writes behind an array of the engines' own | nightly fuzz-rooms | make fuzz-rooms ROOMS_SECONDS=120
+engine | no number in a frame, and no order of requests, takes a CPU engine's worker out of its memory, ends it or changes the answer of the next request | security test-frames-cpu | make test-frames-cpu
+gpu | behind any request, answered, refused at any field or cancelled, a Mac's GPU engine gives the next one the frames that it gets alone | worker test-metal-behind | make test-metal-behind
+gpu | the work of a request before its model runs grows no faster than the request, on a Mac's GPU engine too | worker test-text-growth-mac | make test-text-growth-mac
+gpu | a vocabulary can't make every search a long one, on a Mac's GPU engine too | worker test-metal-tables | make test-metal-tables
+gpu | no number in an answer of a Mac's GPU engine, and not the time that it took, says what another client has asked | - | inside mk/metal-bounds.mk tests/security/others_text.py
+gpu | a request that ends too early is refused by a Mac's GPU engine, wherever it ends | worker test-metal-fuzz | make test-metal-fuzz
+engine | nothing that a guess-ahead's step may go back to is left from an earlier conversation | security test-frames-cpu-state | make test-frames-cpu-state
+engine | nothing of a request stays in the memory of the model's guessing layer | suites test-guess-x86 | make test-guess-{arch}
+engine | what several numbers of a model file, or a whole list of them, may be at most is the same on both CPU engines, and a file with just as much runs | ci test-hostile-files | make test-widths
+engine | a worker's CHAT segment writes nothing past a prompt that is nearly full | ci test-hostile-files | inside mk/widths.mk tests/exact/widths_test.py
+engine | a run whose output is cut short or missing says so and doesn't end with 0 | ci test-hostile-files | make test-writes
+engine | a file that is no model, or not a whole one, is called what it is by every engine, in the same words | ci ci-readers | inside Makefile tests/readers/same_test.py
+engine | every reader takes the same weights out of a file: nearly the same names, and a table that is there twice | ci ci-readers | inside Makefile tests/readers/same_test.py
+engine | whatever number a file or a front end gives for the form of the prompt, an engine has it or refuses it with a line | suites test-chat-forms | make test-chat-forms
+go | a file of somebody else's, whose chat template writes another prompt than TIE's own, gets no form of ours, neither from the server nor from an engine by itself | nightly test-chat-templates | make test-chat-templates
+engine | a refused file is refused for what it is, however many keys it has | models test-phi3-x86 | inside Makefile tests/phi3_test.py
+engine | a model in several files is taken only whole: files that are missing, mixed up, cut short or point outside themselves are refused, and so is a second table | exact-contract test-parts | make test-parts
+engine | the small model that guesses for Gemma 4, from its own file, guesses what a reference guesses, changes no answer and keeps nothing of a request, and a file that isn't this model's is refused | exact-contract test-gemma-mtp | make test-gemma-mtp
+engine | a guessing layer from a file of its own is the model's, and no answer has another byte with it: a damaged file, another model's and another version's are refused | exact-contract test-mtp-file | make test-mtp-file
+gpu@x86 | the GPU containers' engine takes a guessing layer from a file of its own as the CPU engines do, and refuses what they refuse, in the same words | gpu test-mtp-file-gpu | make test-mtp-file-gpu
+gpu@x86 | the GPU containers' engine says which of the files beside the model it uses, also where it started again without one | gpu test-mtp-file-gpu | make test-mtp-file-gpu
+engine | an engine says which of the files beside the model it uses, and why it doesn't use the other | exact-contract test-mtp-file | make test-mtp-file
+gpu | on a Mac's GPU the outline of a request's functions is the guesser's alone, and no answer has another byte with it | - | inside gpu/metal/tests/guess_test.py tests/guess/test_engine.py
+gpu | on a Mac's GPU a guessing layer from a file of its own is the model's, and no answer has another byte with it | - | inside mk/mtp-file.mk --metal
+gpu | a Mac's GPU engine says which of the files beside the model it uses, and why it doesn't use the other | - | inside tests/mtp_file_test.py READY: %s
+engine | a file of logits that can't be written ends the run | exact-contract test-parts | inside tests/parts_test.py logits that can't be written
 engine | the memory for a model's state is there before READY | ci test-hostile-files | inside Makefile state_memory_test.py
 engine | the converter writes no weights of a malformed file | ci test-hostile-files | inside Makefile scripts/test_gguf_to_asmbin.py
+engine | a kept prompt goes on with no other rotary factors than it was read with (LongRoPE) | models test-phi3-x86 | make test-phi3-{arch}
+engine | a SCORE or a POINT that an engine refuses by itself is refused in a slot, too | suites test-slots-x86 | make test-slots-{arch}
 engine | requests at the same time share no running state | suites test-slots-x86 | make test-slots-{arch}
+engine | memory that all requests' steps use keeps nothing of one for another, on every small model | nightly test-carry-exact | make test-carry
+engine | what a step has left below the threads' stacks and in the vector registers is read by none after it, on every small model | nightly test-carry-exact | make test-carry
+engine | no kernel writes past the end of a buffer or of its part, on every small model | nightly test-fence | make test-fence
 engine | nothing of one request gets into another, on every small model | nightly test-together | make test-together
+engine | behind any request, answered, refused at any step of its reading or cancelled, the next one gets what it gets by itself, on every small model | nightly test-behind | make test-behind
+gpu@x86 | behind any request, answered, refused at any step of its reading or cancelled, the next one gets what it gets by itself, in the GPU containers' engine | nightly test-behind-gpu | make test-behind-gpu
+gpu@x86 | a text begins with nothing that the one before it set in the GPU engines' op runtime, in an empty cache and behind a kept prompt | gpu test-gpu-text-new | make test-gpu-text-new
+engine | nothing of one request gets into another's answer or refusal, from the HTTP API down | nightly test-together-server | make test-together-server
+gpu | a chat's next prompt goes on from a whole step of 128 tokens or from the end of one of its messages, and from nowhere else | gpu test-gpu-slots-server | make test-gpu-slots-server
 engine@x86 | a vocabulary can't make every search a long one | suites test-gguf-x86 | make test-gguf-x86
+engine | the loader, the look for infinities and the families that find an expert in a matrix have one size for each type of row | - | make test-row-sizes
 engine@a64 | a vocabulary can't make every search a long one, ARM64 | - | make test-gguf-a64
+gpu@x86 | a vocabulary can't make every search a long one in the GPU engines' tokenizers | - | python3 scripts/gpu/test_vocab_runs.py
+engine@x86 | a form of the chat template that a file names is one that the engine has | suites test-gguf-x86 | make test-gguf-x86
+engine@a64 | a form of the chat template that a file names is one that the engine has, ARM64 | - | make test-gguf-a64
 
 # --- the images without an operating system
+noos | behind any request, answered, refused, left or cut short, everybody else's gets the bytes that it gets from an image that has just started, and no word of it | baremetal test-baremetal-multi-x86 | make test-baremetal-multi-{arch}
 noos | request bodies end where they end | baremetal test-vec-attack-x86 | make test-vec-attack-{arch}
-noos | why one request was refused is told to its own client alone | baremetal test-vec-attack-x86 | make test-vec-attack-{arch}
+noos | a network card of Amazon's that names a place outside its memory, or changes an answer that was checked, isn't used | baremetal test-ena-x86 | make test-ena-{arch}
+noos@x86 | a machine without a table of its PCI buses says how large a card's memory is, so a good network card is used there | baremetal test-baremetal-boot-x86 | make test-baremetal-boot-x86
+noos | a table of the firmware's that is missing, empty or there twice changes nothing but what it alone would say | baremetal test-firmware-x86 | make test-firmware-{arch}
+noos@x86 | a card in any PCI segment that the firmware names is found, and is cut off before a restart | baremetal test-firmware-x86 | make test-firmware-x86
+noos | on a machine whose firmware gives no ACPI tables an image serves or says why it can't | baremetal test-baremetal-echo-x86 | make test-baremetal-echo-{arch}
+noos | a no-OS image serves in whatever context somebody asks for, or says how much memory it needs, and never ends for want of it once its engine runs | security test-baremetal-room-x86 | make test-baremetal-room-{arch}
+noos | a virtio network card whose registers lie outside its memory isn't used, and a list that goes round comes to its end | baremetal test-nic-attack-x86 | make test-nic-attack-{arch}
+noos@x86 | a disk that gave no answer in time can't write to memory any more | baremetal test-nvme-attack-x86 | make test-nvme-attack-x86
+noos@x86 | a volume that begins past the last block a number can say isn't read | baremetal test-nvme-attack-x86 | make test-nvme-attack-x86
+noos | what a virtio network card's structures say is read once: a host that changes them meanwhile changes nothing | baremetal test-nic-attack-x86 | make test-nic-attack-{arch}
+noos | no answer is written behind its buffer, whatever a model says and a client asks for: one that fits is whole, any other an error | baremetal test-answer-x86 | make test-answer-{arch}
+noos | without the token an image gives its evidence, where that is open, to GET alone, and nothing else to anybody | baremetal test-input-attack-x86 | make test-input-attack-{arch}
+noos | what the server refuses an image refuses as well, on every route and for every field, and what the server takes for the key an image does | baremetal test-refused-x86 | make test-refused-{arch}
+noos | an image takes as much of everything in one request as the server, and not one more | baremetal test-refused-x86 | make test-refused-{arch}
+noos | the images refuse a field that is there twice in a request where the server does, in the same words | baremetal test-answer-x86 | make test-answer-{arch}
+noos | the images read a request, and an LLM.CFG, as the server and tie do, however it's spelled | baremetal test-answer-x86 | make test-answer-{arch}
+noos | what an image answers to one client says nothing about what another one sends at the same time | baremetal test-refused-x86 | make test-refused-{arch}
+noos | why one request was refused is told to its own client alone | baremetal test-answer-x86 | make test-answer-{arch}
+noos | nothing of one request is left for the next one in an image | baremetal test-answer-x86 | make test-answer-{arch}
+noos | an engine that fails, and a prompt that is too long, are told in the same words as by the server | baremetal test-answer-x86 | make test-answer-{arch}
 noos | packets, requests, metadata answers and LLM.CFG that end anywhere are read to their end and no further | baremetal test-input-attack-x86 | make test-input-attack-{arch}
+noos | nor in the images without an operating system | baremetal test-input-attack-x86 | make test-input-attack-{arch}
 scripts | every firmware table that an image asks for is tested cut off at every byte | ci tests/readers/tables.py | python3 tests/readers/tables.py
 noos | a DHCP answer is read to its end, one address can't hold all connections | baremetal test-baremetal-net-x86 | make test-baremetal-net-{arch}
+noos | handshakes that begin again and again keep nobody out | baremetal test-baremetal-net-x86 | make test-baremetal-net-{arch}
 noos | a token's long text ends one request, not the image | baremetal test-baremetal-vocab-x86 | make test-baremetal-vocab-{arch}
+noos | a client that doesn't take a large answer holds nobody else up | baremetal test-input-attack-x86 | make test-input-attack-{arch}
+gpu | in exact mode a Mac's GPU adds and multiplies numbers below 2^-126 as they are, not as 0 | - | inside tests/exact/exact.mk metal.sh
+noos | a receipt names the mode that the engine runs in, whatever words the configuration has | baremetal test-baremetal-receipt-x86 | make test-baremetal-receipt-{arch}
 noos | the firmware's tables, consoles and watchdog are used only as far as they can be trusted | baremetal test-firmware-x86 | make test-firmware-{arch}
+noos | registers that a PCI device or a table says are where memory is are not touched | baremetal test-firmware-x86 | make test-firmware-{arch}
+noos@a64 | on ARM64 neither the PCI windows, a card's registers nor an SMMU are looked for in memory | baremetal test-power-scan-a64 | make test-pci-a64
+noos | LLM.CFG is read to its end, however little the firmware gives at a time | baremetal test-firmware-x86 | make test-firmware-{arch}
+noos | a firmware that says it gave more than it was asked for gives nothing | baremetal test-firmware-x86 | make test-firmware-{arch}
+noos@x86 | NVIDIA's firmware file is taken whole and unchanged, or not at all | baremetal test-firmware-x86 | make test-firmware-x86
+noos@x86 | the GPU images' own reader of the boot volume says where the model lies, or that it doesn't know, whatever number of the volume is wrong | baremetal test-firmware-x86 | make test-firmware-x86
+noos | what the engine gets of a model was compared with its check file in the same reading, whatever the disk gives the next time | baremetal test-model-check-x86 | make test-model-check-{arch}
+noos@x86 | a model and its table each have a check of their own, and a start that has failed reads nothing more | baremetal test-model-check-x86 | inside x86/baremetal/tests/check_test.c two_files
+noos | a file of the disk that can't be read isn't taken for one that isn't there | baremetal test-model-check-x86 | inside x86/baremetal/tests/check_test.c unreadable
+noos@x86 | an error of the TPM isn't taken for its no | baremetal test-query-attack-x86 | inside x86/baremetal/tests/query_attack.c tpm_errors
 noos@a64 | the ACPI bytecode and tables are read to their end, ARM64 | baremetal test-power-scan-a64 | make test-power-scan-a64 test-pci-a64
 noos@x86 | a halt shows no registers, private and shared memory never meet | baremetal test-baremetal-tdx-x86 | make test-baremetal-tdx-x86 test-baremetal-sev-x86
-noos@x86 | the watchdog's restart leaves no page writable and executable | baremetal test-baremetal-wd-x86 | make test-baremetal-wd-x86
+noos@x86 | the watchdog's restart leaves no page writable and executable | baremetal test-firmware-x86 | make test-firmware-x86 test-baremetal-wd-x86
+noos | an image whose engine has ended says that it isn't ready, and starts again, three times in a row at most | baremetal test-baremetal-wd-x86 | make test-baremetal-wd-{arch}
+noos | an engine that ends on another of its threads ends for the platform on the platform's own core | baremetal test-baremetal-tabled-x86 | make test-baremetal-tabled-{arch}
+noos | 0, false, an empty text or list and null in a request get the same answer from an image as from the server | baremetal test-baremetal-server-x86 | inside aarch64/baremetal/tests/bm_test.py nothing in a field
+noos | a client that stands still on any route holds nobody else up, and is given up | baremetal test-baremetal-multi-x86 | make test-baremetal-multi-{arch}
+noos | a client that reads at once gets its whole answer while others' steps are long, and one that doesn't read is given up all the same | baremetal test-baremetal-multi-x86 | make test-baremetal-multi-{arch}
+noos | an answer that is too large ends with an error, and the next one has nothing of it | baremetal test-baremetal-multi-x86 | make test-baremetal-multi-{arch}
+noos | one client gets no more of the buffers for large requests than its share of the connections | baremetal test-baremetal-long-text-x86 | make test-baremetal-long-text-{arch}
 noos | whole numbers in a request are exact in 64 bits | baremetal test-baremetal-server-x86 | inside aarch64/baremetal/tests/bm_test.py seed of 19 digits
 scripts | every address that an image takes from the firmware or LLM.CFG is known and kept out of memory | - | python3 tests/security/addresses.py --self-test
 noos@x86 | the network test image draws inside its screen | ci test-nettest-screen | make test-nettest-screen
+noos | the engine for tests says the same token ids for the same request, to each of several receipts | baremetal test-baremetal-echo-x86 | make test-baremetal-echo-{arch}
+noos | until the firmware is left the engine makes no system call, which nobody would answer | baremetal test-early-calls-x86 | make test-early-calls-{arch}
+noos | a client on a slow line gets a long answer whole, while nobody else needs its buffer | baremetal test-baremetal-tcp-x86 | make test-baremetal-tcp-{arch}
+noos@x86 | in confidential mode a token starts on the GPU only when the card has all that changed for it | gpu test-gpu-gb20x-cc GB20X_CC=595 GB20X_CC_PART=rest | make test-gpu-gb20x-cc GB20X_CC=595 GB20X_CC_PART=rest TIE_CC_IMAGE=start
+gpu@x86 | in confidential mode the card has, before each launch, every byte that the CPU wrote for it | gpu test-gpu-cc | make test-gpu-cc
 noos@x86 | a receipt's name stays in its buffer | baremetal test-query-attack-x86 | make test-query-attack-x86
 noos@x86 | the sealed GPU image starts no other system | baremetal test-gpu-cc-image | make test-gpu-cc-image
 
 # --- the GPU engines, without a GPU
 gpu@x86 | wide embeddings, empty grammars and damaged tables end with a line | gpu HOSTILE_PART=null | make test-gpu-hostile-files HOSTILE_PART=null
+gpu@x86 | an embedding model's vector is what the GPU has in its memory, whatever the card | gpu test-gpu-choice | inside scripts/gpu/test_choice.sh gpu/vfio/embed_width_test.py
 gpu@x86 | the GPU engine's buffers fit every width that a file may have | gpu test-gpu-widths | make test-gpu-widths
+gpu@x86 | the GPU chooses no id that has no token, whatever its logit, on NVIDIA's cards | nightly test-gpu-rows | make test-gpu-rows ROWS='--only ARGMAX'
+gpu@x86 | the GPU chooses no id that has no token, whatever its logit, on Volta's and AMD's cards | gpu test-gpu-rows-small | make test-gpu-rows-small
+gpu@x86 | a kernel gets only the sizes that it was made for, on an A10G | nightly test-gpu-rows | make test-gpu-rows ROWS='--first 1'
+gpu@x86 | a kernel gets only the sizes that it was made for, on Volta's and AMD's cards | gpu test-gpu-rows-small | make test-gpu-rows-small
+gpu@x86 | a kernel that keeps a state gets only the heads and forms that it was made for | nightly test-gpu-narrow | make test-gpu-narrow
+gpu@x86 | a prompt is read in pieces that have their kernels, and a file for which there are none is refused at its load | nightly test-gpu-narrow | make test-gpu-narrow NARROW='--only nemotron --mode exact'
+gpu@x86 | a switch by which a test makes a GPU engine go another way does so | gpu test-gpu-ways | make test-gpu-ways
 gpu@x86 | the GPU engines take the model files that they took before, and go by the numbers that the CPU engines go by | gpu test-readers-gpu | make test-readers-gpu
 gpu@a64 | the ARM64 GPU engine takes the model files that it took before | gpu test-readers-nv | make test-readers-nv
+gpu@a64 | the ARM64 GPU engine runs the real files of the families that it is for | gpu test-real-headers-spark | make test-real-headers-spark
+gpu | a Mac's GPU engine takes the model files that it took before, refuses the others with a line, and dies of none | nightly test-readers-mac | make test-readers-mac
+gpu@x86 | NVIDIA's and AMD's engines run the real files of the families that they are for | gpu test-real-headers-nvidia | make test-real-headers-nvidia
+gpu | a Mac's GPU engine runs the real files of the families that it is for | worker test-real-headers-mac | make test-real-headers-mac
+scripts | tie check refuses none of the real files that TIE runs, a model in several files either | ci test-real-headers-check | make test-real-headers-check
+engine | a model in which no two numbers are the same is run as the reference runs it, whichever family it is of | exact-contract test-exact-models | make test-exact-models EXACT_MODELS_OPTS=--only=apart-*
+engine | in exact mode each matrix of a layer is read by its own type, whatever types its neighbours have, on both CPUs | exact-contract test-exact-models | make test-exact-models EXACT_MODELS_OPTS=--only=near-*
+engine | in fast mode both CPUs read each matrix of a layer by its own type, whatever types its neighbours have | exact-contract test-near-fast | make test-near-fast
+engine@x86 | in fast mode Qwen3.5's gate and up rows are each read by their own type, in a prompt's pieces too | worker test-compact-rows | make test-compact-rows
+gpu | in exact mode a Mac's GPU reads each matrix of a layer by its own type, whatever types its neighbours have | - | inside tests/exact/exact.mk near-
+gpu | in fast mode a Mac's GPU reads each matrix of a layer by its own type, whatever types its neighbours have | - | inside mk/metal-families.mk tests/exact/near_fast.py
+gpu | a matrix of a type that no kernel of a Mac's GPU reads is measured by that type's own blocks when it is written anew | - | inside mk/metal-families.mk gpu/metal/tests/types_test.py
+gpu | on a Mac's GPU a router that reads a row which isn't finite names experts of the file alone, and the request ends | - | inside mk/metal-families.mk gpu/metal/tests/finite_test.py
+gpu@x86 | each launch on an NVIDIA GPU reads a matrix by its own type, whatever types its neighbours have | gpu test-gpu-launch-types | make test-gpu-launch-types LAUNCH_TYPES=--only=^near-
+gpu@a64 | each launch on a DGX Spark reads a matrix by its own type, and by the contract's where a layer's matrices are one to it | nightly test-spark-launch-types | make test-spark-launch-types LAUNCH_TYPES=--only=^near-gemma4-attn
+gpu@x86 | in exact mode a GPU's kernels take none of a model's numbers for another, in files in which no two are the same | nightly test-gpu-apart | make test-gpu-apart
+gpu | in exact mode a Mac's kernels take none of a model's numbers for another, in files in which no two are the same | - | inside mk/apart.mk models_test.py
+gpu@x86 | in exact mode a GPU answers as the reference does where experts have equal scores, and where the numbers are zeros or nearly | nightly test-gpu-rare | make test-gpu-rare
+engine | a gate's weight that is not finite ends the answer | exact-contract test-exact-finite | make test-exact-finite
+engine | a prompt's row that isn't finite ends the answer, and so do scores that are all the same | exact-contract test-rows | make test-rows
+engine | an engine whose answer to a known prompt is wrong too ends, and does not start again; one that computes goes on | exact-contract test-exact-finite | make test-exact-finite
+engine | a model file with a number that is not finite doesn't start, whichever tensor has it | exact-contract test-weights | make test-weights
+engine | exact mode answers as the reference does where experts or tokens have equal scores, and where the numbers are zeros or nearly | exact-contract test-exact-rare | make test-exact-rare
+gpu | the table that a loaded model engine writes its functions into has room for all of upstream's | ci tree | python3 scripts/check_copies.py
+gpu@x86 | a gate's weight that is not finite ends the answer on NVIDIA | gpu test-gpu-gate-weights | make test-gpu-gate-weights
+gpu@x86 | the host of a GPU chooses no token out of scores that aren't finite or are all the same, as the CPU engines | gpu test-gpu-pick | make test-gpu-pick
 gpu | the router names experts that the model has | gpu test-gpu-iq4xs | python3 tests/exact/gpu/test_route_ids.py
-gpu@x86 | a model with a running state answers one request at a time, and no request touches another's memory | gpu test-gpu-slots-touch | make test-gpu-slots-touch
+gpu | no NVIDIA kernel puts a second value into a register whose first one it still needs: its numbers are the reference's | security test-exact-gpu-moe120 | python3 tests/exact/gpu/test_xelem.py
+gpu | no kernel for AMD's cards touches a register while a load into it is in flight, on any way through it | gpu test-gfx-waits | make test-gfx-waits
+gpu | no AMD kernel puts a second value into a register whose first one it still needs: its numbers are the reference's | gpu test-gfx11-kernels | python3 gpu/bm/kernels/gfx11/tests/test_kernels.py -k norm
+gpu@x86 | a copy that the GPU never finishes ends the engine, so that the server can start it again | gpu test-gpu-lost | python3 scripts/gpu/test_wait_ends.py
+gpu@x86 | no request touches another's memory, and a model with a running state has several only on a card that ran them | gpu test-gpu-slots-touch | make test-gpu-slots-touch
+gpu@x86 | a wrong guess beside others sets back its own request's state alone, and the layer that guesses reads its own request alone | gpu test-gpu-slots-guesses | make test-gpu-slots-guesses
+gpu@x86 | a guess of the model's layer goes by its own text alone, also where a prompt goes on from a copy of the state | gpu test-gpu-slots-guesses | make test-gpu-slots-guesses ONLY=copies
+gpu@x86 | a launch touches nothing but the memory of the request that it's for, whichever slot that has, alone or among others, with the guessing layer and without | gpu test-gpu-slots-guesses | make test-gpu-slots-guesses ONLY=layer
+gpu@x86 | a launch that can't be described fails the call it is for, whichever of the call's launches it is | gpu test-gpu-packregs | sh scripts/gpu/test_launch_refused.sh
+gpu@x86 | a graph that is recorded again writes where the first one did, never to address 0 | gpu gpu-mamba-server | make test-gpu-mamba-server
 gpu@x86 | a token without text gives none | - | sh scripts/gpu/test_tok_unwind.sh
+gpu@x86 | of Qwen4's second file the NVIDIA engine takes the table alone, no weight that a kernel would then look for in the GPU's memory | gpu HOSTILE_PART=trace | make test-gpu-hostile-files HOSTILE_PART=trace
+gpu@x86 | a Gemma 4 file with an LM head of its own is refused as on the CPUs, not run without the head | gpu HOSTILE_PART=trace | make test-gpu-hostile-files HOSTILE_PART=trace
+gpu@x86 | the context that the GPU engine takes by itself fits the card with all that a family adds, where the memory ends just behind it | gpu test-gpu-slots-memory | make test-gpu-slots-memory
+gpu@x86 | the context that an AMD GPU's engine takes by itself fits the card, where the memory ends just behind it | - | make test-amd-memory
+gpu@x86 | the context that the GPU engine takes by itself fits the card with whatever widths a file has that its program lets in | gpu test-gpu-slots-memory | make test-gpu-slots-memory
+gpu@x86 | a tensor that isn't at a multiple of 16 bytes, from where a kernel loads, is refused in the model's file and in Qwen4's second one | gpu HOSTILE_PART=trace | make test-gpu-hostile-files HOSTILE_PART=trace
 gpu@a64 | the ARM64 GPU engine and Qwen4's second file | gpu test-gpu-hostile-nv | make test-gpu-hostile-nv
+gpu@a64 | and the ARM64 GPU engine and the Mac's refuse it | gpu test-gpu-hostile-nv | make test-gpu-hostile-nv
+gpu | every buffer of the GPU engines (NVIDIA, V710, Mac), on the card and in the host, says whose it is and what checks its size | ci tests/security/buffers.py | python3 tests/security/buffers.py --self-test
+gpu | no two parts of a no-OS NVIDIA driver share a place in the card's memory or address space, and what is mapped is as large as its buffer | ci tests/security/card_plan.py | python3 tests/security/card_plan.py --self-test
+gpu | two streams of launches count as the same only when every argument of every launch is | ci scripts/gpu/trace/cmp_test.py | python3 scripts/gpu/trace/cmp_test.py
+gpu@x86 | a model file without a tensor that one of its layers reads is refused by the NVIDIA engines | gpu test-gpu-missing | make test-gpu-missing
+gpu@x86 | a GPU whose work did not end in time gets nothing more, and the engine ends | gpu test-gpu-slots-worker | inside scripts/gpu/test_slots_worker.sh gpu/vfio/gpu_slots_test.py
+gpu@x86 | what a card, its firmware or its ROM says decides nothing in the no-OS images before it is checked | gpu test-gpu-lying-card | make test-gpu-lying-card
+gpu@x86 | a GPU that computes wrongly is found by a prompt that is known to be sound: its worker ends, one that is still wrong doesn't start, and one odd result alone ends nothing but its request | gpu test-gpu-odd | make test-gpu-odd
+gpu@x86 | a no-OS image tells the card of no address in its memory but those of the buffers that are meant for it | gpu test-gpu-lying-card | make test-gpu-lying-card
+gpu@x86 | nor when half of a pass is on the card and the rest can't be made | gpu test-gpu-lost | sh scripts/gpu/test_lost.sh
+gpu@x86 | a copy to or from the card that failed, or memory that there wasn't, counts for nothing done, whichever of them it is | gpu test-gpu-lost | sh scripts/gpu/test_lost.sh
+gpu@x86 | an engine that ended, whatever it was doing, leaves nothing to the one started after it | gpu test-gpu-ended | make test-gpu-ended
+gpu@x86 | the ARM64 GPU engine reads no frame past its end, and refuses each that is cut off or changed | gpu test-spark-frames | make test-spark-frames
+gpu@x86 | an ARM64 GPU engine that ended, whatever it was doing, leaves nothing to the one started after it | gpu test-spark-ended | make test-spark-ended
+gpu@x86 | no number in an answer of the ARM64 GPU engine, and not the time that it took, says what another client has asked | gpu test-spark-others-text | make test-spark-others-text
+gpu@x86 | the ARM64 GPU engine's work for a text or for a request of many parts grows no faster than its size | gpu test-spark-growth | make test-spark-growth
+gpu@x86 | the ARM64 GPU engine says no context that the free memory doesn't hold, and takes none of what the machine keeps | gpu test-spark-room | make test-spark-room
+gpu@x86 | every kernel that the ARM64 GPU engine starts reads the type that its matrix has | nightly test-spark-launch-types | make test-spark-launch-types LAUNCH_TYPES="--short --max 20"
+gpu@x86 | a GPU engine's first requests are those of an engine that tried no prompt at its start | gpu test-arm64-engine | python3 gpu/arm64/tests/engine_test.py tried
+gpu@x86 | the ARM64 GPU engine reads each matrix of a layer in the rows that every other engine reads it in, whatever types the file mixes | gpu test-arm64-engine | python3 -B gpu/arm64/tests/engine_test.py launches --only Gemma-4-Q4_K_M
+gpu@x86 | a prompt that goes on from a kept one in the ARM64 GPU engine takes nothing of the kept one's end with it | gpu test-spark-kept | make test-spark-kept
+engine@x86 | the x86-64 CPU engine doesn't wait for what it needs of a file on a disk piece after piece | worker test-table-rows-x86 | make test-table-rows-x86
+engine@a64 | nor does the ARM64 one | worker test-table-rows-a64 | make test-table-rows-a64
+gpu@x86 | guesses with the model's own layer change no answer of the ARM64 GPU engine, right or wrong ones, whatever runs first of what runs side by side, and nothing of a request stays with that layer | gpu test-spark-guesses | make test-spark-guesses
+gpu@x86 | the ARM64 GPU engine's products get a row's 8-bit codes and the sum of those same codes | gpu test-spark-code-sums | python3 -B gpu/arm64/tests/engine_test.py sums --only Qwen3
+gpu@x86 | an answer of the ARM64 GPU engine is the CPU engine's, whatever was asked before it | nightly test-spark-left | make test-spark-left
+gpu@x86 | no buffer of the ARM64 GPU engine is smaller than what its launches use, whatever numbers a model file has | nightly test-spark-file-rooms | make test-spark-file-rooms READERS=--only=head_count,sliding_window,expert_feed,rope.dimension_count
+gpu@x86 | a setting that the AMD container's engine takes does something, or the engine says that it does nothing here | gpu test-amd-engine | make test-amd-engine ROWS=settings
+gpu@x86 | a setting that the NVIDIA container's engine takes does something, or the engine says that it does nothing here | gpu test-gpu-engine-rows | make test-gpu-engine-rows ROWS=settings
+gpu@x86 | the work of the AMD container's engine for a text or a request of many parts grows no faster than its size | gpu test-amd-engine | make test-amd-engine ROWS=growth
+gpu@x86 | the work of the NVIDIA container's engine for a text or a request of many parts grows no faster than its size | gpu test-gpu-engine-rows | make test-gpu-engine-rows ROWS=growth
+gpu@x86 | the AMD container's engine answers one request at a time, however many it is asked for | gpu test-amd-engine | make test-amd-engine ROWS=one
+gpu@x86 | what the AMD container's engine takes fits a card whose memory ends just behind it | gpu test-amd-engine | make test-amd-engine ROWS=memory
+gpu@x86 | an engine of the AMD container that ended, whatever it was doing, and a card full of its bytes leave nothing to the next one | gpu test-amd-engine | make test-amd-engine ROWS=ended+used
+gpu@x86 | a pass that ends in the middle of its recording leaves the next one as it would have been | gpu test-gpu-early-end | make test-gpu-early-end
+gpu@x86 | a token, a draft or a look at a prompt's rows that the card hasn't written ends its request with an error, and the next one is answered | gpu test-gpu-early-end | make test-gpu-early-end
+gpu@x86 | every launch for an NVIDIA GPU stays inside its buffers, whatever numbers a model file has that the engine takes | nightly test-gpu-file-edges | make test-gpu-file-edges READERS=--only=head_count,sliding_window,expert_feed
+gpu@x86 | every launch for an NVIDIA GPU stays inside its buffers, however wide the model and long the chunk | nightly test-gpu-kernel-widths | make test-gpu-kernel-widths
+gpu@x86 | and up to the context's last position, for every family, with one request and several | nightly test-gpu-edges | make test-gpu-edges
+gpu@x86 | where a model has kernels for fewer requests at a time than it is asked for, those have the whole memory | gpu test-gpu-receipt | make test-gpu-receipt RECEIPT_PART=ctx
+gpu@x86 | and in each of upstream's kernels that the engine is linked with, also those that only another card takes | nightly test-gpu-upstream-kernels | make test-gpu-upstream-kernels
+gpu@x86 | nothing that a request left on an NVIDIA GPU gets into the next one's answer | nightly test-gpu-left | make test-gpu-left
+gpu@x86 | nor does what the model's layer for drafts kept of it, or a token drafted wrong | nightly test-gpu-left | make test-gpu-left LEFT=--drafts
+gpu@x86 | no kernel for NVIDIA cards reads a register or a flag before it is there | gpu test-gpu-early-reads | make test-gpu-early-reads
+gpu@x86 | a model file whose layers, tensors or tokens don't fit each other's numbers is refused, or nothing is made of what is too much | gpu test-gpu-file-shapes | make test-gpu-file-shapes
 gpu | a GGUF file with a key twice is refused | gpu test-gpu-hostile-nv | inside scripts/gpu/hostile.sh scripts/gpu/test_hostile_files.py
 gpu | tie-metal takes no ids and no tokens past its buffers | worker scripts/metal/test_receipt.sh | inside scripts/metal/test_receipt.sh gpu/metal/tests/hostile_test.py
 gpu@x86 | upstream's own servers are in no engine of ours | - | sh scripts/gpu/null_linux.sh && python3 tests/security/unused.py build/gpu/bm/null/image.elf build/gpu/vfio/null-linux/tie-gpu
+gpu | on a Mac's GPU each kernel starts on matrices of the type that it reads | worker test-metal-shapes | inside mk/metal-bounds.mk gpu/metal/tests/shapes_test.py
+gpu | the DGX Spark's engine goes its earlier way when a test asks for it, so a comparison of the two is one | gpu test-arm64-engine | inside Makefile gpu/arm64/tests/engine_test.py launches
+engine | the next step of a text that is guessed ahead isn't taken where the context has ended | suites test-length-x86 | make test-length-{arch}
+engine | a pass with guesses over the position where Qwen4's attention begins to pick its cells leaves the answers as they are without guesses | suites test-guess-x86 | make test-guess-{arch}
+engine | requests that write at the same time, each with guesses of its own, get the answers that they get without, and what the guessing layer has of one goes with it | suites test-guess-x86 | make test-guess-{arch}
+engine | the ARM64 engine isn't made with a prompt's chunk that its buffers have no room for | - | make test-chunk-size
+gpu@x86 | the start of a prompt that is kept in the no-OS GPU image is its owner's alone | security test-keep-noos-gpu | make test-keep-noos-gpu
+gpu@x86 | how much of a prompt is found kept says of the last one whole steps of 128 tokens alone | security test-gpu-prefix | make test-gpu-prefix
+gpu | a Mac's GPU engine that starts with a file has a kernel for every length of a prompt | worker test-metal-shapes | inside mk/metal-bounds.mk gpu/metal/tests/shapes_test.py
+gpu | on a Mac's GPU every launch stays inside its buffers, whatever the file's widths | worker test-metal-shapes | inside mk/metal-bounds.mk gpu/metal/tests/shapes_test.py
+gpu | on a Mac the context that nobody asks for fits beside the model, and one that can't fit is refused with both figures | worker test-metal-room | inside mk/metal-bounds.mk gpu/metal/tests/room_test.py
+gpu | on a Mac's GPU nothing of one request is left for the next one | - | inside mk/metal-bounds.mk gpu/metal/tests/after_test.py
+gpu | on a Mac's GPU nothing of a request stays in the memory of the model's guessing layer | - | inside mk/metal-bounds.mk gpu/metal/tests/guess_test.py
+gpu | on a Mac's GPU a pass that didn't run gives no answer | - | inside gpu/metal/tests/after_test.py lost
+gpu | no number in a model file or a frame takes tie-metal out of its memory, and a file without a tensor that a layer reads is refused | worker test-metal-fuzz | inside mk/metal-bounds.mk gpu/metal/tests/fuzz_test.py
+gpu | the checks of the Mac's GPU engine find a fault that is put there | worker test-metal-planted | inside mk/metal-bounds.mk gpu/metal/tests/shapes_test.py
+gpu@x86 | the V710's launches stay inside their buffers, and nothing of one prompt is left for the next one | gpu test-amd-left | make test-amd-left
+gpu@x86 | and Qwen3.5's give the CPU engine's bytes, with the model's own guesses, right or wrong, as without | gpu test-gfx11-q35 | make test-gfx11-q35
+gpu@x86 | the engines for AMD's cards take the model files that they took before, and every launch stays inside its buffers, whatever numbers a file has that they take | nightly test-amd-files | make test-amd-files AMD_PACKS=gfx11 READERS=--only=head_count
+gpu@x86 | no model file takes the V710's engine out of its memory | gpu HOSTILE_PART=amd | make test-gpu-hostile-files HOSTILE_PART=amd
+gpu@x86 | the V710's driver believes no number in a firmware file, in the host's table or in a check file | gpu test-amd-host | make test-amd-host
+gpu@x86 | the V710's ring of launches has room, or nothing goes in and nothing after it counts as done | gpu test-amd-host | make test-amd-host
+gpu@x86 | no fence that an ended engine left in the V710's memory counts for the next one | gpu test-amd-host | make test-amd-host
+gpu@x86 | an engine on the V710 starts when the card's host has answered this start, waits 10 minutes for that and says so | gpu test-amd-host | make test-amd-host
+gpu@x86 | the V710's engine takes a mixture of experts in the size that has run there, and no other | gpu test-gpu-v710 | make test-gpu-v710
+
+# --- the start of each engine, read out of the linked program (tests/security/start_order.py)
+engine | nothing is asked of a part of an engine before the start has come to it | exact-contract test-start-order-x86 | make test-start-order-{arch}
+gpu | nothing is asked of a part of an engine before the start has come to it, on NVIDIA and AMD | gpu test-start-order-gpu | make test-start-order-gpu
+gpu | nothing is asked of a part of an engine before the start has come to it, on a Mac | worker test-start-order-mac | make test-start-order-mac
+
+# --- the one look at a model file
+engine | all that a model file's header says is looked at before anything of it is used, whoever reads it | exact-contract test-gate-x86 | make test-gate-{arch}
+go | the server and tie look at all that a model file's header says before they use any of it, with the engines' own rules | exact-contract test-gate-go | make test-gate-go
+go | tie looks at a model's second file as at its first, before it builds with it or says that it's right | ci race | go ./internal/imagebuild TestSecondFile
+gpu@x86 | two engines that start at once on a machine with two GPUs take one each | gpu test-gpu-pick-card | make test-gpu-pick-card
+gpu@x86 | AMD's engine takes the next GPU when another program has the first | gpu test-gpu-pick-card | python3 scripts/gpu/test_pick_vfio.py
+gpu@x86 | the NVIDIA engine asks its card for nothing before it has started it | gpu test-gpu-pick-card | make test-gpu-pick-card

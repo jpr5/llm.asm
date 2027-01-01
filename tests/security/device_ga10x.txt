@@ -1,0 +1,10 @@
+# device_values.py: what NVIDIA's Ampere and Ada cards may write (the images without an operating system)
+ptr gpu_bar0 gpu_bar1 gpu_bar3
+area gsp_mq_buf gsp_notify_buf gsp_rx_wire gsp_log_init gsp_log_intr gsp_log_rm gsp_log_mnoc gsp_log_krnl gsp_log_rmon gsp_log_root gsp_log_dbg gsp_crashcat_buf
+area m2_static_info m2_grctx_info m2_params m2_rpc_body vbios_buf
+# vbios_fwsec.asm has held every size and place of the ROM's microcode against the ROM and each other before these two use them
+allow fwsec_frts address 10                 # the interface's place lies in the program's data; what it reads there it checks itself
+allow ga102_run_fwsec_frts address 1        # the signature's place in the image
+allow ga102_run_fwsec_frts length 1         # the image's length: also held against the buffer
+allow vbios_fwsec turns 3                   # comparisons with the ROM's length and an image's, none of them a loop's end
+allow ga102_run_m2 turns 2                  # the regions of memory: static_summary refuses more than 16; the largest so far

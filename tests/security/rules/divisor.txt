@@ -1,0 +1,53 @@
+# Divisors that come from outside of the function that divides (rules/divisor.py), and what holds each above zero.  FILE | FUNCTION | why
+aarch64/baremetal/platform/boot.s | boot_mark, boot_ms, boot_read_ms | the timer's rate: an image stops at its start with a line where the firmware left it 0
+aarch64/baremetal/platform/efi.s | efi_entry | the timer's rate, looked at before
+aarch64/baremetal/platform/kernel.s | 2 x plat_clock_ns, plat_unix_time | the timer's rate, looked at at the start
+aarch64/baremetal/platform/nitro.s | attest_efi_files | the timer's rate, looked at at the start
+aarch64/baremetal/platform/verify.s | vf_ms | the timer's rate, looked at at the start
+aarch64/baremetal/platform/watchdog.s | TWO, wd_fire, wd_look, wd_served | the timer's rate, looked at at the start
+aarch64/baremetal/platform/efi.s | efi_file_read | the bytes of a part: read so only where the model is in parts, and then parts_open had them from vf_parts
+x86/baremetal/platform/efi.asm | efi_file_read | the bytes of a part, as on ARM64
+aarch64/baremetal/platform/parts.s, x86/baremetal/platform/parts.asm | parts_open | vf_parts lets no part of 0 bytes through: a file longer than PARTS_MAX of them is no such number of parts
+aarch64/baremetal/platform/verify.s, x86/baremetal/platform/verify.asm | vf_mismatch_msg | only where there are two parts or more, whose bytes parts_open had
+x86/baremetal/platform/api.asm | day_of | 100, still in the register from the division before
+x86/baremetal/platform/fmt.asm | put_e, 2 x ryu_digits, 2 x ryu_digits32 | 10 or 100, kept in the register for all of them
+x86/baremetal/platform/rulevm.asm | py_float | 10, still in the register from the division before
+x86/baremetal/platform/clock.asm | 3 x clock_init | the CPU's own ratio, the HPET's period and the rate: each compared with 0, and 1 GHz where nobody names one
+x86/baremetal/platform/clock.asm | measure | the ticks that went by, at least as many as it waits for
+x86/baremetal/platform/clock.asm | clock_ms, plat_unix_time | the rate that clock_init sets, never 0
+x86/baremetal/platform/watchdog.asm | wd_fire, wd_served | the rate that clock_init sets, never 0
+x86/baremetal/platform/pager.asm | vol_read | the volume's block size, compared with 0 where it's first used, a few lines up
+shared/net/drivers/usb_ecm.asm | usbnic_send | an endpoint whose packets have 0 bytes isn't taken from the device's descriptors
+shared/guess.asm, aarch64/guess.s | gs_known, gs_time | the rows of a pass that guesses nothing: one for each request in it, and there is one
+shared/jgram.asm, aarch64/jgram.s | 2 x bound | a power of ten out of a table
+shared/jgram.asm, aarch64/jgram.s | rx_room | the texts that go round: the last one is behind the one where they begin again, or there is none and it's all of them, the empty one with them
+shared/keep_many.inc, aarch64/keep_many.inc | 3 x km_init | the context's tokens, which model_init has above 0, and the shares, where 0 counts as 1
+shared/keep_same.inc | kp_place | the step that a kept prompt goes on by, 1, KP_STEP, or for a test of the GPU engines another power of two, which their command line holds above 0
+aarch64/keep_many.inc | 3 x km_copy | layers and KV heads of a model that has a cache, its context, and a strip's bytes for one token: what km_init took
+shared/threads.asm | 3 x TP_SET_JOB, tp_matmul_q8_0, 2 x tp_bounds, tp_wt_init | the pool's threads, the unit of rows (the kernel's, or 1), a row's numbers and the weights' sum: each at least 1, set by tp_init and the kernels
+shared/threads.asm | 3 x tp_init | domains, where 0 counts as 1, and threads
+shared/threads.asm | tp_plan | the threads of a domain, the one that asks among them
+aarch64/threads.s | 2 x tp_init, tp_matmul_q8_0, tp_run_claims, 2 x tp_work | the pool's threads and constants
+gpu/arm64/main.s | us_since | the timer's rate, for a line about speed; 0 gives 0
+gpu/arm64/prog_nv.inc | 2 x place, src_stride | the values of a type's block, out of our own table
+gpu/bm/runtime/ops/prog.asm | place | the values of a type's block, out of our own table
+gpu/arm64/prog_nv.inc | 2 x mine_rows | the largest power of two in a row's bytes, 256 at most, and a multiple of them; a tensor has rows of some bytes
+gpu/bm/linux/pick_card.inc | pick_card | how many GPUs have as much memory free as the first of them: that one is among them
+gpu/bm/linux/fill.inc | fill_these | how many parts: a constant of each caller, or the places for requests
+gpu/bm/runtime/ops/prog.asm | plan_perm, perm_src | a permutation without heads is none (plan_perm goes to .none)
+gpu/bm/runtime/ops/prog.asm | q35_untried | the KV heads, compared with 0 when they are read
+gpu/bm/runtime/ops/prog.asm | rope_static | twice the rotary numbers of a head, in a program that has any
+gpu/bm/runtime/ops/prog.asm | up_one | a row's bytes on the card, which place made of a row with values
+gpu/bm/runtime/ops/slots.inc | 2 x sl_part_holds | the KV heads and a head's numbers of a call, compared with 0 at the top
+gpu/bm/runtime/ops/slots.inc | sl_side_on | two requests or more are in the pass, and there are as many places
+gpu/bm/many_guess.inc | mg_add | the writers from this one on: it's one of them itself
+gpu/bm/runtime/ops/tok.asm | ops_bench_ids | the vocabulary of a model that has started: a measurement
+gpu/metal/main.s | run_bench | the vocabulary of a model that has started: a measurement
+gpu/metal/prog.s | eval | the program's own division: by 0 it is 0, as on the other engines (prog.asm .divz)
+gpu/vfio/amd/kfd_shim.asm | kfd_enqueue | a kernel's workgroup, a constant of the call that launches it
+gpu/vfio/amd/load.inc | model_load | a block of the check file: LD_MINBLK bytes at least
+gpu/vfio/amd/load.inc | rate | microseconds, 1 where there were none
+gpu/vfio/amd/tests.inc | clk_test | a hundred times the ticks that a launch took, compared with 0
+gpu/vfio/plat.asm | tsc_calibrate | nanoseconds over a sleep of 20 ms
+shared/guess.asm, aarch64/guess.s | 2 x gs_ask | the tokens to expect without guesses, one for each request; and the time of a pass, that of a plain one or more, which isn't 0 there
+shared/guess_rows.inc | gr_add | the requests of the pass less those that have been asked: the one at hand is one of them

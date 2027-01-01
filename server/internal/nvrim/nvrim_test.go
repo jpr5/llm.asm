@@ -288,6 +288,27 @@ func TestRefused(t *testing.T) {
 		{"a document type", func(w *world) {
 			w.c.RIMs[driverID] = append([]byte(`<!DOCTYPE a [<!ENTITY b "c">]>`), w.c.RIMs[driverID]...)
 		}, []string{"it has a document type"}},
+		{"deep inside the signed part", func(w *world) {
+			deep := strings.Repeat("<a>", 900) + strings.Repeat("<?p?>", 200000) + strings.Repeat("</a>", 900)
+			w.c.RIMs[driverID] = bytes.Replace(w.c.RIMs[driverID], []byte("</ds:SignedInfo>"), []byte(deep+"</ds:SignedInfo>"), 1)
+		}, []string{"larger or deeper"}},
+		{"deep beside it", func(w *world) {
+			deep := strings.Repeat("<a>", 900) + strings.Repeat("<b/>", 200000) + strings.Repeat("</a>", 900)
+			w.c.RIMs[driverID] = bytes.Replace(w.c.RIMs[driverID], []byte("<ds:Signature "), []byte(deep+"<ds:Signature "), 1)
+		}, []string{"larger or deeper"}},
+		{"wide", func(w *world) {
+			w.c.RIMs[driverID] = bytes.Replace(w.c.RIMs[driverID], []byte("<ds:Signature "), []byte(strings.Repeat("<b/>", mostParts)+"<ds:Signature "), 1)
+		}, []string{"larger or deeper"}},
+		{"many attributes", func(w *world) {
+			w.c.RIMs[driverID] = bytes.Replace(w.c.RIMs[driverID], []byte("<ds:Signature "), []byte("<b "+strings.Repeat(`c="" `, mostParts)+"/><ds:Signature "), 1)
+		}, []string{"larger or deeper"}},
+		{"many namespaces", func(w *world) {
+			s := ""
+			for i := range mostSpaces {
+				s += fmt.Sprintf(`xmlns:c%d="d" `, i)
+			}
+			w.c.RIMs[driverID] = bytes.Replace(w.c.RIMs[driverID], []byte("<ds:Signature "), []byte("<b "+s+"/><ds:Signature "), 1)
+		}, []string{"larger or deeper"}},
 		{"nothing active", func(w *world) { w.c.RIMs[driverID] = w.file(driver(resource(1, "False", hash(2)))) }, []string{"no active entry"}},
 		{"a value too short", func(w *world) { w.c.RIMs[driverID] = w.file(driver(resource(1, "True", "02"))) }, []string{"entry 1: value 0 is not 48 bytes"}},
 		{"an entry in both", func(w *world) { w.c.RIMs[driverID] = w.file(driver(resource(2, "True", hash(3)))) }, []string{"both have entry 2"}},
@@ -420,5 +441,21 @@ func TestFetch(t *testing.T) {
 	none := service(func(*http.Request) (int, []byte) { return 404, nil })
 	if _, err := fetch(context.Background(), none, w.g); err == nil || !strings.Contains(err.Error(), "driver 595.1.2") || !strings.Contains(err.Error(), "404") {
 		t.Errorf("no file: %v", err)
+	}
+}
+
+// more is an answer without an end.
+type more struct{ given int }
+
+func (m *more) Read(b []byte) (int, error) { clear(b); m.given += len(b); return len(b), nil }
+func (m *more) Close() error               { return nil }
+func (m *more) Do(*http.Request) (*http.Response, error) {
+	return &http.Response{StatusCode: http.StatusOK, Body: m}, nil
+}
+
+func TestAnswersOfNVIDIAEnd(t *testing.T) {
+	m := &more{}
+	if b, err := ask(t.Context(), m, "GET", "https://x.invalid/", nil); err != nil || len(b) > 4<<20 || m.given > 9<<20 {
+		t.Errorf("%d bytes kept, %d read, %v", len(b), m.given, err)
 	}
 }

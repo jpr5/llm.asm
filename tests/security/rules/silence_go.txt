@@ -1,0 +1,54 @@
+# Errors in Go that nobody hears of (rules/silence_go.py), and why the error means the same as the no, or who hears of it all the same.
+# FILE | FUNCTION.CALLED | why
+# --- the server
+server/attest.go | attestFiles.Executable | /proc/self/exe in its place, which is this very program; what can't be hashed ends the start
+server/attest_auto.go | has.Stat, dmi.ReadFile | what isn't seen isn't used: the server attests by nothing then, and its first lines and /v1/attestation say why
+server/cpus.go | readProcCgroup.Open, readProcCgroup.ReadFull, readHead.ReadFull | a limit that can't be read is none: it chooses the number of threads alone
+server/engine.go | reap.Wait4 | no child has ended; the loop asks again with the next signal
+server/fetch.go | present.Stat | no check file: the whole model is read and compared instead
+server/fetch.go | openPart.Lstat | the file is opened anew, by the caller's loop
+server/fetch.go | ensureModel.Stat | how far another server has come, for the log; it waits all the same
+server/fetch.go | 2 x roomFor.Stat | a file that can't be seen counts as one that has to be fetched: more room is asked for, not less
+server/fetch.go | download.Open | the folder, to be written out; a file system without that has none to lose
+server/fetch.go | sameName.EvalSymlinks | a folder that isn't there yet: its name is compared as it is
+server/fetch.go | sameName.Stat | neither has to be there; two that are there and can't be looked at can't be written either
+server/filesstay.go | filesStay.Stat | without a size and a time nothing counts as unchanged: no evidence, and it says so
+server/promptmode.go | qwen35Model.Open, qwen35Model.ReadFull | the same
+server/promptmode.go | readCPUInfo.ReadFile | a CPU that isn't known gets the prompt mode that every one has
+server/main.go | memAvailable.ReadFile | a machine without /proc/meminfo: as many workers as were asked for
+server/main.go | startupTimeout.Stat, main.Stat | a size, for a time limit and a guess at the memory; the engine says what is wrong with the file
+server/memlimit.go | cgroupMemLimit.ReadFile | a limit that can't be read is none; the kernel holds it all the same
+server/modelcheck.go | pinnedSums.ReadFile | without a pinned sum the model is read once more for its check file: more is checked, not less
+server/filesstay.go | statModel.Stat, hash.Stat | nothing counts as unchanged then, and there is no receipt
+server/receipt.go | receiptLoad.Stat | nothing counts as unchanged then, and there is no receipt
+# --- its packages, and tie build
+server/internal/imagebuild/reference.go | NewRunner.LookPath, NewRunner.Output | a program that isn't there or doesn't answer is no help: the next one is asked, and at the end ErrNoRunner says it
+server/internal/imagebuild/registry.go | storedLogin.UserHomeDir | without a home the other places are looked at; none: no login
+server/internal/imagebuild/registry.go | failure.ReadAll | what a registry says beside its status, for the message
+server/internal/imagebuild/row.go | Checkout.Stat | the next folder up; at the top it says that this is no checkout
+server/internal/imagebuild/row.go | git.Output | a tag, a commit or a date that isn't there is empty, and refused or named "dev"; whether there are changes asks revision, for which an error is one
+server/internal/imagebuild/row.go | revision.Output | an error counts as changes: -dirty
+server/internal/modelparts/modelparts.go | 2 x Files.Stat | the engine opens the same names, and says which one is missing or can't be opened
+server/internal/nvdriver/nvdriver.go | Loaded.Stat, Loaded.ReadFile | for a warning that the driver is old; the engine asks the driver itself
+server/internal/onefile/onefile.go | OpenNoLink.Lstat | refused, as a name that leads somewhere else by now
+server/internal/splitnet/sockets_unix.go | sockets.Socketpair | the next lines give the error back, behind the lock
+# --- tie
+server/cmd/tie/chip.go | executable.Stat, ownBuild.EvalSymlinks, findEngine.LookPath | not a program that can be run: the next place is looked at, and at the end tie says that there is none
+server/cmd/tie/chip.go | chipModel.Stat | the file is fetched again
+server/cmd/tie/serve.go | programs.Executable, programs.EvalSymlinks | the next place is looked at, and at the end it says what it hasn't found
+server/cmd/tie/serve.go | 2 x memoryFree.ReadFile | how much memory there is isn't known: the model isn't refused for it
+server/cmd/tie/start.go | answers.Do | not up yet: it is asked again until the time is over, and that is said
+server/cmd/tie/start.go | answers.ReadAll | how far the server says it is, to be shown
+server/cmd/tie/start.go | remove.Run | what the cloud says next counts: what is left is listed, with the commands to remove it
+server/cmd/tie/steer.go | cmdSteer.Stat | the file is opened next, with its error
+server/cmd/tie/tdx.go | exists.Stat | what isn't seen is fetched, and an old file is never overwritten without a word
+server/internal/start/aws.go, server/internal/start/azure.go, server/internal/start/google.go | Console.Run | the machine's console beside an error, if there is one
+server/internal/start/azure.go | Price.Do | no price is shown
+server/internal/start/region.go | OwnRegion.Run | no region of the user's own: the default is named and shown before anything is made
+# --- the program that starts the sealed image
+server/cmd/tie-boot/main_linux.go | findPartition.ReadFile | looked for again until the time is over, which is an error
+server/cmd/tie-boot/main_linux.go | 2 x checkKernel.ReadFile | refused: only the one right value goes on
+server/cmd/tie-boot/main_linux.go | selftestModules.ReadFile, selftestClosed.ReadFile, selftestRunning.Readlink, selftestRunning.ReadFile, selftestRunning.Open | the test image's own checks, which name the error or the program that has ended meanwhile
+server/cmd/tie-boot/net_linux.go | dhcp.Recvfrom | no answer yet: asked again until the time is over, which is an error
+server/cmd/tie/serve_mtp.go | namesOf.Open, namesOf.Stat | the file's own name alone is compared; whether it can be used, the server and the engine say
+server/internal/modelgate/layer.go | openedBy.Stat | handed to the caller behind the next line

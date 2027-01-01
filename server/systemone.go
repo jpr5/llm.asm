@@ -1,4 +1,4 @@
-//go:build !gpu
+//go:build !gpu && !nodecide
 
 package main
 
@@ -26,7 +26,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
@@ -37,6 +36,7 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -231,16 +231,44 @@ func softmaxT(z []float64, t float64) []float64 {
 // jObject is a JSON object with its keys in the order of the document (a
 // key written twice keeps its first place and its last value, as in Python).
 type jObject struct {
-	keys []string
-	vals map[string]any
+	keys  []string
+	vals  []any
+	where map[string]int // of many keys: their places.  (A map for each small object would take ten times the object's text.)
+}
+
+func (o *jObject) place(k string) int {
+	if o.where == nil {
+		return slices.Index(o.keys, k)
+	}
+	if i, ok := o.where[k]; ok {
+		return i
+	}
+	return -1
+}
+
+func (o *jObject) set(k string, v any) {
+	if i := o.place(k); i >= 0 {
+		o.vals[i] = v
+		return
+	}
+	o.keys, o.vals = append(o.keys, k), append(o.vals, v)
+	if o.where != nil {
+		o.where[k] = len(o.keys) - 1
+	} else if len(o.keys) > few {
+		o.where = make(map[string]int, 4*few)
+		for i, have := range o.keys {
+			o.where[have] = i
+		}
+	}
 }
 
 func (o *jObject) get(k string) (any, bool) {
-	if o == nil {
-		return nil, false
+	if o != nil {
+		if i := o.place(k); i >= 0 {
+			return o.vals[i], true
+		}
 	}
-	v, ok := o.vals[k]
-	return v, ok
+	return nil, false
 }
 
 // decodeOrdered parses one JSON value: nil, bool, string, json.Number,
@@ -259,7 +287,7 @@ func decodeOrdered(dec *json.Decoder, depth int) (any, error) {
 	}
 	switch d {
 	case '{':
-		o := &jObject{vals: map[string]any{}}
+		o := &jObject{}
 		for dec.More() {
 			kt, err := dec.Token()
 			if err != nil {
@@ -270,10 +298,7 @@ func decodeOrdered(dec *json.Decoder, depth int) (any, error) {
 			if err != nil {
 				return nil, err
 			}
-			if _, dup := o.vals[k]; !dup {
-				o.keys = append(o.keys, k)
-			}
-			o.vals[k] = v
+			o.set(k, v)
 		}
 		_, err := dec.Token()
 		return o, err
@@ -360,60 +385,99 @@ func pyNumber(n json.Number) string {
 	return pyFloat(f)
 }
 
-// pyLstrip is Python's str.lstrip(): leading white space removed.
-func pyLstrip(s string) string {
-	return strings.TrimLeftFunc(s, func(r rune) bool {
-		return unicode.IsSpace(r) || (r >= 0x1c && r <= 0x1f)
-	})
+// kevText writes JSON values as the text that the model reads (kev/api.py `render`): field names stay as labels, lists
+// become "- " items.  All of a request's texts take from one room, what an engine frame holds: indentation makes a text
+// many times as long as its JSON, so what is too long is noticed as it is written, and not once it is there.
+type kevText struct {
+	b     strings.Builder
+	room  int
+	strip bool // white space goes until something else comes (Python's str.lstrip on what a list's item is)
+	over  bool
 }
 
-// kevRender flattens a JSON value into the text the model reads (kev/api.py
-// `render`): field names stay as labels, lists become "- " items.
-func kevRender(v any, indent int) string {
-	pad := strings.Repeat("  ", indent)
+func (t *kevText) put(s string) {
+	if t.strip {
+		s = strings.TrimLeftFunc(s, func(r rune) bool { return unicode.IsSpace(r) || (r >= 0x1c && r <= 0x1f) })
+		t.strip = s == ""
+	}
+	if t.over = t.over || len(s) > t.room; !t.over {
+		t.room -= len(s)
+		t.b.WriteString(s)
+	}
+}
+
+func (t *kevText) render(v any, indent int) {
+	pad := func() {
+		for range indent {
+			t.put("  ")
+		}
+	}
 	switch x := v.(type) {
-	case nil:
-		return ""
 	case string:
-		return x
+		t.put(x)
 	case bool:
 		if x {
-			return "True"
+			t.put("True")
+		} else {
+			t.put("False")
 		}
-		return "False"
 	case json.Number:
-		return pyNumber(x)
+		t.put(pyNumber(x))
 	case []any:
-		lines := make([]string, len(x))
 		for i, e := range x {
-			if s, ok := e.(string); ok {
-				lines[i] = pad + "- " + s
-			} else {
-				lines[i] = pad + "- " + pyLstrip(kevRender(e, indent+1))
+			if t.over {
+				return
 			}
+			if i > 0 {
+				t.put("\n")
+			}
+			pad()
+			t.put("- ")
+			_, text := e.(string)
+			t.strip = !text
+			t.render(e, indent+1)
+			t.strip = false
 		}
-		return strings.Join(lines, "\n")
 	case *jObject:
-		lines := make([]string, len(x.keys))
 		for i, k := range x.keys {
-			e := x.vals[k]
-			switch e.(type) {
+			if t.over {
+				return
+			}
+			if i > 0 {
+				t.put("\n")
+			}
+			pad()
+			t.put(k)
+			switch e := x.vals[i].(type) {
 			case *jObject, []any:
-				lines[i] = pad + k + ":\n" + kevRender(e, indent+1)
+				t.put(":\n")
+				t.render(e, indent+1)
 			default:
-				lines[i] = pad + k + ": " + kevRender(e, 0)
+				t.put(": ")
+				t.render(e, 0)
 			}
 		}
-		return strings.Join(lines, "\n")
 	}
-	return ""
 }
 
-func kevOptionText(name string, desc any) string {
-	if s, ok := desc.(string); desc == nil || (ok && s == "") {
-		return name
+// of is the text of one value.
+func (t *kevText) of(v any) string {
+	t.b.Reset()
+	t.strip = false
+	t.render(v, 0)
+	return t.b.String()
+}
+
+// option is an option's text: its name, and what there is to say about it.
+func (t *kevText) option(name string, desc any) string {
+	t.b.Reset()
+	t.strip = false
+	t.put(name)
+	if s, ok := desc.(string); desc != nil && !(ok && s == "") {
+		t.put(": ")
+		t.render(desc, 0)
 	}
-	return name + ": " + kevRender(desc, 0)
+	return t.b.String()
 }
 
 var kevSpecialRE = regexp.MustCompile(`<\|([A-Za-z0-9_]+)\|>`)
@@ -445,7 +509,7 @@ type kevError struct {
 }
 
 func kevBad(format string, a ...any) *kevError {
-	return &kevError{http.StatusUnprocessableEntity, fmt.Sprintf(format, a...)}
+	return &kevError{http.StatusUnprocessableEntity, fmt.Sprintf(format, briefly(a)...)}
 }
 
 func (s *Server) parseSystemOne(doc any) (*parsedSystemOne, *kevError) {
@@ -475,8 +539,10 @@ func (s *Server) parseSystemOne(doc any) (*parsedSystemOne, *kevError) {
 		return nil, kevBad("questions must be an object with at least one question")
 	}
 	marks := 0
-	for _, id := range qs.keys {
-		qo, ok := qs.vals[id].(*jObject)
+	room := s.eng.Info().room()
+	texts := &kevText{room: room}
+	for i, id := range qs.keys {
+		qo, ok := qs.vals[i].(*jObject)
 		if !ok {
 			return nil, kevBad("questions.%s must be an object", id)
 		}
@@ -485,7 +551,7 @@ func (s *Server) parseSystemOne(doc any) (*parsedSystemOne, *kevError) {
 			q.typ, _ = t.(string)
 		}
 		instr, _ := qo.get("instructions")
-		q.instr = kevRender(instr, 0)
+		q.instr = texts.of(instr)
 		crit, _ := qo.get("criteria")
 		switch q.typ {
 		case "noul":
@@ -496,15 +562,15 @@ func (s *Server) parseSystemOne(doc any) (*parsedSystemOne, *kevError) {
 			no, _ := c.get("false")
 			yes, _ := c.get("true")
 			q.keys = []string{"false", "true"}
-			q.options = []string{kevOptionText("no", no), kevOptionText("yes", yes)}
+			q.options = []string{texts.option("no", no), texts.option("yes", yes)}
 		case "choice":
 			c, isObj := crit.(*jObject)
 			if !isObj || len(c.keys) < 1 || len(c.keys) > kevMaxOptions {
 				return nil, kevBad("questions.%s.criteria must be an object with 1..%d options", id, kevMaxOptions)
 			}
-			for _, k := range c.keys {
+			for i, k := range c.keys {
 				q.keys = append(q.keys, k)
-				q.options = append(q.options, kevOptionText(k, c.vals[k]))
+				q.options = append(q.options, texts.option(k, c.vals[i]))
 			}
 		case "score":
 			c, isList := crit.([]any)
@@ -513,7 +579,7 @@ func (s *Server) parseSystemOne(doc any) (*parsedSystemOne, *kevError) {
 			}
 			for i, lv := range c {
 				q.keys = append(q.keys, strconv.Itoa(i))
-				q.options = append(q.options, kevRender(lv, 0))
+				q.options = append(q.options, texts.of(lv))
 			}
 		default:
 			return nil, kevBad("questions.%s.type must be noul, choice or score", id)
@@ -536,9 +602,15 @@ func (s *Server) parseSystemOne(doc any) (*parsedSystemOne, *kevError) {
 		}
 		return append(dst, Segment{Kind: segText, Text: kevUserText(t)}), nil
 	}
+	tooLong := kevBad("the request is too long: the state, the questions and their options must fit "+
+		"one engine frame (%d bytes)", room)
+	about := texts.of(state)
+	if texts.over {
+		return nil, tooLong
+	}
 	var e *kevError
 	p.point.Prefix = []Segment{tok(h.State)}
-	if p.point.Prefix, e = text(p.point.Prefix, kevRender(state, 0)); e != nil {
+	if p.point.Prefix, e = text(p.point.Prefix, about); e != nil {
 		return nil, e
 	}
 	for _, q := range p.questions {
@@ -559,10 +631,9 @@ func (s *Server) parseSystemOne(doc any) (*parsedSystemOne, *kevError) {
 		group = append(group, []Segment{tok(h.Decide)})
 		p.point.Groups = append(p.point.Groups, group)
 	}
-	if _, err := p.point.Encode(); err != nil {
+	if _, err := p.point.Encode(room); err != nil {
 		if errors.Is(err, errPayloadTooLarge) {
-			return nil, kevBad("the request is too long: the state, the questions and their options must fit "+
-				"one engine frame (%d bytes)", maxRequestPayload)
+			return nil, tooLong
 		}
 		return nil, kevBad("too many questions or options for one request")
 	}
@@ -718,26 +789,25 @@ func (w *jw) answer(q kevQuestion, p []float64) {
 	w.WriteByte('}')
 }
 
+// kevRefuse is fail in the form of Kev's server, which says 422 of a request that it doesn't take.
+func (s *Server) kevRefuse(w http.ResponseWriter, r *http.Request, e *apiError) {
+	status := e.status
+	if status == http.StatusBadRequest {
+		status = http.StatusUnprocessableEntity
+	}
+	s.kevFail(w, r, status, e.code, e.msg)
+}
+
 func (s *Server) answerSystemOne(w http.ResponseWriter, r *http.Request) {
 	info, _ := r.Context().Value(ctxKey{}).(*logInfo)
 	if info == nil {
 		info = &logInfo{}
 	}
 	if s.draining.Load() {
-		s.kevFail(w, r, http.StatusServiceUnavailable, "shutting_down", "server is shutting down")
+		s.kevRefuse(w, r, errShuttingDown)
 		return
 	}
 	body, err := s.readBody(w, r)
-	if errors.Is(err, errOverShare) {
-		w.Header().Set("Connection", "close")
-		s.kevFail(w, r, errOthersWait.status, errOthersWait.code, errOthersWait.msg)
-		return
-	}
-	var se *shapeError
-	if errors.As(err, &se) {
-		s.kevFail(w, r, http.StatusUnprocessableEntity, "body_too_complex", "request body too complex: "+se.msg)
-		return
-	}
 	var doc any
 	if err == nil {
 		dec := json.NewDecoder(bytes.NewReader(body))
@@ -750,19 +820,15 @@ func (s *Server) answerSystemOne(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err != nil {
-		var mbe *http.MaxBytesError
-		if errors.As(err, &mbe) {
-			s.kevFail(w, r, http.StatusRequestEntityTooLarge, "body_too_large",
-				fmt.Sprintf("request body exceeds %d bytes", s.cfg.MaxBodyBytes))
-			return
-		}
-		if errors.Is(err, os.ErrDeadlineExceeded) {
-			s.kevFail(w, r, errBodyTooSlow.status, errBodyTooSlow.code, errBodyTooSlow.msg)
-			return
-		}
-		s.kevFail(w, r, http.StatusUnprocessableEntity, "invalid_json", "invalid JSON body: "+err.Error())
+		s.kevRefuse(w, r, s.bodyFailure(w, err))
 		return
 	}
+	fields := readFields(body, systemOneRequest{})
+	if fields.twice {
+		s.kevRefuse(w, r, s.bodyFailure(w, errTwice))
+		return
+	}
+	sayUnused(w.Header(), string(fields.found))
 	p, ke := s.parseSystemOne(doc)
 	if ke != nil {
 		s.kevFail(w, r, ke.status, "invalid_value", ke.detail)
@@ -772,40 +838,14 @@ func (s *Server) answerSystemOne(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := s.requestTime(r.Context())
 	defer cancel()
-	admitted(r)
 	tq := time.Now()
-	release, err := s.queue.AcquireFor(ctx, s.clientOf(r))
-	info.queueWait = time.Since(tq)
-	if err != nil {
-		switch {
-		case errors.Is(err, errOverShare):
-			s.kevFail(w, r, errOthersWait.status, errOthersWait.code, errOthersWait.msg)
-		case errors.Is(err, errQueueFull):
-			s.kevFail(w, r, http.StatusServiceUnavailable, "queue_full", "too many requests waiting; retry later")
-		case errors.Is(err, errTooLong):
-			s.kevFail(w, r, apiTooLong.status, apiTooLong.code, apiTooLong.msg)
-		case errors.Is(err, context.DeadlineExceeded):
-			s.kevFail(w, r, http.StatusGatewayTimeout, "timeout", "timed out waiting for the engine")
-		default:
-			info.errCode = "client_closed"
-			s.metrics.Request(499)
-		}
-		return
-	}
-	release = engineDone(r, release)
-	defer release()
-	if !s.eng.Ready() {
-		s.kevFail(w, r, http.StatusServiceUnavailable, "engine_unavailable", "the engine is not ready")
-		return
-	}
-
-	ans := s.answers.open(s.clientOf(r))
-	if ans == nil {
-		release()
-		s.kevFail(w, r, apiAnswersFull.status, apiAnswersFull.code, apiAnswersFull.msg)
+	refuse := func(e *apiError) { s.kevRefuse(w, r, e) }
+	release, ans := s.acquireFor(ctx, r, info, nil, refuse)
+	if release == nil {
 		return
 	}
 	defer ans.close()
+	defer release()
 	over := ans.take(8 * len(body)) // the answer's text: names and options of the request
 	vectors := 0
 	p.point.Keep = func(n int) error {
@@ -847,36 +887,14 @@ func (s *Server) answerSystemOne(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err != nil {
-		var ee *EngineError
-		switch {
-		case r.Context().Err() != nil && !errors.Is(ctx.Err(), context.DeadlineExceeded):
-			info.stop = "cancelled"
-			if s.draining.Load() {
-				s.kevFail(w, r, http.StatusServiceUnavailable, "shutting_down", "server is shutting down")
-				return
-			}
-			info.errCode = "client_closed"
-			s.metrics.Request(499)
-		case errors.Is(err, errAnswerTooLarge), errors.Is(err, errAnswersFull):
-			e := s.engineFailure(ctx, err)
-			s.kevFail(w, r, e.status, e.code, e.msg)
-		case errors.As(err, &ee) && ee.Code == errPromptLen:
-			s.kevFail(w, r, http.StatusUnprocessableEntity, "context_length_exceeded", fmt.Sprintf(
-				"the state plus a question does not fit the context (%d tokens), or the request does not fit the "+
+		s.noAnswerFor(ctx, r, info, err, func(e *apiError) {
+			if e.code == "context_length_exceeded" {
+				e.msg = fmt.Sprintf("the state plus a question does not fit the context (%d tokens), or the request does not fit the "+
 					"engine's prompt buffer (%d slots: one per byte of text and one per delimiter)",
-				s.eng.Info().MaxSeq, s.eng.Info().MaxPrompt))
-		case errors.As(err, &ee) && ee.BadRequest():
-			s.kevFail(w, r, http.StatusUnprocessableEntity, "invalid_value", "engine rejected the request: "+ee.Msg)
-		case errors.As(err, &ee) && ee.Code == errNotFinite:
-			s.kevFail(w, r, http.StatusInternalServerError, "output_not_finite", ee.Msg)
-		case errors.Is(err, errEngineUnavailable):
-			s.kevFail(w, r, http.StatusServiceUnavailable, "engine_unavailable", "the engine is not ready")
-		case errors.Is(ctx.Err(), context.DeadlineExceeded):
-			s.kevFail(w, r, http.StatusGatewayTimeout, "timeout", "request timed out")
-		default:
-			s.log.Error("engine failure", "err", err)
-			s.kevFail(w, r, http.StatusInternalServerError, "engine_error", "engine failure")
-		}
+					s.eng.Info().MaxSeq, s.eng.Info().MaxPrompt)
+			}
+			refuse(e)
+		})
 		return
 	}
 

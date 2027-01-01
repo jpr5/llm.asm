@@ -1,0 +1,153 @@
+# Every multiplication in the code that reads a model file on a CPU, and what holds its product (rules/sizes.py looks that
+# each function has its line, and as many as it says).  FILE | FUNCTION=HOW-MANY .. | what holds the products
+#
+# The limits: a number of a file is 32 bits when it is kept.  A width is at most MODEL_MAX_K (32768), the heads' width together too,
+# the layers MODEL_MAX_LAYERS (255), the vocabulary GG_MAX_VOCAB (2^20), experts 512, and gg_tensor refuses a matrix whose rows are
+# longer than MODEL_MAX_K or whose bytes don't lie in the file.
+
+# --- x86-64: how many rows and columns a tensor has to have
+shared/gguf.asm | 2 x MR_W, MR_W_GM | heads (or KV heads, which divide them) x a head's width: gg_header and gg_header_gm hold it to MODEL_MAX_K before
+shared/gguf.asm | MR_W_IK | relative positions x heads, each held by gg_header_ik; the matrix isn't put through a row's buffer
+shared/gguf.asm | 6 x MR_W_Q35 | heads x width as above; the linear layers' heads and their width by gg_header (LIN_*: fixed widths, heads up to a limit)
+shared/gguf.asm | 3 x MR_W_X | experts (at most 512) x their width or x the model's (each held by its family's header, at most MODEL_MAX_K): 32 bits hold it, and it is a number of rows, not a row
+shared/gguf.asm | MR_MAT | bytes a row x rows of one group, 64 bits, for the size of the image, which gg_rows holds each write against
+shared/gguf.asm | 8 x gg_tensor | bytes a row x rows in 64 bits: a row has at most 32768 numbers, or twice as many where it is copied, rows are below 2^32; then held against the file's size.  The experts' product with its carry
+# --- x86-64: the numbers of the head
+shared/gguf.asm | 11 x gg_beside | heads x width x layers, at most 2^15 x 2^8, Qwen4's streams (2 to 8) x the width, and a running state, heads x width x size x layers of a header that was checked, at most 2^45 x 2^8 floats: what memory a start will take, for a line and a limit
+shared/gguf.asm | gg_skip_value | an array's count x its items' size, with the carry
+shared/gguf.asm | gg_header | heads x a head's width, two numbers of 32 bits in 64, held to MODEL_MAX_K right there
+shared/gguf.asm | gg_header_gh | groups x state, 64 bits of two of 32, held to MODEL_MAX_K right there
+shared/gguf.asm | 2 x gg_header_gh | the inner width x the model's, both at most MODEL_MAX_K: bytes that the image needs more
+shared/gguf.asm | 2 x gg_header_gm | heads x a head's width, held to MODEL_MAX_K right there; a layer's KV heads (at most 255) x the same
+shared/gguf.asm | 2 x gg_header_ik | the loop's count (at most IK_MAX_V, checked right before) x its layers, held to IK_MAX_V right after; relative_length x an extent, each held right before (2^6 x 2^20), held to IK_MAX_TAB right after
+shared/gguf.asm | gg_q4_check | n-grams - 1 (at most 7) x heads each (32 bits), held to Q4_MAX_PH right there
+# --- x86-64: where a tensor's rows go in the image; the first pass adds up the same products and the image is as large as their sum
+shared/gguf.asm | gg_gh_rows, 2 x gg_walk, 2 x gg_walk_gm, gg_gm_layer, gg_walk35, 2 x gg_walk_ext | heads x width, or layers x width: gg_tensor has the rows, gg_rows the place
+shared/gguf.asm | 4 x gg_walk_q4 | streams (at most 8) x width: a row of that is held by gg_tensor; indexer heads (16) x width (256); the table's heads (32) x width, 64 bits, has to be the model's
+shared/gguf.asm | gg_part | bytes a row x a row's number inside a tensor that gg_tensor has passed
+shared/gguf.asm | 2 x gg_e_mat, 3 x gg_adv_own, gg_e_dup, gg_e_q6m, gg_e_lmat, 2 x gg_e_qkvmix, 2 x gg_e_f32m, gg_e_fmat, 2 x gg_e_nvm, 2 x gg_e_mx | bytes a row x rows of a tensor that gg_tensor has passed, 64 bits
+shared/gguf.asm | gg_own | a matrix' number in a stack x its rows: no more than the stack's rows (gg_tensor), 32 bits
+shared/gguf.asm | 2 x gg_mx_mine | a matrix' number in a stack x its rows: no more than the stack's rows (gg_tensor); a row's bytes x such a row's number, 64 bits: a place in the image, which gg_rows holds each write against
+shared/gguf.asm | 4 x gg_copy_layout | the same for the copies of a group: heads x width, times a row's bytes
+shared/gguf.asm | gg_gh_conv, 3 x gg_e_conv | taps (4) x channels: twice the keys' width and the values', held by gg_header
+shared/gguf.asm | 2 x gg_e_trn, 2 x gg_e_tab | rows x columns of a tensor that gg_tensor has passed, with 15 floats more a row in the table
+shared/gguf.asm | 2 x gg_e_qhalf, 4 x gg_e_baf, 4 x gg_e_ssmin | a row's number by head and part, each below its count: smaller than the rows that gg_tensor has passed
+shared/gguf.asm | 4 x gg_rows | bytes a row x rows, held against the image's size right there, for both places; the file's side by gg_tensor
+# --- x86-64: no size
+shared/gguf.asm | gg_fnv, gg_whole, gg_spm_post, gg_spm_find, gg_e_tok, gg_gm_ranks | hashes: what the table takes of them is masked or shifted
+shared/gguf_rows.inc | gg_vdec | a weight's code x its scale (3 and 6 bits)
+shared/gguf_cr.inc | cr_rowb | a row's groups of 256 weights x a group's bytes: a width that gg_tensor has held to MODEL_MAX_K
+shared/gguf_ds.inc | 9 x gg_ds_shape | two numbers of 32 bits in 64: widths and rows are held to DS_MAX_ROW or a list's length right there, HCN^2 by HCN x the width behind it, and the indexer's query, which gg_tensor compares with the tensor's own rows, by its key's width
+shared/gguf_rows.inc | gg_row_bytes | blocks of a row x a block's bytes, with the carry: 0 if it doesn't fit
+shared/gguf.asm | gg_frowb | blocks of a row x a block's bytes: gg_tensor refuses every width but the model's before a row is read
+shared/gguf.asm | gg_e_pconv | a row's number, below the tensor's rows, x bytes a row of a tensor that gg_tensor has passed
+shared/gguf.asm | gg_unfuse | bytes a row x rows of the upper part, with the carry, and the sum with the place in the file too; gg_tensor looks at both parts after it
+
+# --- ARM64: how many rows and columns, and the bytes of a tensor
+aarch64/gguf.s | 4 x gg_look, 2 x gg_look_tensor | blocks x their bytes x rows: where numbers are looked for, inside the bytes that have been read (gg_look also comes by tensors that nobody uses, whose product may be anything)
+aarch64/gguf.s | MR_GET_IK, 4 x MR_GET_ANY | as MR_W_IK and MR_W_X: relative positions x heads, indexer heads x width, experts x their width or the model's
+aarch64/gguf.s | 3 x MR_F16M, 4 x MR_TRN, 3 x MR_TAB, 2 x PLAN_F32M, 2 x PLAN_FMAT | rows x columns that gg_tensor compares with the tensor's own, 64 bits
+aarch64/gguf.s | 2 x GO_MXRUN, 3 x IK_NVRUN | blocks of a row (at most 32768 numbers) x a block's bytes x rows, for gg_tensor; a record in the table of tensors
+aarch64/gguf.s | 6 x gg_tensor | bytes a row x rows in 64 bits, then held against the file's size; the experts' product with its high half; two records in the table of tensors
+aarch64/gguf.s | 2 x gg_skip_value | an array's count x its items' size, with the high half
+aarch64/gguf.s | gg_form | two digits: at most 99, and held to TPL_LAST or to the numbers that are asked for one by one
+aarch64/gguf.s | gg_q4_check, 2 x gg_header_ik, 2 x gg_header_gm | as on x86-64: each is held to its limit right there
+# --- ARM64: tables whose length is fixed, by a number that is below it
+aarch64/gguf.s | MR_RULE_XQ5, MR_FMAT, gg_parse, 2 x gg_classify | a tensor's record: gg_classify gives a number below the table's length, or none; a layer's number below MODEL_MAX_LAYERS
+aarch64/gguf.s | gg_form | the form's number, at most TPL_LAST (looked at just before), times the bytes of a row
+aarch64/gguf.s | 3 x gg_unfuse, 2 x gg_tname | the record of a tensor in its fixed table: a kind of the list in model_rules.inc (MR_JOIN), of a layer that is there (gg_tname's number is one of the table's)
+aarch64/gguf.s | 2 x gg_add_proj, 2 x gg_tpl_compile | a layer's pieces (at most LT_PC_MAX, checked before); a template's number and an item's, both of our own
+aarch64/gguf.s | PLAN_QKM | a record of the list of matrices, behind two that gg_add_mat has just put there
+aarch64/gguf.s | 4 x gg_add_mat | the list of matrices has room for all layers' (its length is checked before); bytes a row x rows of a tensor that gg_tensor has passed
+aarch64/gguf.s | 2 x gg_mtp_is | the layers, compared with MODEL_MAX_LAYERS above, x the tensors of one, and a record of a fixed table
+aarch64/gguf.s | 25 x gg_plan | 14 records in fixed tables; heads or layers x width, which gg_header's limits and gg_tensor hold; bytes a row x rows of tensors that it has passed, and a row's place in one
+aarch64/gguf.s | 4 x gg_plan_q4, gg_plan_q4g | a layer's record; streams (at most 8) x width, a row of which gg_tensor holds; the table's heads x width has to be the model's
+aarch64/gguf.s | gg_plan_ba | heads (rows) x width of a tensor that gg_tensor has passed or passes next; a record
+aarch64/gguf.s | 3 x gg_q6_bytes | only whether fast mode keeps the 6-bit rows too, before gg_tensor looks at the numbers: no size is made of it, start_enough asks for what is really kept
+# --- ARM64: where numbers go; loader.s has the memory from the same products
+aarch64/gguf.s | gg_item_tr, gg_frowb | blocks of a row x a block's bytes: gg_tensor refuses every width but the model's before a row is read
+aarch64/gguf.s | 2 x gg_unfuse2 | bytes a row x rows of the upper part, with the high half, and the sum with the place in the file too; gg_tensor looks at both parts after it
+aarch64/gguf_ds.inc | 9 x gg_ds_shape | as on x86-64
+aarch64/gguf_ds.inc | 2 x gg_ds_in | (gg_plan's part for deepseek41 is behind this label) a layer's number, below DS_MAX_L, x the size of its record
+aarch64/gguf_iq.inc | gg_r_iq2xxs, gg_r_iq3xxs | which seven signs of four, x 7: a shift below 28
+aarch64/gguf.s | gg_item, gg_item_tab, 5 x gg_item_ba | a row's and a column's number, each below its count
+aarch64/gguf.s | 2 x q8g_put, 2 x q4g_put, 3 x cr5k_put, 2 x gg_q6_keep | bytes a row x rows of what model_load has read into its buffer
+aarch64/loader.s | 11 x model_load | the layer table (at most MODEL_MAX_LAYERS); heads x width, which model_check has held; a layer type's lengths; bytes a row x as many rows as the buffer has room for, and none ends the load
+aarch64/loader.s | 2 x ld_add_mat, ld_sort_mats | the list of matrices has room for four a layer (MODEL_MAX_LAYERS) and the heads; bytes a row x rows of an .asmbin file, held against the file's size with them
+# --- ARM64: no size
+aarch64/gguf.s | gg_fnv, 2 x gg_lookup, gg_whole, gg_spm_post, gg_tokenizer, gg_gm_ranks | hashes: what the table takes of them is masked or shifted
+aarch64/gguf.s | Q6_PUT, gg_v_q3k | a weight's code x its scale: two bytes in a word
+aarch64/ple.inc | 3 x ple_rows | blocks of a row x a block's bytes
+aarch64/ple.inc | ple_open | as on x86-64: bytes a row x rows with the high half, then held against the file's size
+aarch64/parts.inc | pt_number | five decimal digits of a file's name at most
+
+# --- the GPU engines.  A number of a file has 32 bits (meta_value), a product of the program's expressions is below 2^40 (eval), a tensor's bytes
+# lie in the file (the gate), a context has at most 2^20 tokens, a pass at most 8,192 rows, and there are at most 16 slots (SL_MAX)
+gpu/bm/amd/family.asm | family_check | a list's entries x at most 8: the gate has walked over the same list
+gpu/bm/embed_fits.inc | embed_fits | a list's entries x at most 8: the gate has walked over the same list
+gpu/bm/linux/family.asm | volta_sms | numbers of the card's own, from its driver: a count of units, no size
+gpu/bm/runtime/ops/copies.inc | ck_alloc | how many copies fit into the memory that is left x the bytes of one: at most that memory
+gpu/bm/runtime/ops/dense.inc | dn_chunks | a chunk's 128ths x a width: at most 64 x 32768
+gpu/bm/runtime/ops/draft.inc | 2 x dr_alloc, dr_note_state | slots or a guess's tokens (at most 16) x bytes of a row's logits or states: what the program's expressions give: a product there is below 2^40, or the file is refused (eval)
+gpu/bm/runtime/ops/draft.inc | dr_noted | a guess's token x the bytes of a note, as dr_alloc has asked for them
+gpu/bm/runtime/ops/draft.inc | dr_lane_by | rows of a pass x the RoPE's width (at most 512)
+gpu/bm/runtime/ops/draft.inc | 2 x dr_chunk_go | rows of a pass x a row's width, at most 32768
+gpu/bm/runtime/ops/draft.inc | 3 x dr_plan | chances and times of 32 bits: which guess pays, no size
+gpu/bm/runtime/ops/finite.inc | fin_range | a row's number inside a tensor x its bytes: below the tensor's, which lie in the file
+gpu/bm/runtime/ops/graph.asm | 2 x lane_go | a lane's number (at most 63) x the bytes of a lane, of our own making
+gpu/bm/runtime/ops/null_model.inc | nm_feed | a sum over tokens, for tests: meant to wrap
+gpu/bm/runtime/ops/prog.asm | 2 x index_rec | the dimensions of a tensor, out of the gate's record of it: the gate (shared/model_gate.asm, aarch64/model_gate.s) has held the product and the bytes of every tensor inside 64 bits and the file
+gpu/bm/runtime/ops/prog.asm | skip_value | a list's entries x at most 8: the gate has walked over the same list
+gpu/bm/runtime/ops/prog.asm | plan_file | rows x bytes of a row: the rows are the file's, a tensor's that the gate has held inside it, and a stand-in's row is at most sixteen times the file's (F32's for BF16's twice, Q8_0's for the smallest types' five times)
+gpu/bm/runtime/ops/prog.asm | eval | the carry and all from 2^40 on are looked at right behind it
+gpu/bm/runtime/ops/prog.asm | 2 x place | a row's blocks x its bytes in the card's layout, held against STAGE_BYTES before it is multiplied by the rows, which are in the file
+gpu/bm/runtime/ops/prog.asm | plan_pad | rows rounded up to a group of rows: rows / group x group
+gpu/bm/runtime/ops/prog.asm | perm_src | a row's group x the rows of one: at most the row's number
+gpu/bm/runtime/ops/prog.asm | mark_gemma | two numbers of 32 bits in 64, compared with a tensor's rows and used for nothing else
+gpu/bm/runtime/ops/prog.asm | ctx_at, ctx_bytes, rows_fit | a context's tokens x the bytes of a position: what the program's expressions give: a product there is below 2^40, or the file is refused (eval)
+gpu/bm/runtime/ops/prog.asm | rows_bytes | a pass's rows (at most 8,192) x the bytes of one: what the program's expressions give: a product there is below 2^40, or the file is refused (eval)
+gpu/bm/runtime/ops/prog.asm | xatt_fit | heads / 4 (32 bits) x a context's tokens, held against XATT_MOST right behind
+gpu/bm/runtime/ops/prog.asm | 2 x up_one | rows x bytes of a row, both of a tensor: the gate (shared/model_gate.asm, aarch64/model_gate.s) has held the product and the bytes of every tensor inside 64 bits and the file
+gpu/bm/runtime/ops/prog.asm | alloc_buffers, 4 x alloc_forms | a pass's rows (at most 8,192) x the bytes of one: what the program's expressions give: a product there is below 2^40, or the file is refused (eval)
+gpu/bm/runtime/ops/prog.asm | 6 x rope_static, 7 x rope_angles | positions (at most a context, 2^20) x the RoPE's width (at most 512) x 4
+gpu/bm/runtime/ops/prog.asm | do_op | a cache's heads x a head's bytes, two numbers of 32 bits in 64, held against g_kv_room right behind
+gpu/bm/runtime/ops/prog.asm | record_stacked | rows x bytes of a row, both of a tensor: the gate (shared/model_gate.asm, aarch64/model_gate.s) has held the product and the bytes of every tensor inside 64 bits and the file
+gpu/bm/runtime/ops/recode.inc | f16_holds | a tensor's values: the gate (shared/model_gate.asm, aarch64/model_gate.s) has held the product and the bytes of every tensor inside 64 bits and the file
+gpu/bm/runtime/ops/slots.inc | sl_times, 4 x sl_states, sl_whole, sl_state, sl_zero_at, 2 x sl_head | slots (at most 16) x the bytes that one needs: what the program's expressions give: a product there is below 2^40, or the file is refused (eval)
+gpu/bm/runtime/ops/slots_draft.inc | mt_alloc, mt_at, 3 x mt_keep, mt_copies, 2 x mt_piece, mt_record, sl_draft, 2 x mt_plan | slots (at most 16) x the outputs or rows of each (2) x the bytes of one: what the program's expressions give: a product there is below 2^40, or the file is refused (eval)
+gpu/bm/runtime/ops/slots_guess.inc | sg_alloc, 2 x sg_keep, 2 x sg_restore | a slot or a copy (at most 16) x the bytes of a request's state: what the program's expressions give: a product there is below 2^40, or the file is refused (eval)
+gpu/bm/runtime/ops/slots.inc | sl_angles | a position (at most a context) x the RoPE's width
+gpu/bm/runtime/ops/slots.inc | sl_flush, sl_view_at | a slot's number, or a buffer's rows, x the bytes of one, as alloc_buffers has asked for them
+gpu/bm/runtime/ops/slots.inc | 4 x sl_wrote | heads x a head's width: what the kernel's row in the pack has taken, at most 32768
+gpu/bm/runtime/ops/slots.inc | sl_null, sl_show | a slot's number x the vocabulary (at most 2^20)
+gpu/bm/runtime/ops/slots.inc | 4 x sl_part_holds | heads x blocks of 512 positions x a head's bytes, of a call that the pack has a kernel for: 64 bits, compared with a room
+gpu/bm/runtime/ops/steer.inc | 2 x steer_sizes, steer_upload, steer_put, 4 x steer_table, 2 x steer_fill | layers (at most 255) x slots x the bytes of a steer's row, 32 x (slots + 1): below 2^24
+gpu/arm64/libc.s | _clock_gettime_nsec_np | seconds since the start x 10^9: 584 years
+gpu/arm64/libc.s | file_ahead | the clock's steps for one byte x 50,000: 4 days at 1 GHz
+gpu/arm64/main.s | us_since | ticks of the clock x 10^6: 5 hours at 1 GHz, for a line that says how long something took
+gpu/arm64/prog_nv.inc | CHUNKS | a pass's rows (at most 8,192) x the bytes of one: what the program's expressions give: a product there is below 2^40, or the file is refused (eval)
+gpu/arm64/prog_nv.inc | 2 x do_op, 3 x place_all, 4 x buffers, nv_setup, finite, nv_reset | the number of an entry in one of the program's own tables x its size, and a state's or a slot's x its bytes: what the program's expressions give: a product there is below 2^40, or the file is refused (eval)
+gpu/arm64/prog_nv.inc | 2 x record_stacked, src_stride, 5 x place, 2 x alt_rows, 4 x mine_rows, 3 x derive | rows x bytes of a row, a row's blocks x a block's bytes: the gate (shared/model_gate.asm, aarch64/model_gate.s) has held the product and the bytes of every tensor inside 64 bits and the file; a row in a layout of ours has at most 33 / 26 of its bytes
+gpu/arm64/prog_nv.inc | 4 x buffers | a context's tokens (at most 2^20) x the RoPE's width; a pass's rows / 512 x a constant; a context / 512 x the attention's launches, held against XATT_MOST before it is multiplied by a constant
+gpu/arm64/prog_nv.inc | gemma_group | two numbers held below 2^32 right before, compared with a tensor's rows and used for nothing else
+gpu/arm64/rec.s | ACT | a buffer's number x the size of its record
+gpu/metal/fam.s | 2 x fm_args, 2 x fm_rows | heads x a head's width, 32 bits each in 64, held against 32768; then a shift of at most 4 x a head's width, and what was held
+gpu/metal/gguf.s | 2 x gguf_load | the dimensions of a tensor: the gate (shared/model_gate.asm, aarch64/model_gate.s) has held the product and the bytes of every tensor inside 64 bits and the file
+gpu/metal/gguf.s | gguf_load, ask_at, look_at, map_room, gguf_ple | the number of a tensor (at most 8,192) x the size of its record
+gpu/metal/gguf.s | skip_val | a list's entries x at most 8: the gate has walked over the same list
+gpu/metal/opsrt.s | ops_act, ops_lane, 4 x ops_view, ops_actrec, hz_put, hz_reads, 5 x ops_rec, opa_va | a buffer's or a launch's number x the size of its record, both of the program's own
+gpu/metal/prog.s | 2 x eval | the carry and all from 2^40 on are looked at right behind it
+gpu/metal/prog.s | check_file, tensor_rec, 2 x do_op1, prog_states, prog_snap | the number of an entry in one of the program's own tables x its size, or a state's x its bytes: what the program's expressions give: a product there is below 2^40, or the file is refused (eval)
+gpu/metal/prog.s | do_op1, plan_op | a cache's or a pass's heads x a head's width, 32 bits each in 64, held against g_kv_room; heads x (a head's width + 4), 32 bits each in 64
+gpu/metal/prog.s | 13 x prog_setup, 3 x xrope_tables | entries of the program's own tables; rows of a pass (MAXB) x the bytes of one, a context's tokens x the RoPE's width, a slot's number x its states: what the program's expressions give: a product there is below 2^40, or the file is refused (eval)
+gpu/metal/prog.s | 3 x ctx_room, 4 x room_bytes | entries of the program's own tables; rows of a pass (MAXB), a model's layers or a context's tokens x the bytes of one: what the program's expressions give, a product there is below 2^40, or the file is refused (eval): below 2^63
+gpu/metal/opsrt.s | ops_act, 2 x ops_lane | a row's or the scratch's bytes x a token's number in a pass with guesses, or their number, DR_LANES (4) at most: ops_act made the room for all of them
+gpu/metal/prog.s | 2 x do_op1, prog_setup, dr_keep, prog_clear, room_bytes | a state's bytes x which of its copies, or how many: DR_LANES (4) at most, and the bytes are below 2^40 (eval)
+gpu/metal/prog.s | prog_logits | a row's width x a token's number in a pass with guesses, below DR_LANES (4)
+gpu/metal/ropes.inc | rope_turns, rope_divs, rope_factor | the number of a RoPE table (at most 2) x the size of its entry
+gpu/metal/standin.s | 2 x stand_in, f16_holds, 4 x si_piece | rows x bytes of a row, both of a tensor, the carry looked at in stand_in: the gate (shared/model_gate.asm, aarch64/model_gate.s) has held the product and the bytes of every tensor inside 64 bits and the file
+gpu/metal/standin.s | stand_in | the number of a stand-in x the size of its record
+gpu/metal/steer.s | steer_setup, steer_at, steer_fill | a steering's number x the size of its table
+gpu/metal/worker.s | spread_ids | a place in a prompt x a constant, for a test's token ids: modulo the vocabulary
+gpu/vfio/plat.asm | clock_ms, tsc_calibrate | a clock's ticks x 1000 or 10^9 in 128 bits, all of which the division behind it takes
+gpu/vfio/worker.asm | load_model | this machine's memory, from its kernel: no number of a file

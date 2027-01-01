@@ -1,0 +1,27 @@
+# The test targets that no workflow runs, and why, and when somebody runs them (ran.py; a new target is an error until it is run by a
+# workflow or has a line here; a line for one that a workflow runs is an error too)
+# targets | why, and when
+test-security | all of cases.txt on one machine, for a branch that changes them: each line runs in the workflow that it names, and what none has in test-security-rest
+test-server-x86 | the whole Go server on one machine: CI runs its packages under the race detector (ci-race) and the images' part in Suites
+test-jgram | both processors' grammar tests on one x86 machine: test-jgram-x86 and -a64 run each on its own
+test-image-parts-x86 test-image-parts-a64 | every image cut to one model answers as the whole one: with a model's files, an hour, and x86 needs AVX-512 VNNI, which GitHub's machines don't promise. On our build machines before a release that changes scripts/image_parts.py
+test-tp-stress-a64 test-tp-stress-var test-tp-stress-plant | one configuration of the thread pool's driver, chosen on the command line: Suites and Nightly run all of them (-all, -plant-all)
+check-a64 test-kernels-a64-list test-e2e-a64-list | they print what is there and can't fail
+check-a64-clang check-a64-clang-fast | whether clang assembles the ARM64 engine's sources too: nothing that we ship is made so. When somebody asks for it
+test-real-models test-gguf-real-a64 test-gguf-real-x86 test-arch-a64 test-arch-x86 test-arch-tok-a64 test-arch-tok-x86 test-server-arch-a64 test-server-arch-x86 | they need downloaded models of many gigabytes, given as GGUF=, ARCH_GGUF= and ARCH_TOK=. On our build machines before a release (docs/DISTRIBUTION.md)
+test-joyai-pretok tests/joyai_pretok_test.py | DeepSeek V4.1's word split against Hugging Face's tokenizers, which the workflows don't install; without that package it skips. On our build machines when a word split changes
+test-deepseek-reference | it compares our reference with the model's authors' own program (THEIRS=), which is not in this tree. When tests/exact/ref changes for that family
+test-gguf-faults | the engines of both processors on one x86 machine: Nightly runs each processor's own (gguf-faults-x86, test-gguf-faults-a64)
+golden-check golden-e2e-check golden-q35-check | they say which recordings are missing on an ARM64 machine, for the targets that need them; they test nothing
+test-gpu-slots | all of its parts in one: GPU runs each in a job of its own (-worker, -touch, -passes, -families)
+tests/exact/gpu/gen_test.py tests/exact/gpu/share_test.py tests/guess/test_same.py | they need an NVIDIA GPU, or its driver's library, and real models. On the cloud's cards before a release that changes gpu/bm
+scripts/test_tools.py | requests with functions on real models of many gigabytes. On our build machines when the rules for functions change (docs/TOOLS.md)
+test-amdvf | it needs the Radeon PRO V710 of an Azure machine, as root. Before a release that changes gpu/vfio/amd or gpu/amd
+test-spark-steps-emu test-arm64-engine-emu test-spark-guesses-emu | whole models on the emulator of NVIDIA's processors: hours. On our build machines when gpu/arm64, gpu/spark or the kernels change; test-spark-steps compares the same kernels' sums in GPU
+test-metal-after test-metal-guess test-metal-mtp-file test-metal-apart test-metal-shapes-gpu test-metal-planted-gpu test-metal-validate test-metal-families test-metal-context test-metal-finite test-metal-weights test-unused-ids-metal test-parts-metal test-metal-steer test-metal-gptoss test-metal-hostile test-metal-ngram test-metal-receipt test-metal-wide test-keep-metal test-metal-longrope test-exact-rare-metal test-exact-metal test-exact-metal-near test-metal-near-fast test-metal-types test-metal-others | they need the GPU of a real Mac: GitHub's can't run the kernels. On a Mac before a release that changes gpu/metal; the parts without a GPU run in Worker (-null, -kernels, test-metal-shapes)
+test-builds test-merge test-first-tokens | after each merge, on an x86-64 machine, an ARM64 one and a Mac: every program is made, every rule about the source looked at (ci-tree), and the engine writes with small models (exact-contract.yml has all of them); GitHub's jobs make the same programs one by one
+test-metal-functions | a real model with functions on a Mac's GPU, which GitHub's machines don't have: before a landing that touches the Mac's program, and before a release
+test-baremetal-long-text-gpu | the no-OS GPU image and the GPU front end without a card; test-baremetal-long-text-x86 and -a64 run the same requests in Baremetal. On our build machines when the images' tokenizer or gpu/bm/front changes
+gpu/vfio/lost_card_test.py | it needs an NVIDIA GPU. On the cloud's cards when what the engine does after a lost pass changes; test-gpu-lost is the same without a card
+scripts/gpu/test_edges.py scripts/gpu/test_left.py | where the launches of every family read and write, and what a request leaves on the card: whole models on the emulator, against a runtime linked with TRACE_DATA=1 TRACE_GUARD=1. On our build machines when gpu/bm/runtime or its kernels change
+test-structured-refused | a part of test-module-plain MODULE=structured (mk/modules.mk, MODULE_ALSO_NAME): Suites and Nightly run every module's by test-modules-plain

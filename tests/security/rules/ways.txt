@@ -1,0 +1,62 @@
+# A step that a function of the no-OS images takes on the other CPU and not on this one.
+aarch64/baremetal/platform/decide.s | put_group:seg_mark | the same three lines
+aarch64/baremetal/platform/decide.s | decide_finalize:http_error | vec_fail_job there, vec_fail and fail_msg here: each ends in http_error
+aarch64/baremetal/platform/efi.s | efi_entry:plat_ncpus | x86-64 prints how many cores the tables name (efi_acpi_report)
+aarch64/baremetal/platform/ena.s | ena_probe:fw_regs | pci_bar has asked it on ARM64; x86-64 asks when it maps the registers (plat_map_mmio)
+aarch64/baremetal/platform/gvnic.s | gvnic_probe:acpi_find | x86-64 has the size of a BAR only with an MCFG table; ARM64 sees no card without one
+aarch64/baremetal/platform/gvnic.s | gvnic_probe:fw_regs | as in ena.s
+aarch64/baremetal/platform/kernel.s | kernel_main:cb_mem, kernel_main:cb_pw, kernel_main:cb_send, kernel_main:cb_start, kernel_main:cb_u16, kernel_main:cb_u32, kernel_main:cb_u8, kernel_main:digest, kernel_main:rsp_u16, kernel_main:st_proof, kernel_main:tpm_say | the GPU images' files that are read after ExitBootServices (late.asm), and their fingerprints in the TPM
+aarch64/baremetal/platform/kernel.s | kernel_main:plat_in_stack_arena | the handler of a trap asks it on both CPUs; x86-64's is set up by address in kernel_main
+aarch64/baremetal/platform/kernel.s | plat_exit:acpi_find | off by ACPI's S5; ARM64 asks PSCI
+aarch64/baremetal/platform/kernel.s | plat_exit:mmu_fw_exec | off through the firmware; ARM64 asks PSCI
+aarch64/baremetal/platform/kernel.s | plat_reset:mmu_fw_exec | through the firmware first; ARM64 asks PSCI
+aarch64/baremetal/platform/main.s | plat_main:st_block, plat_main:st_size | the prompt of the GPU images reads its steering there (gpu_steer): the GPU images', which are x86-64
+aarch64/baremetal/platform/metadata.s | md_token:acpi_google | a card that isn't gVNIC on Google Cloud: its ARM64 machines have no other
+aarch64/baremetal/platform/metadata.s | md_token:md_line | the lines for the GPU images (md_gpu)
+aarch64/baremetal/platform/mmu.s | mmu_init:plat_fatal | a confidential VM's memory map that reaches its shared memory
+aarch64/baremetal/platform/nitro.s | attest_efi_files:on_aws | attest_will asks the same on ARM64
+aarch64/baremetal/platform/power.s | power_poll:con_getc | Ctrl-D while it serves, x86-64's console alone (docs)
+aarch64/baremetal/platform/power.s | power_off:plat_exit | PSCI by itself, or plat_reset
+aarch64/baremetal/platform/rulevm.s | rop_add:set_two, rop_sub:set_two, rop_eq:set_two, rop_gt:set_two | it leaves its result by the other of the two ends: set_top (one word) or set_two
+aarch64/baremetal/platform/rulevm.s | rop_find:charge | goes on behind rop_last's first lines, which charge
+aarch64/baremetal/platform/rulevm.s | rop_find:set_two | goes on in rop_last
+aarch64/baremetal/platform/smp.s | cpu_init:plat_stack_alloc | x86-64 has the other cores' stacks before it wakes them; ARM64 in plat_cpu_start
+aarch64/baremetal/platform/smp.s | cpu_init:pt_set | x86-64's start page for the other cores; ARM64 has none
+aarch64/baremetal/platform/tcp.s | big_take:big_drop | the same three lines
+aarch64/baremetal/platform/tools.s | args_in:utf8_push | goes on in text_in's lines
+aarch64/baremetal/platform/tpm.s | crb_buf_ok:fw_regs | ARM64 takes a buffer in the TPM's own pages alone, so no memory is asked about
+aarch64/baremetal/platform/embed.inc | vec_finalize:http_error, vec_finalize:m_end | vec_fail_job there, vec_fail and fail_msg here: each ends in http_error
+aarch64/baremetal/platform/virtio_net.s | virtio_net_probe:fw_regs | as in ena.s
+aarch64/baremetal/platform/watchdog.s | wd_look:pci_quiet, wd_fault:pci_quiet | plat_reset does it
+aarch64/baremetal/platform/watchdog.s | wd_look:wd_served | the same lines
+x86/baremetal/platform/rulevm.asm | rop_member:rop_setnum | ARM64 makes the operations between the two by a macro (FIELD), whose labels aren't seen: each ends in set_top on both
+x86/baremetal/platform/console.asm | con_init:hv_detect, con_init:pci_find | consoles that ARM64 machines alone have: Hyper-V's PL011, a 16550 on a PCI card
+x86/baremetal/platform/decide.asm | qs_read:entry, q_check:entry, answer_room:entry, put_own:entry, put_cands:entry, decide_result:entry, put_option:entry, put_nt:entry, put_lp:entry, scores:entry | entry is ARM64's few lines for an option's place; x86-64 works it out where it needs it
+x86/baremetal/platform/decide.asm | decide_finalize:vec_fail | vec_fail_job there, vec_fail and fail_msg here: each ends in http_error
+x86/baremetal/platform/decide.asm | put_receipt:known | rc_unavailable has refused a mode without a name
+x86/baremetal/platform/nitro.asm | attest_efi_cfg:sha256_final, attest_efi_cfg:sha256_init, attest_efi_cfg:sha256_update, digest:sha256_final, digest:sha256_init, digest:sha256_update, attest_efi_files:sha256_final, attest_efi_files:sha256_init, attest_efi_files:sha256_update, attest_http:rc_known, attest_http:sha256_final, attest_http:sha256_init, attest_http:sha256_update, attest_http:st_evidence | evidence.asm does it for the x86-64 images that attest
+x86/baremetal/platform/nitro.asm | attest_efi_files:attest_will | on_aws and tcg2_locate ask the same on x86-64
+x86/baremetal/platform/pci.asm | pci_window_of:acpi_find | the windows are read from the MCFG table once, at the first look (pci_windows)
+x86/baremetal/platform/pci.asm | pci_window_of:fw_regs, pci_bar:fw_regs, pci_bar_fix:fw_regs | plat_map_mmio asks it, before the first look at a window or a register
+x86/baremetal/platform/power.asm | power_init:fw_device | x86-64's button is an I/O port, no address in memory
+x86/baremetal/platform/power.asm | power_init:power_hit | a stop that came before the start: ARM64's event register keeps it; x86-64's bit is set by the press that switched the machine on, too, and is cleared
+x86/baremetal/platform/power.asm | power_off:plat_reset | through plat_exit, with onexit= set to the same
+x86/baremetal/platform/receipt.asm | rc_write:known | rc_unavailable has refused a mode without a name, and rc_known writes the others
+x86/baremetal/platform/rulevm.asm | rule_init:run | vm_call's own lines on x86-64
+x86/baremetal/platform/rulevm.asm | rop_add:set_top, rop_sub:set_top, rop_eq:set_top, rop_gt:set_top, rop_key:set_top, rop_text:set_top | it leaves its result by the other of the two ends: set_top (one word) or set_two
+x86/baremetal/platform/rulevm.asm | rop_teq:vm_limit, rop_starts:vm_limit, rop_ends:vm_limit, rop_last:vm_limit | same_bytes charges, and ends there
+x86/baremetal/platform/rulevm.asm | node_sort:charge | counts the same by itself, as far as it compared
+x86/baremetal/platform/rulevm.asm | rule_program:vm_exit | leaves by its own lines
+x86/baremetal/platform/smp.asm | cpu_init:cpu_discover | done in efi.asm already
+x86/baremetal/platform/smp.asm | plat_cpu_start:plat_stack_alloc | cpu_init has made them
+x86/baremetal/platform/embed.inc | vec_build:rr_prefix_size | x86-64 counts the prefix as it writes it
+x86/baremetal/platform/embed.inc | vec_finalize:fail_msg, vec_finalize:vec_fail | vec_fail_job there, vec_fail and fail_msg here: each ends in http_error
+x86/baremetal/platform/verify.asm | vf_end:vf_ms | x86-64 knows its clock's speed only later, and says the time then
+x86/baremetal/platform/virtio_net.asm | virtio_net_probe:pci_bdf | for the SMMU, which x86-64 machines don't have
+x86/baremetal/platform/vmbus.asm | hv_detect:acpi_find | CPUID says it on x86-64
+x86/baremetal/platform/vmbus.asm | hv_msg:hv_hvc, vmbus_init:hv_hvc | a register of the hypervisor: an MSR on x86-64
+x86/baremetal/platform/vmbus.asm | vmbus_init:acpi_find | the interrupt's number, which x86-64 doesn't need
+x86/baremetal/platform/watchdog.asm | wd_start:plat_cpu_start | x86-64's cores all run already
+x86/baremetal/platform/watchdog.asm | wd_look:plat_reset, wd_fault:plat_reset | plat_reset_raw, not through the firmware that hangs
+x86/baremetal/platform/watchdog.asm | wd_fire:mmu_fw_exec | mmu_fw_enter, which gives the pages back
+x86/baremetal/platform/steer.asm | st_receipt:st_models | no step: without the module (STEERING=0) ARM64's st_receipt ends in udf, which is never reached and stands right in front of st_models; here a ret is between them

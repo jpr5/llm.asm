@@ -1,0 +1,30 @@
+# image_numbers.py: FILE | NAME | why the images for the two CPUs differ in it
+
+# sizes of records and stacks of the CPU's own kind, no limit to anything
+x86/baremetal/platform/api.asm | L_SIZE | a function's own room on the stack
+x86/baremetal/platform/bm.inc | ENV_SIZE, FR_SIZE, GR_SIZE, VF_CTX_SIZE | the size of a record: each CPU has registers and fields of its own in it
+x86/baremetal/platform/bm.inc | KSTACK_SIZE, MAIN_STACK_SIZE | stacks: how much is used goes by the code of each CPU, and a guard page lies below each
+x86/baremetal/platform/pci.asm | W_SIZE | the size of a record
+x86/baremetal/platform/tools.asm | CR_SIZE | the size of a record, which ARM64 has in chat.inc
+x86/baremetal/platform/verify.asm | VF_SIZE | the size of a record, which x86-64 has as a number
+x86/baremetal/platform/virtio_net.asm | Q_SIZE | the size of a record
+
+# places in a table, not numbers of anything
+x86/baremetal/platform/receipt.asm | S_RECEIPT_AT | where a field lies in a text
+x86/baremetal/platform/rulevm.asm | V_KEPT, V_KEPT_AT | where a field lies in a record
+
+# the same number, which the other one has without a name or in another file
+x86/baremetal/platform/net.asm | SEC_NS | a second
+x86/baremetal/platform/nitro.asm | BUILD_MAX, LOG_MAX, NONCE_MAX | x86-64 has three files that make evidence, and these in evidence.asm and evidence.inc: 1 MiB, 1 MiB and 64 bytes there, too
+x86/baremetal/platform/tcp.asm | SILENT_NS | 5 seconds in both
+x86/baremetal/platform/verify.asm | MSG_MAX, NAME_MAX, VF_MSG_MAX, VF_NAME_MAX | 320 and 128 in both, by other names
+
+# what one of the two machines alone has
+x86/baremetal/platform/bm.inc | PG_ROOM, VA_ROOM | the size of x86-64's page tables' levels
+x86/baremetal/platform/console.asm | TX_ROUNDS | how often a serial port is asked whether it's free: a million either way, and then the letter is dropped
+x86/baremetal/platform/metadata.asm | QT_NS, REQ_MAX | a quote from Azure's service, which x86-64 alone asks for, with a longer request
+x86/baremetal/platform/pci.asm | PCI_WINDOWS | x86-64 joins the lines of one window and has room for 16 windows, ARM64 for 32 lines: one machine has one to eight
+x86/baremetal/platform/power.asm | MAX_PINS | the pins of ARM64's power button; x86-64 has a register for it
+x86/baremetal/platform/smp.asm | START_WAIT_US | how long x86-64 waits for a CPU that it has started; ARM64's firmware says it
+x86/baremetal/platform/tpm.asm | TPM_TIMEOUT_NS, TPM_TIMEOUT_S | 20 seconds in both, counted in another unit
+x86/baremetal/platform/vmbus.asm | MAX_RELID | the interrupt page's half of 2,048 bytes in both, which ARM64 has as a number

@@ -1,0 +1,3 @@
+# Options of the two GPU engines on ARM64 that do nothing there (rules/set_and_never_read.py), and why.  FILE | VARIABLE | why
+gpu/metal/args.s, gpu/arm64/main.s | a_none | -t: a flag of the CPU engines, which the server gives to every engine; a GPU engine shares nothing out over threads
+gpu/arm64/main.s | g_mtp_path | --mtp: its row stands behind .ifndef NVOPS, so the engine for NVIDIA's cards on ARM64 doesn't know the option and ends at it

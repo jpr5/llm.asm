@@ -1,3 +1,5 @@
+//go:build !nohttps
+
 package main
 
 // TLS for the listener: a certificate and key from files, reloaded when the
@@ -11,7 +13,6 @@ import (
 	"crypto/x509"
 	"fmt"
 	"log/slog"
-	"net"
 	"net/http"
 	"os"
 	"sync"
@@ -160,7 +161,7 @@ func loadCertPool(file string) (*x509.CertPool, error) {
 	return pool, nil
 }
 
-// newTLSConfig -> nil, nil, nil without TLS_CERT and TLS_KEY. Otherwise TLS
+// newTLSConfig -> nil, nil, nil without TIE_TLS_CERT and TIE_TLS_KEY. Otherwise TLS
 // 1.2 or later with Go's default cipher suites. With a client CA a client
 // certificate is verified against it when one is sent; requireClientCert then
 // refuses requests without one, except the health endpoints.
@@ -188,31 +189,12 @@ func newTLSConfig(c Config, log *slog.Logger) (*tls.Config, *certReloader, error
 // client certificate. /healthz and /readyz are exempt, so that load balancer
 // and container health checks, which have no certificate, keep working. A
 // certificate that the CA did not sign fails the handshake before this.
-func requireClientCert(next http.Handler) http.Handler {
+func (s *Server) requireClientCert(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/healthz" && r.URL.Path != "/readyz" && (r.TLS == nil || len(r.TLS.VerifiedChains) == 0) {
-			writeError(w, http.StatusUnauthorized, "invalid_request_error", "client_certificate_required", "",
-				"a client certificate is required")
+			s.fail(w, r, &apiError{http.StatusUnauthorized, "invalid_request_error", "client_certificate_required", "", "a client certificate is required"})
 			return
 		}
 		next.ServeHTTP(w, r)
 	})
-}
-
-// tlsErrorLog gives http.Server's own messages (failed handshakes) to the
-// structured log instead of the standard logger.
-type tlsErrorLog struct{ log *slog.Logger }
-
-func (l tlsErrorLog) Write(p []byte) (int, error) {
-	l.log.Warn(string(bytes.TrimRight(p, "\n")))
-	return len(p), nil
-}
-
-// serve runs hs on ln: HTTPS (HTTP/1.1 and HTTP/2) when hs has a TLS
-// configuration, plain HTTP otherwise.
-func serve(hs *http.Server, ln net.Listener) error {
-	if hs.TLSConfig != nil {
-		return hs.ServeTLS(ln, "", "")
-	}
-	return hs.Serve(ln)
 }

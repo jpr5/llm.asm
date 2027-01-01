@@ -1,0 +1,8 @@
+# Where the server, tie or a script picks a port, a card or a CPU by its number, and who is ready for another program's having it (rules/picked_by_number.py)
+server/cmd/tie/replay.go | freePort:port | replayer.local tries another port when this one is taken by then, and nobody is told anything before he has shown the key of this one start (TestReplaysAtOnce)
+scripts/bench/by_task.py | Llama:port | the program that was started has to run still when somebody answers there; one that didn't get the port has ended, and the measurement with it
+scripts/bench/chats.py | Server:port | as by_task.py
+server/internal/gpucc/card/rm.go | newRM:card | the number is the driver's, and a machine with more than one card is refused
+server/internal/nvgpu/nvgpu.go | open:card | the number is the driver's, and a machine with more than one card is refused
+server/internal/start/gpu.go | gpuCloudInit:card | tie start makes the machine for this one server, of a type that has one card (Family refuses the others)
+server/affinity_linux.go | setAffinity:CPU | planWorkers shares out all the CPUs that this server was given among its engines, and binds a single engine to none (TestPlanWorkers)

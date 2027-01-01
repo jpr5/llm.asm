@@ -1,0 +1,12 @@
+# Calls through a pointer in the images without an operating system whose answer nobody looks at (rules/silence.py), and why nothing is lost by it.
+# FILE | CALLER.ENTRY | why
+x86/baremetal/platform/efi.asm, aarch64/baremetal/platform/efi.s | efi_entry.BS_WATCHDOG | the firmware's own time limit off: where that isn't possible, a long load ends in the firmware's restart
+x86/baremetal/platform/efi.asm, aarch64/baremetal/platform/efi.s | efi_entry.F_CLOSE, efi_cfg.F_CLOSE, 2 x efi_slurp.F_CLOSE | files that were only read: closing one can lose nothing, and UEFI has no error for it
+x86/baremetal/platform/parts.asm, aarch64/baremetal/platform/parts.s | file_open.F_CLOSE, parts_extra.F_CLOSE | the same
+x86/baremetal/platform/ple.asm | ple_load.F_CLOSE | the same
+x86/baremetal/platform/pager.asm | pg_pass.24 | what is asked for ahead; whoever waits for it hears of the error (nvme_wait), or reads it again
+aarch64/baremetal/platform/kernel.s | trap_sync_sp0.pointer | a hook of ours for a fault, which says nothing back
+aarch64/baremetal/platform/nic.s | nic_json.NICD_JSON | a function of ours that writes a line, and says nothing back
+aarch64/baremetal/platform/power.s | power_off.pointer | the TPM's goodbye before the machine goes off: there is nobody left to tell
+gpu/bm/nvidia/gsp_dat.inc | 2 x ga10x_preload.F_SETPOS, ga10x_preload.F_GETPOS | the length that comes out has to be GSP_BYTES, and the bytes have to have GSP_CRC32
+gpu/bm/nvidia/gsp_dat.inc | 2 x ga10x_preload.F_CLOSE | a file that was only read, as above

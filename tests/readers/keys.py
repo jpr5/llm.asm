@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
-"""keys.py [--list] -- which keys of a model file TIE's readers read, found in the readers' sources.
+"""keys.py [check | write] -- which keys of a model file TIE's readers read, found in the readers' sources.
+
+They are written down in keys.tsv, which the tests take them from: a job that tries the numbers of a file on the CPU engines runs
+again when a key comes or goes, and not with each change of the GPU engines' sources.  check (the CI job of the tree, on
+every push): the sources have exactly these; write: take them down again.
 
   cpu     both CPU engines, and what the GPU containers and the Mac take from them: shared/model_rules.inc
   graph   the GPU engines' programs: gpu/bm/runtime/ops/families/*.asm (meta(@KEY) and its like)
   loader  what the GPU engines' loaders ask beside their program: gpu/bm, gpu/vfio, gpu/metal, gpu/arm64
-  go      tie and the server: server/internal/imagebuild, server/ggufname.go
+  go      tie and the server: server/internal/imagebuild and modelgate, server/ggufname.go
   python  scripts/gguf_to_asmbin.py
 
 cases.py makes files with other values for every one of them. A key that a new line of code reads is in the list by itself;
@@ -17,7 +21,7 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 # general.architecture -> whose keys the CPU engines read it with (the variant of its line MR_FAMILY)
-AS = {"MOE": "qwen35moe", "NEXT": "qwen35moe", "Q3M": "qwen35moe", "Q4X": "qwen35moe", "MUSE": "gemma4", "NEMO1": "granitehybrid", "NEMO2": "granitehybrid"}
+AS = {"MOE": "qwen35moe", "NEXT": "qwen35moe", "Q3M": "qwen35moe", "Q4X": "qwen35moe", "MUSE": "gemma4", "NEMO1": "granitehybrid", "NEMO2": "granitehybrid", "DS": "gpt-oss"}
 KEY = r"[a-z][a-z0-9_]*(?:\.[a-z0-9_]+)*"
 FULL = r"(?:general|tokenizer)\.%s" % KEY
 
@@ -49,6 +53,8 @@ def cpu():
             sys.exit("keys.py: the variant %s of %s is new: whose keys does it read (AS)?" % (variant, arch))
         prefix = AS.get(variant, arch) + "."
         out[arch] = {k[len(prefix):] for k in names if k.startswith(prefix)}
+        if variant == "DS":                     # and those of its own
+            out[arch] |= {k[len(prefix):] for k in re.findall(r'^MR_OWN \w+,\s*"([^"]+)"', read("shared/ds_rules.inc"), re.M)}
     return out
 
 
@@ -71,27 +77,29 @@ def graph():
 
 
 def loader():
-    out = {"": set(), "*": set()}
+    out, archs = {"": set(), "*": set()}, set(cpu())      # (a family's own name is no key)
     for path in some("gpu/bm/*.asm", "gpu/bm/*.inc", "gpu/bm/runtime/ops/*.asm", "gpu/bm/runtime/ops/*.inc", "gpu/vfio/*.asm", "gpu/metal/*.s", "gpu/arm64/*.s"):
         text = code(path)
         out[""].update(re.findall(r'"(%s)"' % FULL, text))
-        out["*"].update(k for k in re.findall(r'^k_\w+:\s*\.asciz\s+"(%s)"' % KEY, text, re.M) if not re.match(r"general|tokenizer|.*\.weight", k))
+        out["*"].update(k for k in re.findall(r'^k_\w+:\s*\.asciz\s+"(%s)"' % KEY, text, re.M) if not re.match(r"general|tokenizer|.*\.weight", k) and k not in archs)
     return out
 
 
 def go():
     """num("K"), arch + ".K", the lists of a file's keys, and the keys that have no prefix"""
     out = {"": set(), "*": set()}
-    for path in some("server/internal/imagebuild/*.go", "server/ggufname.go"):
+    for path in some("server/internal/imagebuild/*.go", "server/internal/modelgate/*.go", "server/ggufname.go"):
         if path.endswith("_test.go"):
             continue
         text = code(path)
+        of = re.search(r'\bsmallModel\s*=\s*"([\w-]+)"', text)      # the rules of a file that goes beside one family's models
+        of = out.setdefault(of.group(1), set()) if of else out["*"]
         out[""].update(re.findall(r'"(%s)"' % FULL, text))
         out["*"].update(re.findall(r'\bnum\("(%s)"\)' % KEY, text) + re.findall(r'\barch ?\+ ?"\.(%s)"' % KEY, text))
         for names in re.findall(r"\[\]string\{([^}]*)\}", text):
             names = re.findall(r'"([^"]+)"', names)
             if any(re.fullmatch(r"(attention|ssm|rope|loop|ple)\.%s" % KEY, n) for n in names):
-                out["*"].update(n for n in names if re.fullmatch(KEY, n))
+                of.update(n for n in names if re.fullmatch(KEY, n))
     return out
 
 
@@ -106,7 +114,7 @@ def python():
 READERS = {"cpu": cpu, "graph": graph, "loader": loader, "go": go, "python": python}
 
 
-def every():
+def found():
     """(architecture or "", key without the prefix) -> the readers that read it"""
     out = {}
     archs = [a for a in cpu() if a]
@@ -118,7 +126,7 @@ def every():
     return out
 
 
-def families():
+def found_families():
     """the architectures that TIE names: the CPU engines'; the GPU engines' programs and tie check may have no other"""
     archs = {a for a in cpu() if a}
     table = re.search(r"archBuild = map\[string\]string\{(.*?)\}", read("server/internal/imagebuild/rules.go"), re.S).group(1)
@@ -128,9 +136,35 @@ def families():
     return sorted(archs)
 
 
+LIST = "tests/readers/keys.tsv"
+
+
+def text():
+    """keys.tsv as the sources have it now"""
+    rows = ["family\t%s" % a for a in found_families()] + ["%s\t%s\t%s" % (a or "-", k, " ".join(sorted(who))) for (a, k), who in sorted(found().items())]
+    return "# Which keys of a model file TIE's readers read: architecture (-: a key without one), key, readers.  Made by tests/readers/keys.py write\n" + "\n".join(rows) + "\n"
+
+
+def lines():
+    return [x.split("\t") for x in read(LIST).splitlines() if x and x[0] != "#"]
+
+
+def every():
+    """(architecture or "", key without the prefix) -> the readers that read it"""
+    return {("" if x[0] == "-" else x[0], x[1]): set(x[2].split()) for x in lines() if len(x) == 3}
+
+
+def families():
+    return sorted(x[1] for x in lines() if len(x) == 2)
+
+
 if __name__ == "__main__":
-    table = every()
-    for (arch, key), who in sorted(table.items()):
-        if "--list" in sys.argv:
-            print("%-16s %-52s %s" % (arch or "-", key, " ".join(sorted(who))))
-    print("%d families, %d keys" % (len(families()), len(table)))
+    what = sys.argv[1] if len(sys.argv) > 1 else "check"
+    if what == "write":
+        with open(os.path.join(ROOT, LIST), "w", encoding="utf-8") as f:
+            f.write(text())
+    elif what != "check":
+        sys.exit(__doc__)
+    if read(LIST) != text():
+        sys.exit("keys.py: the readers' sources have other keys than %s: python3 tests/readers/keys.py write, and look at what has changed" % LIST)
+    print("%d families, %d keys" % (len(families()), len(every())))

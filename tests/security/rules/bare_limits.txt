@@ -1,0 +1,134 @@
+# bare_limits.py: FILE, FILE | FUNCTION.NUMBER | what becomes of more
+
+# a choice between kernels or tiles that all give the right answer: the number says which one is faster, and more takes the other way
+gpu/arm64/fast.s | s_gx_b.20480 | the tile: a larger matrix is cut in two halves of its columns
+gpu/arm64/fast.s | pi_gemm.1024 | more rows take the kernel for 8-bit weights, fewer the one for f16
+gpu/arm64/moe.s, gpu/bm/kernels/sm86/gptoss_args.inc | a_attn_fused_bw.256 | a shorter window isn't split over several groups
+gpu/arm64/libc.s | file_ahead.1048576 | a smaller piece of a file comes with the read-ahead of the one before it
+gpu/arm64/moe.s | p_x_norm_qfl.3072 | a wider row takes the next line of the kernels' table
+gpu/arm64/moe.s, gpu/bm/kernels/sm86/exact_moe_args.inc | p_xmr_1.3072 | a wider row takes the next line of the kernels' table
+gpu/arm64/moe.s | p_q6_short.512, p_q6_short.1024 | longer or fewer rows take the next line of the kernels' table
+gpu/arm64/nemo.s | a_gm_attn1.256 | wider heads have a kernel of their own, further down
+gpu/arm64/nemo.s | a_nm_route.3072 | a wider row takes four experts a group instead of one
+gpu/bm/kernels/sm86/nmoe_args.inc | a_nm_route.3072 | a wider row takes four experts a group instead of one
+gpu/arm64/nemo.s | nh_att.16777216 | a cache of more than 32,768 positions takes the attention that reads one of any length
+gpu/arm64/prog_nv.inc | 2 x alt_rows.8192 | wider rows stay as they are in the file, and the kernels for those read them
+gpu/arm64/prog_nv.inc | kernels.512 | behind it the lengths that are looked at are 128 apart, not 16
+gpu/bm/runtime/ops/prompt_check.inc | pc_check.512 | the same
+gpu/arm64/prog_nv.inc | far_step.1024 | a prompt from its 1,024th token on has the programs for long caches
+gpu/bm/kernels/sm86/exact_args.inc | p_x_att_o.20971520 | a longer cache takes the next line of the kernels' table
+gpu/bm/kernels/sm86/exact_moe_args.inc | a_xwv_even.2880 | wider rows are loaded without reading ahead
+gpu/bm/kernels/sm86/exact_q35_args.inc | x35_rows.8192 | wider rows aren't changed where they stand, and the kernels for the file's own read them
+gpu/bm/kernels/sm86/exact_q35_args.inc | p_x35_att_r.67108864 | a longer cache takes the next line of the kernels' table
+gpu/bm/kernels/sm86/fast35n_args.inc | f35n_fast.256 | a matrix of fewer rows takes the kernel for few rows
+gpu/bm/kernels/sm86/gemma_args.inc | gm_mix_len.480 | another width takes the next line of the kernels' table
+gpu/bm/kernels/sm86/gptoss_args.inc | p_go_route_any.256 | more experts take the next line of the kernels' table
+gpu/bm/kernels/sm86/heads_args.inc | 2 x hw_early.512 | a prompt's later or longer pieces take the newer kernels
+gpu/bm/kernels/sm86/kq128_args.inc | kh_is_whole.256, kh_is_whole.512 | groups of threads for one tile: 256 at most, and tiles of few values go whole
+gpu/bm/kernels/sm86/kq128_args.inc | kh_glu.32768, 2 x kh_scan.32768, p_k80_any.32768 | a wider row takes the kernels before these: their sums of 8-bit products fill 32 bits
+gpu/bm/kernels/sm86/moe_args.inc | q8g.256, q8g.4096, q8g.1024 | which size of tile a matrix is cut into
+gpu/bm/kernels/sm86/moe_args.inc | p_mg6.256 | other numbers of experts take the next line of the kernels' table
+gpu/bm/kernels/sm86/moe_args.inc | mg6_proj.512 | the rows of one launch: the rest goes with the launches after it
+gpu/bm/kernels/sm86/moe_fast_args.inc | fx_w8.65535 | the vocabulary's matrix keeps its 6-bit rows, which are read faster
+gpu/bm/kernels/sm86/ops_pack.asm | s_gemm_hmma.20480 | the tile: a larger matrix is cut in two halves of its columns
+gpu/bm/kernels/sm86/ops_pack.asm | kq_ctas.512 | a tile of so few values isn't split over groups
+gpu/bm/kernels/sm86/ops_pack.asm | q_kq.256 | groups of threads for one tile, 256 at most
+gpu/bm/kernels/sm86/ops_pack.asm | q4_long.32768 | more takes the rows for shorter contexts, and pack_ctx_max says how long those are
+gpu/bm/kernels/sm86/q5r_args.inc | q5r_derive.65535 | a stack of experts isn't one of these matrices
+gpu/bm/kernels/sm86/qwen35_args.inc | kq_shape_any.32768, p_mvg_ok.32768 | a wider row takes the kernels before these: their sums of 8-bit products fill 32 bits
+gpu/bm/kernels/sm86/qwen35_args.inc | q35_kq.256 | groups of threads for one tile, 256 at most
+gpu/bm/kernels/sm86/qwen35_args.inc | q35_regime.1024 | from 1,024 positions on the attention is spread over the GPU another way
+gpu/bm/kernels/sm86/qwen35_args.inc | q35_derive.32768 | wider rows stay as they are in the file
+gpu/bm/kernels/sm86/read120_args.inc | r8_p_shape.32768, r8_p_half.32768 | a wider row takes the next line of the kernels' table
+gpu/bm/runtime/ops/recode.inc | stand_in.65536 | RC_COLS: a wider matrix gets no stand-in, and its file is refused by the tensor's name
+gpu/bm/runtime/ops/prog.asm | rope_angles.1024 | later positions' angles are worked out when they are asked for
+gpu/metal/pack.s | args_xattn.327680 | past so many positions a group takes one head's chunks instead of four
+gpu/metal/pack.s | args_moeroute.256, 2 x moeglu_x.256 | more experts take the kernels that choose them in a step of their own
+gpu/metal/pack.s | moeglu_1.512 | how many threads a group has
+gpu/metal/draft.s | dr_ask.30577 | no size: the letters "qw" of the architecture's name; another name has no guessing layer
+gpu/arm64/draft_nv.inc | dr_same.1024, dr_same.1023 | no size: from this position on fast mode records a token otherwise (far_step, whose 1024 it is); a pass has no tokens on both sides of it
+gpu/metal/prog.s | record_stacked.4096 | matrices of fewer rows run one by one
+gpu/metal/rows.s | args_rowel.1024 | the sums of squares of longer rows aren't kept, and the norm adds them up itself
+gpu/metal/rows.s | args_normadd.8192 | longer rows take the general norm
+
+# the kernels' table says at how many values a row has another line: both sides have one
+gpu/arm64/rec.s, gpu/bm/runtime/ops/graph.asm | 2 x row_base_match.4096 | the condition of a line of the kernels' table, "K >= 4096" and "K < 4096"
+
+# more is refused, and the message says what of
+gpu/arm64/main.s | note.262144 | scores of so many tokens: the program ends with a message
+gpu/bm/engine.asm | engine_init.2147483648 | the engine has to lie below 2 GiB: "no memory below 2 GiB for the model engine"
+gpu/bm/null/family.asm | null_alloc.4096 | the GPU of the tests: it ends and says so
+gpu/bm/runtime/ops/prog.asm | 2 x place.16777216 | a row of a tensor has to fit into the buffer that uploads whole rows: the file is refused
+gpu/bm/runtime/ops/steer.inc | steer_ask.256 | layers of a steering file's model: more is refused, by its name
+gpu/bm/runtime/ops/tok.asm | tok_encode.65536 | tieops alone, a tool: the text has no ids, and it says so.  The engine's texts go another way
+gpu/metal/fam.s | fm_args.32768 | the rows of all heads together: the start ends with a message about the shape
+gpu/metal/pack.s | args_xswiglu.52416 | "exact mode: feed-forward width above 52416"
+gpu/metal/pack.s | args_moeroute.512, args_moeroute.4096, moeglu_x.4096, moeglu_x.512, args_xmroute.512 | the start ends with a message that names the shapes that a mixture may have
+gpu/metal/rows.s | args_plegate.1024 | the start ends with a message that names the widths
+gpu/metal/ssm.s | args_ssmscan.256, args_ssmnorm.4096 | the start ends with "Mamba-2 layers of this shape are not supported"
+
+# work that is done in pieces, or a buffer that is written out when it is full: more takes more of them
+gpu/arm64/prog_nv.inc | mine_rows.256 | the least multiple of a row that starts at a whole 256 bytes
+gpu/bm/gb20x/cc/gb20x_cc_work.inc | w_put.4128768 | what is in the buffer goes out first
+gpu/bm/gb20x/cc/gb20x_cc_work.inc | w_dma.1073741824 | copies of 1 GiB at most, one after the other
+gpu/bm/nvidia/gsp_dat.inc | ga10x_preload.1048576 | the file is read 1 MiB at a time
+gpu/bm/runtime/ops/encoders/pm4.asm, gpu/bm/runtime/ops/encoders/qmd3.asm | enc_upload_code.16777216 | the kernels go up in pieces of the buffer's size
+gpu/vfio/amd/load.inc | 2 x model_load.8388608, model_load.65536 | the file is read and written in pieces
+gpu/vfio/plat.asm | plat_dma_alloc.2097152, plat_alloc.2097152 | from 2 MiB on memory starts at a whole 2 MiB
+
+# our own caller gives the size, and more than the buffer has is an error
+gpu/bm/gb20x/cc/gb20x_cc.inc | cc_exchange.4608 | a message to the GPU's security processor, whose frames have this size: refused
+gpu/bm/gb20x/cc/gb20x_cc.inc | cc_pop.65520 | an answer of the GPU: longer than its queue's largest one, it ends the session
+gpu/bm/gb20x/cc/gb20x_cc.inc | cc_tell.16777216 | the window of the GPU's registers: nothing is read behind it
+gpu/bm/gb20x/cc/gb20x_cc.inc | 2 x cc_sec_in.36864 | the engine's own tables, sealed before the first request: refused
+gpu/bm/gb20x/cc/gb20x_cc.inc | sim_cc_memory.65536 | the tests' GPU: refused
+gpu/bm/gb20x/cc/gb20x_cc_work.inc | cc_tables.512 | 512 pages of 2 MiB tables each, 256 GiB of the GPU's memory: "no room" ends the start
+gpu/bm/gb20x/cc/gb20x_cc_work.inc | w_out.1048576, w_out.4128768 | results come back in pieces of 1 MiB at most: refused
+gpu/bm/gb20x/cc/gb20x_cc_work.inc | w_submit.65536, w_arm.65536 | bytes of one list of commands: refused
+gpu/bm/runtime/ops/encoders/pm4.asm | enc_slot.4096 | launches of one list: the start ends with "full"
+gpu/bm/runtime/ops/encoders/qmd3.asm | ops_qmd_x.65536 | a group's registers, as the GPU has them: fewer groups at a time
+gpu/bm/runtime/ops/encoders/qmd3.asm | ops_qmd_x.16384 | how far the GPU reads a kernel ahead: never past the room behind them
+gpu/spark/nvrm.s | mem_piece.1024 | pieces of memory with a note of their own: the ones after them lie in memory that both see
+
+# what the hardware has
+gpu/bm/gb20x/family.asm | gb20x_fill_qmd.1024 | shared memory of a launch: 1 KiB at least
+gpu/bm/gb20x/family.asm | gb20x_fill_qmd.511 | nine bits of the launch's record: how far the GPU reads ahead
+gpu/spark/nvrm.s | qmd_base.1024 | shared memory of a launch: 1 KiB at least
+gpu/spark/nvrm.s | qmd_base.511 | nine bits of the launch's record: how far the GPU reads ahead
+gpu/bm/gb20x/hook/drivers/nvidia_gb20x/gb20x_m3_bmb.inc | tie_sms.1024 | processors that the GPU says it has: with more the answer is none, and the card's table says how many
+gpu/bm/linux/family.asm | volta_sms.1024 | processors that the driver says the GPU has: with more it is taken for a V100
+gpu/bm/nvidia/gsp.inc | nv_query_sms.1024 | processors that the GPU says it has: with more the card's table says how many
+gpu/vfio/plat.asm | vfio_open.4096 | a device's configuration space
+
+# time
+gpu/amd/gfx.inc | wait_wb.1000 | microseconds between two signs of life
+gpu/amd/core.inc | mbox_fresh_ask.100000, mbox_say.30000000 | microseconds: how long the valid bit may outlive its acknowledgement, and which of its lines a wait says first
+gpu/vfio/amd/gpu_amdvf.asm | gpu_wait_u64.1000 | microseconds between two signs of life
+
+# the context
+gpu/bm/runtime/ops/prefix.inc | pfx_read.65536 | the ids of as many tokens as the longest context has, CTX_OWN; 65,536 is the test's build with the mistake
+gpu/bm/runtime/ops/prog.asm | 2 x size_context.2048, 3 x ctx_best.2048 | the least context: 2,048, more goes on as asked
+gpu/bm/runtime/ops/prog.asm | fit_over.2048 | the width of a mixture whose reserve is known to be too large: others keep all of it
+gpu/metal/worker.s | worker_main.8192, w_generate.8192 | the most tokens of an answer: the context, or 8,192 where that is more
+
+# guessing ahead
+gpu/bm/runtime/ops/draft.inc | dr_saw.98304 | whether a token is past the first rows, among which a guess is chosen: that is counted, nothing more
+gpu/bm/runtime/ops/draft.inc | dr_plan.256 | tokens after which a plain step is timed again
+
+# a list that is full
+gpu/bm/runtime/ops/finite.inc | fin_mark.256 | tokens with a damaged row: with more the whole file counts as damaged, so no answer comes of it
+gpu/bm/runtime/ops/steer.inc | steer_at.256 | layers: steer_ask refuses a file of more, so there is nothing to steer behind them
+
+# a tool's or a test's settings
+gpu/bm/runtime/ops/null_model.inc | nm_say.8192 | the tests' model without a GPU: which vocabulary its answers never end in
+gpu/bm/linux/fill.inc | fill_alloc.1024 | the tests' build that fills memory: what is behind so many pieces isn't filled again
+gpu/bm/linux/main.asm | _start.2048, _start.400 | tieops' settings for the tests: another number is passed over
+gpu/bm/linux/main.asm | _start.1048576 | tieops' megabytes for kept states: 1 TiB at most
+gpu/vfio/worker.asm | lv_main.1048576 | megabytes for kept states: 1 TiB at most
+gpu/arm64/main.s | needs.16777216 | the memory to ask for: 16 GiB at least
+gpu/vfio/amd/gpu_amdvf.asm | gpu_dma_copy.1024 | fewer bytes are copied by the CPU
+gpu/vfio/amd/load.inc | model_load.4096 | the blocks of a file's checksums: smaller ones are refused
+gpu/bm/null/answers.inc | null_mine.16384 | the size of a state block, compared for being the same: what has another one is none, and isn't remembered
+gpu/bm/kernels/sm86/exact_moe_args.inc | x_narrow.256 | wider rows go to kernels that need no scratch of this form (p_short, p_w256)
+gpu/bm/kernels/sm86/shape_args.inc | shape_w256.256 | shorter rows go to p_short's kernel, or the file is refused
+gpu/bm/kernels/sm86/moe_args.inc | q_planar.65535 | the rows after them get launches of their own: it goes on until none is left

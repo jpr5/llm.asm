@@ -1,0 +1,166 @@
+# The arrays in the engines' own memory (.bss) that the NVIDIA engines' code writes: the x86-64 host engine, the containers' worker (gpu/vfio), the
+# no-OS GPU images' engine (the same gpu/bm sources) and the ARM64 engine (gpu/arm64, gpu/spark).
+# file | names (* stands for anything) | whose | what keeps a write inside, or why requests may share it
+#
+#   load      written before the first request, and then only read
+#   call      written and read again before the function that wrote it returns, or before the next op is recorded
+#   pass      written anew for each pass of the model, before the pass reads it
+#   place     a part for each request that runs at the same time
+#   request   one request at a time, written anew when it starts
+#
+# tests/security/buffers.py: every array of these files has a line here, and a line has its array.  scripts/redzones.py puts a zone behind each of them,
+# and scripts/gpu/test_frames_fuzz.sh and test_edges.py's runs look that nothing was written there.
+
+gpu/bm/engine.asm | g_env g_ops g_info g_ple | load | fixed sizes (QE_*, LI_*), filled by engine_init
+gpu/bm/engine.asm | g_gated | load | two records of GT_BYTES, which the gate (shared/model_gate.asm) fills for the model and for the table beside it
+gpu/bm/engine.asm | g_steer | load | an address and a count of bytes, from the worker (--steer) or the image's start
+gpu/bm/prove.inc | g_prove | call | the ids of our own text (engine_prove), PROVE_IDS of them: no client's, and written anew each time
+gpu/bm/engine.asm | g_hud | call | the console's line: numbers of fixed widths
+gpu/bm/engine.asm | g_errmsg | request | the no-OS images' alone, 255 bytes at most: the refusal goes to its client before the next request is read or started; a frame's request has the text in its own record (FR_*)
+gpu/bm/engine.asm | g_rec | request | the one request that runs without slots; each slot has a record of its own (ML_REC); rq_end clears it
+gpu/bm/reader_rules.inc | g_small | call | one SCORED payload, 24 bytes; a request's record
+gpu/bm/frames.inc | g_marks g_lps | request | MAX_MARKS markers of a SCORE or POINT, counted while they are parsed (seg_parse); it runs alone
+gpu/bm/many.inc | g_many | place | a record for each slot, MANY_MAX of them; engine_slots says how many
+gpu/bm/front.asm | g_ctx info ready cr g_ik_h | load | fixed sizes, from the file's header
+gpu/bm/reader_rules.inc | reply | request | the state of one answer's text (CF_SIZE), begun anew by chat_reply
+gpu/vfio/worker.asm | g_tx | call | a frame of TX_MAX bytes at most (w_result), written out before the next one
+gpu/bm/reader_rules.inc | g_req | request | the one request that runs without slots
+gpu/vfio/worker.asm | g_sq | place | a record for each slot; slot_of refuses another number
+gpu/vfio/worker.asm | g_env g_info g_stat g_sysinfo | load | fixed sizes
+gpu/bm/reader_rules.inc | g_hdr g_phdr | call | a frame's 8 bytes of header
+gpu/vfio/plat.asm | g_cfg_page g_dents g_path g_link g_fw_path g_efile g_affinity g_bdf g_reg_size g_reg_off | load | the kernel's answers with the size given, names cut at PATH_MAX
+gpu/vfio/plat.asm | g_mapped | load | plat_map_mmio's: a range each for the first MAPPED mappings, and none for one more
+gpu/vfio/plat.asm | g_con_buf | call | the log's line, written out when it is full (CON_BUF)
+gpu/bm/linux/pick_card.inc | pc_name pc_fd | load | a path of fixed length and two digits; PC_MAX files, one for each number that is tried
+gpu/bm/linux/main.asm | * | request | tieops, a test's program: in no container and no image
+gpu/bm/linux/front.asm | * | request | a test's program
+gpu/bm/linux/fill.inc | * | request | a test's (TIE_FILL)
+gpu/bm/runtime/ops/recode.inc | rc_row rc_tmp rc_scratch | load | RC_COLS values: a wider matrix gets no stand-in (stand_in), and its file is refused
+gpu/bm/runtime/ops/prog.asm | t_rec t_hash t_dofs kv_key kv_val kv_type | load | MAX_T tensors and MAX_KV keys: a file with more is refused (gguf_index)
+gpu/bm/runtime/ops/prog.asm | keep_off g_sc g_act_va g_act_one g_act_rh g_st_va g_st_bytes g_st_off g_st_len g_ro_cos g_ro_sin g_tcache | load | the program's own counts (opg.inc: MAX_ACT, MAX_ST, MAX_RO, MAX_SC) and MAX_LAYERS layers
+gpu/bm/runtime/ops/prog.asm | inv_freq rope_freq rope_cache | load | MAX_ROPE dims: alloc_ropes refuses more
+gpu/bm/runtime/ops/prog.asm | rope_host | pass | a chunk's rows of at most 256 dims (the angle tables of Qwen3.5 and Qwen4, whose heads have no more), sent before the next request's
+gpu/bm/runtime/ops/prog.asm | g_opa g_opa2 g_stk g_views g_view_h | call | an op's record; MAX_VIEWS views of a graph, counted (view_of)
+gpu/bm/runtime/ops/prog.asm | g_dec g_fwd g_pf g_prep | pass | a graph's record: its launches; recorded anew, or run again for the same requests (sl_same)
+gpu/bm/runtime/ops/prog.asm | g_name_buf g_key_buf g_arch_buf g_mgname g_name g_miss_buf | load | a tensor's or key's name out of the program with a layer's number; the file's texts are cut (lo_info: 63 bytes, MG_NAME)
+gpu/bm/runtime/ops/slots.inc | sl_hva sl_strd | load | an entry an activation
+gpu/bm/runtime/ops/slots.inc | sl_opa sl_opb sl_q sl_qf sl_f sl_qnf sl_now sl_hm | call | an op's records; SL_Q calls and SL_FLD fields, counted (sl_record)
+gpu/bm/runtime/ops/slots.inc | sl_row sl_tok sl_out sl_first sl_rows sl_who sl_start sl_pkind sl_sig sl_sig2 | pass | an entry a request of the pass: SL_MAX at most (sl_fits)
+gpu/bm/runtime/ops/slots.inc | sl_ids | pass | the pass's rows: a chunk at most (sl_fits)
+gpu/bm/runtime/ops/slots.inc | sl_pos sl_fin | place | an entry a request; sl_select refuses another number
+gpu/bm/runtime/ops/steer.inc | steer_files steer_pairs | load | STEER_FILES of them: steer_list refuses a list with more
+gpu/bm/runtime/ops/steer.inc | steer_tab steer_have steer_seen | load | three places and 256 layers: steer_check refuses another place or layer, and steer_ask a model with more layers
+gpu/bm/runtime/ops/steer.inc | steer_file | place | a file's number for each slot: ops_steer_set refuses a slot that isn't there; the server names it with each request
+gpu/bm/runtime/ops/longrope.inc | lr_ids | place | the first tokens of a text with the short factors: lr_pass writes them up to lr_orig, which lr_cap keeps at LR_MOST or less, and a text that would go past it is read again first
+gpu/bm/runtime/ops/prefix.inc | pfx_rec pfx_ids | place | a record and PFX_IDS ids for each place; a position past them isn't written down (pfx_read), and only the same owner's prompt is compared with them (ops_keep)
+gpu/bm/runtime/ops/copies.inc | ck_va ck_pos | place | place 0's alone: CK_MAX copies, dropped with its prompt (ck_drop)
+gpu/bm/runtime/ops/draft.inc | dr_lb dr_src dr_logits dr_bak dr_stride | load | an entry an activation or a state, and one for each token of a pass: DR_LANES at most (dr_most)
+gpu/bm/runtime/ops/draft.inc | dr_tok | request | the pass's tokens, DR_LANES at most; one request at a time drafts, and dr_reset forgets them
+gpu/bm/runtime/ops/text.inc | dr_dep | request | a number for each of the three drafts a pass can have, by their place; text_new begins it anew
+gpu/bm/runtime/ops/draft.inc | dr_t_pass | load | two clocks: a pass of two tokens and one of DR_LANES
+gpu/bm/runtime/ops/slots_check.inc | sl_ck_none | load | a made-up piece's ids: sl_every looks at pieces of SL_CK_PIECES at most, before the first request
+gpu/bm/runtime/ops/slots_guess.inc | sg_lane sg_fins | pass | an entry a row of the pass: SL_MAX of them, the prompt's piece among them (sl_fits)
+gpu/bm/runtime/ops/slots_guess.inc | sg_copy | pass | an entry a row of the pass: SL_MAX of them, all written before it (sg_lanes, mt_run)
+gpu/bm/runtime/ops/slots_guess.inc | sg_bak | load | an entry a state: MAX_ST, which the program's own count is held to
+gpu/bm/runtime/ops/slots_guess.inc | sg_back sg_back_at | place | an entry a request and copy: SL_MAX by SG_MOST, and sg_pooled gives SG_MOST copies at most
+gpu/bm/runtime/ops/slots_draft.inc | mt_text mt_n mt_p mt_t | place | an entry a request, below sl_n (sl_draft looks, sl_fits for a pass); mt_reset and text_new clear the request's
+gpu/bm/runtime/ops/slots_draft.inc | g_mt mt_sig mt_sig2 | pass | the layer's two graphs and whom each was recorded for: MT_MOST requests at most (sl_draft)
+gpu/bm/runtime/ops/slots_draft.inc | mt_who mt_behind sl_guess | pass | an entry a writer or a row of the layer's graph: MT_MOST writers with MT_ROWS rows (sl_draft)
+gpu/bm/runtime/ops/slots_draft.inc | mt_t1 mt_t2 mt_rest mt_rests | load | times and rests by how many write, SL_MAX at most: numbers of the clock, nothing of a text
+gpu/bm/runtime/ops/prog.asm | lost_page | load | the state block and the ids of a pass after the GPU was lost: 4,096 and 12,288 bytes, as alloc_forms.state has them; nobody reads them
+gpu/bm/many_guess.inc | mg_who mg_first mg_n | pass | an entry a writer, MANY_MAX at most; written by mg_add before anybody reads it
+gpu/bm/many_guess.inc | g_mg | place | a record for each slot, begun anew with its request (mg_open)
+gpu/bm/runtime/ops/draft.inc | dr_note dr_opa g_dr_* | pass | a graph's record; DR_NOTES notes, counted
+gpu/bm/runtime/ops/graph.asm | ops_ctx | load | the scratch forms' addresses, and what the op at hand goes by (OC_B, OC_START)
+gpu/bm/runtime/ops/graph.asm | g_acts | pass | MAX_ACTS handles, counted (ops_act)
+gpu/bm/runtime/ops/graph.asm | ops_side_q8e g_q8e2 e_opa e_opa2 g_fopa ops_refused | call | an op's records
+gpu/bm/runtime/ops/finite.inc | fin_buf fin_ids | request | the check for damaged weights: FIN_IDS ids, counted; what it found is a word a place (sl_fin)
+gpu/bm/runtime/ops/recode.inc | rc_q | load | a block of 256 values
+gpu/bm/runtime/ops/tok.asm | text_buf | call | TEXT_CAP_DENSE - 1 bytes of a text and a 0: a longer one is cut there
+gpu/bm/runtime/ops/null_model.inc | nm_kv | place | a test's model
+gpu/bm/runtime/ops/encoders/qmd3.asm | g_host | pass | MAX_SLOTS launches, in a ring (enc_begin); written whole before a graph starts
+gpu/bm/runtime/ops/encoders/qmd3.asm | g_img_va | load | MAX_IMAGES images, counted
+gpu/bm/runtime/ops/encoders/qmd3_dag.inc | g_slot_lane | pass | an entry a launch
+gpu/bm/runtime/ops/encoders/qmd3_forks.inc | g_slot_lane | pass | an entry a launch
+gpu/bm/runtime/ops/encoders/qmd3_lanes.inc | g_ln_pay | pass | the two pushbuffers of a graph with lanes: where the end's payload is
+gpu/bm/runtime/ops/encoders/qmd3_lanes.inc | g_slot_op | pass | an entry a launch
+gpu/bm/kernels/sm86/draft_args.inc | lane_off q4_ple_kept | load | an entry a row of lane_tab
+gpu/bm/kernels/sm86/exact_moe_args.inc | x_kepts x_nkept | load | KEEP_MAX matrices, counted
+gpu/bm/kernels/sm86/exact_moe_args.inc | xm_tiled xm_xtl | call | the lists that the scratch holds now: made anew for each mixture of a pass
+gpu/bm/kernels/sm86/exact_q4_args.inc | x4_opa | call | an op's record
+gpu/bm/kernels/sm86/kq128_args.inc | kg_opa | call | an op's record
+gpu/bm/kernels/sm86/moe_args.inc | mg6_a | call | one launch's arguments
+gpu/bm/kernels/sm86/qwen35_args.inc | glu_opa ab_opa | call | an op's record
+gpu/bm/kernels/sm86/qwen4_args.inc | q4_ple_mult q4_ple_off q4_ple_voc | load | Q4_PLE_HEADS hash heads: a file with more is refused
+gpu/bm/kernels/sm86/qwen4_args.inc | q4_ple_pld | load | PLD_N words: where the three above are, and how many
+gpu/bm/kernels/sm86/qwen4_args.inc | q4_ple_was q4_ple_then | request | q4_ple_prev before and after the run that q4_ple_next has looked at; q4_ple_ready takes them once, and only for that very run
+gpu/bm/kernels/sm86/qwen4_args.inc | q4_ple_prev | request | the two tokens before the pass, of the one request that runs; 0 at its start (q4_ple_reset)
+gpu/bm/kernels/sm86/qwen4_args.inc | q4_tail_opa q4_glu_opa | call | an op's record
+gpu/arm64/main.s | g_text g_ids g_wrote g_lnp g_p | request | a file of prompts, TEXT_BYTES and IDS_MAX at most; one prompt after the other
+gpu/arm64/enc.s | g_host g_slot_layer g_links g_slot_lane g_slot_op | pass | MAX_SLOTS launches: enc_slot gives no more, and fk_links goes over a graph's own
+gpu/arm64/enc.s | g_prof_buf | pass | a record a launch, when a profile is asked for
+gpu/arm64/moe.s | x_kepts | load | KEEP_MAX matrices, counted
+gpu/arm64/prog_nv.inc | g_nvt g_rocs g_q8c | load | an entry a tensor or table
+gpu/arm64/prog_nv.inc | g_acts2 g_views g_prep g_dec g_pf | pass | a graph's records
+gpu/arm64/draft_nv.inc | g_drgraphs g_drlost g_dracts g_drscr g_drkv g_drlog | load | an entry a graph, an activation, a scratch form or a token of a pass: DR_GRAPHS, MAX_AC and DR_LANES, which the loops that fill them end at
+gpu/arm64/draft_nv.inc | dr_notetab | load | a written token's running states; dr_note counts them, and past DR_NOTES the pass isn't recorded
+gpu/arm64/draft_nv.inc | dr_idbuf dr_pickbuf | request | a number for each token of a pass, 16 at most, and a pass has DR_LANES; cleared with the request's record (dr_end)
+gpu/arm64/q4.s | ple_mult ple_off ple_voc | load | HEADS hash heads
+gpu/arm64/rec.s | ops_ctx g_acts e_opa e_opa2 g_fopa g_own | pass | a graph's records: MAX_ACTS handles, counted
+gpu/arm64/rec.s | g_q8e2 | pass | fixed size: the second lane's three addresses and their owner, set anew where a graph's branches begin
+gpu/spark/nvrm.s | g_uuid g_large g_owns g_cards g_mapext g_p | load | the driver's requests, with their own sizes; LARGES and OWNS entries, counted
+gpu/spark/say.s | g_out | call | the log's line, written out when it is full
+gpu/spark/start.s | g_text g_limit | load | the start's own lines
+
+# --- AMD's V710 (gpu/bm/amd, gpu/vfio/amd, the gfx packs) and tie-metal
+gpu/bm/runtime/ops/encoders/pm4.asm | g_host g_ib | pass | MAX_SLOTS launches, compared before each (enc_begin); written whole before a graph starts
+gpu/bm/runtime/ops/encoders/pm4.asm | g_order | pass | an entry a launch of the graph at hand: as many as enc_begin's limit lets it have, written whole before enc_write reads them
+gpu/bm/runtime/ops/encoders/pm4.asm | g_img_va | load | MAX_IMAGES images, counted
+gpu/vfio/amd/kfd_shim.asm | g_kfd | load | a record of fixed fields (KFD_*)
+gpu/vfio/amd/kfd_shim.asm | g_envbuf g_envv | load | more than the environment that Linux gives a program; counted all the same (amd_host_test.py)
+gpu/vfio/amd/load.inc | ld_crcpath | load | strcpy2 is given its bytes: a longer path is none
+gpu/vfio/amd/load.inc | ld_crc | load | the same test: LD_CRC_MAX bytes at most of the check file
+gpu/vfio/amd/host_test.asm | psp_stack | load | a test's thread, which uses none of it
+gpu/vfio/amd/vfio.inc | g_wcpath g_wcpath2 | load | strcpy2 is given their bytes: a longer path is none
+gpu/vfio/amd/vfio.inc | g_rinfo g_rsize g_roff | load | the kernel's record, and the regions that the driver asks for by number
+gpu/metal/backend.s | g_ld | call | LD_SIZE a launch, as many as an op's own code makes, 8 at most
+gpu/metal/backend.s | g_held_ld | call | one launch, copied from g_ld by LD_SIZE
+gpu/metal/rows.s | g_mix | call | one op's record, copied by OPA_SIZE
+gpu/metal/main.s | a_bench a_behind | load | a mark and three numbers of the command line (args.s AR_NUMS)
+gpu/metal/mtl.s | g_sel g_pso | load | an entry for each selector and kernel of the engine's own lists
+gpu/metal/mtl.s | g_ptab | call | --profile alone: PROF_MAX lines, counted
+gpu/metal/util.s | g_ob | call | the console's text, a ring of 64 KiB: the place is taken modulo its size
+gpu/metal/util.s | g_refused | load | two words, where the model file is mapped and its bytes (gguf.s): both written by one stp, and zeroed when a refusal reads them
+gpu/metal/gguf.s | g_m | load | a record of fixed fields
+gpu/metal/gguf.s | g_fin | load | the refusal's line, 192 bytes: 12, a tensor's name cut at 120, 54
+gpu/metal/gguf.s | g_kv g_t | load | MAXKV keys and MAXT tensors: a file with more is refused before they are read
+gpu/metal/cpuparts.s | g_line | load | 512 bytes for one of parts.inc's own lines, 160 at most with its file's number, or parts_mtp.inc's mf_msg, 361 at most, copied to its end
+gpu/metal/cpuparts.s | gmm_file | load | two words, where --mtp's file is mapped and its bytes: one stp (parts_mtp.inc)
+gpu/metal/standin.s | g_si | load | a record for each matrix that is rewritten, MAXT at most, compared before it is written
+gpu/metal/gguf.s | g_keybuf | call | an architecture's name of 48 bytes at most and a key's, cut at 250
+gpu/metal/opsrt.s | g_acts g_opas | load | MAXACT activations, counted (ops_act)
+gpu/metal/opsrt.s | g_oc g_pend | pass | a record; 64 graphs under way, then the host waits for them (ops_flush)
+gpu/metal/opsrt.s | g_ord g_owr | call | what one op reads and writes: HZ_OPMAX, counted (hz_put)
+gpu/metal/draft.s | dr_opa | call | an op's record, OPA_SIZE
+gpu/metal/lanes.s | ll_n ll_ld | pass | DR_LANES lists of LL_MOST launches: ll_put counts, and one more ends the engine with a message
+gpu/metal/lanes.s | ll_one | call | one launch, LD_SIZE
+gpu/metal/opsrt.s | g_rd g_wr | pass | the ranges since the last barrier: HZ_MAX, and a barrier empties them (hz_cat's callers)
+gpu/metal/prog.s | g_ropedef g_rope g_sc g_tres g_acth g_stva g_ststr g_stbytes g_stslot g_stlen | load | the program's own counts (MAX_RO, MAX_SC, MAX_TE, MAX_AC, MAX_ST) and PMAXL layers, compared before any is written
+gpu/metal/prog.s | g_stbase g_stslots | load | a number for each of the program's states, MAX_ST, compared before any is written
+gpu/metal/prog.s | g_stk g_opa g_opa2 | call | an op's records and its three matrices at most
+gpu/metal/prog.s | g_xinv | load | a number for each pair of values that turn: heads have 256 values at most (the programs' check)
+gpu/metal/prog.s | g_namebuf | call | a tensor's name out of the program with a layer's number, cut at 200
+gpu/metal/steer.s | st_plans st_off st_tab | load | ST_FILES files, each with three places and ST_LAYERS layers: steer_list and steer_check refuse more (shared with the CPU engines)
+gpu/metal/worker.s | g_in | request | a frame of MAXREQ bytes at most: a longer one ends the worker before it is read.  A CANCEL while a request runs has no payload, so the bias and the grammar that lie here stay
+gpu/metal/worker.s | g_cbuf | call | a segment's text and a 0: no more than the frame has left
+gpu/metal/worker.s | g_toks | request | PMAX ids, compared for each segment (seg_parse)
+gpu/metal/worker.s | g_marks g_first | request | MAXMARKS markers, counted while they are parsed
+gpu/metal/draft.s | dr_tok dr_next | request | DR_LANES numbers, and a pass has no more tokens; cleared with the request's record (dr_end)
+gpu/metal/draft.s | dr_gs | request | the guesser's record of fixed fields (aarch64/guess.s); its room for ids is the context's
+gpu/metal/worker.s | g_out | call | a frame: a token's text over 64 KiB is sent from where it lies
+gpu/metal/cpupick.s | w_lpb | call | 20 tokens at most, of 16 bytes and a text of 255 at most each (aarch64/logprobs.inc)
+gpu/metal/cpukeep.s | kp_recs kc_pos kc_want | place | the one slot's kept prompt and KC_MAX copies: dropped when another owner asks (aarch64/keep.inc)
+gpu/metal/cpuglue.s | g_ctx g_ld ld_msg | load | the CPU engine's records of fixed fields; a message is cut to 256 bytes
+gpu/metal/cpuglue.s | ld_desc ld_layer_tab ld_mats | load | MODEL_MAX_LAYERS layers and the matrices of those: a file with more is refused (aarch64/gguf.s)
+gpu/metal/cpuglue.s | g_gm_hdg g_gm_s g_go_yarn g_ik_h | load | fixed sizes, from the file's keys
+gpu/vfio/cpuparts.asm | g_gate_rec | load | GATE_ROOM: as many records as the gate takes tensors

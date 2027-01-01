@@ -161,6 +161,11 @@ func (g google) Ready(ctx context.Context, r *Runner, s *Server) error {
 	} else if err != nil {
 		return off(err, s)
 	}
+	if s.NoSystem() {
+		if err := g.bootDisk(ctx, r, s); err != nil {
+			return err
+		}
+	}
 	if s.Kind == GPU {
 		return g.gpuRoom(ctx, r, s)
 	}
@@ -201,6 +206,32 @@ func (g google) Ready(ctx context.Context, r *Runner, s *Server) error {
 			}
 		}
 	}
+	return nil
+}
+
+// bootGB is the least that a boot disk may have, as scripts/dist/boot-gcp.sh has it. Without a size Google takes
+// the image's, and then makes no machine if that is too small for the kind of disk (Hyperdisk: 4 GB).
+const bootGB = 10
+
+// bootDisk is the size of the machine's disk: its image's, or the least that there may be.
+func (g google) bootDisk(ctx context.Context, r *Runner, s *Server) error {
+	at := *s
+	if i := strings.Index(s.Image, "/"); i > 0 { // PROJECT/IMAGE
+		at.Account = s.Image[:i]
+	}
+	var d struct {
+		DiskSizeGb int `json:",string"`
+	}
+	err := r.JSON(ctx, &d, g.with(&at, "compute", "images", "describe", base(s.Image), "--format=json")...)
+	if said(err, "was not found") {
+		return fmt.Errorf("there is no image %s in the project %s, or %s may not see it", base(s.Image), at.Account, s.User)
+	} else if err != nil {
+		return err
+	}
+	if d.DiskSizeGb < 1 {
+		return fmt.Errorf("Google doesn't say how large the image %s is", s.Image)
+	}
+	s.DiskGB = max(d.DiskSizeGb, bootGB)
 	return nil
 }
 
@@ -255,7 +286,10 @@ func (g google) Create(s *Server, init string) ([][]string, error) {
 		disk = "hyperdisk-balanced" // a G4 takes no other
 	}
 	vm := []string{"compute", "instances", "create", s.Name, "--zone=" + s.Zone, "--machine-type=" + s.Size, "--maintenance-policy=TERMINATE",
-		"--boot-disk-type=" + disk, "--no-service-account", "--no-scopes", "--labels=" + marks(s, ","), "--metadata-from-file=user-data=" + init}
+		"--boot-disk-type=" + disk, "--no-service-account", "--no-scopes", "--labels=" + marks(s, ","), "--metadata-from-file=user-data=" + init, "--format=json"}
+	if s.DiskGB > 0 {
+		vm = append(vm, fmt.Sprintf("--boot-disk-size=%dGB", s.DiskGB))
+	}
 	if s.OffAfter > 0 {
 		vm = append(vm, fmt.Sprintf("--max-run-duration=%dm", s.OffAfter))
 	}
@@ -294,6 +328,7 @@ type gceInstance struct {
 	Name, Status, Zone string
 	Labels             map[string]string
 	NetworkInterfaces  []struct {
+		Network       string
 		AccessConfigs []struct{ NatIP string }
 	}
 }
@@ -319,15 +354,23 @@ func (g google) Address(ctx context.Context, r *Runner, s *Server) (string, erro
 	if i.address() == "" {
 		return "", errors.New("the machine has no address")
 	}
+	if s.Instance == "" && i.Labels[Tag] == s.Name && i.Labels[RunTag] == s.Run { // started by hand, from --dry-run: from now on it's this one
+		s.Instance = i.ID
+	}
+	if i.ID == "" || i.ID != s.Instance {
+		return "", fmt.Errorf("the machine that has this name now is %s, and not the one that was started", i.ID)
+	}
 	if s.NoSystem() { // Intel's quote names it, and so does Google's certificate for the virtual TPM; AMD's report doesn't
 		var p struct{ ProjectNumber string }
 		if err := r.JSON(ctx, &p, "gcloud", "projects", "describe", s.Account, "--account="+s.User, "--format=json"); err != nil {
 			return "", err
 		}
-		if i.ID == "" || p.ProjectNumber == "" {
-			return "", errors.New("Google Cloud names no id for the machine or no number for the project")
+		if p.ProjectNumber == "" {
+			return "", errors.New("Google Cloud names no number for the project")
 		}
-		s.Machine = p.ProjectNumber + "/" + s.Zone + "/" + i.ID
+		if err := s.itIs(p.ProjectNumber + "/" + s.Zone + "/" + i.ID); err != nil {
+			return "", err
+		}
 	}
 	return i.address(), nil
 }
@@ -337,25 +380,37 @@ func (g google) Console(ctx context.Context, r *Runner, s *Server) string {
 	return string(b)
 }
 
-// Left, in the order they have to be deleted.
+// Left, in the order they have to be deleted.  Labels and some descriptions can be changed later, a network's can't.  So the network's own says
+// whose it is, and the others are ours when they are in it: nothing moves to another network.
 func (g google) Left(ctx context.Context, r *Runner, s *Server) ([]Item, error) {
 	var out []Item
 	o, machine, disks := owners{s: s}, false, []string{}
-	for _, k := range []struct {
-		kind string
-		list []string
+	type resource struct {
+		gceInstance
+		Description, Region, Network string
+	}
+	kinds := []struct {
+		kind  string
+		list  []string
+		found []resource
 	}{
-		{"machine", []string{"instances"}}, {"disk", []string{"disks"}}, {"firewall rule", []string{"firewall-rules"}},
-		{"subnet", []string{"networks", "subnets"}}, {"network", []string{"networks"}},
-	} {
-		var found []struct {
-			Name, Description, Zone, Region string
-			Labels                          map[string]string
-		}
-		if err := r.Must(ctx, &found, g.with(s, append(append([]string{"compute"}, k.list...), "list", "--filter=name="+s.Name, "--format=json")...)...); err != nil {
+		{kind: "machine", list: []string{"instances"}}, {kind: "disk", list: []string{"disks"}}, {kind: "firewall rule", list: []string{"firewall-rules"}},
+		{kind: "subnet", list: []string{"networks", "subnets"}}, {kind: "network", list: []string{"networks"}},
+	}
+	network := "none" // the run that made the network
+	for i := range kinds {
+		k := &kinds[i]
+		if err := r.Must(ctx, &k.found, g.with(s, append(append([]string{"compute"}, k.list...), "list", "--filter=name="+s.Name, "--format=json")...)...); err != nil {
 			return nil, off(err, s)
 		}
-		for _, f := range found {
+		for _, f := range k.found {
+			if name, run := marked(f.Description); k.kind == "network" && f.Name == s.Name && name == s.Name {
+				network = run
+			}
+		}
+	}
+	for _, k := range kinds {
+		for _, f := range k.found {
 			at := base(f.Zone + f.Region)
 			if f.Name != s.Name {
 				continue
@@ -366,11 +421,17 @@ func (g google) Left(ctx context.Context, r *Runner, s *Server) ([]Item, error) 
 				}
 				continue
 			}
-			name, run := f.Labels[Tag], f.Labels[RunTag]
-			if k.kind != "machine" {
-				name, run = marked(f.Description)
+			t := thing{kind: k.kind, id: f.Name}
+			switch t.name, t.run = marked(f.Description); k.kind {
+			case "machine":
+				t.id, t.known, t.name, t.run = f.ID, s.Instance, f.Labels[Tag], f.Labels[RunTag]
+				if len(f.NetworkInterfaces) > 0 {
+					f.Network = f.NetworkInterfaces[0].Network
+				}
+			case "network":
+				f.Network = f.Name
 			}
-			if o.ours(k.kind, name, run) {
+			if t.made = t.run == network && base(f.Network) == s.Name; o.ours(t) {
 				machine = machine || k.kind == "machine"
 				out = append(out, Item{Kind: k.kind, Name: f.Name, ID: at})
 			}

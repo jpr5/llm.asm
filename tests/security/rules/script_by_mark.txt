@@ -1,0 +1,26 @@
+# How often each function of a script or workflow asks a cloud by a name or a mark ("-": outside of any function), and what decides in its place
+# (script_by_mark.py says how a reason begins).
+
+# ---- the release: what it publishes, boots and deletes
+scripts/dist/publish-aws.sh | 2 x - | id: have_ami() takes an AMI of the name only if this script has written its id down (kept, config.sh); the other question counts the account's public AMIs
+scripts/dist/publish-azure.sh | gallery | settled: a gallery's name is one of its kind in the resource group; who it is shared with is asked again before an image goes in
+scripts/dist/publish-azure.sh | 4 x - | settled: a version is taken only with the time that Azure wrote on it when it was made, which this script has written down (kept, config.sh); a version has no other id
+scripts/dist/publish-gcp.sh | 4 x - | id: the image's number has to be the one that its making gave (kept, config.sh), and once more before it goes public; the others ask which releases the family has
+scripts/dist/public-amis.sh | 3 x - | id: with AMI_IDS, as both workflows call it, the ids that the publishing job wrote down; the name has to agree.  The third counts the public ones
+scripts/dist/ami-ids.sh | - | settled: there is one AMI of the name, whose name nobody can change; the others are copies of it by AWS's word; gpu-amis.yml boots it, and its TPM has to prove the signed boot file before it goes public
+scripts/dist/prune-amis.sh | 2 x - | settled: an AMI's name never changes, and the pattern is the release's own in this account; what goes is deleted by its id, and a snapshot only if no other AMI uses it
+scripts/dist/prune-gcp.sh | - | settled: an image's name never changes, and only a name of the release's pattern goes
+docker/import/tie-import | - | refuses: an AMI of the name in the user's account is only a reason to stop
+.github/workflows/gpu-amis.yml | 2 x - | settled: which network and subnets are the account's default ones says AWS; the machine's group and image go by their ids
+.github/workflows/release.yml | 2 x - | settled: the account's default network, which AWS names; and the gallery's public name, which Azure gave it when it was shared
+
+# ---- the rigs for tests on real machines
+scripts/baremetal/config.sh | - | settled: which network is the account's default one says AWS
+scripts/baremetal/azure/config.sh | 2 x - | settled: the resource group's own name with 16 random digits in it, which was written down before it was made; the tag has to agree
+scripts/baremetal/azure/2-upload.sh | - | refuses: a group that is there already is a reason to stop
+scripts/baremetal/azure/3-launch.sh | 4 x - | settled: all of it is in the run's own resource group (rg_ours), under names that the script gives there
+scripts/baremetal/azure/6-cleanup.sh | 3 x - | settled: only in the run's own resource group (rg_ours); the other two ask whether it is gone
+scripts/baremetal/gcp/0-check.sh | 6 x - | shown: what the account and the project have, for the user
+scripts/baremetal/gcp/3-launch.sh | 2 x - | settled: the run's own image and machine, whose names were written down before they were made (ours)
+scripts/baremetal/gcp/7-stop.sh | 2 x - | settled: the run's own machine, by the name that was written down before it was made (ours)
+scripts/baremetal/gcp/config.sh | 3 x exists | refuses: ours() takes a thing only if its name was written down before it was made; any other of that name ends the script

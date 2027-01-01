@@ -1,0 +1,18 @@
+# JSON that isn't read by internal/once (rules/json_once.py)
+server/cmd/loadgen/main.go | err := json.NewDecoder(io.LimitReader(resp.Body, 64<<20)).Decode(&v) | our load test reads our own server's answers
+server/cmd/loadgen/main.go | if json.Unmarshal([]byte(data), &ev) != nil { | our load test reads our own server's answers
+server/cmd/tie/jsonvalue.go | if err := json.Unmarshal(b, new(json.RawMessage)); err != nil { | asks alone whether it is JSON; readValue refuses a name that is there twice in an answer, and keeps Python's reading for a request
+server/cmd/tie/jsonvalue.go | d := json.NewDecoder(bytes.NewReader(b)) | readValue has the names of each object, and refuses a second one in an answer
+server/cmd/tie/main.go | if resp.StatusCode == http.StatusNotFound && json.Unmarshal(b, &said) == nil && said.Error.Code == "no_proof" { | chooses between two texts of an error; nothing is believed because of it
+server/cmd/tie/serve.go | if o.verbose || json.Unmarshal([]byte(line), &m) != nil { | the log of the server that tie serve has started itself; it is only shown
+server/internal/attest/azure.go | return json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(answer) | the machine asks its own cloud's address inside the machine, for a certificate that is checked by its signature
+server/internal/attest/receipt.go | dec := json.NewDecoder(bytes.NewReader(c)) | the signature has to be the last member, so a second one is an error; the rest are the bytes that are signed
+server/internal/attest/verify/decisions.go | if json.Compact(&b, top["decisions"]) != nil || json.Unmarshal(b.Bytes(), &list) != nil { | takes a list apart; the names of each are looked at below, and the bytes of all are in the fingerprint
+server/internal/attest/verify/decisions.go | dec := json.NewDecoder(bytes.NewReader(d)) | the line before has asked once.Members for the same bytes
+server/internal/attest/verify/image.go | d := json.NewDecoder(bytes.NewReader(b)) | unknown fields are refused here, and once.Check looks at the same bytes a few lines below
+server/internal/chatform/chatform.go | return t, json.Unmarshal([]byte(formsJSON), t) | a file of ours that is built in
+server/internal/imagebuild/gpu.go | if err := json.Unmarshal(gpuJSON, &l); err != nil { | a file of ours that is built in
+server/internal/jinja/values.go | d := json.NewDecoder(strings.NewReader(text)) | a text in a chat template is read as the template's Python reads it: the last value counts
+server/internal/start/azure.go | if json.NewDecoder(io.LimitReader(resp.Body, 16<<20)).Decode(&l) != nil { | a price that is shown before a start; nothing else is decided by it
+server/internal/start/gpu.go | return i >= 0 && json.Unmarshal(l[i].Expect, &e) == nil && e.HTTPS | a file of ours that is built in
+server/internal/start/images.go | if err := json.Unmarshal(ImagesJSON, &l); err != nil { | a file of ours that is built in

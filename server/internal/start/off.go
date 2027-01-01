@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"llm-asm/server/internal/once"
 )
 
 // The shortest and the longest --off-after: time enough to start and be checked, and what the
@@ -58,7 +60,11 @@ var now = time.Now
 // newGroup stands in a command for the id of the security group that the first command makes.
 const newGroup = "TIE-GROUP"
 
-var groupRE = regexp.MustCompile(`^sg-[0-9a-f]{8,17}$`)
+var (
+	groupRE = regexp.MustCompile(`^sg-[0-9a-f]{8,17}$`)
+	// InstanceRE is an id of AWS's for a machine.
+	InstanceRE = regexp.MustCompile(`^i-[0-9a-f]{8,17}$`)
+)
 
 // Fill puts the ids of what earlier commands made into a command.
 func Fill(a []string, s *Server) []string {
@@ -82,11 +88,23 @@ func Made(a []string, out []byte, s *Server) error {
 			return fmt.Errorf("AWS gave no id for the copy of the image: %q", id)
 		}
 		s.ImageID = id
-	case s.VPC != "" && slices.Contains(a, "create-security-group"):
+	case slices.Contains(a, "create-security-group"):
 		if !groupRE.MatchString(id) {
 			return fmt.Errorf("AWS gave no id for the security group: %q", id)
 		}
 		s.Group = id
+	case slices.Contains(a, "run-instances"):
+		if !InstanceRE.MatchString(id) {
+			return fmt.Errorf("AWS gave no id for the machine: %q", id)
+		}
+		s.Instance = id
+	case slices.Contains(a, "instances") && slices.Contains(a, "create"): // gcloud; without an id here the first look at the machine settles it
+		var made []struct {
+			ID string `json:"id"`
+		}
+		if once.Unmarshal(out, &made) == nil && len(made) == 1 {
+			s.Instance = made[0].ID
+		}
 	}
 	return nil
 }

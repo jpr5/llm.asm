@@ -1,0 +1,46 @@
+# Each function that opens a path which it, or one that it has called, has looked at before, and each field whose path several functions of a
+# folder open (FIELD.NAME: so many functions after the first), with why another file under the name changes nothing (opened_again.py).
+
+# ---- the server
+server/attest_auto.go | reach | kernel: a device's group, for the message that says why it can't be opened
+server/attest_cvm.go | FIELD.AttestTPM | kernel: the TPM's device
+server/chatform.go | chatFormOf | held: statModel has noted the file before; receipts and the evidence are refused if it has changed (unchanged, filesStay)
+server/main.go | FIELD.ModelPath | held: the same, statModel stands before the first of these readings
+server/promptmode.go | qwen35Model, FIELD.ModelPath | held: the same; it chooses a mode that is right for each model
+server/ple.go | checkPLE, FIELD.ModelPath | hint: it says early what is missing; the engine reads the file and its table itself, and refuses what doesn't go together
+server/steer_on.go | FIELD.ModelPath | hint: it says early that a steering file is for another model; the engine compares the width and the layers with what it has loaded
+server/modelcheck.go | FIELD.BuildManifest | hint: which sha256 spares a second reading of the model; with another one the check file is read, and the evidence has the measured one
+server/receipt.go | FIELD.path | held: unchanged(): inode, size and time are those of the start, or there is no receipt
+server/filesstay.go | FIELD.path | held: unchanged(): inode, size and time are those of the start, or there is no receipt
+server/fetch.go | openPart | held: SameFile: the part is the file that is open, or it isn't taken
+server/fetch.go | 2 x FIELD.Path | hint: whether the file has come in the meantime, and how much room is needed; present() and download() read and compare what they take
+server/internal/modelcrc/modelcrc.go | CheckFile | held: Check() opens the model once, and compares that opening's size and bytes; the first look only says how long a check file can be
+server/internal/onefile/onefile.go | OpenNoLink | held: SameFile: the name leads to the very file that is open, so it is no link
+
+# ---- tie build and tie check
+server/internal/imagebuild/build.go | 8 x Build.Run | held: ownCopy() has made a copy in a new folder and its sha256; every later reading of the model and the table is compared with that (layerFile.sum, wholeFile)
+server/internal/imagebuild/gpu.go | Build.gpuContainer, FIELD.PLE | held: the copy in the build's own new folder, and its layer is compared with this sha256 (layerFile.sum)
+server/internal/imagebuild/oci.go | FIELD.path | held: writeLayer compares the bytes with layerFile.sum, and an image's writer each layer with its digest
+server/internal/imagebuild/own.go | Build.own | apart: the first is for --engine, the second for --server: two lists, each file read once
+server/internal/imagebuild/parts.go | Part.layer | held: what is kept is compared with its digest each time that it is read; the second place only writes it
+server/internal/imagebuild/reference.go | FIELD.tool | own: docker or podman, as found in PATH
+server/internal/imagebuild/row.go | 2 x Row.manifest | own: the release's own build, on a machine that is made for it; whoever builds a row by hand uses his own folder
+server/internal/imagebuild/steer.go | Build.steering | own: ownCopy()'s copy in the build's new folder
+
+# ---- tie's other commands
+server/cmd/gpucc-engine/main_linux.go | main | apart: one run after the other, for a test, of a program that the caller names
+server/cmd/tie-crc/main.go | run | apart: tie-crc make and tie-crc check
+server/cmd/tie/amd.go | amdRevocation | hint: whether there is a list; the list is signed by AMD, and its signature is checked after it was read
+server/cmd/tie/chip.go | findEngine | hint: which program is there; the system decides again when it starts it
+server/cmd/tie/chip.go | 2 x chipModel | own: the user's own cache folder, where Download() puts only what has the sha256
+server/cmd/tie/main.go | verifyPeer | apart: with --evidence it has gone to verifySaved and is back
+server/cmd/tie/main.go | verifySaved | hint: whether it's a folder; what is read is checked as evidence whatever it was before
+server/cmd/tie/steer.go | cmdSteer | apart: a folder of files, or one file
+server/cmd/tie/steer.go | 2 x FIELD.file | hint: whether it's a folder; the file is read once, and everything is said of those bytes
+server/cmd/tie/verify_image.go | 4 x plainVerify.inImage | own: docker or podman as found in PATH, and copies in a new folder of this run
+server/cmd/tie/verify_image.go | FIELD.manifest | apart: tie verify's two kinds of check, of which one runs
+server/cmd/tie/serve.go | 2 x serveOptions.programs | hint: that a program is there, and that it can split, is said early; the system starts it, and a server without the module refuses TIE_SPLIT itself
+server/cmd/tie/serve.go | 3 x FIELD.model | hint: whether the file is there, how large it is, which engine to look for, and whether that one can split it; the server that is started opens and checks it
+# ---- a guessing layer from a file of its own
+server/cmd/tie/check.go | cmdCheck | hint: tie check says what the files say when it looks
+server/cmd/tie/serve_mtp.go | 2 x serveOptions.layer, FIELD.ple, FIELD.model | hint: which file the server is told of; the server looks at it again, and the engine at what it reads

@@ -1,0 +1,65 @@
+# The settings of the images, of the server and of tie: which take another way to the same result, and which test sees that it was taken (rules/setting_ways.py).
+# FILE, FILE | SETTING, .. | way: FILE: TEXT or else: ..
+# --- LLM.CFG
+x86/baremetal/platform/cfg.asm, aarch64/baremetal/platform/cfg.s | threads | way: aarch64/baremetal/tests/bm_test.py: (b"threads %d\r" % smp) not in s
+x86/baremetal/platform/cfg.asm, aarch64/baremetal/platform/cfg.s | slots | way: aarch64/baremetal/tests/multi_test.py: 4 streams together: every first token before any end
+x86/baremetal/platform/cfg.asm, aarch64/baremetal/platform/cfg.s | prompt_cache | way: aarch64/baremetal/tests/multi_test.py: cached_tokens
+x86/baremetal/platform/cfg.asm | gvnic | way: aarch64/baremetal/tests/gvnic_test.py: if flags & F_FORCE:
+aarch64/baremetal/platform/cfg.s | gvnic | way: aarch64/baremetal/tests/gvnic_test.py: if flags & F_FORCE:
+x86/baremetal/platform/cfg.asm | x2apic | way: x86/baremetal/tests/boot_test.py: "cpu: local APIC x2APIC"
+x86/baremetal/platform/cfg.asm | clock | way: x86/baremetal/tests/boot_test.py: "kHz from pit"
+x86/baremetal/platform/cfg.asm, aarch64/baremetal/platform/cfg.s | uart | way: aarch64/baremetal/tests/bm_test.py: uart=pciserial:0x3eff0000
+x86/baremetal/platform/cfg.asm, aarch64/baremetal/platform/cfg.s | engine_args | else: words for the engine, whose switches have their own list (second_way.txt)
+x86/baremetal/platform/cfg.asm, aarch64/baremetal/platform/cfg.s | mode, model_path, model_name, prompt, ctx_len, default_max_tokens, engine_version, engine_commit | else: what to run, and how much of it
+x86/baremetal/platform/cfg.asm | ple_path | else: what to run: the table beside the model
+x86/baremetal/platform/cfg.asm, aarch64/baremetal/platform/cfg.s | verify, model_sha256, model_crc | else: what the model is held against before it's used
+x86/baremetal/platform/cfg.asm | ple_sha256, ple_crc | else: what the table is held against before it's used
+x86/baremetal/platform/cfg.asm, aarch64/baremetal/platform/cfg.s | port, ip, gw, queue_size, metadata, metadata_addr | else: where the image listens, how many wait, and whom it asks at the start
+x86/baremetal/platform/cfg.asm, aarch64/baremetal/platform/cfg.s | api_key, attest_open, tcp_peer_conns, allow_unprotected_tcp, allow_unprotected_memory | else: who gets an answer, and what is refused
+x86/baremetal/platform/cfg.asm, aarch64/baremetal/platform/cfg.s | onexit, power, stop_ms, sleep_button, watchdog | else: when and how the machine stops
+x86/baremetal/platform/cfg.asm, aarch64/baremetal/platform/cfg.s | trace | else: what is written on the console
+x86/baremetal/platform/cfg.asm, aarch64/baremetal/platform/cfg.s | selftest | else: a test that ends the image, in test builds alone
+x86/baremetal/platform/cfg.asm, aarch64/baremetal/platform/cfg.s | steer, steer_sha256, steering | else: a direction that is added on the way; the answers are others
+# --- a cloud's user data
+x86/baremetal/platform/metadata.asm, aarch64/baremetal/platform/metadata.s | TIE_PROMPT_CACHE | way: aarch64/baremetal/tests/multi_test.py: cached_tokens
+x86/baremetal/platform/metadata.asm, aarch64/baremetal/platform/metadata.s | TIE_API_KEY, TIE_ATTEST_OPEN, TIE_TCP_PEER_CONNS, TIE_ALLOW_UNPROTECTED_TCP, TIE_ALLOW_UNPROTECTED_MEMORY | else: who gets an answer, and what is refused
+x86/baremetal/platform/metadata.asm, aarch64/baremetal/platform/metadata.s | TIE_WATCHDOG | else: when the machine starts again
+x86/baremetal/platform/metadata.asm | TIE_OFF_AFTER | else: when the machine stops
+x86/baremetal/platform/metadata.asm | TIE_EXACT | else: exact mode or fast mode; each has its own answers
+# --- the server
+server/main.go | TIE_THREADS | way: server/cpus_test.go: TIE_THREADS=16: argv %q
+server/main.go | TIE_WORKERS | way: server/pool_test.go: peak %d, want 2
+server/main.go | TIE_SLOTS | way: aarch64/baremetal/tests/multi_test.py: 4 streams together: every first token before any end
+server/main.go | TIE_DRAFT_MODEL_PATH, TIE_DRAFT_K, TIE_DRAFT_P_MIN, TIE_DRAFT_ADAPT, draft-adapt | way: server/spec_test.go: no speculative rounds
+server/main.go | TIE_PROMPT_CACHE, TIE_PROMPT_CACHE_SHARES, TIE_PROMPT_CACHE_MEMORY | way: gpu/vfio/cache_default_test.py: cached_tokens
+server/main.go | TIE_SPLIT | way: tests/split_test.py: memory: %d engines %s MB, one %s MB; at most
+server/promptmode.go | TIE_DRAFT | way: gpu/vfio/draft_test.py: ON in on[1] and on[2] != off[2]
+server/promptmode.go | TIE_KEEP_MB | else: how much of a GPU's memory kept prompts may take
+server/promptmode.go | TIE_MODE_REFUSED | else: the server's word to itself: exact mode, since the engine didn't start in the image's default mode
+server/main.go | TIE_MODE_REFUSED | else: the same, said when the engine starts in neither
+server/main.go | TIE_EXACT, exact, TIE_ENGINE_DEFAULT_MODE, TIE_ENGINE_ARGS | else: exact mode or a fast one, whose answers are others, and words for the engine (second_way.txt)
+server/main.go | TIE_ENGINE_PATH, TIE_ENGINE_RUN, TIE_MODEL_PATH, TIE_PLE_PATH, TIE_KEV_HEAD, TIE_CHAT_FORM, TIE_MODEL_NAME, TIE_CTX_LEN, TIE_BUILD_MANIFEST | else: what to run
+server/main.go | TIE_STEERING, TIE_STEER, TIE_STEER_ALPHA, TIE_STEER_DIR, TIE_STEER_DEFAULT, TIE_STEER_MAX | else: a direction that is added on the way; the answers are others
+server/main.go | TIE_SPLITTING, TIE_SPLIT_AT, TIE_SPLIT_LISTEN, TIE_SPLIT_SECRET_FILE | else: whether a model may be split, and where the machines meet
+server/main.go | TIE_LISTEN, TIE_TLS_CERT, TIE_TLS_KEY, TIE_TLS_CLIENT_CA, TIE_TLS_RELOAD, TIE_API_KEY_FILE, TIE_API_KEY, api-key, TIE_NO_API_KEY, no-api-key, TIE_TRUSTED_PROXIES, trusted-proxies, TIE_ATTEST_OPEN, attest-open | else: where the server listens, and who gets an answer
+server/main.go | verify, attest, TIE_ATTEST, TIE_VERIFY, TIE_RECEIPTS, TIE_ATTEST_TPM, TIE_ATTEST_PLATFORM, TIE_ATTEST_EVENT_LOG, TIE_ATTEST_TSM, TIE_ATTEST_PCR, TIE_ATTEST_MACHINE_SECRET_FILE | else: what is checked and shown about the machine and the model
+server/main.go | TIE_QUEUE_SIZE, TIE_MAX_PENDING, TIE_MAX_CONNECTIONS, TIE_MAX_BODY_BYTES, TIE_MAX_MESSAGES, TIE_ANSWER_MEMORY, TIE_RETRY_AFTER | else: how many and how much at once
+server/main.go | TIE_DEFAULT_MAX_TOKENS, TIE_DEFAULT_TEMPERATURE, TIE_DEFAULT_TOP_P | else: what a request gets that doesn't say it
+server/main.go | TIE_REQUEST_TIMEOUT, TIE_QUEUE_TIMEOUT, TIE_SHUTDOWN_TIMEOUT, TIE_ENGINE_STARTUP_TIMEOUT, TIE_ENGINE_CANCEL_TIMEOUT, TIE_WRITE_TIMEOUT | else: how long something may take
+server/main.go | TIE_LOG_FORMAT, healthcheck | else: what is written, and a question that ends the program
+# --- tie
+server/cmd/tie/build.go | --platforms, --raw, --row, --gpu, --form, --ami | else: what is built
+server/internal/modules/modules.tsv | --steering, --splitting | else: which modules are built in
+server/cmd/tie/build.go | --eval, --attest, --skip-reference, --emulated-check, --dry-run | else: what is checked, shown or left undone
+server/cmd/tie/check.go | --raw, --json | else: what is checked, and how it's printed
+server/cmd/tie/chip.go | --bench, --cpus | else: what is measured
+server/cmd/tie/gpu.go | --fetch-certs, --json | else: where the certificates come from, and how it's printed
+server/cmd/tie/main.go | --snp-measurement, --pcr, --pcr-base, --attest-platform, --allow-no-platform, --need-gpu, --efi, --image-digest, --fetch-certs | else: what the evidence is held against
+server/cmd/tie/main.go | --token, --insecure-tls, --plain-http, --json | else: how the server is spoken to, and how it's printed
+server/cmd/tie/tdx.go | --tdx-measurement, --rtmr | else: what the evidence is held against
+server/cmd/tie/steer.go | --steer, --steer-sha256 | else: which steering file is expected
+server/cmd/tie/replay.go | --token, --plain-http | else: how the server is spoken to
+server/cmd/tie/serve.go | --verbose | else: what is written
+server/cmd/tie/start.go | --no-os, --copy-image, --spot, --keep, --wait, --yes, --dry-run, --no-proof, --plain-http | else: which machine is started, how, and what is asked before
+server/cmd/tie/verify_image.go | --rerun | else: whether the image's own tests run again
+server/main.go | TIE_MTP_PATH | way: tests/mtp_file_test.py: guesses right

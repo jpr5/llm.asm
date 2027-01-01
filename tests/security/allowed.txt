@@ -3,6 +3,34 @@
 
 # ---- a secret goes to somebody nobody checked
 certificate | server/cmd/tie/start.go | InsecureSkipVerify: true | tie start only waits here for the server to answer: no token is sent, and the proof is checked before one is
+python-login | scripts/baremetal/coldstart.py | "Bearer " + token | http() takes http:// alone: the test images without HTTPS, whose token is the run's own and ends with it
+python-login | scripts/baremetal/rig.py | "Authorization: Bearer " + token | settings(): over https only with the key that the console names; over http the same test images
+python-login | scripts/bench/chats.py | "Bearer " + KEY | a constant, to the server that it started itself, on 127.0.0.1
+python-login | scripts/ci/known-holes-others.py | os.environ["GH_TOKEN"] | only behind https://api.github.com/, and not along with a redirect
+python-login | scripts/ci/known-holes-others.py | "Bearer " + token | the one that Docker gives everybody who asks, for a public image; https
+python-login | scripts/ci/known-holes-tls.py | os.environ["GH_TOKEN"] | only behind https://api.github.com/, and not along with a redirect
+python-login | scripts/dist/start-images.py | "Bearer " + self.token | what the registry itself gave a reader; https, or a registry on 127.0.0.1
+python-login | scripts/econ/econ.py | "Bearer " + token | https, or this computer, or the user has said --plain-http (Client)
+python-login | scripts/flip/flip.py | "Bearer " + token | https, or this computer (the lines above)
+python-login | scripts/stack_size.py | headers.pop("Authorization" | takes it away
+python-login | scripts/stack_size.py | 2 x "Bearer " + tok | what the registry gives everybody for a public image; https, and no redirect takes it along
+python-login | scripts/hf/upload.py | "Bearer " + token | what the registry gives everybody who asks, for a public image; https
+go-login | server/cmd/tie/main.go | req.Header.Set("Authorization", "Bearer "+token) | openWay is asked right before; who gets it: verifyPeer, proved.ask, tie verify --url (a certificate that an authority signed)
+go-login | server/cmd/tie/replay.go | req.Header.Set("Authorization", "Bearer "+a.token) | openWay is asked right before; https takes a certificate that an authority signed, or the one of the server that replay itself has started
+go-login | server/cmd/loadgen/main.go | 2 x req.Header.Set("Authorization", "Bearer "+ | our own tool for our own test servers; it isn't in a release
+go-login | server/cmd/loadgen/main.go | auth = "Authorization: Bearer " + o.key | the same
+go-login | server/cmd/tie/proved.go | text := fmt.Sprintf("# for curl -K | into curl.conf, which is the user's alone, with the key of the server that has passed: curl sends it to no other
+go-login | server/internal/imagebuild/registry.go | req.Header.Set("Authorization", r.auth) | mayAsk: https, and http to this computer alone; no redirect takes it to another host
+go-login | server/internal/imagebuild/registry.go | req.Header.Set("Authorization", basic) | loginAt: the registry's own host, or the one known to belong to it
+token-past-the-proof | server/cmd/tie/start.go | s.Token, s.Reused = o.Token, true | --token-of: from one of the user's own files into another
+token-past-the-proof | server/cmd/tie/start.go | } else if o.Token == "" { | whether there is one
+token-past-the-proof | server/cmd/tie/start.go | if s.Token == "" { | the same
+token-past-the-proof | server/cmd/tie/start.go | s.Token = hex.EncodeToString(b) | makes a new one
+token-past-the-proof | server/cmd/tie/start.go | s.Stopped, s.Token = | forgets it
+token-past-the-proof | server/internal/start/start.go | 2 x TIE_API_KEY= | the machine's own boot data (UserData)
+token-past-the-proof | server/internal/start/cloudinit.go | file{"/etc/tie/token" | the same
+token-past-the-proof | server/internal/start/gpu.go | file{"/etc/tie/token" | the same
+certificate | server/internal/splitnet/splitnet.go | InsecureSkipVerify: true, | VerifyConnection, at both ends and in every connection, takes only the key that is derived from the machines' secret (TestStrangers, TestFalseMachineZero)
 certificate | server/main.go | InsecureSkipVerify: true | the container's health check asks its own listener, sends nothing secret and reads the status alone
 certificate | scripts/dist/boot-azure.sh | curl -sk -m 20 | asks without the token, to see that a request without one is refused
 certificate | scripts/dist/boot-gcp.sh | 2 x curl -sk -m | the same, and the wait for the server; neither sends the token
@@ -10,6 +38,7 @@ certificate | scripts/dist/config.sh | curl -fsk -m 10 -o /dev/null "$1/healthz"
 python-redirect | gpu/vfio/choice_test.py | urlopen(req, timeout=60) | a server that the test started, on 127.0.0.1
 python-redirect | gpu/vfio/front_test.py | 2 x urllib.request.urlopen( | the same
 python-redirect | scripts/gpu/test_cc_image.py | urllib.request.urlopen(r, context=c | the image runs in qemu on this machine, and the token is the test's
+python-redirect | scripts/bench/chats.py | 2 x urllib.request.urlopen( | servers that it started itself, on 127.0.0.1, with a key that it made up
 python-redirect | tests/exact/answers.py | "/readyz" | a server that it started itself, asked without a token
 
 # ---- a secret lies where others can see it
@@ -17,7 +46,7 @@ token-in-an-open-file | .github/workflows/gpu-amis.yml | 2 x $TOKEN | the runner
 token-in-an-open-file | .github/workflows/release.yml | 2 x $TOKEN | the same
 token-in-an-open-file | scripts/baremetal/1-upload-source.sh | >>"$OUT/llm.cfg" | OUT is closed to others from its first moment on (config.sh)
 token-in-an-open-file | scripts/baremetal/azure/1-make-vhd.sh | >>"$OUT/llm.cfg" | the same
-token-in-the-log | scripts/baremetal/gcp/1-prebuilt.sh | echo "token=$TOKEN" | not in the log: the whole { } goes into $OUT/llm.cfg, and OUT is closed to others
+token-in-the-log | scripts/baremetal/gcp/1-prebuilt.sh | echo "api_key=$TOKEN" | not in the log: the whole { } goes into $OUT/llm.cfg, and OUT is closed to others
 made-public | scripts/dist/public-amis.sh | 2 x run aws ec2 modify- | what this script is for: images that release.yml has booted and tested, with PUBLISH=yes (publish_gate)
 made-public | scripts/dist/publish-aws.sh | --launch-permission "Add=[{Group=all}]" | the release's image, only with VISIBILITY=public, and after cfg_gate has looked for a token in it
 made-public | scripts/dist/publish-gcp.sh | --member=allAuthenticatedUsers | the same on Google Cloud
@@ -46,19 +75,22 @@ one-name-for-all | scripts/gpu/v710-card.sh | --name tie | the same machine
 one-name-for-all | scripts/baremetal/azure/2-upload.sh | --name vhds | a container in the storage account of this run
 program-deletes | scripts/baremetal/coldstart.py | aws("terminate-instances" | the id that run_instance() has just got from AWS
 program-deletes | scripts/dist/share-aws.py | "delete-snapshot" | the snapshot that this call has just made and that has failed
-program-deletes | server/internal/start/aws.go | "terminate-instances" | an Item of Find(), which takes only what has the tag of this start (ours)
-program-deletes | server/internal/start/aws.go | "delete-volume" | the same
-program-deletes | server/internal/start/aws.go | "delete-security-group" | the same
+program-deletes | server/internal/start/aws.go | 2 x "terminate-instances" | an Item of Left(), whose id is the one that AWS gave this start, or that was launched with its number (owners.ours); and a line that is shown to the user, who decides
+program-deletes | server/internal/start/aws.go | 2 x "delete-volume" | the same, by the id of the disk that this start's machine has
+program-deletes | server/internal/start/aws.go | 2 x "delete-security-group" | the same, by its id, or by its description, which AWS never changes
 program-deletes | server/internal/start/azure.go | "group", "delete" | the same
 program-deletes | server/internal/start/copy.go | "deregister-image" | a line that is shown to the user, who decides; nothing runs it
 program-deletes | server/internal/start/google.go | "disks", "delete" | the same: shown for a disk that may be somebody else's, and not run
-program-deletes | server/internal/start/google.go | "instances", "delete" | an Item of Find(), as on AWS
+program-deletes | server/internal/start/google.go | "instances", "delete" | an Item of Left(), as on AWS
 program-deletes | server/internal/start/google.go | "firewall-rules", "delete" | the same
 program-deletes | server/internal/start/google.go | "subnets", "delete" | the same
 program-deletes | server/internal/start/google.go | "networks", "delete", s.Name | the same
 
 # ---- a name or a foreign file is run
+qemu-file-name | Makefile | file=$(BM_BUILD)/$(BM_TAG)/disk.img | our own build folder's name, from the Makefile
+qemu-file-name | Makefile | file=$(BMX_FW) | the firmware that the user of make names, and our own build folder
 python-runs-text | gpu/hopper/card.py | z.extractall(WORK) | the program's own archive, the file that is running; zipfile takes no path that leads out
+python-runs-text | scripts/gpu/cut.py | bool(eval(e | what our own graph programs require, as opdump.py wrote it, with no names but two functions; of a model file it sees numbers alone
 python-runs-text | scripts/gpu/xemu/memo.py | pickle.loads | what the emulator itself kept of an earlier run: CI takes it only from its own workflow on main (needed.py)
 python-runs-text | scripts/gpu/xemu/replay.py | pickle.loads(b) | from its own child process, through a pipe
 python-runs-text | scripts/gpu/xemu/replay.py | pickle.load(open(madef | a file that the same test wrote before (--made)
@@ -66,19 +98,22 @@ python-runs-text | scripts/gpu/xemu/sassdec.py | 2 x eval(self.exprs | expressio
 python-runs-text | scripts/gpu/xemu/xemu.py | def exec( | a function of that name
 shell-runs-text | .github/actions/test/action.yml | 2 x eval "set -- $MAKE_ARGS" | the arguments are written in the workflows of this repository
 shell-runs-text | .github/workflows/abbench.yml | $k | prefill or decode, set in the same function
-shell-runs-text | .github/workflows/release.yml | eval "$(sh scripts/dist/fetch-weights.sh | two lines of our own script, about files of our own pins, for a row of our own table
+shell-runs-text | .github/workflows/release.yml | eval "$(echo "$W" | two lines of our own script, about files of our own pins, for a row of our own table
 shell-runs-text | docker/import/tie-import | $PROJECT | a list for a message; whoever runs the container chose the version
 shell-runs-text | docker/import/tie-import | eval "$C" | what the user's own aws program says of the user's own login
 shell-runs-text | scripts/baremetal/gcp/1-prebuilt.sh | s|$M| | M is the link in OUT or the name of our own build, never the model file's name (model_link)
 shell-runs-text | scripts/baremetal/gcp/1-prebuilt.sh | sh -c "$STEPS" | put together of our own words, that link and numbers (number, plain)
+shell-runs-text | scripts/modules.sh | eval "_now= | a variable's name and its default, out of our own table of modules
 shell-runs-text | scripts/dist/config.sh | 3 x eval " | need_var and cap: the name of a variable, which our own scripts write out; the value isn't run
 shell-runs-text | scripts/dist/licenses.sh | @COPYRIGHT_NOTICE@ | the owner's own notice, and names out of our own table
 shell-runs-text | scripts/dist/public-amis.sh | s/^$1=//p | a word that the script itself gives
+shell-runs-text | scripts/dist/tie-program.sh | @COPYRIGHT_NOTICE@ | the owner's own notice
 shell-runs-text | scripts/gpu/cc-image.sh | s/^Depends: | a word that the script itself gives
 shell-runs-text | scripts/gpu/container.sh | @AMD_COMMIT@ | out of our own firmware.pins
 shell-runs-text | scripts/gpu/exact_prompts.sh | side by side | the name of a test case of ours, for a line of the log
 shell-runs-text | scripts/gpu/v710-check.sh | "tie@$IP" "$@" | on COMMAND: its callers give words of the script
 shell-runs-text | scripts/metal/package.sh | @COPYRIGHT_NOTICE@ | the owner's own notice
+shell-runs-text | 00-engine/kernels/gfx1032/verify_isa.sh | awk -f ../gfx1201/reference.awk | a file of the tree
 text-of-others-in-a-workflow | .github/actions/test/action.yml | 2 x inputs.record | the callers are our own workflows, which write a word there; no event has it
 text-of-others-in-a-workflow | .github/actions/test/action.yml | inputs.packages | the same
 text-of-others-in-a-workflow | .github/actions/test/action.yml | inputs.before | the same: a command of the workflow that calls
@@ -91,7 +126,6 @@ shared-folder | scripts/baremetal/linux-userdata.sh | W=/var/tmp/bm | the same
 shared-folder | scripts/load/userdata.sh | W=/var/tmp/load | the same
 shared-folder | scripts/quality/userdata.sh | W=/var/tmp/quality | the same
 shared-folder | scripts/load/bbatch.sh | /var/tmp/load | own_dir looks that it is this user's, and closed to others
-shared-folder | scripts/load/ctxbench.sh | /var/tmp/load | the same
 shared-folder | scripts/load/run.sh | /var/tmp/load | the same
 shared-folder | scripts/load/slots.sh | /var/tmp/load | the same
 shared-folder | scripts/load/workers.sh | /var/tmp/load | the same
@@ -112,11 +146,13 @@ download-unchecked | scripts/gpu/v710-card.sh | model.part | the same
 download-unchecked | scripts/gpu/v710-card.sh | codeload.github.com | the test's own code by its commit, on that machine, which has nothing secret
 download-unchecked | scripts/quality/run.sh | wikitext | one named file is taken out, and that file's checksum is compared before it is read
 download-unchecked | shared/tls/get.sh | -o "$2" | down URL FILE: fetch compares the sha256 before the file gets its name
-unpinned-tool | .github/workflows/ci.yml | pip install numpy | a job that may only read the repository, on a runner of its own; numpy compares two tables there
+download-unchecked | scripts/hf/publish.sh | trustedinference.ai/images | our own list of the images, over https: the pages name what stands in it, and nothing of it is run or goes up as a file
+unpinned-tool | scripts/ci/jobs/mac.sh | pip install numpy | a job that may only read the repository, on a runner of its own; numpy compares two tables there
 
 # ---- a check passes on something nobody signed
 anybodys-signature | scripts/dist/verify.sh | COSIGN_NO_LOG | only with a key, and only release.yml's rehearsal sets it, for a key that it has just made
 anybodys-signature | scripts/dist/verify.sh | 2 x $IDARGS | IDARGS is --key, or the identity and the issuer (cert_identity); the script ends when it has neither
+error-thrown-away | server/cmd/tie/main.go | netip.ParseAddr(u.Hostname()) | what is no address isn't this machine's own, so the token stays here
 error-thrown-away | server/cmd/tie/main.go | Retry-After | no number is 0, and then it waits a second
 error-thrown-away | server/internal/attest/google.go | pem.Decode | the second value is the rest of the text, no error
 error-thrown-away | server/internal/attest/verify/google.go | pem.Decode(googleRootPEM) | the same, of a certificate in this program
@@ -125,7 +161,6 @@ error-thrown-away | server/internal/attest/verify/gpu.go | exp.Nonce, _ | verify
 error-thrown-away | server/internal/attest/verify/snp.go | cert, _ := | the library has just checked the chain of this certificate; amdLine and what follows take nil for "not known"
 error-thrown-away | server/internal/attest/verify/verify.go | value, _ := | the values of the quoted registers have been read above; another register's isn't in the quote, and that fails
 error-thrown-away | server/internal/imagebuild/registry.go | resp.Body, 2000 | the text of a refusal, for the message
-error-thrown-away | server/internal/imagebuild/rules.go | templateFiles.ReadFile | a file in this program, whose name it has just listed
 go-unlimited-read | server/cmd/tie/replay.go | io.ReadAll(os.Stdin) | the user's own file, given to a program on the user's own machine
 go-unlimited-read | server/internal/imagebuild/oci.go | d, err := io.ReadAll(b.open()) | a manifest that this program has just made
 go-unlimited-read | server/internal/imagebuild/parts.go | io.ReadAll(t) | out of an unpacked layer that has a limit (partMax) and the digest that the release lists
@@ -139,17 +174,15 @@ goes-on-after-an-error | scripts/check_tree.sh | #! | it looks at every file and
 goes-on-after-an-error | scripts/ci/fuzz.sh | #! | the same: every fuzzer runs, rc says whether one failed
 goes-on-after-an-error | scripts/ci/retry.sh | #! | the failure of the command that it is given is what it is about
 goes-on-after-an-error | scripts/ci_qemu_accel.sh | #! | it asks what the machine can do, and no is an answer
-goes-on-after-an-error | scripts/gpu/emu_sm70.sh | #! | a test of several lengths: each has its || rc=1, and it ends with rc
 goes-on-after-an-error | scripts/gpu/exact_prompts.sh | #! | the same with several prompts
 goes-on-after-an-error | scripts/load/bbatch.sh | #! | a measurement of an hour: a point that fails is missing in the table
-goes-on-after-an-error | scripts/load/ctxbench.sh | #! | the same
 goes-on-after-an-error | scripts/load/run.sh | #! | the same
 goes-on-after-an-error | scripts/load/slots.sh | #! | the same
-goes-on-after-an-error | scripts/load/speed.sh | #! | the same
 goes-on-after-an-error | scripts/load/workers.sh | #! | the same
 failure-ignored | .github/workflows/gpu-amis.yml | tail -60 | the console of a machine that has failed already
 failure-ignored | .github/workflows/release.yml | tail -40 | the same
 failure-ignored | .github/workflows/release.yml | docker rm -f smoke-server | the clean-up at the job's end, on a runner that goes away
+failure-ignored | .github/workflows/release.yml | continue-on-error: true      # it may | an attempt that made nothing left no list; without it publish-*.sh refuse an image that is there
 failure-ignored | .github/workflows/signing.yml | docker rm -f registry zot | the same
 failure-ignored | docker/import/tie-import | aws ec2 wait image-available | the image is registered; without the wait the user waits
 failure-ignored | scripts/dist/boot-azure.sh | boot-diagnostics enable | only for the text of a failure
@@ -170,7 +203,8 @@ silence-is-no-answer | .github/workflows/signing.yml | docker rm -f | the same
 silence-is-no-answer | docker/import/tie-import | aws configure get region | without one the user has to name it
 silence-is-no-answer | docker/import/tie-import | aws ec2 create-tags | said to the user; the image works without tags
 silence-is-no-answer | scripts/baremetal/2-make-ami.sh | /status" - | asked again until it says something, for 30 minutes
-silence-is-no-answer | scripts/baremetal/8-linux-baseline.sh | linux-status | the same
+silence-is-no-answer | scripts/baremetal/helper-userdata.sh | "$S3/volume" | asked again until it says something, for 15 minutes; without it nothing is written
+silence-is-no-answer | scripts/baremetal/8-linux-baseline.sh | linux-status | asked again until it says something, for 30 minutes
 silence-is-no-answer | scripts/baremetal/8-linux-baseline.sh | authorize-security-group-ingress | the rule may be there from the run before; without it the measurement gets no answer
 silence-is-no-answer | scripts/baremetal/azure/0-check.sh | az provider show | "unknown" is not Registered, and that is said
 silence-is-no-answer | scripts/baremetal/azure/2-upload.sh | az storage account show | its name is random and this run's; if it's there after all, create leaves it as it is
@@ -192,8 +226,166 @@ silence-is-no-answer | scripts/dist/publish-aws.sh | get-service-quota | the sam
 silence-is-no-answer | scripts/dist/publish-gcp.sh | images describe "$NAME" | Google makes no second image of a name: create fails if it's there after all
 silence-is-no-answer | scripts/dist/publish-aws.sh | aws iam get-role | a hint; the import says it, too
 silence-is-no-answer | scripts/dist/publish-gcp.sh | buckets describe | then it is created, which fails if it's there
-go-goes-on | server/cmd/tie/start.go | "console.txt" | a copy for the user of what is also shown
-go-goes-on | server/cmd/tie/start.go | "check.txt" | the same
 go-goes-on | server/fetch.go | d.Sync() | of the folder: if the name were lost in a power cut, the next start would fetch the file again
 go-goes-on | server/internal/imagebuild/reference.go | "rm", "-f", name | the end of a container whose run has failed already, and that is what is returned
 python-goes-on | scripts/ci_bench.py | except Exception: | the processor's name for the heading of a table
+fixed-share | aarch64/loader.s | 2 x #(LD_SCRATCH_BYTES / 2) | half each for a run's rows in their two forms: the run has as many rows as the longer of the two has room for in that half
+fixed-share | aarch64/moe.inc | // blocks per slot | a count of blocks, and no part of a buffer
+fixed-share | shared/moe.inc | ; blocks per slot | the same
+fixed-share | gpu/amd/psp.inc | (PSP_RING_BYTES / 4) - 16 | the ring's size in the unit of the card's pointer, which is cut to a whole frame inside it
+fixed-share | gpu/amd/uq.inc | UQ_RING_BYTES / 4 | the ring's size in the unit that the card reads it in
+fixed-share | gpu/bm/runtime/ops/draft.inc | ; (DR_LANES) | which block of launches it is, and no part of a buffer
+fixed-share | gpu/bm/runtime/ops/prog.asm | cmp ebx,STAGE_BYTES / 4 | all of the staging buffer, in floats: a longer table goes in several pieces
+fixed-share | gpu/bm/runtime/ops/prog.asm | mov rax,STAGE_BYTES / 2 | half each for cosines and sines: a piece has as many positions as half of it has room for
+fixed-share | gpu/bm/runtime/ops/prog.asm | lea rsi,[rdi+STAGE_BYTES/2] | the same
+fixed-share | gpu/bm/runtime/ops/prog.asm | add rsi,STAGE_BYTES/2 | the same
+fixed-share | shared/gguf.asm | ; the rest of the Q8_0 slot | bytes to clear behind a matrix's rows, and no part of a buffer
+fixed-share | shared/transformer.asm | (CTX_KV_TABLE - CTX_BUF_X) / 8 + 1 | how many pointers there are between two fields
+fixed-share | shared/transformer.asm | (CTX_BUF_PROBS - CTX_BUF_PROMPT) / 8 + 1 | the same
+fixed-share | shared/transformer.asm | ; slot 2's type | bits of a word
+fixed-share | 00-engine/kernels/sm86/dense/gpu_model.asm | 2 x r13,STAGE_CHUNK_BYTES/2 | half each for cosines and sines: a longer table gets a buffer of its own
+fixed-share | 00-engine/kernels/sm86/multi-arch/gpu_model.asm | 2 x r13,STAGE_CHUNK_BYTES/2 | half each for cosines and sines: a longer table gets a buffer of its own
+fixed-share | 00-engine/kernels/sm70/dense/gpu_model.asm | 2 x r13,STAGE_CHUNK_BYTES/2 | half each for cosines and sines: a longer table gets a buffer of its own
+fixed-share | 00-engine/baremetal/drivers/nvidia_gb20x/gb20x_eh.inc | EH_POOL >> 12 | the whole pool, in pages
+fixed-share | 00-engine/baremetal/drivers/nvidia_gb20x/gb20x_eh.inc | EH_POOL >> 3 | the whole pool, in words of 8 bytes
+fixed-share | 00-engine/kernels/gfx1032/gpu_model.asm | STAGE_BYTES / 2) | the arguments' block is compared with it, and a larger one is refused
+fixed-share | 00-engine/kernels/gfx1032/qwen4_model.asm | STAGE_BYTES / 2) | half is filled while the card reads the other one: every user goes in pieces that fit it
+fixed-share | 00-engine/kernels/gfx1032/qwen4_model.asm | STAGE_HALF / 4 | the half in floats: a longer run goes in several pieces
+fixed-share | 00-engine/kernels/gfx1032/qwen4_model.asm | STAGE_HALF / 2 | the same in halves
+fixed-share | 00-engine/kernels/gfx1032/qwen4_model.asm | STAGE_HALF / 224 | the same in rows of 224 bytes
+fixed-share | 00-engine/kernels/gfx1032/cpu_moe.asm | 2 x ebx, 4 | which expert the piece of work is of: 16 pieces each, and no part of a buffer
+
+# ---- a wait by the number of its looks
+wait-by-counted-looks | scripts/dist/share-aws.py | for i in range(tries): | tries of one call (four at most), each with a longer pause; no time is promised, and the aws program has its own time limits
+wait-by-counted-looks | server/cmd/tie-boot/main_linux.go | for i := 0; i < 20; i++ { | tries: each has 5 s of its own at most, and no time is promised
+wait-by-counted-looks | server/fetch_test.go | for i := 0; i < 40; i++ { | 40 starts of a server, no wait for one
+wait-by-counted-looks | server/internal/attest/verify/image_gpucc_qemu_test.go | for i := range 24 { | 24 clients at the same time, no wait for one
+
+# ---- a file that takes another's place, or stands beside it under a fixed name
+takes-a-place | scripts/ci/steps/steps.py | os.replace(t, blob(sha)) | the store of steps.py on a build machine, its user's alone: a new file under a name that is its own sum or time
+takes-a-place | scripts/ci/steps/steps.py | os.replace(t, os.path.join(k, | the store of steps.py on a build machine, its user's alone: a new file under a name that is its own sum or time
+takes-a-place | scripts/ci/steps/steps.py | os.replace(f.name, to) | the store of steps.py on a build machine, its user's alone: a new file under a name that is its own sum or time
+takes-a-place | scripts/ci/steps/steps.py | os.replace(t, p) | what a line of a recipe made in this checkout, put back with the bits that it had
+takes-a-place | scripts/ci/steps/steps.py | os.replace(t, os.path.join(to, name)) | its own programs, in the folder that `install` was given
+takes-a-place | scripts/atomic_output.py | os.replace(tmp_path, out_path) | the helper itself: the new file has the old one's owner, group, bits and access list by then
+takes-a-place | server/internal/imagebuild/gguf.go | os.Rename(f.Name(), path) | access.Like gave it the old one's readers
+takes-a-place | server/internal/modelcrc/modelcrc.go | os.Rename(f.Name(), path) | access.Like gave it the old one's readers
+takes-a-place | server/internal/imagebuild/build.go | os.Rename(src, weights) | both are this build's own, in the folder that it made
+takes-a-place | server/internal/imagebuild/steer.go | os.Rename(path, filepath.Join(dir, e.Name())) | both are this build's own, in the folder that it made
+takes-a-place | server/fetch.go | os.Rename(part, s.Path) | a download in the container's own volume, opened without following a link and with one name only
+takes-a-place | server/cmd/tie/start.go | server.json | in the server's own folder, 0700, and the file is 0600 as before
+takes-a-place | scripts/merge_safetensors.py | os.replace(tmp_path, target) | keep_access gave it the old one's readers
+takes-a-place | scripts/tiecrc.py | os.replace(part, out) | a check file: four bytes for each block, no secret; made by mkstemp
+takes-a-place | scripts/baremetal/coldstart.py | "%s.%d.old" | the old table keeps its own rights under another name
+takes-a-place | tools/tokhost.py | os.replace(part, path) | both in the store's folder, opened without following links
+takes-a-place | gpu/bm/kernels/gfx10/tools/far.py | os.replace(f.name, out) | a kernel in our own build folder
+takes-a-place | gpu/bm/kernels/gfx10/tools/gen_isa.py | os.getpid() | a table in our own build folder
+takes-a-place | gpu/bm/kernels/gfx10/tools/pack.py | os.replace(f.name, path) | a kernel pack in our own build folder
+takes-a-place | gpu/bm/kernels/gfx11/tools/gen_isa.py | os.getpid() | a table in our own build folder
+takes-a-place | gpu/bm/kernels/gfx12/tools/gen_isa.py | os.getpid() | a table in our own build folder
+takes-a-place | gpu/bm/kernels/gfx12/tools/pack.py | os.replace(f.name, path) | a kernel pack in our own build folder
+takes-a-place | scripts/gpu/fuzz_slots.py | 4 x * | generated test models and their results, in the fuzzer's own folder
+takes-a-place | scripts/gpu/trace/as_ada.py | os.replace | a test program in our own build folder
+takes-a-place | scripts/bench/best.py | os.rename(d + ".part", d) | a downloaded public model, and only where no file of that name is: nobody's rights are replaced
+takes-a-place | scripts/gpu/xemu/memo.py | 2 x * | the emulator's results for our own kernels, in a cache of the tests
+fixed-side-name | Makefile | 3 x * | in our own build folder
+fixed-side-name | server/cmd/tie/start.go | server.json.new | in the server's own folder, 0700: nobody else gets in, and a second start of the name is kept out before
+fixed-side-name | scripts/baremetal/4-console.sh | "$F.new" | in the rig's own out folder
+fixed-side-name | scripts/baremetal/azure/4-console.sh | "$F.new" | in the rig's own out folder
+fixed-side-name | scripts/baremetal/gcp/4-console.sh | "$F.new" | in the rig's own out folder
+fixed-side-name | scripts/baremetal/gcp/8-facts.sh | "$F.new" | in the rig's own out folder
+fixed-side-name | scripts/bench_compare.sh | "$SUMMARY.tmp" | in the folder of the run's own results
+fixed-side-name | scripts/bench_q4.sh | "$SUMMARY.tmp" | in the folder of the run's own results
+fixed-side-name | scripts/ci/cosign.sh | "$DIR/$NAME.part" | in the user's own ~/.cosign; its checksum is compared before it gets its name
+fixed-side-name | scripts/dist/fetch-weights.sh | "$1.part" | in our own build folder; its checksum is compared before it gets its name
+fixed-side-name | scripts/dist/licenses.sh | NOTICE.TXT.tmp | in our own build folder
+fixed-side-name | scripts/dist/raw-image.sh | expect.json.new | in our own build folder
+fixed-side-name | scripts/dist/raw-image.sh | "$GZ.tmp" | in our own build folder
+fixed-side-name | scripts/gpu/bm.sh | "$tgz.tmp" | in our own build folder
+fixed-side-name | scripts/gpu/cc-image.sh | "$f.part" | in our own build folder; its checksum is compared before it gets its name
+fixed-side-name | scripts/gpu/trace/as_ada.py | ".new", "wb" | in our own build folder
+
+# ---- one kind of end for another
+one-end-for-another | gpu/bm/engine.asm | mov eax,[rax+FI_EOS1] | the turn's end that the op runtime reports a lost GPU with, and an answer's end is what it means
+
+# ---- a test is green, and nothing ran
+pipe-loses-a-test | scripts/ci/jobs/attest-builds.sh | 2 x go version -m server/server-linux-$a | the line has to be there: nothing in front of it is a failure
+pipe-loses-a-test | scripts/ci/jobs/race.sh | ../../tie.test -test.list . | an empty list ends the job: [ -s mine.txt ]
+pipe-loses-a-test | scripts/test_a64_native.sh | ${MAKE} -s "print-$of" | an empty list is a failure, in the line behind it
+leaves-out-quietly | scripts/dist/share_aws_test.py | needs dosfstools, mtools and gdisk | ci.yml's job dist installs all three
+leaves-out-quietly | scripts/nasm_split_test.py | it links and runs x86-64 programs | on a Mac or ARM; ci.yml's machines are x86-64 Linux
+leaves-out-quietly | scripts/test_artifact_access.py | access lists are Linux's here | on a Mac; ci.yml's machines are Linux
+leaves-out-quietly | scripts/test_cpu_check.py | qemu-x86_64 (qemu-user) not found | mk/security.mk's job installs qemu-user
+leaves-out-quietly | scripts/test_merge_safetensors.py | current user has write access to mode 0444 | for root alone; ci.yml's jobs aren't root
+leaves-out-quietly | scripts/test_pretok.py | the Python package `tokenizers` is not installed | models.yml and security.yml install it
+leaves-out-quietly | scripts/test_tiecrc.py | TIE_CRC not set | the Makefile builds the tool and names it wherever it runs this test
+leaves-out-quietly | scripts/test_train_dump_path.py | requires /dev/full | on a Mac; every Linux has it
+leaves-out-quietly | 00-engine/kernels/sm37/test_kernels_sm37.py | 3 x @unittest.skipUnless( | upstream's test for Kepler cards, which none of our engines has; no job of ours runs it
+leaves-out-quietly | 00-engine/kernels/sm86/qwen35-moe/tests/test_sass_emu.py | raise unittest.SkipTest( | upstream's test of its emulator; no job of ours runs it, ours are scripts/gpu/xemu's
+leaves-out-quietly | scripts/hf/test_hf.py | self.skipTest( | Hugging Face's package itself, which only a machine that uploads needs: its functions' arguments are looked at there, the stand-in's tests run everywhere
+finds-its-cases | aarch64/tests/dual_test.py | names = a.model or sorted( | none: it ends with an error, two lines on
+finds-its-cases | tests/split_plain_test.py | objects = sorted( | fewer than four: the next line fails
+finds-its-cases | aarch64/tests/q4_v4.py | models = sorted(glob.glob( | the same
+finds-its-cases | tests/exact/weights_test.py | for name in sorted( | fewer than the 12 that it has just made: it ends with an error
+finds-its-cases | tests/exact/gpu/test_gate_weights.py | for name in sys.argv[2:] or sorted( | none tried: it fails, by its last line
+finds-its-cases | scripts/arch_parity_test.py | names = sorted( | the same
+finds-its-cases | scripts/asm_split_test.py | sources = sorted(glob.glob( | fewer than 20: the same
+finds-its-cases | server/internal/jinja/testdata/reference.py | files = a.files or sorted(glob.glob( | none: it ends with an error, in the line behind it
+finds-its-cases | scripts/image_parts_test.py | files = sorted( | none: the same
+finds-its-cases | scripts/test_driver_input.py | found = sorted(glob.glob( | none: a failure, in the line behind it
+finds-its-cases | tests/exact/run_exact.py | names = sorted( | none: a failure, some lines on
+finds-its-cases | scripts/gpu/test_vocab_runs.py | for path in sorted(glob.glob( | fewer than eight build scripts: a failure, by the count behind it
+finds-its-cases | tests/security/ran.py | for g in sorted(glob.glob( | none: it ends with an error
+finds-its-cases | tests/security/run.py | makefiles = "\n".join(map(read | without mk/*.mk each line of cases.txt with a target from there says that the target is gone
+finds-its-cases | aarch64/tests/qwen4_same.py | models = sorted(glob.glob( | none: it ends with an error, two lines on
+finds-its-cases | aarch64/tests/qwen4_ready_test.py | for model in sorted(glob.glob( | the generator, whose exit status is looked at, has just made them; table_test then needs the last one
+finds-its-cases | gpu/bm/kernels/gfx11/tests/isarec.py | for t in sorted(glob.glob( | programs that write the pack's files, and no cases: without them there's nothing to assemble
+finds-its-cases | gpu/metal/tests/ranges.py | for src in ["kernels.metal" | adds the headers' structs to a list that is there; a struct that isn't found is a KeyError where a kernel uses it
+finds-its-cases | gpu/spark/spark_steps_test.py | for path in sorted(glob.glob( | tapes by name: "qwen3" and "qwen35" have to be there further down
+finds-its-cases | tests/exact/answers.py | models = {os.path.basename(p)[:-5] | without files, answers.lock has lines that nothing gives, which check says
+finds-its-cases | tests/exact/gpu/test_contexts.py | for name in sorted( | the generator, whose exit status is looked at, has just made them, and synth-ll-g4.gguf has to be there further down
+finds-its-cases | tests/exact/gpu/test_packregs.py | 2 x "ops_pack.asm")]): | the pack's own source is in the list by name
+finds-its-cases | tests/exact/gpu/test_packregs.py | "*.s"))): | main fails without a launch from there (not out)
+finds-its-cases | tests/exact/gpu/test_xregs.py | "*_args.inc"))): | in the folder of tie_rows.inc, which it opens by name
+finds-its-cases | tests/security/buffers.py | for f in sorted(glob.glob( | a source that isn't found has no blocks, and the list's lines for them are then too many, which is a failure
+finds-its-cases | gpu/bm/runtime/ops/tests/test_programs.sh | for src in $(grep -l | fewer than two: a failure, behind the loop
+finds-its-cases | scripts/gpu/test_separation.sh | 2 x for f in $(cd "$tmp/with" && find | fewer than three, or four: a failure, behind each loop
+finds-its-cases | scripts/ci/fuzz.sh | for f in $(grep | none: an error, behind the loop
+finds-its-cases | scripts/ci/apt-update.sh | for f in /etc/apt/sources.list.d/* | no cases: files that it sets aside, if there are any
+finds-its-cases | scripts/gpu/test_steer.sh | for f in "$out"/*.none.plan; do | counted: a run with Nemotron-H fails without one
+finds-its-cases | scripts/gpu/test_steer.sh | for p in "$out"/bad-*.plan; do | counted before: 22 at least
+finds-its-cases | tests/security/start_order.py | for src in sorted(glob.glob(OPS + "/families/*.asm")): | without a program every line of BY_THEN is missing, and that is red
+
+# ---- what others chose becomes a path, a command or a line of a file
+name-of-others | scripts/ci/needed/needed.py | for f in sorted(os.path.join(d, f) for d, _, fs in os.walk(top) | the names that are in a folder of our own machine; an artifact's names are kept only if they are a memo's 64 digits (Out.add)
+name-of-others | scripts/ci/needed/needed.py | with open(f, "rb") as g: | the same
+name-of-others | scripts/dist/rehearse.py | elif not os.path.exists( | asks whether it's there; what is written has the name of its own sha256
+name-of-others | scripts/fuzz_gguf.py | cases = [f for r in args.replay | the user's own folder of kept cases
+name-of-others | scripts/fuzz_gguf.py | c = json.load(open(f)) | the same
+name-of-others | scripts/fuzz_gguf.py | json.dump(c, open(os.path.join(args.keep | the family of the user's own file, which this reader knows, or it had been refused
+name-of-others | scripts/gpu/check_container.py | "crane", "export" | one word behind the image's own name and an @, which crane takes for a digest or refuses; it only reads
+name-of-others | scripts/kev/check_kev.py | ref = np.load( | %d: a number
+name-of-others | scripts/kev/check_kev.py | urllib.request.urlopen(req | --url, the user's own; what the file says is the body
+name-of-others | scripts/kev/ref_kev.py | np.save( | the row's number, which this program counts itself
+name-of-others | scripts/merge_safetensors.py | target = os.path.join(os.path.dirname(target), os.readlink(target)) | the output that the user named: its link is followed as open() would
+name-of-others | scripts/merge_safetensors.py | out_dir = Path(parent | the same
+name-of-others | scripts/merge_safetensors.py | target = os.path.join(out_dir, name) | the same
+name-of-others | scripts/merge_safetensors.py | os.replace(tmp_path, target) | the same
+name-of-others | scripts/stack_size.py | "/blobs/" + l["digest"] | the host is the registry that the user named, with the token that it gave; no redirect takes that along (NoAuth)
+name-of-others | scripts/verify_qwen35.py | proc = subprocess.run(cmd | the prompt of a file of this repository, as one argument
+name-of-others | scripts/gpu/header_files.py | real.write(os.path.join(sys.argv[1], "%s%s.gguf" % (name, what)), g) | names out of the tree's own record (tests/real-headers.json.xz), and their last parts alone
+name-of-others | scripts/gpu/header_files.py | real.write(os.path.join(sys.argv[1], name + ".ple"), t) | the same
+name-of-others | scripts/hf/upload.py | shutil.copyfileobj(tar.extractfile(x), f, 1 << 22) | the path is ours (a page's own file name); the names in the archive are only compared with it
+setting-in-a-file | .github/workflows/gpu-amis.yml | printf 'TIE_API_KEY= | 32 hex digits, from openssl
+setting-in-a-file | .github/workflows/release.yml | printf 'TIE_API_KEY= | the same
+setting-in-a-file | scripts/baremetal/1-upload-source.sh | cat >"$OUT/llm.cfg" | config.sh has asked number and plain about both
+setting-in-a-file | scripts/baremetal/1-upload-source.sh | echo "api_key=$TOKEN" | 24 letters and digits, made some lines above
+setting-in-a-file | scripts/baremetal/azure/1-make-vhd.sh | cat >"$OUT/llm.cfg" | the port is rig.sh's, and config.sh has asked plain about the name
+setting-in-a-file | scripts/baremetal/azure/1-make-vhd.sh | echo "api_key=$TOKEN" | 24 letters and digits, made some lines above
+setting-in-a-file | scripts/ci/apt-update.sh | cat >/etc/apt/sources.list.d/ | the release's name out of /etc/os-release, which is root's, as this file is
+setting-in-a-file | scripts/mkiso.sh | cat >"$ISO_ROOT/boot/grub/grub.cfg" | one line, without { or }: asked for at the top
+setting-in-a-file | scripts/baremetal/gcp/1-prebuilt.sh | echo "port=$HTTP_PORT" | rig.sh has asked whether it's a number
+setting-in-a-file | scripts/baremetal/gcp/1-prebuilt.sh | echo "api_key=$TOKEN" | 24 letters and digits, made some lines above
+setting-in-a-file | scripts/baremetal/gcp/1-prebuilt.sh | echo "gvnic=$GVNIC" | one of four words: config.sh
+setting-in-a-file | scripts/baremetal/gcp/1-upload-source.sh | echo "port=$HTTP_PORT" | rig.sh has asked whether it's a number
+setting-in-a-file | scripts/baremetal/gcp/1-upload-source.sh | echo "gvnic=$GVNIC" | one of four words: config.sh

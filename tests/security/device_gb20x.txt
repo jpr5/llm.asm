@@ -1,0 +1,8 @@
+# device_values.py: what NVIDIA's Blackwell cards may write (the image without an operating system, upstream's bmb.asm)
+reads gpu_rd32 cfg_read32
+ptr buf_host m2_host eh_cpb
+area rx_wire m_static m_sum fb_vbuf
+# the regions of memory: static_summary refuses more than 16 before anybody looks at them; and the largest so far
+allow eh_carve turns 2
+allow m2_fb_pick turns 2
+allow m_print_static turns 1

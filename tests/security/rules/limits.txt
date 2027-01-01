@@ -1,0 +1,152 @@
+# limits.py: FILE, FILE | NAME | the number: why it doesn't follow the context
+
+# what a request, a prompt and an answer may have
+shared/limits.inc | REQ_MOST | 16,777,216: 16 bytes for each token of a context of 1,048,576, the longest that any engine takes
+server/limits.go | mostRequest | 16,777,216: shared/limits.inc's, held against it by TestLimitsOfEngines
+server/limits.go | leastRequest | 1,048,576: the least; a longer context has more (requestRoom)
+server/limits.go | leastValues | 32,768: the least; a longer context has as many as tokens (valuesMost)
+shared/constants.inc, aarch64/constants.inc | MAX_PROMPT_TOKENS | 8,192: the least; g_prompt_cap is the context where that is more
+shared/constants.inc | MAX_GEN_TOKENS | 8,192: only the kernel of 02-baremetal-os reads it, whose buffer has that size
+gpu/bm/engine.asm | MAX_GEN | 8,192: the least; the largest max_tokens is the context where that is more
+server/api.go | maxGen | 8,192: only for an engine that doesn't say its own (READY's MaxGen, the context)
+aarch64/baremetal/platform/api.s, x86/baremetal/platform/api.asm | DEF_MAX_TOKENS | 4,096: a default for a request without max_tokens, as the server's; a request may ask for the whole context
+aarch64/baremetal/platform/bm.inc, x86/baremetal/platform/bm.inc | VALUES_MOST | 131,072: with a context of up to 65,536 tokens, two for each and more; above it g_more adds an eighth of its bytes
+aarch64/baremetal/platform/vec.s, x86/baremetal/platform/vec.asm, shared/decide_rules.inc | W_MAXPAY | 1,048,576: the least; each use adds g_more (SIZE_OF)
+aarch64/baremetal/platform/embed.inc, x86/baremetal/platform/embed.inc | W_MAXSEG | 4,096: where a frame of many inputs is closed and the next one begun: nothing is refused for it
+gpu/bm/linux/main.asm | MAX_IDS | 1,048,576: as many as the longest context has
+gpu/arm64/main.s | IDS_MAX, N_MAX | 1,048,576: as many as the longest context has
+gpu/metal/metal.inc | MAXCTX | 1,048,576: the longest context that any engine takes; room for ids goes by the context itself
+gpu/metal/metal.inc | MAXT | 8,192: tensors of a model file, which no request changes; a file with more is refused
+gpu/metal/metal.inc | MAXB | 2,048: how many tokens of a prompt one pass reads; a longer prompt takes more passes
+gpu/metal/lanes.s | LL_MOST | 4,096: launches of one token's pass, which the model's layers make and no request: a file with more ends with a message
+gpu/bm/runtime/ops/prog.asm | CTX_X_MOST | 48,128: the context itself of two families in exact mode, whose file stops there; prompts go by the context
+shared/constants.inc | CS_TURN_CAP | 2,048: turns that can be dropped one by one from a full --chat; with more of them the conversation begins anew, as without that switch
+shared/constants.inc | 2 x CTX_KV_MAX_BLOCKS | 600 and 456: the place of a field in a record, no limit
+aarch64/baremetal/platform/main.s, x86/baremetal/platform/main.asm | LINE_MAX | 4,096: a line typed at the image's own console, which shows no letter past it; requests don't come this way
+
+# counts that the interface names, whatever the context, and that the documents say
+shared/wproto.inc, aarch64/main.s | W_MAX_BIAS | 1,024: entries of logit_bias (server/README.md); they take no place in the context
+aarch64/baremetal/platform/api.s, x86/baremetal/platform/api.asm | BIAS_MAX | 1,024: the same
+gpu/metal/worker.s | MAXBIAS | 1,024: the same
+server/protocol.go | maxBias | 1,024: the same
+shared/wproto.inc, aarch64/main.s | W_MAX_MARKS | 1,024: groups and candidates of one frame; the server and the images send more of them in several
+shared/decide_rules.inc | W_MAXMARK | 1,024: options and questions of one decision, each a mark of one frame (docs)
+aarch64/baremetal/platform/vec.s, x86/baremetal/platform/vec.asm | W_MAXMARK | 1,024: the same; embeddings and reranking go on in the next frame
+gpu/bm/frames.inc | MAX_MARKS | 1,024: the same
+gpu/metal/worker.s | MAXMARKS | 1,024: the same
+server/protocol.go | maxMarks | 1,024: the same
+aarch64/baremetal/platform/vec.s, x86/baremetal/platform/vec.asm | VIN_MAX | 2,048: inputs of /v1/embeddings, as OpenAI's; each is a context of its own
+server/embeddings.go | maxEmbedInputs | 2,048: the same
+aarch64/baremetal/platform/embed.inc, x86/baremetal/platform/embed.inc | DOC_MAX | 1,024: documents of /v1/rerank; each is read by itself
+server/rerank.go | maxRerankDocs | 1,024: the same
+aarch64/baremetal/platform/api.s, x86/baremetal/platform/api.asm | CKEY_MAX | 512: bytes of prompt_cache_key, a name that the model doesn't read
+server/client.go | maxCacheKey | 512: the same
+server/unused.go | unusedMost | 480: bytes of the header that names a request's unused fields; more of them end in dots, and nothing is refused
+server/stop.go | maxStopBytes | 256: bytes of one stop text; they take no place in the context
+server/decide.go | maxOptionBytes | 256: bytes of an option's name, which the answer repeats
+shared/decide_rules.inc | REPLY_MAX | 1,024: what a template puts between the user's turn and the reply, never the user's text
+shared/decide_rules.inc | ANSWER_MAX | 4,186,112: the questions and options that an answer repeats: 64 questions of 64 options of 256 bytes are far fewer
+server/exact.go | maxReceiptSeed | 4,503,599,627,370,496: a seed's value, so that JSON keeps it
+shared/tool_rules.inc | RULE_OWN_MAX | 512: a sentence out of the model's own chat template, whose checksum is known; never a request's text
+
+# grammars: how large the schema of an answer may be, for memory and time that one request can take (docs/STRUCTURED.md)
+shared/jgram.asm, aarch64/jgram.s | MAX_SCHEMA | 131,072: bytes of a schema
+server/protocol.go | maxSchemaBytes | 131,072: the same
+shared/jgram.asm, aarch64/jgram.s | MAX_ENUM | 1,024: values of one enum
+shared/jgram.asm, aarch64/jgram.s | MAX_XTEXT | 1,024: bytes of a value of enum in an object whose keys are read by the model's own form
+shared/jgram.asm, aarch64/jgram.s | MAX_ROOM | 256: a token of the vocabulary, 255 bytes at most
+shared/jgram.asm, aarch64/jgram.s | MAX_STEPS | 4,194,304: the time that one schema may take
+shared/jgram.asm, aarch64/jgram.s | MAX_AGAIN | 524,288: the same, for what is read twice
+shared/jgram.asm, aarch64/jgram.s | MAX_NOTES | 1,000: bytes of the notes on what a schema asks for that isn't held; longer ones are cut
+shared/jgram.asm, aarch64/jgram.s | H_ERRMAX | 500: bytes of an error's text
+shared/jgram.asm, aarch64/jgram.s | NOLIMIT | 4,294,967,295: none
+
+# frames from the engine, and connections
+shared/wproto.inc, aarch64/main.s, aarch64/baremetal/engine/asmllm.s, x86/baremetal/engine/asmllm.asm | W_MAX_PAYLOAD | 65,536: a frame from the engine: a token, or one vector, whose size is the model's
+gpu/bm/front.inc | RESULT_MAX | 65,536: the same
+gpu/bm/many.inc | ML_LP_MAX | 8,192: a token with 20 others of 255 bytes at most
+aarch64/baremetal/platform/tools.s, x86/baremetal/platform/tools.asm | TOKEN_MAX | 65,536: one token's text
+server/protocol.go | maxResponsePayload | 1,048,576: a frame from the engine, of 65,536 at most
+server/engine.go | maxFramesHeld | 33,554,432: frames read ahead for requests that are slow to take them; then the engine waits
+server/budget.go | leastAnswerMemory | 1,048,576: the least that TIE_ANSWER_MEMORY may be
+aarch64/baremetal/platform/http.s, x86/baremetal/platform/http.asm | HDR_MAX | 16,384: a request's head, which holds no part of the prompt
+server/main.go | maxHead | 16,384: the same
+server/connlimit.go | maxHeads | 512: connections in the middle of a handshake or of a head
+server/connlimit.go | maxOutputs | 256: answers being sent to clients that don't take them
+aarch64/baremetal/platform/tcp.s, x86/baremetal/platform/tcp.asm | CLOSE_MAX_NS | 10,000,000,000: a time
+server/queue.go | maxRemembered | 1,024: clients whose last turn the queue remembers
+server/build.go | maxBuildManifest | 1,048,576: our own file
+
+# a model's shape, from its file
+shared/constants.inc, aarch64/constants.inc | HT_MAX_RUN | 2,048: a file's hash table
+shared/constants.inc, aarch64/constants.inc | MODEL_MAX_K | 32,768: a row of weights
+shared/constants.inc | Q40S_MAX_K | 8,192: a row of weights
+shared/matmul.asm, shared/matmul_sse2.asm, aarch64/matmul.s | Q8_MAX_K | 32,768: a row of weights, MODEL_MAX_K, above which both loaders refuse
+shared/matmul_mx.inc | MXB_MAXK | 8,192: a row of FP4 weights that a batch takes; a wider one goes to the kernel for one vector
+aarch64/mx.inc | MXB_MAXK | 4,096: the same
+shared/moe.inc | MOE_MAX_E | 512: experts, model_rules.inc's, above which both loaders refuse
+shared/moe.inc | MOE_MAX_F | 2,048: an expert's row, the same
+shared/q4ksel.inc | Q4K_TAB_MAX | 4,096: matrices of a file that are laid out anew; one more stays as it is
+aarch64/q8il.inc | Q8_TAB_MAX | 1,024: the same; four a layer of at most 255, and the head
+shared/threads.asm | PL_MAX_CPUS | 1,024: CPUs that are looked at for the pool's places
+aarch64/threads.s | CW_MAX_M | 8,388,608: pieces of one job that the pool shares out; a larger one runs on the caller
+shared/threads.asm | SPIN_LIMIT_FAST | 200,000: turns of a wait before it sleeps
+aarch64/threads.s | A64_SPIN_LIMIT | 1,000,000: the same
+shared/constants.inc, aarch64/constants.inc | IK_MAXE | 512: experts
+aarch64/constants.inc | MOE_MAX_E | 512: experts
+aarch64/constants.inc | MOE_MAX_F | 2,048: an expert's row
+aarch64/constants.inc | MOE_MAX_DIM | 8,192: a model's row
+shared/constants.inc | NME_MAX_E | 512: experts
+shared/constants.inc | NME_MAX_F | 2,048: an expert's row
+shared/constants.inc | NME_MAX_DIM | 8,192: a model's row
+shared/constants.inc | MOE_PMAX | 2,048: experts that one chunk of a prompt asks for
+gpu/bm/pickfast.inc | PF_MAX | 1,048,576: a vocabulary; with a larger one sample_top_p does the same
+gpu/bm/runtime/ops/prog.asm | MAX_KV | 1,024: keys of a file
+gpu/bm/runtime/ops/prog.asm | MAX_T | 4,096: tensors of a file
+gpu/bm/runtime/ops/prog.asm | MAX_VIEWS | 256: parts of tensors
+gpu/bm/runtime/ops/prog.asm | MAX_ROPE | 512: a head's numbers
+gpu/bm/engine.asm | CTX_CFG_MOST | 1,073,741,824: a context asked for, far more than any model's
+gpu/arm64/att.asm | A_NLIMIT | 3,231,711,232: a number's bits
+
+shared/parts.inc, aarch64/parts.inc | PART_MAX | 256: files of a model in several; more are refused with a line that says the number
+shared/gptoss.inc | GO_NE_MAX | 512: experts of a layer, the largest number that both loaders take (model_rules.inc, GO_MAX_E and DS_MAX_E)
+shared/constants.inc, aarch64/split_open.s | SP_KEY_MAX | 4,096: bytes of the operator's file with the secret of a model on several machines
+shared/steerload.inc, aarch64/steerload.inc | SP_CAP | 272,629,760: bytes of the operator's steering files; no request has a part in them
+gpu/vfio/worker.asm | STEER_ROOM | 272,629,760: the same, in the GPU engine
+gpu/metal/steer.s | ST_CAP | 272,629,760: the same, on the Mac
+gpu/metal/steer.s | ST_MOST | 4,095: directions of one steering file, the operator's (steer_check refuses more); no request has more of them
+
+# the loaders and the GPU engines' kernels, whose numbers go by the model or by the memory of a card
+aarch64/gguf.s | GG_LIMIT | 384: the place of a field in a record, no limit
+gpu/metal/gguf.s | MAXKV | 1,024: keys of a file, which no request changes; a file with more is refused
+gpu/bm/runtime/ops/encoders/pm4.asm | MAX_SLOTS | 6,144: launches of one graph, which go by the model's layers; with more of them the model doesn't start, and a line says so
+gpu/bm/runtime/ops/encoders/qmd3_forks.inc | FK_PB_MAX | 262,144: bytes of the commands for one graph, by its launches; past them it isn't recorded
+gpu/bm/runtime/ops/encoders/qmd3_forks.inc | FK_DYN_MAX | 32,768: the same for a graph that is recorded anew each time
+gpu/bm/runtime/ops/encoders/qmd3_side.inc | SD_PB_MAX | 65,536: the same
+gpu/bm/runtime/ops/graph.asm | MAX_ACTS | 448: vectors of a graph program, one for each request that runs at a time and what the program names; past them nothing is recorded
+gpu/arm64/ops.inc, gpu/bm/runtime/ops/ops.inc | MAX_CHUNK | 512: how many tokens of a prompt one pass reads; a longer prompt takes more passes
+gpu/arm64/ops.inc, gpu/bm/runtime/ops/ops.inc | XATT_MOST | 116,508: partial sums of exact attention, 256 MiB; a chunk that needs more goes through the kernel that has none
+gpu/arm64/moe.s, gpu/bm/kernels/sm86/exact_moe_args.inc | XM_MAXF | 2,048: an expert's inner row, model_rules.inc's; the kernel isn't chosen for a wider one
+gpu/arm64/moe.s | KEEP_MAX | 256: matrices of experts laid out for the kernels beside the file's own; one more is read as the file has it
+gpu/bm/kernels/sm86/moe_args.inc | MOE_MAX_E | 256: experts of a layer; the kernel isn't chosen for more
+gpu/bm/kernels/gfx11/ops_pack.asm | KQ_FX_ROOM | 8,388,608: partial sums of an attention in parts; where they don't fit, the kernel that has none
+gpu/bm/cc/state.inc | CC_TURN_MAX | 256: a token's state between the card and the host, whose size is held against it when the engine is built
+gpu/bm/gb20x/cc/glue.asm | CC_ROOM | 16,384: the state of a card's session in confidential mode, asked for before it is used
+gpu/bm/gb20x/cc/glue.asm | CHANNEL_ROOM | 4,096: the same for a channel
+gpu/bm/nvidia/gsp.inc | TCP_RX_BUF_CAP | 16,384: a name that 00-engine's files want; nothing here has such a buffer
+gpu/vfio/amd/load.inc | LD_MAXBLK | 8,388,608: a block of the file with a model's checksums, our own; a larger one is refused
+gpu/vfio/amd/load.inc | LD_CRC_MAX | 2,097,184: the checksums of a model of 32 GB, more than such a card has; a larger one is refused with a line
+gpu/vfio/plat.asm | PATH_MAX | 512: the path of a device in /sys, or of the folder with the firmware, whose file has to have our length and checksum
+
+# tests' programs
+gpu/bm/linux/front.asm | ROOM | 65,536: front_test.py's program
+gpu/bm/linux/front.asm | MAX_MSGS | 256: the same
+gpu/bm/linux/front.asm | TEXT_MAX | 4,194,304: the same
+gpu/bm/linux/main.asm | STEER_ROOM | 71,303,168: a steering plan or list that tieops reads for a test
+gpu/bm/runtime/ops/null_model.inc | NM_MAX | 8,193: the made-up model for tests without a card (16,385 for the test with long texts)
+gpu/bm/runtime/ops/tok.asm | TEXT_CAP_DENSE | 65,536: the tool tie-gpu's own prompts from the command line; a longer one has no ids and isn't cut
+aarch64/baremetal/platform/power.s, x86/baremetal/platform/power.asm | MAX_STOP_MS | 1,000,000,000: milliseconds that an operator may let a stop take, 11 days; nothing of a request
+x86/baremetal/platform/bm.inc | VA_ROOM | 35,184,372,088,832: 32 TiB, the size of each part of the address space; no memory is laid out for it
+x86/baremetal/platform/bm.inc | PG_ROOM | 549,755,813,888: 512 GiB of addresses for a model that is not all in memory, one entry of the page table; pg_open says when a model is larger
+gpu/bm/runtime/ops/longrope.inc | LR_MOST | 65,536: the most tokens that a file may give its short rotary factors (Phi-4-mini: 4,096); with a larger number the context ends there, as in a file without long ones (lr_cap)
+gpu/metal/prog.s | ROOM_REST | 67,108,864: 64 MiB, what the Mac's engine takes beside the rows, tables and caches, the same for every file and context (make test-metal-room)

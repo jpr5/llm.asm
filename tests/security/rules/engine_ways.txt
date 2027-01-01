@@ -1,0 +1,52 @@
+# A step that a function of one CPU engine takes and the function of the same name on the other CPU doesn't.  Its place is the one that lacks it.
+# --- the same check under another name, or at another place on the way
+01-qwen3-inference/main.asm | run_tokens:logits_ok, ws_pick:logits_ok | pick.inc asks result_ok, which logits_ok ends in, before any choice (PICK_FINITE)
+01-qwen3-inference/main.asm | spec_pick:logits_ok | it calls result_ok itself, which logits_ok ends in
+01-qwen3-inference/main.asm | run_tokens:ws_piece | its slices are PREFILL_SLICE tokens, with a look at the worker's input before each
+01-qwen3-inference/main.asm | ws_init:lr_init | model_init has called it, for the one arena; ARM64 makes one for each slot
+aarch64/transformer.s | kv_fits:one_at_a_time | its callers ask it: ctx_mem_cap and start_enough
+shared/transformer.asm | model_init:sp_first | which rows of a matrix are this machine's: gguf.asm asks it, whose functions aren't followed here
+shared/transformer.asm | model_init:mem_enough | ld_linux_alloc calls it, before it takes the weights' memory
+aarch64/transformer.s | transformer_forward:mtp_norm | the guessing layer's input: x86-64's ordinary build runs the layer through transformer_forward, ARM64 in mtp_run, which norms it there
+aarch64/transformer.s | transformer_forward:state_room, transformer_forward_batch:state_room, model_init:state_room | Mamba-2 states: x86-64 makes them at the first token (gh_setup), ARM64 has them in the arena, which kv_fits counts
+aarch64/transformer.s | model_init:ld_ahead, model_init:ld_took | a model's file is read in loader.s there, whose ld_linux_read has both
+aarch64/state.inc | state_bytes:state_room, state_bytes:sys_mmap_anon | the same: x86-64 may have to make the states before it can say how large they are
+aarch64/guess_rows.inc | gr_forward:sp_fed_rows | its passes go through tfb_verify, which has sp_fed for the rows of one sequence
+aarch64/main.s | run_spec:sp_fed_rows | its passes go through tfb_verify, which has sp_fed for the rows of one sequence
+aarch64/guess_rows.inc | gr_state:sp_fed_rows | through transformer_forward_batch, whose tfb_rows, tfb_verify and tfb_prefill have sp_fed_rows or sp_fed (below)
+aarch64/dn_replay.inc | ssm_step:dn_catch | x86-64's builds have either DeltaNet or Mamba-2 layers, and dn_catch is for theirs; ARM64's engine has both: dn_catch and ssm_catch
+aarch64/longrope.inc | lr_again:sp_fed_rows | through transformer_forward_batch, whose tfb_rows, tfb_verify and tfb_prefill have sp_fed_rows or sp_fed (below)
+aarch64/main.s | run_tokens:sp_fed_rows | through transformer_forward_batch, whose tfb_rows, tfb_verify and tfb_prefill have sp_fed_rows or sp_fed (below)
+aarch64/scores.inc | wd_feed:sp_fed_rows, rs_chunk:sp_fed_rows | through transformer_forward_batch, whose tfb_rows, tfb_verify and tfb_prefill have sp_fed_rows or sp_fed (below)
+aarch64/transformer.s | transformer_forward_batch:sp_fed_rows | tfb_rows, tfb_verify and tfb_prefill, which call it, have sp_fed_rows or sp_fed
+aarch64/split.inc | sp_lost:sp_end, sp_gather_at:sp_rows, sp_least:sp_agree | x86-64 goes on in the other one's last lines; ARM64 has them in place
+aarch64/split_open.s | sp_start:sp_greet | the same: x86-64 leaves by sp_greet's end, ARM64 by sp_refuse
+aarch64/main.s | mode_settle:sys_exit_group, mode_settle:write_cstr | it gives back that the build hasn't got the mode, and its caller ends with a line (.Lerr_mode)
+01-qwen3-inference/main.asm | rq_slot_end:ws_slot_ptr | it gets the slot's place in rdi, ARM64's its number
+aarch64/files_read.inc | files_layer:sys_munmap | gr_batch_ok gives x86-64's memory back when some of it can't be had; gr_snap_ok asks for one piece
+# --- what is asked for by a number of its own, or lies in the caller
+shared/jgram.asm | jg_new:sys_mprotect, jg_compile:sys_mprotect, node_alloc:sys_mprotect, mmap_anon:sys_mprotect | the closed pages of a guarded build (JG_GUARD): x86-64 asks for them by the call's number, 10
+aarch64/keep_many.inc | km_init:sys_mmap_anon | x86-64 makes the caches there; ARM64 when one is first taken
+aarch64/keep.inc | kp_alike:ws_slot_ptr, kp_begin:ws_slot_ptr, kp_drop:ws_slot_ptr | x86-64 looks up whose cache tables g_ctx has; ARM64's callers have them in it already
+aarch64/main.s | ws_init:ws_slot_ptr, ws_init:km_in | the slot's place is reckoned in the loop; ws_cache gives a slot its cache
+aarch64/keep_ended.inc | ws_ended:ws_slot_ptr | the slot's place comes in x0
+aarch64/guess_rows.inc | gr_add:gr_ptr, gr_add:ws_slot_ptr | the place of a slot comes in a register, or is reckoned in place
+aarch64/main.s | w_send_told:jg_events, w_send_told:jg_notes | the text comes in x1: its callers have asked for it (pick_told)
+# --- what prints, or asks the system about the machine
+aarch64/guess_rows.inc | gr_add:gr_more, gr_pass:gr_more, gr_end:gr_say, gr_start:gr_say | x86-64's builds without guesses have one ret under all of these names
+01-qwen3-inference/main.asm | cpu_line:sys_close, cpu_line:sys_openat_ro, cpu_line:sys_read | ARM64 reads the core's number out of /sys, x86-64 asks CPUID
+aarch64/main.s | _start:sys_getcpu, _start:sys_set_mempolicy | x86-64 places the weights' memory and its threads by hand on several sockets; ARM64 has numa_spread
+aarch64/syscalls.s | sys_exit_group:sys_detect_cpus, sys_exit_group:sys_sched_getaffinity | the function behind it in x86-64's file: nothing goes on into it
+shared/syscalls.asm | sys_exit_group:str_len | the function behind it in ARM64's file: nothing goes on into it
+aarch64/threads.s | tp_init:sys_detect_cpus, tp_init:sys_getcpu, tp_init:sys_sched_setaffinity, tp_matmul_q8_0:sys_sched_setaffinity, tp_matmul_q8_0:sys_sched_yield | x86-64 binds its threads to CPUs (tp_plan); ARM64 leaves them to the system and counts the CPUs itself
+aarch64/threads.s | tp_cgroup_cpus:parse_u64 | it reads the two numbers in its own loop
+shared/threads.asm | tp_init:sys_munmap, tp_shutdown:sys_munmap | the stack of a thread that didn't start, and those of all at the end: the system takes them back
+# --- readers of a model file: their limits are compared by cpus-apart
+shared/longrope.inc | lr_freqs:lr_find | its callers have the record in rbx
+shared/parts.inc | files_open:files_at | ARM64 puts its address where the loader looks for it, x86-64's loader calls it by its name
+# --- the same lines in place, or in a macro
+aarch64/chat.inc | chat_trimend:chat_trim | chat_trim's last loop, there in place
+aarch64/jgram.s | lcp_groups:tok_text, tok_cmp:tok_text, d_inner:d_raw | a macro (TOKB), and two lines in place
+shared/jgram.asm | msg_path:note_add, link_node:fail_raw, p_ws:fail_raw | ARM64 has the refusals of other functions behind this one (.Lbad_json, .Lnomem)
+shared/transformer.asm | gqa_attn_range:steer_vec | the layers' phases stand behind it in ARM64's file; x86-64 steers in its loop over the layers
+shared/jgram.asm | mmap_anon:sys_mmap_anon | with SPLITTING it calls it (JG_MAP), without it asks the kernel itself: only a split model's machine has to end the group

@@ -11,6 +11,7 @@ import time
 from pathlib import Path
 
 from PIL import Image
+from qemu_file import qemu_file
 from test_qemu_boot import PipeReader
 
 
@@ -282,7 +283,7 @@ def run_case(args, mode, payload, font):
             cmd += [
                 "-bios", str(args.ovmf),
                 "-drive",
-                f"file={args.iso},format=raw,if=virtio,snapshot=on",
+                f"file={qemu_file(args.iso)},format=raw,if=virtio,snapshot=on",
                 "-boot", "c",
             ]
 

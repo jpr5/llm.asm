@@ -1,0 +1,5 @@
+# Registers that are read behind a call through a pointer (rules/after_a_call.py), and what promises that the called function keeps them.  FILE | FUNCTION | why
+aarch64/loader.s | ld_linux_read, ld_linux_map | x16: the one function that ld_parts may hold, files_at (parts.inc), says that it writes x9 to x15 alone
+gpu/bm/runtime/ops/recode.inc | rc_blocks | rsi, rdi: named above the function, for the two block functions of this file
+shared/matmul_nv.inc | nvf4_rows | r9: nv_dot2 and nv_dotv, the two in this file, say what they write
+gpu/bm/engine.asm | engine_init | rdx, rcx: what FE_GATE gives back, as front.inc says; rbx is the caller's in every function of the front end

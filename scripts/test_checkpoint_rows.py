@@ -34,7 +34,5 @@ class RowTests(unittest.TestCase):
 
     def test_stride_overflow(self):
         self.write([2, 274177, 67280421310721])
-        ck = Checkpoint(str(self.path.parent))
-        self.addCleanup(ck.close)
-        with self.assertRaisesRegex(ExportError, "data size"):
-            ck.read_rows_f32("x", 0, 1)
+        with self.assertRaisesRegex(ExportError, "data size"):          # before a row is read
+            Checkpoint(str(self.path.parent))

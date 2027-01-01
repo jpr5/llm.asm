@@ -1,0 +1,10 @@
+# Variables that remember another one and are compared with it, and that nothing is kept for (made_for.py).
+01-qwen3-inference/main.asm | opt_max_tok=g_prompt_cap | a limit, brought down to another one once, at the start
+aarch64/prove.inc | pv_slot=w_tag | the slot that the known prompt has: the frames of that one aren't shown
+gpu/bm/engine.asm | g_ctx=g_ctx_cfg | the context's length, settled once at the start
+gpu/bm/kernels/sm86/qwen4_ple.inc | q4_ple_was=q4_ple_prev | the two tokens before the run that was looked at: q4_ple_ready compares them, the run's tokens and its place, and then nobody has them any more
+gpu/bm/runtime/ops/draft.inc | dr_n=dr_at | how many tokens of a pass are taken: dr_undo takes the others back, and the numbers are the same then
+gpu/bm/runtime/ops/prog.asm | g_chunk_max=sl_chunk, sl_chunk=g_chunk_max | the largest piece of a prompt, settled once at the start
+gpu/bm/runtime/ops/slots.inc | hl_lanes=sl_n | how many lanes the experts' lists get room for, settled once at the start
+shared/parts.inc | pt_total=pt_ktot | the bytes of a file's parts, added up and compared while they are opened
+shared/ple.inc | g_ple_path=pt_arg | the name that was given at the start

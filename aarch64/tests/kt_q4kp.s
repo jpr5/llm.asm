@@ -4,39 +4,20 @@
 // (K/2 code bytes, K/256 headers of 16 bytes), B x K f32 activations.
 // stdout: B x M f32, vector after vector (q4kp_range on the file layout).
 // Linked with the run-time selection build's matmul.o (q4_repack_rows_k,
-// q4kb_*). Exit 0, or 1 on a short input.
+// q4kb_*). Exit 0, or test_in.inc's status for a case that
+// is too large or too short.
 // ============================================================================
         .arch   armv8.2-a
         .include "constants.inc"
         .equ    KT_IN_MAX, 8 << 20
+        .equ    KT_COPY_MAX, 4 << 20
+        .equ    KT_OUT_MAX, 1 << 20
 
         .text
         .global _start
+        .include "test_in.inc"
 _start:
-        adrp    x19, kt_in
-        add     x19, x19, :lo12:kt_in
-        mov     x20, #0                         // bytes read
-1:
-        mov     x0, #0
-        add     x1, x19, x20
-        mov     x2, #KT_IN_MAX
-        sub     x2, x2, x20
-        mov     x8, #SYS_read
-        svc     #0
-        cmp     x0, #0
-        b.le    2f
-        add     x20, x20, x0
-        b       1b
-2:
-        cmp     x20, #24
-        b.lo    90f
-        ldp     x21, x22, [x19]                 // K, M
-        ldr     x23, [x19, #16]                 // B
-        add     x24, x19, #24                   // W
-        lsr     x9, x21, #1
-        add     x9, x9, x21, lsr #4             // row stride
-        mul     x9, x9, x22
-        add     x25, x24, x9                    // X
+        .include "tests/kt_q4k_in.inc"
         // q4il copy of the matrix
         mov     x0, x24
         mov     x1, #0
@@ -91,13 +72,9 @@ _start:
         mov     x0, #0
         mov     x8, #SYS_exit
         svc     #0
-90:
-        mov     x0, #1
-        mov     x8, #SYS_exit
-        svc     #0
 
         .bss
         .balign 64
 kt_in:   .skip  KT_IN_MAX
-kt_copy: .skip  4 << 20
-kt_out:  .skip  1 << 20
+kt_copy: .skip  KT_COPY_MAX
+kt_out:  .skip  KT_OUT_MAX

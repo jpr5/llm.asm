@@ -1,13 +1,19 @@
 name: CI
+# (a release looks for this name: scripts/dist/check-green.py)
+run-name: ${{ (inputs.full || github.event_name == 'schedule') && 'every job' || '' }}
 
+# What each job runs is in mk/ci.mk, one target a job.  At night all of them, and what takes long: Qwen3-1.7B, the
+# speeds, random schemas
 on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    - cron: "51 11 * * *"   # 03:51 Pacific standard time: every job
   workflow_dispatch:
     inputs:
-      run_1_7b:
-        description: "Also run the Qwen3-1.7B smoke tests and bench, Q8_0 / Q4_0 / Q4_K (downloads ~4 GB per job)"
+      full:
+        description: "Every job, also those whose files are as they were when they were last green"
         type: boolean
         default: false
 
@@ -18,740 +24,170 @@ concurrency:
 permissions:
   contents: read
 
+# A job runs if anything that it reads has changed since it was last green (scripts/ci/needed): `records` fetches what
+# earlier runs left, each job looks for its own, and `record` keeps what the green ones of this run read
+env:
+  NEEDED_ALL: ${{ (inputs.full || github.event_name == 'schedule') && '1' || '' }}
+
 jobs:
-  macos-arm64:
-    name: Phase 1 native Apple Silicon
-    runs-on: macos-15
+  records:
+    name: What the jobs read when they were last green
+    runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
     steps:
       - uses: actions/checkout@v7
-      - name: Check Q8_0 and DotProd with the recorded x86-64 results
-        run: |
-          test "$(uname -m)" = arm64
-          python3 -m venv "$RUNNER_TEMP/arm64"
-          source "$RUNNER_TEMP/arm64/bin/activate"
-          python3 -m pip install numpy
-          phase=01-qwen3-inference/arm64
-          make -C "$phase" -f Makefile.macos THREADS=1 all build/macos/threads/test_logits
-          python3 "$phase/test_threads.py" "$phase/build/macos/threads/asm-llm"
-          make -C "$phase" -f Makefile.macos smoke build/macos/test_logits
-          make -C "$phase" -f Makefile.macos DOTPROD=1 smoke build/macos/dotprod/test_logits
-          make -C "$phase" -f Makefile.macos TEXT=1 all build/macos/text/test_logits
-          python3 "$phase/test_text.py" "$phase/build/macos/text/asm-llm"
-          otool -L "$phase/build/macos/asm-llm"
-          for dp in 0 1; do
-            out=build/macos
-            if [ "$dp" = 1 ]; then out=$out/dotprod; fi
-            make -C "$phase" -f Makefile.macos DOTPROD=$dp Q4=1
-            python3 "$phase/test_q4.py" --smoke "$phase/$out/q4/asm-llm"
-            make -C "$phase" -f Makefile.macos DOTPROD=$dp PREFILL=1 all "$out/prefill/test_logits"
-            python3 "$phase/test_prefill.py" "$phase/$out" "$phase/$out/prefill"
-          done
-      - name: USB writer's macOS drive guards (macOS bash and plutil, stand-in diskutil and disks)
-        run: bash scripts/test_buildusb.sh
+      - uses: ./.github/actions/records
+        with: { of: ci }
 
-  arm64-kernels:
-    name: ARMv8-A math and Q8_0 (Cortex-A72, QEMU)
+  # It reads every file of the tree, so it always runs: seconds
+  tree:
+    name: the tree (no binaries, no mistakes of known kinds, every security test there)
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
-      - name: Install AArch64 binutils, Clang, LLD and user-mode emulator
-        run: |
-          sudo sh scripts/ci/apt-update.sh
-          sudo apt-get install -y --no-install-recommends binutils-aarch64-linux-gnu clang lld qemu-user python3-numpy
-      - name: Check the baseline kernels against NumPy
-        run: make -C shared/arm64 test
-      - name: Check ARM64 kernels and Phase 1 with Clang and LLD
-        run: |
-          flags=(--target=aarch64-linux-gnu -march=armv8-a -nostdlib -static -fuse-ld=lld -Wl,-z,noexecstack -x assembler)
-          out=shared/arm64/build
-          clang "${flags[@]}" shared/arm64/{test_math,math,matmul}.S -o "$out/test_math_clang"
-          python3 scripts/test_math.py qemu-aarch64 -cpu cortex-a72 "$out/test_math_clang"
-          python3 shared/arm64/test_edges.py qemu-aarch64 -cpu cortex-a72 "$out/test_math_clang"
-          phase1=01-qwen3-inference/arm64
-          clang "${flags[@]}" -I"$phase1" "$phase1"/{main,transformer,attention,syscalls}.S \
-            shared/arm64/{math,matmul}.S -o "$out/asm-llm-clang"
-          python3 "$phase1/test_parity.py" --smoke qemu-aarch64 -cpu cortex-a72 "$out/asm-llm-clang"
-
-  arm64-inference:
-    name: Phase 1 ARMv8-A token parity (Cortex-A72, QEMU)
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v7
-      - name: Install build tools and QEMU
-        run: |
-          sudo sh scripts/ci/apt-update.sh
-          sudo apt-get install -y --no-install-recommends nasm binutils-aarch64-linux-gnu qemu-user python3-numpy
-      - name: Build the x86-64 reference and generate synthetic fixtures
-        run: |
-          make inference
-          python3 scripts/test_export.py --work build/export-test --engine build/asm-llm
-      - name: Check text and token input parity
-        run: |
-          phase=01-qwen3-inference/arm64
-          make -C "$phase" TEXT=1 all build/text/test_logits
-          python3 "$phase/test_text.py" qemu-aarch64 -cpu cortex-a72 "$phase/build/text/asm-llm"
-      - name: Compare Q4_0 models with the x86-64 reference
-        run: |
-          make -C 01-qwen3-inference/arm64 Q4=1 test-q4
-          make -C 01-qwen3-inference/arm64 Q4=1 DOTPROD=1 test-q4
-      - name: Compare token IDs and check input bounds
-        run: make -C 01-qwen3-inference/arm64 test
-      - name: Check four-token prefill against serial ARM and x86-64
-        run: |
-          phase=01-qwen3-inference/arm64
-          make -C "$phase" PREFILL=1 test
-          python3 "$phase/test_prefill.py" qemu-aarch64 -cpu cortex-a72 "$phase/build" "$phase/build/prefill"
-      - name: Check optional ARM DotProd kernels and inference (QEMU max)
-        run: |
-          make -C shared/arm64 DOTPROD=1 test
-          make -C 01-qwen3-inference/arm64 DOTPROD=1 test
-          aarch64-linux-gnu-objdump -d 01-qwen3-inference/arm64/build/dotprod/asm-llm | grep -w sdot
-
-      - name: Check Linux worker counts and bit-exact results
-        run: make -C 01-qwen3-inference/arm64 THREADS=1 test-threads
-
-  arm64-baremetal:
-    name: Phase 2 ARMv8-A bare-metal token parity (Cortex-A72, QEMU)
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v7
-      - name: Install AArch64 binutils and system and user emulators
-        run: |
-          sudo sh scripts/ci/apt-update.sh
-          sudo apt-get install -y --no-install-recommends binutils-aarch64-linux-gnu qemu-system-arm qemu-user python3-numpy
-      - name: Compare one and two vCPUs with Phase 1 and check boot bounds
-        run: make -C 02-baremetal-os/arm64 test
-
-  # Build every phase. No model needed.
-  build:
-    name: build (all phases)
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v7
-      - name: No built binaries or large files in the tree
-        run: sh scripts/check_tree.sh
-      - name: Every place that takes something from outside is listed with its test (docs/ATTACK-SURFACE.md)
-        run: python3 scripts/check_attack_surface.py
-      - name: No mistake of the kinds that were found before (tests/security/source.py; reasons in allowed.txt)
-        run: python3 tests/security/source.py
-      - name: Every test that holds a security fault fixed is there, and its workflow runs it (tests/security/cases.txt)
-        run: make test-security-list
-      - name: Release scripts against stand-ins (make test-dist)
-        run: |
-          sudo sh scripts/ci/apt-update.sh
-          sudo apt-get install -y --no-install-recommends mtools dosfstools gdisk
-          make test-dist
-      - name: Install toolchain
-        run: |
-          sudo sh scripts/ci/apt-update.sh
-          sudo apt-get install -y --no-install-recommends nasm binutils file qemu-system-x86 ovmf mtools
-      - name: make all
-        run: make all
-      - name: Assemble UEFI loader (BOOTX64.EFI)
-        run: |
-          mkdir -p build/uefi
-          nasm -f bin -w+all -I02-baremetal-os/ -Ishared/ 02-baremetal-os/uefi_loader.asm -o build/uefi/BOOTX64.EFI
-          file build/uefi/BOOTX64.EFI
-          test -s build/uefi/BOOTX64.EFI
-      - name: Exercise UEFI cleanup across an OVMF firmware retry
-        run: python3 scripts/test_uefi_retry.py --timeout 45
-      - name: make check-all
-        run: make check-all
-      - name: UEFI loader under OVMF (Q8_0, Q4_0, Q4_K reach the prompt; bad Q4 headers and Q1 files refused)
-        run: |
-          python3 scripts/test_uefi_q4.py --loader build/uefi/BOOTX64.EFI --kernel build/os/asm-llm-os.elf64 \
-            --ovmf-code /usr/share/OVMF/OVMF_CODE_4M.fd --ovmf-vars /usr/share/OVMF/OVMF_VARS_4M.fd
-      - name: UEFI disk images written whole or not at all (mkuefi_img.py)
-        run: python3 scripts/test_mkuefi_img.py
-      - name: USB writer's drive guards and write path, against stand-in disks only
-        run: bash scripts/test_buildusb.sh
-      - name: Compile isolated UEFI tp_run runtime self-test image
-        run: make os UEFI_TP_SELFTEST=1
-      - name: Boot UEFI tp_run self-test under OVMF (TCG SMP)
-        run: |
-          set -euo pipefail
-          model="$RUNNER_TEMP/tp-run-dummy.asmbin"
-          image="$RUNNER_TEMP/tp-run-uefi.img"
-          log="$RUNNER_TEMP/tp-run-uefi.log"
-          python3 - "$model" <<'PY'
-          import struct, sys
-          data = bytearray(128)
-          data[:4] = b"ASML"
-          struct.pack_into("<9I", data, 4, 1, 64, 128, 1, 4, 2, 16, 256, 128)
-          struct.pack_into("<f", data, 40, 1.0e-6)
-          struct.pack_into("<f", data, 44, 10000.0)
-          struct.pack_into("<Q", data, 104, len(data))
-          with open(sys.argv[1], "wb") as f:
-              f.write(data)
-          PY
-          mkdir -p build/uefi
-          nasm -f bin -w+all -I02-baremetal-os/ -Ishared/ \
-            02-baremetal-os/uefi_loader.asm -o build/uefi/BOOTX64.EFI
-          python3 scripts/mkuefi_img.py --loader build/uefi/BOOTX64.EFI \
-            --kernel build/os-tp-run-selftest/asm-llm-os.elf64 \
-            --model "$model" --out "$image"
-          ovmf_code="/usr/share/OVMF/OVMF_CODE_4M.fd"
-          ovmf_vars="/usr/share/OVMF/OVMF_VARS_4M.fd"
-          test -s "$ovmf_code" && test -s "$ovmf_vars"
-          cp "$ovmf_vars" "$RUNNER_TEMP/OVMF_VARS.fd"
-          set +e
-          timeout 90s qemu-system-x86_64 \
-            -machine q35 -accel tcg,thread=multi -cpu max -m 2G -smp 4 \
-            -drive if=pflash,format=raw,unit=0,file="$ovmf_code",readonly=on \
-            -drive if=pflash,format=raw,unit=1,file="$RUNNER_TEMP/OVMF_VARS.fd" \
-            -drive file="$image",format=raw,if=virtio \
-            -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
-            -display none -serial stdio -monitor none -no-reboot >"$log" 2>&1
-          rc=$?
-          set -e
-          cat "$log"
-          test "$rc" -eq 33
-          grep -Fq "TP_RUN UEFI self-test: PASS" "$log"
-      - name: AVX1=1 and FAST_Q8=0 builds assemble; AVX1 has no AVX2, FMA or F16C (make isa-check)
-        run: |
-          make -j"$(nproc)" BUILD=build/avx1 AVX1=1 inference os isa-check build/avx1/test_math build/avx1/test_q4
-          make -j"$(nproc)" BUILD=build/fq0 FAST_Q8=0 inference os test-math
-          make -j"$(nproc)" BUILD=build/fq0-avx1 FAST_Q8=0 AVX1=1 inference os isa-check
-      - name: No locked instruction straddles a cache line, in the engines and the no-OS images (make check-locks)
-        run: |
-          make -j"$(nproc)" check-locks
-          python3 scripts/check_split_locks.py build/avx1/asm-llm build/fq0/asm-llm build/fq0-avx1/asm-llm
-      - name: ARM64 bare-metal image assembles with the runner's cross binutils
-        run: |
-          sudo apt-get install -y --no-install-recommends binutils-aarch64-linux-gnu
-          aarch64-linux-gnu-as --version | head -1
-          make baremetal-a64
-      - name: Checkpoint headers of the Mini-GPT trainer, and the token log receiver
-        run: |
-          make -j"$(nproc)" train
-          python3 scripts/test_train_checkpoint.py
-          python3 scripts/test_tokhost.py
-      - name: Kernel unit tests (math, Q8_0 and Q4_0 matmul vs NumPy)
-        run: |
-          sudo apt-get install -y --no-install-recommends python3-numpy
-          python3 scripts/test_math.py
-          python3 scripts/test_sampling_cdf.py
-          python3 scripts/test_exp_range.py
-          python3 scripts/test_sampling_topk.py
-          make test-q4
-          python3 scripts/test_math.py build/avx1/test_math
-          python3 scripts/test_math.py build/fq0/test_math
-          python3 scripts/test_q4.py --bin build/avx1/test_q4 --avx1
-      - name: Load checks of damaged .asmbin files, default and AVX1 builds (scripts/test_model_check.py)
-        run: |
-          python3 scripts/test_model_check.py build/asm-llm
-          python3 scripts/test_model_check.py build/avx1/asm-llm
-      - name: Model files made to do harm, those that once crashed an engine (tests/hostile)
-        run: make test-hostile-files
-      - name: Quality check and calibration tools (make test-eval)
-        run: make test-eval
-      - name: tie check and the template rewrite (make test-tie)
-        run: |
-          sudo apt-get install -y --no-install-recommends python3-jinja2
-          make test-tie
-      - name: Kernel is a valid Multiboot 1 image
-        run: |
-          sudo apt-get install -y --no-install-recommends grub-common
-          grub-file --is-x86-multiboot build/asm-llm-os.elf
-          echo "multiboot headers OK"
-      - name: --tokens bounds vs synthetic tiny model (no HF)
-        run: bash scripts/test_tokens_bounds.sh
-      - name: Replay the network stack seeds (ARP / IPv4 / UDP / ICMP frames, DHCP messages)
-        run: make fuzz-net
-      - name: Short bounded fuzz of the network stack
-        run: make fuzz-net-run FUZZ_SECONDS=30
-
-  # Beside the build, which would run out of its time with it
-  readers:
-    name: every number of a model file, tried on what reads it
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v6
         with:
-          go-version-file: server/go.mod
-          cache-dependency-path: server/go.sum
-      - run: |
-          sudo sh scripts/ci/apt-update.sh
-          sudo apt-get install -y --no-install-recommends nasm binutils make gcc libc6-dev python3-numpy
-      - uses: ./.github/actions/nasm-cache
-      - name: The part for every change (tests/readers)
-        run: make -j"$(nproc)" inference tie && make test-readers-cpu && python3 tests/readers/tables.py
+          fetch-depth: 2   # a pull request's merge commit and main in front of it
+      - run: make ci-tree BASE=${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }}
 
-  # What of tests/security/cases.txt no other job runs.  Beside the build, which is near its limit already
-  security:
-    name: security tests that no other job runs
+  jobs:
+    name: ${{ matrix.name }}
+    needs: records
     runs-on: ubuntu-latest
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@v7
-      - run: |
-          sudo sh scripts/ci/apt-update.sh
-          sudo apt-get install -y --no-install-recommends nasm binutils make gcc libc6-dev python3-numpy qemu-system-x86
-      - uses: ./.github/actions/nasm-cache
-      - run: make test-security-rest PART=scripts,engine,gpu
-
-  # The bare-metal servers' USB sticks (buildusb-writeusb.sh --target x86 / arm64),
-  # booted under OVMF / AAVMF with a synthetic model; the OS stick boots in the
-  # smoke job (the real model, KVM) and the GPU sticks are built in gpu.yml.
-  usb:
-    name: USB sticks of the bare-metal servers (x86 under OVMF, arm64 under AAVMF)
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v7
-      - name: Install toolchain and QEMU
-        run: |
-          sudo sh scripts/ci/apt-update.sh
-          sudo apt-get install -y --no-install-recommends nasm binutils binutils-aarch64-linux-gnu make python3-numpy \
-            qemu-system-x86 ovmf qemu-system-arm qemu-efi-aarch64 mtools dosfstools gdisk
-      - name: Build both sticks, boot them, answer the prompt in LLM.CFG
-        run: sh scripts/test_usb_images.sh
-
-  # Attestation (server/internal/attest; the server with -tags attest):
-  # measurement, quote, the TLS key binding and signed receipts against the TCG
-  # reference TPM (go-tpm-tools' simulator), the verifier against evidence recorded on an
-  # Azure SEV-SNP confidential VM. The default server (no tag) must link no
-  # TPM code and no module outside the standard library.
-  attest:
-    name: attestation (TPM simulator)
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v6
-        with:
-          go-version-file: server/go.mod
-          cache-dependency-path: server/go.sum
-      - name: Install libcrypto headers (the simulator is C)
-        run: |
-          sudo sh scripts/ci/apt-update.sh
-          sudo apt-get install -y --no-install-recommends libssl-dev
-      - name: make test-attest
-        run: make test-attest
-      - name: The server (both builds) and the verifier build without cgo
-        run: |
-          make build/server/server-linux-amd64 build/server/server-linux-arm64 \
-            build/server/server-attest-linux-amd64 build/server/server-attest-linux-arm64 tie
-          cd server && CGO_ENABLED=0 go vet ./... && CGO_ENABLED=0 go vet -tags attest ./...
-          for o in linux darwin windows; do for a in amd64 arm64; do GOOS=$o GOARCH=$a CGO_ENABLED=0 go build -trimpath -o /dev/null ./cmd/tie; done; done
-      - name: The default server is standard library only; -tags attest adds go-tpm and go-sev-guest
-        run: |
-          set -e
-          cd build/server
-          for a in amd64 arm64; do
-            file server-linux-$a server-attest-linux-$a | tee /dev/stderr | grep -c "statically linked" | grep -qx 2
-            if go version -m server-linux-$a | grep -E '^\s+dep\s'; then echo "server-linux-$a links modules" >&2; exit 1; fi
-            go version -m server-attest-linux-$a | grep -qE '^\s+dep\s+github.com/google/go-tpm\s'
-            go version -m server-attest-linux-$a | grep -qE '^\s+dep\s+github.com/google/go-sev-guest\s'
-            ls -l server-linux-$a server-attest-linux-$a
-          done
-          cd ../../server
-          CGO_ENABLED=0 go build -trimpath -o /tmp/server-sym .
-          n=$(go tool nm /tmp/server-sym | grep -c -E 'go-tpm|go-sev-guest|internal/attest' || true)
-          echo "go-tpm / go-sev-guest / internal/attest symbols in the default server: $n"
-          test "$n" = 0
-          CGO_ENABLED=0 go build -trimpath -tags attest -o /tmp/server-attest-sym .
-          n=$(go tool nm /tmp/server-attest-sym | grep -c -E 'go-sev-guest/verify\.|go-tdx-guest|go-cose|internal/attest/verify' || true)
-          echo "verifier symbols in the attest server: $n"
-          test "$n" = 0
-          CGO_ENABLED=0 go test -count=1 -run 'Attest|TLS|Stdlib' .
-
-  # Boot the bare-metal OS in QEMU with KVM and check the serial output.
-  # Default: Qwen3-0.6B. Qwen3-1.7B is added only for a manual workflow_dispatch run.
-  smoke:
-    name: QEMU smoke (Qwen3-${{ matrix.size }} ${{ matrix.quant }})
-    # (not ubuntu-latest: an exported model's bytes depend on the numpy and BLAS of the runner's Ubuntu, and Kev's are pinned: docs/DISTRIBUTION.md, "Kev rows")
-    runs-on: ubuntu-26.04
-    timeout-minutes: ${{ matrix.size == '1.7b' && 60 || 30 }}
+    timeout-minutes: ${{ matrix.minutes || 25 }}
     strategy:
       fail-fast: false
       matrix:
-        size: ${{ fromJSON(inputs.run_1_7b && '["0.6b","1.7b"]' || '["0.6b"]') }}
-        quant: [q8_0, q4_0, q4_k]
-    env:
-      SIZE: ${{ matrix.size }}
-      QUANT: ${{ matrix.quant }}
-      EXPECT_MODEL: ${{ matrix.size == '1.7b' && 'Qwen3-1.7B' || 'Qwen3-0.6B' }}
-      EXPECT_QUANT: ${{ matrix.quant == 'q4_0' && 'Q4_0' || matrix.quant == 'q4_k' && 'Q4_K' || 'Q8_0' }}
-      # Q8_0 must give the reference greeting; lossy Q4 quants only a sane reply
-      REPLY_CHECK: ${{ matrix.quant == 'q8_0' && '--expect-text assist' || '--sane-reply' }}
-      RAM: ${{ matrix.size == '1.7b' && '4G' || '2G' }}
-      MODEL: models/qwen3-${{ matrix.size }}-${{ matrix.quant }}.asmbin
+        include:
+          - { job: os, name: "the no-OS image, its loaders and network stack", make: ci-os, packages: nasm file qemu-system-x86 ovmf mtools grub-common python3-numpy }
+          - { job: older, name: "builds for older x86 processors, kernels against NumPy", make: ci-older, packages: nasm python3-numpy }
+          # (behind the --: with the guard behind every block of memory, which nothing else can follow; ahead of it, in short, for the record)
+          - { job: files, name: "damaged model files", make: "ci-files GUARD= -- ci-files", packages: nasm python3-numpy }
+          - { job: readers 1/3, name: "every number in a model file 1/3", make: "ci-readers GUARD= READERS=--only=head_count -- ci-readers READERS=--part=1/3", packages: nasm python3-numpy, go: "true" }
+          - { job: readers 2/3, name: "every number in a model file 2/3", make: "ci-readers GUARD= READERS=--only=head_count -- ci-readers READERS=--part=2/3", packages: nasm python3-numpy, go: "true" }
+          - { job: readers 3/3, name: "every number in a model file 3/3", make: "ci-readers GUARD= READERS=--only=head_count -- ci-readers READERS=--part=3/3", packages: nasm python3-numpy, go: "true" }
+          - { job: dist, name: "release scripts against stand-ins", make: test-dist, packages: nasm mtools dosfstools gdisk python3-yaml }
+          - { job: parts, name: "what each no-OS image leaves out", make: test-image-parts test-image-lists, packages: nasm python3-numpy binutils-aarch64-linux-gnu }
+          - { job: tools, name: "tie check, the quality tools, the USB writer", make: ci-tools, packages: nasm python3-numpy python3-jinja2, go: "true" }
+          # what of tests/security/cases.txt no other job runs
+          - { job: security scripts, name: "security tests that no other job runs (scripts)", make: test-security-rest PART=scripts, packages: nasm python3-numpy qemu-system-x86, kernels: "true" }
+          - { job: security engine, name: "security tests that no other job runs (engine)", make: test-security-rest PART=engine, packages: nasm python3-numpy qemu-system-x86, kernels: "true" }
+          - { job: security gpu, name: "security tests that no other job runs (gpu)", make: test-security-rest PART=gpu, packages: nasm python3-numpy qemu-system-x86, kernels: "true" }
+          - { job: usb, name: "USB sticks of the no-OS servers (x86 under OVMF, arm64 under AAVMF)", make: ci-usb,
+              packages: nasm binutils-aarch64-linux-gnu python3-numpy qemu-system-x86 ovmf qemu-system-arm qemu-efi-aarch64 mtools dosfstools gdisk }
+          # the simulated TPM is C
+          - { job: attest, name: "attestation (TPM simulator)", make: ci-attest, packages: file libssl-dev nasm python3-jinja2 dosfstools mtools gdisk, go: "true" }
+          - { job: arm-kernels, name: "ARMv8.0 math and Q8_0 (Cortex-A72, QEMU)", make: ci-arm-kernels, packages: binutils-aarch64-linux-gnu clang lld qemu-user python3-numpy }
+          - { job: arm-inference, name: "ARMv8.0 engine, the x86-64 engine's tokens (QEMU)", make: ci-arm-inference, packages: nasm binutils-aarch64-linux-gnu qemu-user python3-numpy }
+          - { job: arm-boot, name: "ARMv8.0 no-OS image, the engine's tokens (QEMU)", make: ci-arm-boot, packages: binutils-aarch64-linux-gnu qemu-system-arm qemu-user python3-numpy }
+          # the whole front end under the race detector; tie's own tests take longest: in sixths
+          - { job: race server, name: "Go under the race detector (server)", make: "ci-race WHAT=server", packages: nasm python3-numpy python3-jinja2 dosfstools mtools gdisk, go: "true", minutes: 45 }
+          - { job: race attest, name: "Go under the race detector (server with attestation)", make: "ci-race WHAT=attest", packages: nasm python3-numpy python3-jinja2, go: "true", minutes: 45 }
+          - { job: race 0, name: "Go under the race detector (tie 0)", make: "ci-race WHAT=0", packages: nasm python3-numpy, go: "true", minutes: 45 }
+          - { job: race 1, name: "Go under the race detector (tie 1)", make: "ci-race WHAT=1", packages: nasm python3-numpy, go: "true", minutes: 45 }
+          - { job: race 2, name: "Go under the race detector (tie 2)", make: "ci-race WHAT=2", packages: nasm python3-numpy, go: "true", minutes: 45 }
+          - { job: race 3, name: "Go under the race detector (tie 3)", make: "ci-race WHAT=3", packages: nasm python3-numpy, go: "true", minutes: 45 }
+          - { job: race 4, name: "Go under the race detector (tie 4)", make: "ci-race WHAT=4", packages: nasm python3-numpy, go: "true", minutes: 45 }
+          - { job: race 5, name: "Go under the race detector (tie 5)", make: "ci-race WHAT=5", packages: nasm python3-numpy, go: "true", minutes: 45 }
     steps:
       - uses: actions/checkout@v7
-
-      - name: Install toolchain
-        run: |
-          sudo sh scripts/ci/apt-update.sh
-          sudo apt-get install -y --no-install-recommends \
-            nasm qemu-system-x86 python3-numpy \
-            grub-common grub-pc-bin xorriso mtools ovmf
-
-      - name: Build the OS kernel
-        run: make os
-
-      - name: Build the OS kernel with networking (NET=1)
-        run: make os NET=1
-
-      - name: Build the OS kernel with the token log (TLOG=1)
-        run: make os TLOG=1
-
-      - name: Build the OS kernel with the token log over the network (TLOG=1 NET=1)
-        run: make os TLOG=1 NET=1
-
-      - name: Build the network test image (make nettest)
-        run: make nettest test-nettest-screen
-
-      - name: Enable KVM
-        run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
-            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
-          ls -l /dev/kvm
-
-      - name: Check CPU features (the kernel needs AVX2, FMA and F16C)
-        run: |
-          grep -m1 'model name' /proc/cpuinfo
-          nproc
-          missing=0
-          for f in avx2 fma f16c; do
-            if grep -m1 '^flags' /proc/cpuinfo | grep -qw "$f"; then
-              echo "cpu flag $f: yes"
-            else
-              echo "::error::cpu flag $f: MISSING"
-              missing=1
-            fi
-          done
-          exit "$missing"
-
-      - name: Restore converted model cache
-        id: model-cache
-        uses: actions/cache@v6
+      - uses: ./.github/actions/test
         with:
-          path: ${{ env.MODEL }}
-          # The pinned HF revision + SHA-256 hashes live in ci_fetch_model.sh,
-          # so changing the model (or the converter) changes the key.
-          key: asmbin-${{ matrix.size }}-${{ matrix.quant }}-${{ hashFiles('scripts/ci_fetch_model.sh', 'scripts/export_weights.py', 'scripts/merge_safetensors.py', 'scripts/imatrix/*.npz') }}
+          job: ${{ matrix.job }}
+          make: ${{ matrix.make }}
+          packages: ${{ matrix.packages }}
+          go: ${{ matrix.go }}
+          kernels: ${{ matrix.kernels }}
 
-      - name: Fetch Qwen3 from Hugging Face and convert to .asmbin
-        if: steps.model-cache.outputs.cache-hit != 'true'
-        env:
-          HF_TOKEN: ${{ secrets.HF_TOKEN }}   # optional; anonymous download works
-        run: scripts/ci_fetch_model.sh "$SIZE" "$QUANT"
-
-      - name: Banner test
-        run: |
-          mkdir -p build/ci-logs
-          python3 scripts/test_qemu_boot.py banner --accel kvm \
-            --model "$MODEL" --ram "$RAM" --expect-model "$EXPECT_MODEL" \
-            --expect-quant "$EXPECT_QUANT" \
-            --log "build/ci-logs/banner-$SIZE-$QUANT.log"
-
-      - name: Line history test (Up/Down over serial, no generation)
-        if: matrix.size == '0.6b' && matrix.quant == 'q8_0'
-        run: |
-          python3 scripts/test_qemu_boot.py hist --accel kvm \
-            --model "$MODEL" --ram "$RAM" \
-            --log "build/ci-logs/hist-$SIZE.log"
-
-      - name: Console regression tests (keyboard and completion, no generation)
-        if: matrix.size == '0.6b' && matrix.quant == 'q8_0'
-        timeout-minutes: 10
-        run: |
-          set -o pipefail
-          mkdir -p build/ci-logs/console
-          make console-check CONSOLE_ACCEL=tcg \
-            MODEL="$MODEL" \
-            CONSOLE_LOG_DIR=build/ci-logs/console \
-            2>&1 | tee build/ci-logs/console/console-check.log
-
-      - name: Generation test (batch prompt, 8 tokens)
-        run: |
-          python3 scripts/test_qemu_boot.py gen --accel kvm \
-            --model "$MODEL" --ram "$RAM" --expect-model "$EXPECT_MODEL" \
-            --expect-quant "$EXPECT_QUANT" \
-            $REPLY_CHECK --max-tokens 8 --min-decode-toks 1.0 \
-            --log "build/ci-logs/gen-$SIZE-$QUANT.log"
-
-      - name: Sampling command test (no generation)
-        if: matrix.size == '0.6b' && matrix.quant == 'q8_0'
-        run: |
-          python3 scripts/test_qemu_boot.py samp --accel kvm \
-            --model "$MODEL" --ram "$RAM" \
-            --log "build/ci-logs/samp-$SIZE.log"
-
-      - name: Network test (NET=1 on a virtio-net card, DHCP lease from QEMU, /net output)
-        if: matrix.size == '0.6b' && matrix.quant == 'q8_0'
-        run: |
-          python3 scripts/test_qemu_boot.py net --accel kvm --kernel build/asm-llm-os-net.elf \
-            --model "$MODEL" --ram "$RAM" --log "build/ci-logs/net-$SIZE.log"
-
-      - name: Network cards other than virtio (e1000, RTL8139 and a USB adapter on QEMU, DHCP and /net)
-        if: matrix.size == '0.6b' && matrix.quant == 'q8_0'
-        run: |
-          for nic in e1000 rtl8139 usb; do
-            python3 scripts/test_qemu_boot.py net --accel kvm --nic "$nic" --kernel build/asm-llm-os-net.elf \
-              --model "$MODEL" --ram "$RAM" --log "build/ci-logs/net-$nic-$SIZE.log"
-          done
-
-      - name: Token log over the network (/tlog send and /tlog load against tools/tokhost.py)
-        if: matrix.size == '0.6b' && matrix.quant == 'q8_0'
-        run: |
-          python3 scripts/test_qemu_boot.py tlog --accel kvm --kernel build/asm-llm-os-tlog-net.elf \
-            --model "$MODEL" --ram "$RAM" --log "build/ci-logs/tlog-$SIZE.log"
-
-      - name: Build the GRUB ISO and boot it
-        if: matrix.size == '0.6b' && matrix.quant == 'q8_0'
-        run: |
-          make os-iso MODEL="$MODEL"
-          python3 scripts/test_qemu_boot.py banner --accel kvm \
-            --iso build/asm-llm-os.iso --ram "$RAM" --expect-model "$EXPECT_MODEL" \
-            --log "build/ci-logs/iso-banner-$SIZE.log"
-
-      - name: Build the USB stick images (buildusb-writeusb.sh --build-only) and boot them under OVMF
-        if: matrix.size == '0.6b' && matrix.quant == 'q8_0'
-        run: |
-          ./buildusb-writeusb.sh "$MODEL" --build-only
-          ./buildusb-writeusb.sh "$MODEL" --build-only --iso
-          base=$(basename "$MODEL" .asmbin)
-          # the UEFI disk (the OS behind its own loader), and the hybrid ISO as dd puts it on a stick
-          for img in "build/usb/tie-os-$base.img" "build/usb/tie-os-$base.iso"; do
-            python3 scripts/test_qemu_boot.py banner --accel kvm --uefi-disk "$img" \
-              --ram "$RAM" --expect-model "$EXPECT_MODEL" --expect-quant "$EXPECT_QUANT" \
-              --log "build/ci-logs/usb-$(basename "$img").log"
-          done
-          rm -rf build/usb
-
-      - name: Upload serial logs
-        if: always()
-        uses: actions/upload-artifact@v7
+  # The no-OS image with Qwen3 on KVM.  1.7B at night
+  smoke:
+    name: QEMU smoke (Qwen3-${{ matrix.size }} ${{ matrix.quant }})
+    needs: records
+    # (not ubuntu-latest: an exported model's bytes depend on the numpy and BLAS of the runner's Ubuntu, and Kev's are pinned: docs/DISTRIBUTION.md, "Kev rows")
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        size: ${{ fromJSON((inputs.full || github.event_name == 'schedule') && '["0.6b","1.7b"]' || '["0.6b"]') }}
+        quant: [q8_0, q4_0, q4_k]
+    env:
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}   # optional; anonymous download works
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/test
+        with:
+          job: smoke ${{ matrix.size }} ${{ matrix.quant }}
+          make: ci-smoke SIZE=${{ matrix.size }} QUANT=${{ matrix.quant }}
+          packages: nasm qemu-system-x86 python3-numpy grub-common grub-pc-bin xorriso mtools ovmf
+          model: models/qwen3-${{ matrix.size }}-${{ matrix.quant }}.asmbin
+          before: sh scripts/ci_qemu_accel.sh x86 kvm
+      - uses: actions/upload-artifact@v7
+        if: failure()
         with:
           name: serial-logs-${{ matrix.size }}-${{ matrix.quant }}
           path: build/ci-logs/
           if-no-files-found: ignore
 
-  # Q8_0 vs Q4_0 vs Q4_K speed on ONE runner (runner CPUs differ between jobs, so tok/s
-  # is only comparable within a job). Reuses the models cached by the smoke jobs.
-  bench:
-    name: QEMU/KVM bench (Qwen3-${{ matrix.size }} Q8_0 vs Q4_0 vs Q4_K)
-    needs: smoke
-    if: ${{ !cancelled() }}   # still bench when a smoke check failed
-    runs-on: ubuntu-26.04
-    timeout-minutes: ${{ matrix.size == '1.7b' && 90 || 40 }}
-    strategy:
-      fail-fast: false
-      matrix:
-        size: ${{ fromJSON(inputs.run_1_7b && '["0.6b","1.7b"]' || '["0.6b"]') }}
-    env:
-      SIZE: ${{ matrix.size }}
-      RAM: ${{ matrix.size == '1.7b' && '4G' || '2G' }}
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Install toolchain
-        run: |
-          sudo sh scripts/ci/apt-update.sh
-          sudo apt-get install -y --no-install-recommends nasm qemu-system-x86 python3-numpy
-
-      - name: Build the OS kernel
-        run: make os
-
-      - name: Enable KVM
-        run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
-            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
-          grep -m1 'model name' /proc/cpuinfo
-          nproc
-
-      - name: Restore Q8_0 model
-        id: cache-q8
-        uses: actions/cache@v6
-        with:
-          path: models/qwen3-${{ matrix.size }}-q8_0.asmbin
-          key: asmbin-${{ matrix.size }}-q8_0-${{ hashFiles('scripts/ci_fetch_model.sh', 'scripts/export_weights.py', 'scripts/merge_safetensors.py', 'scripts/imatrix/*.npz') }}
-
-      - name: Restore Q4_0 model
-        id: cache-q4
-        uses: actions/cache@v6
-        with:
-          path: models/qwen3-${{ matrix.size }}-q4_0.asmbin
-          key: asmbin-${{ matrix.size }}-q4_0-${{ hashFiles('scripts/ci_fetch_model.sh', 'scripts/export_weights.py', 'scripts/merge_safetensors.py', 'scripts/imatrix/*.npz') }}
-
-      - name: Restore Q4_K model
-        id: cache-q4k
-        uses: actions/cache@v6
-        with:
-          path: models/qwen3-${{ matrix.size }}-q4_k.asmbin
-          key: asmbin-${{ matrix.size }}-q4_k-${{ hashFiles('scripts/ci_fetch_model.sh', 'scripts/export_weights.py', 'scripts/merge_safetensors.py', 'scripts/imatrix/*.npz') }}
-
-      - name: Fetch and convert whatever the cache did not have
-        if: steps.cache-q8.outputs.cache-hit != 'true' || steps.cache-q4.outputs.cache-hit != 'true' || steps.cache-q4k.outputs.cache-hit != 'true'
-        env:
-          HF_TOKEN: ${{ secrets.HF_TOKEN }}
-        run: |
-          q=()
-          [[ -f models/qwen3-$SIZE-q8_0.asmbin ]] || q+=(q8_0)
-          [[ -f models/qwen3-$SIZE-q4_0.asmbin ]] || q+=(q4_0)
-          [[ -f models/qwen3-$SIZE-q4_k.asmbin ]] || q+=(q4_k)
-          scripts/ci_fetch_model.sh "$SIZE" "${q[@]}"
-
-      - name: Bench Q8_0 vs Q4_0 vs Q4_K (3 rounds, 64 decode tokens)
-        run: |
-          python3 scripts/ci_bench.py --ram "$RAM" --rounds 3 --max-tokens 64 \
-            --models models/qwen3-$SIZE-q8_0.asmbin models/qwen3-$SIZE-q4_0.asmbin \
-                     models/qwen3-$SIZE-q4_k.asmbin
-
-      - name: Upload serial logs
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: bench-logs-${{ matrix.size }}
-          path: build/ci-logs/
-          if-no-files-found: ignore
-
-  # Structured output (response_format): the grammar code against its reference
-  # model, the worker protocol's grammar block and the Go front end on the
-  # synthetic models, then document extraction through the Go front end on
-  # Qwen3 (scripts/test_structured.py): every reply parses and satisfies its
-  # schema, at 1 and 4 threads alike. structured-compare checks that x86 and
-  # arm64 wrote the same bytes (exact mode).
+  # Documents through the server with a schema: the recorded answers on both architectures (tests/structured).  1.7B at night
   structured:
     name: structured output (${{ matrix.arch }}, Qwen3-${{ matrix.size }})
+    needs: records
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-26.04-arm' || 'ubuntu-26.04' }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         arch: [x86, arm64]
-        size: ["0.6b", "1.7b"]
+        size: ${{ fromJSON((inputs.full || github.event_name == 'schedule') && '["0.6b","1.7b"]' || '["0.6b"]') }}
     env:
-      SIZE: ${{ matrix.size }}
-      MODEL: models/qwen3-${{ matrix.size }}-q8_0.asmbin
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
     steps:
       - uses: actions/checkout@v7
-
-      - uses: actions/setup-go@v6
+      - uses: ./.github/actions/test
         with:
-          go-version-file: server/go.mod
-          cache-dependency-path: server/go.sum
+          job: structured ${{ matrix.arch }} ${{ matrix.size }}
+          make: ci-structured SIZE=${{ matrix.size }}
+          packages: nasm python3-numpy
+          go: true
+          model: models/qwen3-${{ matrix.size }}-q8_0.asmbin
 
-      - name: Install toolchain
-        run: |
-          sudo sh scripts/ci/apt-update.sh
-          sudo apt-get install -y --no-install-recommends nasm binutils make python3-numpy
-
-      - name: Build the engine and the front end
-        run: make && make build/server/server
-
-      - name: Grammar code against the reference model
-        run: make ${{ matrix.arch == 'arm64' && 'test-jgram-a64' || 'test-jgram-x86' }}
-
-      - name: Worker protocol (grammar block) and Go front end, synthetic models
-        if: matrix.size == '0.6b'
-        run: |
-          make synth-models
-          python3 aarch64/tests/worker_test.py --bin build/asm-llm --models build/synth --group grammar
-          cd server && ASMLLM_ENGINE=$PWD/../build/asm-llm ASMLLM_MODEL=$PWD/../build/synth/synth-s1-v2.asmbin \
-            go test -count=1 -run 'Structured|ResponseFormat|EncodeGrammar' .
-
-      - name: Restore converted model cache
-        id: model-cache
-        uses: actions/cache@v6
-        with:
-          path: ${{ env.MODEL }}
-          key: asmbin-${{ matrix.size }}-q8_0-${{ hashFiles('scripts/ci_fetch_model.sh', 'scripts/export_weights.py', 'scripts/merge_safetensors.py', 'scripts/imatrix/*.npz') }}
-
-      - name: Fetch Qwen3 from Hugging Face and convert to .asmbin
-        if: steps.model-cache.outputs.cache-hit != 'true'
-        env:
-          HF_TOKEN: ${{ secrets.HF_TOKEN }}
-        run: scripts/ci_fetch_model.sh "$SIZE" q8_0
-
-      - name: Document extraction through the Go front end
-        run: |
-          mkdir -p build/structured
-          make test-structured REAL_MODEL="$MODEL" STRUCTURED_OUT=build/structured/${{ matrix.arch }}-$SIZE.txt
-
-      - name: Per-token cost
-        run: make test-structured-perf REAL_MODEL="$MODEL"
-
-      - name: Schema compiler fuzzing (time and memory limits, masks on the Qwen3 vocabulary)
-        if: matrix.size == '0.6b'
-        run: make ${{ matrix.arch == 'arm64' && 'fuzz-jgram-a64' || 'fuzz-jgram-x86' }} FUZZ_VOCAB="$MODEL"
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: structured-${{ matrix.arch }}-${{ matrix.size }}
-          path: build/structured/
-
-  # Go is memory-safe only without data races; the race detector checks
-  # the whole front end (queue, pool, streaming, stalls, attestation)
-  # against the x86 engine, default and attest builds.  tie's own tests take
-  # longest: a job of their own.
-  race:
-    name: Go under the race detector (${{ matrix.what }})
-    runs-on: ubuntu-latest
+  # Numbers to read and random schemas: nothing that a change has to wait for
+  night:
+    name: ${{ matrix.name }}
+    needs: records
+    if: inputs.full || github.event_name == 'schedule'
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        # (tie N: every fourth of its tests, from the Nth)
-        what: [server, tie 0, tie 1, tie 2, tie 3]
+        include:
+          - { name: speeds of Q8_0 Q4_0 and Q4_K, runner: ubuntu-26.04, make: ci-bench SIZE=0.6b }
+          - { name: random schemas (x86), runner: ubuntu-26.04, make: ci-schemas SIZE=0.6b }
+          - { name: random schemas (arm64), runner: ubuntu-26.04-arm, make: ci-schemas SIZE=0.6b }
+    env:
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v6
+      - uses: ./.github/actions/test
         with:
-          go-version-file: server/go.mod
-          cache-dependency-path: server/go.sum
-      - name: Install toolchain
-        run: |
-          sudo sh scripts/ci/apt-update.sh
-          sudo apt-get install -y --no-install-recommends nasm binutils make gcc libc6-dev python3-numpy
-      - name: The engine and the synthetic models
-        run: make && make synth-models
-      - name: go test -race
-        run: |
-          cd server
-          export ASMLLM_ENGINE=$PWD/../build/asm-llm ASMLLM_MODEL=$PWD/../build/synth/synth-s1-v2.asmbin CGO_ENABLED=1
-          # (not the tests that start hundreds of programs: they run without -race elsewhere)
-          case "${{ matrix.what }}" in
-          tie*)
-            go test -race -c -o tie.test ./cmd/tie
-            (cd cmd/tie && ../../tie.test -test.list . | grep '^\(Test\|Fuzz\|Example\)' | grep -Ev '^(TestCheck|TestVerify|TestReplaySays|TestReplayNotes|TestReplayNotRun|TestBuildRefusals)$' | sort) > all.txt
-            awk -v n="$(echo "${{ matrix.what }}" | cut -d ' ' -f 2)" 'NR % 4 == n' all.txt > mine.txt
-            echo "$(wc -l < mine.txt) of $(wc -l < all.txt) tests"; [ -s mine.txt ]
-            (cd cmd/tie && ../../tie.test -test.count=1 -test.timeout 30m -test.v -test.run "^($(paste -s -d '|' ../../mine.txt))$") > log.txt 2>&1 || { grep -v '^=== \|^ *--- PASS' log.txt | tail -n 200; exit 1; }
-            grep -c '^--- PASS' log.txt; grep '^--- PASS' log.txt | sed 's/.*: \(.*\) (\(.*\)s)/\2 \1/' | sort -rn | head -n 12 ;;
-          *)
-            go test -race -count=1 -timeout 30m $(go list ./... | grep -v '/cmd/tie$')
-            go test -race -count=1 -timeout 30m -tags attest . ;;
-          esac
+          job: night
+          make: ${{ matrix.make }}
+          packages: ${{ matrix.runner == 'ubuntu-26.04' && 'nasm qemu-system-x86' || '' }} python3-numpy
+          before: ${{ matrix.runner == 'ubuntu-26.04' && 'sh scripts/ci_qemu_accel.sh x86 kvm' || '' }}
+          record: "false"
 
-  structured-compare:
-    name: structured output, x86 = arm64
-    needs: structured
+  record:
+    name: What the green jobs of this run read
+    if: always()
+    needs: [records, jobs, smoke, structured]
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - uses: actions/download-artifact@v7
-        with:
-          pattern: structured-*
-          merge-multiple: true
-          path: hashes
-      - name: Same replies on both architectures
-        run: |
-          set -e
-          for s in 0.6b 1.7b; do
-            cat "hashes/x86-$s.txt"
-            diff "hashes/x86-$s.txt" "hashes/arm64-$s.txt"
-            echo "Qwen3-$s: x86 = arm64"
-          done
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/record
+        with: { of: ci }

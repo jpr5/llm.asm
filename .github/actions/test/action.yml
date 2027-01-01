@@ -27,6 +27,9 @@ inputs:
   tls:
     description: with what the no-OS image's HTTPS is built from, out of a cache (true)
     default: ""
+  model:
+    description: a model file that the job makes, if this run's cache has none (scripts/ci_fetch_model.sh and the exporter are its key)
+    default: ""
   record:
     description: "false: always run, without a record (a test that traces processes itself)"
     default: "true"
@@ -43,9 +46,14 @@ runs:
       env:
         JOB: ${{ inputs.job }}
         MAKE_ARGS: ${{ inputs.make }}
+        INPUTS: "${{ inputs.packages }}|${{ inputs.go }}|${{ inputs.root }}|${{ inputs.kernels }}|${{ inputs.before }}|${{ inputs.tls }}|${{ inputs.model }}"
       run: |
         eval "set -- $MAKE_ARGS"
-        rc=0
+        rc=0; NEEDED_ENTRY=$(python3 scripts/ci/needed/reads.py entry) || { NEEDED_ENTRY=; echo "::warning::reads.py entry failed, so it runs"; }
+        export NEEDED_ENTRY; echo "entry=$NEEDED_ENTRY" >> "$GITHUB_OUTPUT"
+        # (now, as the next run will ask before its packages are there too)
+        NEEDED_SAYS=$(python3 scripts/ci/needed/reads.py says "$@") || { NEEDED_SAYS=; echo "::warning::reads.py says failed, so it leaves no record"; }
+        echo "says=$NEEDED_SAYS" >> "$GITHUB_OUTPUT"
         if [ "${{ inputs.record }}" = true ]; then python3 scripts/ci/needed/needed.py check "$RUNNER_TEMP/needed/records.json" "$JOB" "$@" || rc=$?; fi
         [ $rc = 3 ] || echo "run=1" >> "$GITHUB_OUTPUT"
         [ $rc = 0 ] || [ $rc = 3 ] || echo "::warning::needed.py: status $rc, so it runs"
@@ -65,6 +73,11 @@ runs:
       run: |
         sudo sh scripts/ci/apt-update.sh
         sudo apt-get install -y --no-install-recommends binutils make gcc libc6-dev ${{ inputs.packages }}
+    - if: steps.look.outputs.run && inputs.model
+      uses: actions/cache@v6
+      with:
+        path: ${{ inputs.model }}
+        key: ${{ inputs.model }}-${{ hashFiles('scripts/ci_fetch_model.sh', 'scripts/export_weights.py', 'scripts/merge_safetensors.py', 'scripts/imatrix/*.npz') }}
     - if: steps.look.outputs.run && inputs.before
       shell: bash
       run: ${{ inputs.before }}
@@ -85,15 +98,17 @@ runs:
       env:
         JOB: ${{ inputs.job }}
         MAKE_ARGS: ${{ inputs.make }}
+        NEEDED_ENTRY: ${{ steps.look.outputs.entry }}
+        NEEDED_SAYS: ${{ steps.look.outputs.says }}
       run: |
         eval "set -- $MAKE_ARGS"
         # (what the emulator came to before, for the same bytes: scripts/gpu/xemu/memo.py; not where all is to run)
         [ -n "$NEEDED_ALL" ] || export REPLAY_MEMO="$RUNNER_TEMP/needed/memo" REPLAY_MEMO_USED="$RUNNER_TEMP/reads/memo"
-        sudo=; [ -z "${{ inputs.root }}" ] || sudo="sudo env PATH=$PATH NEEDED_ALL=$NEEDED_ALL REPLAY_MEMO=$REPLAY_MEMO REPLAY_MEMO_USED=$REPLAY_MEMO_USED NASM_CACHE=$NASM_CACHE NASM_CACHE_LOG=$NASM_CACHE_LOG ImageOS=$ImageOS GITHUB_SHA=$GITHUB_SHA GITHUB_RUN_ID=$GITHUB_RUN_ID"
+        sudo=; [ -z "${{ inputs.root }}" ] || sudo="sudo env PATH=$PATH NEEDED_ALL=$NEEDED_ALL REPLAY_MEMO=$REPLAY_MEMO REPLAY_MEMO_USED=$REPLAY_MEMO_USED NASM_CACHE=$NASM_CACHE NASM_CACHE_LOG=$NASM_CACHE_LOG ImageOS=$ImageOS NEEDED_ON=$NEEDED_ON NEEDED_ENTRY=$NEEDED_ENTRY NEEDED_SAYS=$NEEDED_SAYS GITHUB_SHA=$GITHUB_SHA GITHUB_RUN_ID=$GITHUB_RUN_ID"
         if [ "${{ inputs.record }}" = true ]; then
           mkdir -p "$RUNNER_TEMP/reads"
-          $sudo python3 scripts/ci/needed/reads.py "$RUNNER_TEMP/reads/$(echo "$JOB" | tr -c 'A-Za-z0-9.\n' -).json" "$JOB" "$@"
-        else for a; do shift; case $a in env:*) export "${a#env:}" ;; *) set -- "$@" "$a" ;; esac; done; $sudo make "$@"; fi
+          python3 scripts/ci/skips.py $sudo python3 scripts/ci/needed/reads.py "$RUNNER_TEMP/reads/$(echo "$JOB" | tr -c 'A-Za-z0-9.\n' -).json" "$JOB" "$@"
+        else for a; do shift; case $a in env:*) export "${a#env:}" ;; *) set -- "$@" "$a" ;; esac; done; python3 scripts/ci/skips.py $sudo make "$@"; fi
         [ -z "$NASM_CACHE_LOG" ] || [ ! -f "$NASM_CACHE_LOG" ] || { echo "nasm:"; sed 's/ [^(]*$//' "$NASM_CACHE_LOG" | cut -c1-60 | sort | uniq -c; }
     - if: steps.look.outputs.run && inputs.record == 'true'
       id: name

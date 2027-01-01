@@ -57,6 +57,10 @@ on:
         description: "Without push: keep each image without its model for the release's parts and tie jobs"
         type: boolean
         default: false
+      runtimes:
+        description: "The run that calls this has assembled the kernels (release.yml, runtime)"
+        type: boolean
+        default: false
     secrets:
       HF_TOKEN:
         required: false
@@ -150,6 +154,7 @@ jobs:
       contents: read
       packages: write      # used by the push step alone
       id-token: write      # keyless signing and the role for ECR Public, after a push alone
+      actions: read        # the calling run's kernels
     strategy:
       fail-fast: false
       matrix:
@@ -243,6 +248,12 @@ jobs:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}   # optional; anonymous download works
         run: sh scripts/dist/fetch-weights.sh "$ROW"
 
+      - name: The kernels, assembled once in this run
+        if: steps.have.outputs.digest == '' && inputs.runtimes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: for r in ops ops_sm70 ops_sm120; do sh scripts/gpu/runtimes.sh wait "$r" 60; done
       # into the runner's registry, as 127.0.0.1/OWNER/IMAGE_NAME:KIND-ROW-vVERSION;
       # the digest in build/dist/ROW/KIND.digest
       - name: Build (tie build --row)
@@ -251,7 +262,7 @@ jobs:
           LOCAL_REGISTRY: 127.0.0.1
         run: |
           make tie
-          build/tie build --row "$ROW" --form container --gpu "$FAMILY"
+          sh scripts/dist/tie.sh build --row "$ROW" --form container --gpu "$FAMILY"
 
       - name: The finished image has the files, licences, notices and labels it should
         env:
@@ -283,6 +294,7 @@ jobs:
           retention-days: 1
 
       - name: Without a GPU it says so
+        shell: bash   # with pipefail
         run: |
           SAYS='cannot open /dev/nvidiactl'
           [ "$FAMILY" != amd-v710 ] || SAYS='cannot open /dev/vfio/vfio'
@@ -307,10 +319,11 @@ jobs:
             python3 scripts/gpu/fetch_container_test.py "$IMG" --pins
             exit 0
           fi
-          docker run -d --name tie-gpu-check -e NO_API_KEY=1 --read-only --cap-drop ALL "$IMG" > /dev/null
-          for _ in $(seq 60); do docker logs tie-gpu-check 2>&1 | grep -q "$SAYS" && break; sleep 2; done
-          docker logs tie-gpu-check 2>&1 | tail -20
-          docker logs tie-gpu-check 2>&1 | grep -q "$SAYS"
+          docker run -d --name tie-gpu-check -e TIE_NO_API_KEY=1 --read-only --cap-drop ALL "$IMG" > /dev/null
+          end=$(($(date +%s) + 120))
+          until docker logs tie-gpu-check > said 2>&1; grep -q "$SAYS" said || [ "$(date +%s)" -ge $end ]; do sleep 2; done
+          tail -20 said
+          grep -q "$SAYS" said
           docker rm -f tie-gpu-check > /dev/null
 
       - name: Keep the image without its model

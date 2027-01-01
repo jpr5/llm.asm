@@ -2,7 +2,8 @@ name: Known holes
 
 # Published holes in Go and in the modules that our server and tie are built with
 # (scripts/ci/known-holes.sh), and in the HTTPS of the no-OS image: rustls, its crates and HACL*
-# (scripts/ci/known-holes-tls.py). For every change; and each night for main and for the newest release,
+# (scripts/ci/known-holes-tls.py), and in everything else of others that we ship, build with or pin: NVIDIA's and AMD's
+# firmware, images, tools, actions (scripts/ci/others.tsv, scripts/ci/known-holes-others.py). For every change; and each night for main and for the newest release,
 # because a hole gets known without a change of ours. Its own workflow: Nightly counts a night as
 # green only when all of it is, and a release with a hole stays red until the next one is out.
 on:
@@ -36,6 +37,10 @@ jobs:
         if: always()
         env:
           GH_TOKEN: ${{ github.token }}
+      - run: python3 scripts/ci/test_known_holes_others.py && python3 scripts/ci/known-holes-others.py
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
 
   release:
     name: the newest release
@@ -62,6 +67,9 @@ jobs:
       - name: The no-OS image's HTTPS
         if: always() && env.TAG != ''
         run: python3 scripts/ci/known-holes-tls.py "$RUNNER_TEMP/release"
+      - name: Everything else of others
+        if: always() && env.TAG != ''
+        run: python3 scripts/ci/known-holes-others.py "$RUNNER_TEMP/release"
       # The one image of ours with a Linux distribution in it. A warning only: Debian fixes much that
       # the image never runs, and a new image comes with the next release
       - name: Debian's packages in the import image

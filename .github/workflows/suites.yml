@@ -1,14 +1,20 @@
 name: Suites
+# (a release looks for this name: scripts/dist/check-green.py)
+run-name: ${{ (inputs.full || github.event_name == 'schedule') && 'every job' || '' }}
 
-# The ARM engine against what the x86 engine recorded, natively on arm64
-# (make golden-pack, then make test-a64-native), and the x86 suites that no other
-# workflow runs. By hand, once for each batch of branches, and on pull requests to
-# main: not on every push, because GitHub's queue is what everything waits for.
-# Generated models only: nothing is downloaded.
+# The ARM engine against what the x86 engine recorded, natively on arm64 (make golden-pack, then make test-a64-native), and the
+# x86 suites that no other workflow runs.  Generated models only: nothing is downloaded.
 on:
   workflow_dispatch:
+    inputs:
+      full:
+        description: "Every job, also those whose files are as they were when they were last green"
+        type: boolean
+        default: false
   pull_request:
     branches: [main]
+  schedule:
+    - cron: "1 12 * * *"    # 04:01 Pacific standard time: every job
 
 concurrency:
   group: suites-${{ github.ref }}
@@ -17,18 +23,37 @@ concurrency:
 permissions:
   contents: read
 
+# A job runs if anything that it reads has changed since it was last green (scripts/ci/needed): `records` fetches what
+# earlier runs left, each job looks for its own, and `record` keeps what the green ones of this run read
+env:
+  NEEDED_ALL: ${{ (inputs.full || github.event_name == 'schedule') && '1' || '' }}
+
 jobs:
-  record:
+  records:
+    name: What the jobs read when they were last green
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/records
+        with: { of: suites }
+
+  # What the x86 engine says, for the ARM engine: made every time (two minutes), since its sum says whether those jobs run
+  golden:
     name: record the x86 engine (golden-pack)
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    outputs:
+      sum: ${{ steps.sum.outputs.sum }}
     steps:
       - uses: actions/checkout@v7
-      - name: Install toolchain
-        run: |
-          sudo sh scripts/ci/apt-update.sh
-          sudo apt-get install -y --no-install-recommends nasm binutils make python3-numpy
+      - run: sudo sh scripts/ci/apt-update.sh && sudo apt-get install -y --no-install-recommends nasm binutils make python3-numpy
       - run: make -j"$(nproc)" golden-pack
+      - id: sum
+        run: echo "sum=$(sh scripts/ci/jobs/golden-sum.sh build/golden-a64.tar.gz)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v7
         with:
           name: golden-a64
@@ -38,110 +63,116 @@ jobs:
 
   arm64:
     name: arm64 ${{ matrix.part }}
-    needs: record
+    needs: [records, golden]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         # worker, q35-worker, export (worker.yml) and pretok (models.yml) run elsewhere.
-        # targets: with the recordings too, after the suites
+        # after: with the recordings too, after the suites
         include:
-          - { part: files, suites: gguf slots, targets: test-nemotron-a64 test-spec-a64 }
-          - { part: server, suites: server q35-server, targets: test-long-prompt-a64 test-math-a64 }
-          - { part: kernels, suites: kernels cpus e2e fast dual rt q4, targets: test-rt-plant-a64 test-q4-plant-a64 test-fast-bugs-a64 }
-          - { part: threads and memory, suites: numa tune repack-e2e tp-stress batch rss bigfile, targets: test-e2e-a64-tiny }
-          - { part: Qwen3.5 and older CPUs, suites: q35-e2e q35-fast q35-rt q35-ref v3-cross cli portable portable-e2e, targets: "" }
+          - { part: files, suites: gguf, after: test-qwen4-types test-qwen4-chunks test-same-model test-chat-forms }
+          - { part: slots, suites: slots, after: test-nemotron-a64 test-spec-a64 test-guess-a64 }
+          - { part: server, suites: server, after: test-long-prompt-a64 test-long-text-a64 test-math-a64 }
+          - { part: Qwen3.5's server, suites: q35-server, after: "" }
+          - { part: kernels, suites: kernels cpus e2e fast dual rt q4, after: test-rt-plant-a64 test-q4-plant-a64 test-fast-bugs-a64 }
+          - { part: threads and memory, suites: numa tune repack-e2e tp-stress batch rss bigfile, after: test-e2e-a64-tiny test-context-auto-a64 test-command-line test-rows-a64 }
+          - { part: Qwen3.5 and older CPUs, suites: q35-e2e q35-fast q35-rt q35-ref v3-cross cli portable portable-e2e, after: "" }
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v6
-        with:
-          go-version-file: server/go.mod
-          cache-dependency-path: server/go.sum
-      - name: Install toolchain
-        run: |
-          sudo sh scripts/ci/apt-update.sh
-          sudo apt-get install -y --no-install-recommends binutils make python3-numpy python3-jinja2
       - uses: actions/download-artifact@v7
         with:
           name: golden-a64
-          path: golden
-      - name: make test-a64-native
-        run: make test-a64-native GOLDEN="$PWD/golden/golden-a64.tar.gz" NATIVE_SUITES="${{ matrix.suites }}"
-      - name: Run ${{ matrix.targets }}
-        if: matrix.targets
-        run: |
-          set +e
-          g=$PWD/build/golden-native
-          for t in ${{ matrix.targets }}; do
-            start=$(date +%s)
-            make "$t" A64_PREFIX= A64_RUN= GOLDEN="$g/golden" GOLDEN_E2E="$g/golden-e2e" \
-              GOLDEN_RSS="$g/golden-rss" GOLDEN_Q35="$g/golden-q35" > "build/native-logs/$t.log" 2>&1
-            rc=$?
-            echo "$t: rc=$rc, $(( $(date +%s) - start )) s"
-            [ "$rc" = 0 ] || { tail -40 "build/native-logs/$t.log"; exit "$rc"; }
-          done
-      - name: Upload logs
-        if: failure()
-        uses: actions/upload-artifact@v7
+          path: ${{ runner.temp }}/golden
+      - uses: ./.github/actions/test
         with:
-          name: suites-arm64-${{ strategy.job-index }}
-          path: build/native-logs/
-          if-no-files-found: ignore
+          job: arm64 ${{ matrix.part }}
+          make: >-
+            ci-suite-arm 'NATIVE_SUITES=${{ matrix.suites }}' 'AFTER=${{ matrix.after }}' env:GOLDEN_SUM=${{ needs.golden.outputs.sum }}
+            'GOLDEN=$RUNNER_TEMP/golden/golden-a64.tar.gz'
+          packages: python3-numpy python3-jinja2 dosfstools mtools gdisk
+          go: true
 
   x86:
-    name: x86 engine
+    name: x86 engine, ${{ matrix.part }}
+    needs: records
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { part: engine, suites: test-q8b test-q4kv test-q4kf test-driver-input-x86 test-cli-x86 test-threads-x86 test-long-prompt-x86 test-command-line test-long-text-x86 test-bigfile test-context-auto }
+          - { part: slots, suites: test-spec-x86 test-guess-x86 test-slots-x86 test-keep-x86 test-length-x86 }
+          - { part: modules, suites: test-modules-plain }
+          - { part: split, suites: test-split test-split-plain test-split-server test-split-serve }
+          - { part: deepseek, suites: test-deepseek-chat test-deepseek-finite }
+          - { part: files, suites: test-gguf-x86 test-gguf-rows test-qwen4-types test-qwen4-chunks test-same-model test-chat-forms test-kev-export test-export-hostile test-nemotron-x86 }
+          - { part: both engines, suites: test-v3-cross }
+          - { part: server, suites: test-q35-server-x86 }
+          - { part: images' servers, suites: test-server-images }
+          - { part: programs, suites: test-tie-programs }
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v6
+      - uses: ./.github/actions/test
         with:
-          go-version-file: server/go.mod
-          cache-dependency-path: server/go.sum
-      - name: Install toolchain
-        run: |
-          sudo sh scripts/ci/apt-update.sh
-          sudo apt-get install -y --no-install-recommends nasm binutils make python3-numpy python3-jinja2 \
-            binutils-aarch64-linux-gnu qemu-user
-      # the ones that need the recordings make them (about two minutes)
-      - name: Run the suites
-        run: |
-          set +e
-          mkdir -p build/ci-logs
-          for t in test-q8b test-q4kv test-q4kf test-cli-x86 pretok-check test-threads-x86 test-long-prompt-x86 \
-              test-spec-x86 test-kev-export test-nemotron-x86 test-server-x86 test-slots-x86 test-length-x86 test-gguf-x86 \
-              test-v3-cross test-point-cross test-score-cross test-q35-server-x86 test-bigfile test-nemotron-cross; do
-            start=$(date +%s)
-            make -j"$(nproc)" "$t" > "build/ci-logs/$t.log" 2>&1
-            rc=$?
-            echo "$t: rc=$rc, $(( $(date +%s) - start )) s"
-            [ "$rc" = 0 ] || { tail -40 "build/ci-logs/$t.log"; exit "$rc"; }
-          done
-      - name: Upload logs
-        if: failure()
-        uses: actions/upload-artifact@v7
-        with:
-          name: suites-x86
-          path: build/ci-logs/
-          if-no-files-found: ignore
+          job: x86 ${{ matrix.part }}
+          make: ${{ matrix.suites }}
+          packages: nasm python3-numpy python3-jinja2 binutils-aarch64-linux-gnu qemu-user dosfstools mtools gdisk
+          go: true
 
   # tie build puts a model beside a release's engine and server, the release's scripts compile
   # them: the images have the same files, settings and labels (scripts/dist/test_tie_build.py)
   tie-build:
-    name: tie build = the release's scripts
+    name: tie build = the release's scripts (${{ matrix.part }})
+    needs: records
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [plain, rest, modules]
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v6
-        with:
-          go-version-file: server/go.mod
-          cache-dependency-path: server/go.sum
-      - name: Install toolchain
-        run: |
-          sudo sh scripts/ci/apt-update.sh
-          sudo apt-get install -y --no-install-recommends nasm binutils make python3-numpy python3-jinja2 \
-            binutils-aarch64-linux-gnu mtools dosfstools gdisk qemu-system-x86 ovmf qemu-system-arm qemu-efi-aarch64
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
-      - run: make test-tie-build
+      - uses: ./.github/actions/test
+        with:
+          job: tie-build ${{ matrix.part }}
+          make: test-tie-build TIE_BUILD_PART=${{ matrix.part }} env:BUILDX_GIT_INFO=false          # (buildx would put the commit's id beside the images, and the job run at every commit)
+          packages: >-
+            nasm python3-numpy python3-jinja2 binutils-aarch64-linux-gnu mtools dosfstools gdisk
+            qemu-system-x86 ovmf qemu-system-arm qemu-efi-aarch64
+          kernels: true          # (the GPU container's, out of the cache that the GPU workflow left: they were half of this job's time)
+          go: true
+          before: docker info > /dev/null
+
+  # The containers' own stages: what a Dockerfile copies is named folder by folder
+  container:
+    name: the containers build and answer (${{ matrix.arch }})
+    needs: records
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86, arm64]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/test
+        with:
+          job: container ${{ matrix.arch }}
+          make: test-container
+          packages: python3-numpy
+          before: docker info > /dev/null
+
+  record:
+    name: What the green jobs of this run read
+    if: always()
+    needs: [records, arm64, x86, tie-build, container]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/record
+        with: { of: suites }

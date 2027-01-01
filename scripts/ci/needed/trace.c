@@ -5,8 +5,11 @@
  * and QEMU, Go and our engines make millions.  Here a seccomp filter lets every call that names no file pass, for threads
  * too, and what is asked twice is written once.  OUT is a file: nobody waits for its reader.
  *
- * An event is six fields, each ended by a 0: who ("make": the job's own make, in ROOT; else empty), the call, "1" if it went
- * well, the path from / on, that path without links ("" if it failed), and for git its arguments, each followed by \1.
+ * An event is six fields, each ended by a 0: who ("make": the job's own make, in ROOT; "go": the go command; else empty), the call, "1" if it went
+ * well, the path from / on, that path without links ("" if it failed), and for git in ROOT and for curl the arguments, each followed by \1.
+ * An open's call ends with ":w" when it could only write or emptied the file, with ":rw" when it could do both.  A call that puts
+ * something at a second path (rename, link, symlink) has an event for that one too, its call ends with ":to".
+ * What git status reads is left out: it asks whether files are as git has them, and Go does that for every program it makes.
  * The last event's call is "end"; without it the rest is not to be believed.  Linux, x86-64 and ARM64, from 5.3 on. */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -37,16 +40,17 @@ extern long ptrace(int, ...);
 #define P(...) (void *)(long)(__VA_ARGS__)
 
 enum { OTHER, OPEN, EXEC, LIST };
-static const struct call { int nr; const char *name; int dir, path, kind; } calls[] = { /* the argument with the folder, or -1; that with the path */
-#define C(n, d, p, k) {__NR_##n, #n, d, p, k},
+static const struct call { int nr; const char *name; int dir, path, kind, dir2, to; } calls[] = { /* the argument with the folder, or -1; that with the path; the same for the second path, if to isn't 0 */
+#define C(n, d, p, k) {__NR_##n, #n, d, p, k, 0, 0},
+#define TO(n, d, p, d2, p2) {__NR_##n, #n, d, p, OTHER, d2, p2},
 #ifdef __NR_open
 	C(open, -1, 0, OPEN) C(creat, -1, 0, OPEN) C(access, -1, 0, OTHER) C(stat, -1, 0, OTHER) C(lstat, -1, 0, OTHER) C(readlink, -1, 0, OTHER)
-	C(rename, -1, 0, OTHER) C(link, -1, 0, OTHER) C(symlink, -1, 0, OTHER) C(unlink, -1, 0, OTHER) C(mkdir, -1, 0, OTHER) C(rmdir, -1, 0, OTHER)
+	TO(rename, -1, 0, -1, 1) TO(link, -1, 0, -1, 1) TO(symlink, -1, 0, -1, 1) C(unlink, -1, 0, OTHER) C(mkdir, -1, 0, OTHER) C(rmdir, -1, 0, OTHER)
 	C(chmod, -1, 0, OTHER) C(chown, -1, 0, OTHER) C(lchown, -1, 0, OTHER) C(utime, -1, 0, OTHER) C(utimes, -1, 0, OTHER) C(futimesat, 0, 1, OTHER)
 	C(mknod, -1, 0, OTHER) C(getdents, 0, -1, LIST)
 #endif
 #ifdef __NR_renameat
-	C(renameat, 0, 1, OTHER)
+	TO(renameat, 0, 1, 2, 3)
 #endif
 #ifdef __NR_openat2
 	C(openat2, 0, 1, OPEN)
@@ -58,7 +62,7 @@ static const struct call { int nr; const char *name; int dir, path, kind; } call
 	C(fchmodat2, 0, 1, OTHER)
 #endif
 	C(openat, 0, 1, OPEN) C(faccessat, 0, 1, OTHER) C(newfstatat, 0, 1, OTHER) C(statx, 0, 1, OTHER) C(readlinkat, 0, 1, OTHER)
-	C(renameat2, 0, 1, OTHER) C(linkat, 0, 1, OTHER) C(symlinkat, -1, 0, OTHER) C(unlinkat, 0, 1, OTHER) C(mkdirat, 0, 1, OTHER)
+	TO(renameat2, 0, 1, 2, 3) TO(linkat, 0, 1, 2, 3) TO(symlinkat, -1, 0, 1, 2) C(unlinkat, 0, 1, OTHER) C(mkdirat, 0, 1, OTHER)
 	C(fchmodat, 0, 1, OTHER) C(fchownat, 0, 1, OTHER) C(utimensat, 0, 1, OTHER) C(mknodat, 0, 1, OTHER) C(truncate, -1, 0, OTHER)
 	C(statfs, -1, 0, OTHER) C(chdir, -1, 0, OTHER) C(chroot, -1, 0, OTHER) C(inotify_add_watch, -1, 1, OTHER)
 	C(getxattr, -1, 0, OTHER) C(lgetxattr, -1, 0, OTHER) C(listxattr, -1, 0, OTHER) C(llistxattr, -1, 0, OTHER) C(name_to_handle_at, 0, 1, OTHER)
@@ -66,7 +70,8 @@ static const struct call { int nr; const char *name; int dir, path, kind; } call
 };
 #define CALLS (int)(sizeof calls / sizeof *calls)
 
-struct task { const struct call *in; int named, make; char *path, *args; };   /* in: the call that it is in the middle of */
+struct task { const struct call *in; int named, make, seen, skip, quiet, writes; char *path, *args, *to; };   /* in: the call that it is in the middle of; */
+/* skip: its calls are no reads: git status looks at every file, and git in another repository at none of ours; quiet: it will be so after its execve */
 #define PIDS (1 << 22)
 static struct task *tasks[PIDS + 1];
 static const char *root;
@@ -82,7 +87,7 @@ static struct task *task(int id)
 	return tasks[id];
 }
 
-static void settled(struct task *t) { free(t->path); free(t->args); t->path = t->args = 0; t->in = 0; }
+static void settled(struct task *t) { free(t->path); free(t->args); free(t->to); t->path = t->args = t->to = 0; t->in = 0; t->writes = 0; }
 
 static int linkof(char *to, const char *fmt, int id, int fd)
 {
@@ -132,16 +137,71 @@ static int fresh(const char *const *f, const size_t *n, int k)
 
 static void event(int id, struct task *t, int ok, int fd)
 {
-	char real[PATH_MAX] = "", yes[2] = {ok ? '1' : '0', 0};
+	char real[PATH_MAX] = "", yes[2] = {ok ? '1' : '0', 0}, name[32];
+	snprintf(name, sizeof name, "%s%s", t->in->name, t->writes == 1 ? ":w" : t->writes == 2 ? ":rw" : "");
 	if (ok && t->in->kind == OPEN) linkof(real, "/proc/%d/fd/%d", id, fd);
-	const char *f[] = {t->make ? "make" : "", t->in->name, yes, t->path, real, t->args ? t->args : ""};
+	const char *f[] = {t->make ? "make" : t->named == 3 ? "go" : "", name, yes, t->path, real, t->args ? t->args : ""};
 	size_t n[6];
 	for (int i = 0; i < 6; i++) n[i] = strlen(f[i]);
 	if (fresh(f, n, 6)) {
 		if (ok && !*real && !realpath(t->path, real)) snprintf(real, sizeof real, "%s", t->path);
 		for (int i = 0; i < 6; i++) fwrite(f[i], 1, strlen(f[i]) + 1, out);
 	}
+	if (t->to) {
+		snprintf(name, sizeof name, "%s:to", t->in->name);
+		f[3] = t->to; f[4] = ok ? t->to : ""; f[5] = "";
+		for (int i = 0; i < 6; i++) n[i] = strlen(f[i]);
+		if (fresh(f, n, 6)) for (int i = 0; i < 6; i++) fwrite(f[i], 1, n[i] + 1, out);
+	}
 	settled(t);
+}
+
+/* a git that starts in CWD with these arguments: does it only say what has changed, or work on another repository than ROOT (or make one)? */
+static int apart(const char *args, const char *cwd, int *elsewhere)
+{
+	char dir[2 * PATH_MAX + 2], word[PATH_MAX];
+	size_t n = strlen(root);
+	int k = 0, to = 0, over = 0;
+	snprintf(dir, sizeof dir, "%s", cwd);
+	*word = 0;
+	for (const char *p = args; *p; k++) {
+		size_t m = strcspn(p, "\1");
+		snprintf(word, sizeof word, "%.*s", (int)m, p);
+		p += m + (p[m] != 0);
+		if (!k) continue;
+		if (to) { if (*word == '/') *dir = 0; size_t d = strlen(dir); snprintf(dir + d, sizeof dir - d, "%s%s", d ? "/" : "", word); to = 0; continue; }
+		if (over) { over = 0; continue; }
+		if (!strcmp(word, "-C")) to = 1;
+		else if (!strcmp(word, "-c")) over = 1;
+		else if (*word != '-') break;
+	}
+	*elsewhere = !strcmp(word, "init") || strncmp(dir, root, n) || (dir[n] && dir[n] != '/') || !strncmp(dir + n, "/build/", 7);
+	return *elsewhere || !strcmp(word, "status");
+}
+
+/* the path at this argument, from / on, or 0 */
+static char *whole(int id, const struct ptrace_syscall_info *s, int d, int path)
+{
+	char p[PATH_MAX], at[PATH_MAX], *w;
+	int dir = d < 0 ? AT_FDCWD : (int)s->seccomp.args[d];
+	*p = 0;
+	if (path >= 0 && (from(id, s->seccomp.args[path], p, sizeof p, 1) <= 0)) return 0;     /* (none, or the descriptor itself) */
+	if (*p == '/') *at = 0;
+	else if (!(dir == AT_FDCWD ? linkof(at, "/proc/%d/cwd", id, 0) : linkof(at, "/proc/%d/fd/%d", id, dir)) || *at != '/') return 0;
+	if (!(w = malloc(strlen(at) + strlen(p) + 2))) fail("memory");
+	sprintf(w, "%s%s%s", at, *at && *p ? "/" : "", p);
+	return w;
+}
+
+/* how an open may write: 1 only (or it empties the file), 2 both, 0 not at all */
+static int writes(int id, const struct ptrace_syscall_info *s, const char *name)
+{
+	uint64_t f = 0;
+	if (!strcmp(name, "creat")) return 1;
+	if (!strcmp(name, "openat2")) { if (from(id, s->seccomp.args[2], (char *)&f, 8, 0) != 8) return 2; }
+	else f = s->seccomp.args[!strcmp(name, "open") ? 1 : 2];
+	if ((f & O_TMPFILE) == O_TMPFILE) return 0;     /* (a file without a name: the path is the folder's) */
+	return (f & O_ACCMODE) == O_RDONLY ? 0 : ((f & O_ACCMODE) == O_WRONLY && !(f & O_APPEND)) || (f & (O_TRUNC | O_EXCL)) ? 1 : 2;
 }
 
 /* a call that names a file: what it is, from before the kernel does it.  -> whether its end matters */
@@ -149,30 +209,39 @@ static int entry(int id)
 {
 	struct ptrace_syscall_info s;
 	struct task *t = task(id);
-	char p[PATH_MAX], at[PATH_MAX], cwd[PATH_MAX];
+	char cwd[PATH_MAX];
 	settled(t);
+	if (!t->seen) {                         /* a new thread is as its program */
+		char q[64], l[128];
+		int g = 0;
+		snprintf(q, sizeof q, "/proc/%d/status", id);
+		FILE *f = fopen(q, "re");
+		while (f && fgets(l, sizeof l, f)) if (sscanf(l, "Tgid: %d", &g) == 1) break;
+		if (f) fclose(f);
+		t->seen = 1;
+		if (g > 0 && g <= PIDS && g != id && tasks[g]) t->skip = tasks[g]->skip;
+	}
 	if (ptrace(PTRACE_GET_SYSCALL_INFO, id, P(sizeof s), &s) <= 0 || s.op != PTRACE_SYSCALL_INFO_SECCOMP) return 0;
 	if (s.arch != ARCH) { foreign = 1; return 0; }
 	const struct call *c = calls;
 	while (c < calls + CALLS && c->nr != (int)s.seccomp.nr) c++;
 	if (c == calls + CALLS) return 0;
-	int dir = c->dir < 0 ? AT_FDCWD : (int)s.seccomp.args[c->dir];
-	*p = 0;
-	if (c->path >= 0 && (from(id, s.seccomp.args[c->path], p, sizeof p, 1) <= 0)) return 0;     /* (none, or the descriptor itself) */
-	if (*p == '/') *at = 0;
-	else if (!(dir == AT_FDCWD ? linkof(at, "/proc/%d/cwd", id, 0) : linkof(at, "/proc/%d/fd/%d", id, dir)) || *at != '/') return 0;
+	if (t->skip && c->kind != EXEC) return 0;
+	t->quiet = 0;
+	if (!(t->path = whole(id, &s, c->dir, c->path))) return 0;
 	if (!t->named) {                        /* its name: a new one only by execve, as far as make goes */
 		char q[64], name[32] = "";
 		snprintf(q, sizeof q, "/proc/%d/comm", id);
 		int fd = open(q, O_RDONLY | O_CLOEXEC);
 		if (fd >= 0) { if (read(fd, name, sizeof name - 1) < 0) *name = 0; close(fd); }
-		t->named = strcmp(name, "make\n") ? 1 : 2;
+		t->named = !strcmp(name, "make\n") ? 2 : !strcmp(name, "go\n") ? 3 : 1;
 	}
 	t->make = t->named == 2 && linkof(cwd, "/proc/%d/cwd", id, 0) && !strcmp(cwd, root);
-	if (!(t->path = malloc(strlen(at) + strlen(p) + 2))) fail("memory");
-	sprintf(t->path, "%s%s%s", at, *at && *p ? "/" : "", p);
-	size_t n = strlen(p);
-	if (c->kind == EXEC && n >= 4 && !strcmp(p + n - 4, "/git")) {
+	size_t n = strlen(t->path);
+	if (c->to) t->to = whole(id, &s, c->dir2, c->to);
+	if (c->kind == OPEN) t->writes = writes(id, &s, c->name);
+	int git = n >= 4 && !strcmp(t->path + n - 4, "/git");
+	if (c->kind == EXEC && (git || (n >= 5 && !strcmp(t->path + n - 5, "/curl")))) {
 		uint64_t argv = s.seccomp.args[c->path + 1], a;
 		size_t used = 0, max = 1 << 16;
 		if (!(t->args = calloc(1, max + PATH_MAX + 2))) fail("memory");
@@ -181,6 +250,9 @@ static int entry(int id)
 			used += strlen(t->args + used);
 			t->args[used++] = 1; t->args[used] = 0;
 		}
+		int elsewhere = 0;
+		if (git && linkof(cwd, "/proc/%d/cwd", id, 0)) t->quiet = apart(t->args, cwd, &elsewhere);
+		if (elsewhere) *t->args = 0;
 	}
 	t->in = c;
 	return 1;
@@ -244,9 +316,11 @@ int main(int argc, char **argv)
 			unsigned long was = id;
 			ptrace(PTRACE_GETEVENTMSG, id, 0, &was);
 			struct task *w = task(was);
+			int quiet = w->quiet;
 			if (w->in) event(id, w, 1, -1);
 			settled(t);
-			t->named = w->named = 0;
+			t->named = w->named = w->quiet = 0;
+			t->skip = quiet; t->seen = 1;
 		} else if (what == PTRACE_EVENT_STOP) {
 			if (sig == SIGSTOP || sig == SIGTSTP || sig == SIGTTIN || sig == SIGTTOU) { ptrace(PTRACE_LISTEN, id, 0, 0); continue; }
 		} else if (what) ;                      /* a new process or thread: it is seized already */

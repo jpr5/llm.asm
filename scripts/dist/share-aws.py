@@ -8,10 +8,11 @@ model and only the rest is written: the boot file, the settings, the firmware, t
 
   share-aws.py regions IMG
       where the models lie in the image, and their sha256: OFFSET:BYTES:SHA256[,...]
-  share-aws.py child IMG ROW --region R --name N [--tag KEY=VALUE ...]
+  share-aws.py child IMG ROW --region R --name N [--tag KEY=VALUE ...] [--regions FILE]
       a snapshot of IMG on top of the row's base in scripts/dist/bases.tsv, its id on stdout.
       Status 3: there is no base that can be used, or it didn't work out; nothing is left behind, and the
-      whole image has to be written (publish-aws.sh does). Why is on stderr
+      whole image has to be written (publish-aws.sh does). Why is on stderr.  --regions: what `regions IMG` has
+      just said of this image, so that a large one isn't read once more
   share-aws.py base SNAPSHOT IMG ROW --region R [--read SHA256] [--yes]
       by hand: a base from the snapshot of IMG that a release made whole, and its line for
       bases.tsv. It holds the same blocks, so it costs nothing beside them, and stays when the release goes.
@@ -171,9 +172,20 @@ def pinned(row):
         for line in f:
             if line.strip() and not line.startswith("#"):
                 x = line.rstrip("\n").split("\t")
+                if x[5:] in (["mtp"], ["mtp-cpu"]):
+                    continue                    # (what a container downloads for itself; an image with a disk has the model alone)
                 if x[2].endswith(".gguf") or x[5:] == ["ple"]:
                     out.append((x[5:] == ["ple"], x[3]))
     return [h for _, h in sorted(out)]
+
+
+def told(path):
+    """regions(), as `share-aws.py regions` wrote them down."""
+    with open(path) as f:
+        s = f.read().strip()
+    if not re.fullmatch(r"\d+:\d+:[0-9a-f]{64}(,\d+:\d+:[0-9a-f]{64})?", s):
+        raise No("%s: not what `regions` writes" % path)
+    return [(int(at), int(n), h) for at, n, h in (r.split(":") for r in s.split(","))]
 
 
 def bases():
@@ -232,7 +244,8 @@ def tags(kv):
 
 class Image:
     def __init__(self, path):
-        self.fd, self.bytes = os.open(path, os.O_RDONLY), os.stat(path).st_size
+        self.fd = os.open(path, os.O_RDONLY)
+        self.bytes = os.fstat(self.fd).st_size
 
     def count(self):
         return (self.bytes + BLOCK - 1) // BLOCK
@@ -274,7 +287,7 @@ def child(a):
     base, where = line
     if not re.fullmatch(r"snap-[0-9a-z]+", base):
         raise No("bases.tsv: %r is no snapshot" % base)
-    mine = regions(a.img)
+    mine = told(a.regions) if a.regions else regions(a.img)
     if [r[2] for r in mine] != pinned(a.row):
         raise No("the model in the image is not the one that pins/%s.tsv names" % a.row)
     if text(mine) != where:
@@ -379,6 +392,7 @@ def main():
     x.add_argument("--region", required=True)
     x.add_argument("--name", required=True)
     x.add_argument("--tag", action="append", default=[])
+    x.add_argument("--regions", metavar="FILE")
     x = s.add_parser("base")
     x.add_argument("snapshot")
     x.add_argument("img")

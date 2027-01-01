@@ -2,9 +2,9 @@
 # set-config.sh [--dry-run] IMAGE.img [--token-file FILE | --no-token] [KEY=VALUE ...]
 # Change LLM.CFG inside a raw disk image, in place. For a deployer who takes
 # a released image (which has no token) and makes a private copy of it:
-#   set-config.sh my.img --token-file /path/to/token      token=<first line>
-#   set-config.sh my.img threads=8 ctx=4096                other keys of LLM.CFG
-#   set-config.sh my.img --no-token                        remove token=
+#   set-config.sh my.img --token-file /path/to/token      api_key=<first line>
+#   set-config.sh my.img threads=8 ctx_len=4096                other keys of LLM.CFG
+#   set-config.sh my.img --no-token                        remove api_key=
 # then imports my.img into the own account (publish-*.sh VISIBILITY=private).
 # A given key replaces the line with that key, or is added. The token is
 # read from a file, never from the command line, and never printed.
@@ -25,7 +25,7 @@ while [ $# -gt 0 ]; do
 	case $1 in
 	--token-file) TOKEN_FILE=${2:?--token-file FILE}; shift ;;
 	--no-token) NO_TOKEN=1 ;;
-	token=*) die "the token is given with --token-file, not on the command line" ;;
+	api_key=*) die "the token is given with --token-file, not on the command line" ;;
 	[a-z]*=*) case $1 in *" "*) die "no spaces in $1" ;; esac; cfg_value "${1%%=*}=" "${1#*=}"; SETS="$SETS $1" ;;
 	*) die "not KEY=VALUE: $1" ;;
 	esac
@@ -46,7 +46,7 @@ OLD=$TMPD/old TMP=$TMPD/LLM.CFG
 		KEY=${LINE%%=*}
 		DROP=""
 		# a token that is commented out goes with the other one
-		if [ -n "$TOKEN_FILE$NO_TOKEN" ] && printf '%s\n' "$LINE" | grep -q '^[#[:space:]]*token='; then DROP=1; fi
+		if [ -n "$TOKEN_FILE$NO_TOKEN" ] && printf '%s\n' "$LINE" | grep -q '^[#[:space:]]*api_key='; then DROP=1; fi
 		case $LINE in "#"*|"") ;; *)
 			for KV in $SETS; do [ "${KV%%=*}" != "$KEY" ] || DROP=1; done ;;
 		esac
@@ -55,12 +55,13 @@ OLD=$TMPD/old TMP=$TMPD/LLM.CFG
 	for KV in $SETS; do printf '%s\n' "$KV"; done
 	[ -z "$TOKEN_FILE" ] || cfg_token "$TOKEN_FILE"
 ) > "$TMP" || exit 1
+cfg_known < "$TMP"
 
 say "# LLM.CFG of $IMG $([ -n "$DRY_RUN" ] && echo 'would read' || echo 'now reads'):"
-sed -e 's/token=..*/token=<set, not shown>/' -e 's/^/    /' "$TMP"
+sed -e 's/api_key=..*/api_key=<set, not shown>/' -e 's/^/    /' "$TMP"
 if [ -n "$DRY_RUN" ]; then exit 0; fi
 MTOOLS_SKIP_CHECK=1 mcopy -o -i "$PART" "$TMP" ::/LLM.CFG
 python3 "$DIST/fat-rest.py" clear "$IMG" || die "$IMG: the old LLM.CFG can still be read from the disk's free space: don't give this image to anybody"
-if grep -q '^token=.' "$TMP"; then
+if grep -q '^api_key=.' "$TMP"; then
 	say "# this image now carries a secret: keep it private, and do not attach it to a release"
 fi

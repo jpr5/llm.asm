@@ -1,4 +1,6 @@
 name: Exact contract
+# (a release looks for this name: scripts/dist/check-green.py)
+run-name: ${{ (inputs.full || github.event_name == 'schedule') && 'every job' || '' }}
 
 # The exact-mode contract (docs/EXACT.md): the reference's goldens must have
 # their recorded bytes, the reference answers must be those of the arithmetic's
@@ -51,17 +53,8 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v7
-      - run: python3 scripts/ci/needed/needed.py fetch needed needed-v2-exact
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ github.token }}
-      - run: python3 scripts/ci/needed/needed.py plan needed/records.json | tee -a "$GITHUB_STEP_SUMMARY"
-        continue-on-error: true
-      - uses: actions/upload-artifact@v7
-        with:
-          name: needed-records
-          path: needed/
-          retention-days: 2
+      - uses: ./.github/actions/records
+        with: { of: exact }
   exact:
     name: exact contract (${{ matrix.arch }})
     strategy:
@@ -70,10 +63,12 @@ jobs:
         include:
           - arch: x86-64
             runner: ubuntu-latest
-            tools: nasm binutils-aarch64-linux-gnu qemu-user
+            tools: nasm binutils-aarch64-linux-gnu
+            ways: test-gate-x86 test-gate-go test-ways-x86 test-few-tokens-x86 test-start-order-x86
           - arch: arm64
             runner: ubuntu-24.04-arm
             tools: ""
+            ways: test-gate-a64 test-ways-a64 test-few-tokens-a64 test-start-order-a64
     needs: records
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
@@ -81,14 +76,15 @@ jobs:
       - uses: actions/checkout@v7
       - name: CPU
         run: lscpu | sed -n '1,20p'; grep -m1 -o 'avx512_vnni\|amx_int8\|i8mm\|asimddp' /proc/cpuinfo | sort -u || true
-      # Reference goldens as recorded, every exact-mode kernel against them, planted violations are caught, certification in
+      # The one look at a model file against its reference, goldens as recorded, every exact-mode kernel against them, planted violations are caught, certification in
       # dispatch, every build with an exact mode gives the same bytes, which Q6_K rows generating reads (every loader path),
-      # whole models by the reference (every family), results that are not finite end in an error
+      # whole models by the reference (every family, and one file of each with rare numbers), results that are not finite end in an error, models in several files, and what these
+      # tests compare as two ways of an engine are two; a pass of few tokens doesn't do the work of 16
       - uses: ./.github/actions/test
         with:
           job: ${{ matrix.arch }}
-          make: test-exact-ref test-exact-contract test-exact-plant test-exact-cert test-exact-builds test-exact-steps test-exact-models test-exact-finite EXACT_STEPS_A64=1
-          packages: gcc python3 python3-numpy ${{ matrix.tools }}
+          make: test-exact-ref test-exact-contract test-exact-plant test-exact-cert test-exact-builds test-exact-steps test-exact-models test-near-fast test-exact-finite test-exact-rare test-rows test-weights test-parts test-mtp-file test-gemma-mtp ${{ matrix.ways }}
+          packages: gcc python3 python3-numpy qemu-user ${{ matrix.tools }}
       - name: Reference answers unchanged under the same version
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
@@ -104,14 +100,5 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v7
-        continue-on-error: true
-        with:
-          pattern: "{needed-records,reads-*}"
-          path: got
-      - run: python3 scripts/ci/needed/needed.py merge needed got
-      - uses: actions/upload-artifact@v7
-        with:
-          name: needed-v2-exact
-          path: needed/
-          retention-days: 14
+      - uses: ./.github/actions/record
+        with: { of: exact }

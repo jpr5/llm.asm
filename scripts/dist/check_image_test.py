@@ -31,17 +31,17 @@ def good(row, kind="server", arch="amd64"):
     if kind == "server":
         names.append("licenses/GO-LICENSE.TXT")
         programs["server"] = go(",".join(c.server_tags(arch, fetch)), c.MODULES[arch])
-        env += ["LISTEN=:8080", "ENGINE_PATH=/asm-llm", "MODEL_PATH=/m", "MODEL_NAME=x"]
+        env += ["TIE_LISTEN=:8080", "TIE_ENGINE_PATH=/asm-llm", "TIE_MODEL_PATH=/m", "TIE_MODEL_NAME=x"]
     if "nemotron" in row:
         names.append("licenses/WEIGHTS-LICENSE.TXT")
     if fetch:
         names += ["etc/ssl/certs/ca-certificates.crt", "licenses/MPL-2.0.TXT", "licenses/CA-CERTIFICATES.TXT"]
         dirs += ["etc", "etc/ssl", "etc/ssl/certs", "models"]
-        env += ["MODEL_URL=https://x", "MODEL_SHA256=0", "MODEL_SIZE=1", "PLE_PATH=", "PLE_URL=", "PLE_SHA256=", "PLE_SIZE=", "CTX_LEN=8192"]
+        env += ["TIE_MODEL_URL=https://x", "TIE_MODEL_SHA256=0", "TIE_MODEL_SIZE=1", "TIE_PLE_PATH=", "TIE_PLE_URL=", "TIE_PLE_SHA256=", "TIE_PLE_SIZE=", "TIE_MTP_PATH=", "TIE_MTP_URL=", "TIE_MTP_SHA256=", "TIE_MTP_SIZE=", "TIE_CTX_LEN=8192"]
     else:
         names += ["model/model.asmbin"] + (["model/model.asmbin.crc"] if kind == "server" else []) + (["model/model.asmbin.kev"] if kev else [])
         dirs.append("model")
-        env += ["KEV_HEAD=" + ("/model/model.asmbin.kev" if kev else "")] if kind == "server" else []
+        env += ["TIE_KEV_HEAD=" + ("/model/model.asmbin.kev" if kev else "")] if kind == "server" else []
     files = {n: {"mode": 0o644, "type": "file"} for n in names}
     files.update({n: {"mode": 0o755, "type": "file", "bytes": b} for n, b in programs.items()})
     config = {"User": "65532:65532", "Env": env, "Entrypoint": ["/server"], "ExposedPorts": {"8080/tcp": {}}}
@@ -54,6 +54,14 @@ BAKED, FETCH, KEV = "qwen3-0.6b-q8_0", "gpt-oss-20b-mxfp4", "kev-4b-q8_0"
 
 
 class Check(unittest.TestCase):
+    def test_tie_build_takes_what_runs(self):
+        runs = {"asm-llm": b"engine", "server": b"server"}
+        same = {n: c.hashlib.sha256(b).hexdigest() for n, b in runs.items()}
+        self.assertEqual(c.taken_faults(runs, same), [])
+        for took, said in ((dict(same, server="00"), "/server: tie build would take another one"), ({"server": same["server"]}, "/asm-llm: is in no layer of its own"),
+                           (dict(same, **{"tie-gpu": "00"}), "/tie-gpu: tie build would take one that this image doesn't show")):
+            self.assertEqual([said in f for f in c.taken_faults(runs, took)], [True], took)
+
     def test_good(self):
         for row in (BAKED, FETCH, KEV, "nemotron-3-nano-4b-q4_k_m"):
             for arch in ("amd64", "arm64"):
@@ -84,8 +92,8 @@ class Check(unittest.TestCase):
                 (BAKED, "built with the tags nofetch, not attest,nofetch", server(go("nofetch"))),
                 (BAKED, "modules that nobody asked for: example.com/x", server(go("nofetch,attest", ["example.com/x"]))),
                 (BAKED, "is no Go program", server(elf(1))),
-                (BAKED, "settings that nobody asked for: NO_API_KEY", lambda i: i["config"]["Env"].append("NO_API_KEY=1")),
-                (BAKED, "KEV_HEAD is", lambda i: i["config"]["Env"].append("KEV_HEAD=/x")),
+                (BAKED, "settings that nobody asked for: TIE_NO_API_KEY", lambda i: i["config"]["Env"].append("TIE_NO_API_KEY=1")),
+                (BAKED, "TIE_KEV_HEAD is", lambda i: i["config"]["Env"].append("TIE_KEV_HEAD=/x")),
                 (BAKED, "runs as user None", lambda i: i["config"].pop("User")),
                 (BAKED, "starts ['/bin/sh']", lambda i: i["config"].update(Entrypoint=["/bin/sh"])),
                 (BAKED, "starts ['/server'] ['-no-api-key']", lambda i: i["config"].update(Cmd=["-no-api-key"])),

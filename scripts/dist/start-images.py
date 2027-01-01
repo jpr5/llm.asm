@@ -33,16 +33,21 @@ is in the manifest, and the server measures the file when it starts.
 """
 import argparse
 import csv
+import gzip
 import hashlib
 import io
 import json
 import os
+import posixpath
 import re
 import sys
 import tarfile
 import urllib.error
 import urllib.parse
 import urllib.request
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+from atomic_output import atomic_output  # noqa: E402
 
 OUT = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "server", "internal", "start", "images.json")
 TYPES = "application/vnd.oci.image.index.v1+json,application/vnd.docker.distribution.manifest.list.v2+json"
@@ -63,7 +68,7 @@ def sha256(b):
 
 class Registry:
     def __init__(self, host, name):
-        self.base = "%s://%s/v2/%s/" % ("http" if host.startswith("127.0.0.1") else "https", host, name)
+        self.base = "%s://%s/v2/%s/" % ("http" if host.split(":")[0] == "127.0.0.1" else "https", host, name)
         self.token = None
 
     def get(self, path, accept="*/*"):
@@ -98,6 +103,42 @@ class Registry:
         if "sha256:" + sha256(b) != d["digest"]:
             raise Refused("%s: other bytes than its digest says" % d["digest"])
         return b
+
+
+def clean(name):
+    """A file's name in an image, as whoever unpacks the image reads it: "./a//b" and "/c/../a/b" are a/b, and ".a" isn't a."""
+    return posixpath.normpath("/" + name).lstrip("/")
+
+
+def files(reg, layers):
+    """{name: (its layer, its bytes, how many entries that layer has, the layer unpacked)} of the files that an image shows.
+    A later layer's file covers an earlier one's, and so does its mark that a file is gone. A layer as large as a model isn't
+    read: whether that one covers anything, check_image.py and check_container.py say, which have the whole image."""
+    out = {}
+    for layer in layers:
+        if layer["size"] > LAYER_MAX:
+            continue
+        flat = gzip.decompress(reg.blob(layer))
+        with tarfile.open(fileobj=io.BytesIO(flat)) as t:
+            entries, here = t.getmembers(), {}
+            for f in entries:
+                name, itself, below = clean(f.name), True, True
+                folder, last = posixpath.split(name)
+                if last == ".wh..wh..opq":          # nothing of the earlier layers in this folder
+                    name, itself = folder, False
+                elif last.startswith(".wh."):
+                    name = posixpath.join(folder, last[4:])
+                elif f.isdir():
+                    below = False
+                elif f.isfile():
+                    here[name] = t.extractfile(f).read()
+                else:
+                    raise Refused("%s: /%s is a link or a device, and no image of ours has one" % (layer["digest"], name))
+                for n in list(out):
+                    if itself and n == name or below and (not name or n.startswith(name + "/")) or name.startswith(n + "/"):
+                        del out[n]
+        out.update({n: (layer, c, len(entries), flat) for n, c in here.items()})
+    return out
 
 
 def amd64(ref):
@@ -154,25 +195,19 @@ def container(spec):
         return None
     reg, digest, d = amd64(ref)
     env = dict(e.split("=", 1) for e in json.loads(reg.blob(d["config"]))["config"].get("Env", []))
-    if env.get("ENGINE_PATH") != "/tie-gpu":
+    if env.get("TIE_ENGINE_PATH") != "/tie-gpu":
         raise Refused("%s is no GPU container" % ref)
     # Docker keeps a layer twice while it unpacks it; what the server downloads is there once
-    need = 2 * sum(l["size"] for l in d["layers"]) + int(env.get("MODEL_SIZE", 0)) + int(env.get("PLE_SIZE", 0))
+    need = 2 * sum(l["size"] for l in d["layers"]) + int(env.get("TIE_MODEL_SIZE", 0)) + int(env.get("TIE_PLE_SIZE", 0)) + int(env.get("TIE_MTP_SIZE", 0) or 0)
     return {"model": rows()[row], "kind": "gpu-container", "cloud": "aws", "image": digest, "cards": on, "disk_gb": UBUNTU_GB + -(-need // 10**9)}
 
 
 def image(model, ref):
     reg, digest, d = amd64(ref)
     out = {"model": model, "image": digest}
-    for layer in d["layers"]:          # a later layer's file is the one that counts
-        if layer["size"] > LAYER_MAX:
-            continue
-        with tarfile.open(fileobj=io.BytesIO(reg.blob(layer))) as t:
-            for f in t:
-                key = WANT.get(re.sub(r"^(\./|/)+", "", f.name))
-                if key and f.isfile():
-                    c = t.extractfile(f).read()
-                    out[key] = c.decode("utf-8") if key == "manifest" else sha256(c)
+    for n, (_, c, _, _) in files(reg, d["layers"]).items():
+        if n in WANT:
+            out[WANT[n]] = c.decode("utf-8") if WANT[n] == "manifest" else sha256(c)
     missing = [n for n, k in WANT.items() if k not in out]
     if missing:
         raise Refused("%s: no /%s in it" % (ref, ", /".join(missing)))
@@ -247,10 +282,8 @@ def main():
             raise Refused("no image given")
     except (Refused, urllib.error.URLError, OSError, KeyError, ValueError, tarfile.TarError) as e:
         sys.exit("start-images.py: %s" % e)
-    with open(a.out + ".new", "w") as f:
-        json.dump({"images": l}, f, indent=1)
-        f.write("\n")
-    os.replace(a.out + ".new", a.out)
+    with atomic_output(a.out) as f:
+        f.write(json.dumps({"images": l}, indent=1).encode() + b"\n")
 
 
 if __name__ == "__main__":

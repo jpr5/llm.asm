@@ -1,0 +1,130 @@
+name: Security proof
+run-name: ${{ github.event_name == 'schedule' && 'a seventh of the proofs' || 'every proof' }}
+
+# Two questions about the tests themselves.  Does each line of tests/security/cases.txt see what it is there for?  A mistake is planted
+# in a copy of the tree, the test has to turn red for the reason written down, and the mistake is taken back (tests/security/prove.py,
+# faults.txt).  And do the tests pass that no other workflow runs (tests/security/ran.py keeps the two lists apart)?
+# Each night a seventh of the mistakes, so each of them once a week, and all of the other tests.  By hand, and ahead of a release: every
+# one, on the commit that gets the tag.  Without a green run of all of them no release starts (scripts/dist/check-green.py).
+# A part that was green on these very files is left out (scripts/ci/needed): its record names every file of the tree.
+on:
+  schedule:
+    - cron: "41 11 * * *"   # 03:41 Pacific standard time, behind Nightly
+  workflow_dispatch:
+
+concurrency:
+  group: security-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  records:
+    name: what the jobs read when they were last green
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      plan: ${{ steps.plan.outputs.plan }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/records
+        with: { of: security }
+      - run: make test-security-list
+      - run: make test-security-kinds          # (a kind that nobody has searched the tree for holds the release)
+      - id: plan
+        run: |
+          plan=$(python3 -B tests/security/prove.py plan ${{ github.event_name == 'schedule' && '--turn today' || '' }})
+          echo "$plan"; echo "plan=$plan" >> "$GITHUB_OUTPUT"
+
+  # (each test passes without its mistake in the workflow that it belongs to, on the same commit: --no-green)
+  prove:
+    name: planted mistakes ${{ matrix.on }} ${{ matrix.shard }}
+    needs: records
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.records.outputs.plan) }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/test
+        with:
+          job: prove ${{ matrix.on }} ${{ matrix.shard }}
+          make: test-security-reads -- test-security-prove SHARD=${{ matrix.shard }} JOBS=2 PROVE_FLAGS=--no-green
+          packages: >-
+            nasm python3-numpy python3-jinja2 file strace libssl-dev binutils-aarch64-linux-gnu qemu-user qemu-system-x86 ovmf qemu-system-arm
+            qemu-efi-aarch64 mtools dosfstools gdisk grub-common
+          go: true
+
+  # What no other workflow runs: too slow for every push, or of a part that seldom changes
+  left:
+    name: ${{ matrix.name }}
+    needs: records
+    runs-on: ${{ matrix.runner || 'ubuntu-latest' }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: "converters, trainer, upstream's own no-OS image", make: test-left-scripts }
+          - { name: "the no-OS images' rules for functions (x86)", make: test-rules-x86 }
+          - { name: "the no-OS images' rules for functions (arm64)", make: test-rules-a64, runner: ubuntu-24.04-arm }
+          - { name: "no-OS images without a network, without a file of settings, with a large model (x86)", make: test-baremetal-min-x86 test-baremetal-defaults-x86 test-baremetal-room-x86 test-baremetal-bigfile-x86 }
+          - { name: "no-OS images without a network, without a file of settings, with a large model (arm64)", make: test-baremetal-min-a64 test-baremetal-defaults-a64 test-baremetal-room-a64 test-baremetal-bigfile-a64, runner: ubuntu-24.04-arm }
+          - { name: "a prompt's start is kept (arm64)", make: test-keep-a64, runner: ubuntu-24.04-arm }
+          - { name: "several kept prompts (x86)", make: test-keep-many-x86 }
+          - { name: "several kept prompts (arm64)", make: test-keep-many-a64, runner: ubuntu-24.04-arm }
+          - { name: "Spark's programs against a model of the driver", make: test-spark-ask test-spark-pace test-spark-versus test-spark-kept-job test-spark-guess-job, runner: ubuntu-24.04-arm }
+          - { name: "the tests inside the container's own build", make: image-test }
+          - { name: "how the ARM64 sources are cut for one model", make: test-left-a64, runner: ubuntu-24.04-arm }
+          - { name: "ARMv8.0: math, the thread pool, the fast kernels", make: test-portable-math-a64 test-portable-pool-a64 test-portable-fast-kernels-a64 test-q8f }
+          - { name: "ARMv8.0: the fast engine", make: test-portable-fast-e2e-a64 }
+          # without a GPU: the kernels on an emulator, or a model of the card's answers
+          - { name: "NVIDIA kernels one by one", make: test-gpu-attnkv test-gpu-load-barriers test-gpu-qwen35-bounds }
+          - { name: "NVIDIA: experts' rows, a state's requests", make: test-gpu-row-ahead test-gpu-state-requests }
+          - { name: "NVIDIA: no launch twice", make: test-gpu-slots-again }
+          - { name: "NVIDIA: a prompt's start is kept", make: test-gpu-prefix }
+          - { name: "NVIDIA: exact experts on Blackwell", make: test-exact-gpu-moe120 }
+          - { name: "NVIDIA: a Qwen3.5 file's own head", make: test-exact-gpu-prompts-heads }
+          - { name: "NVIDIA: the no-OS image keeps a prompt's start", make: test-keep-noos-gpu }
+          - { name: "NVIDIA: the no-OS image's watchdog", make: test-baremetal-wd-gpu }
+          - { name: "CPU engine: the worker's protocol, every field (x86)", make: test-frames-cpu ONLY=fields }
+          - { name: "CPU engine: the worker's protocol, every field (arm64)", make: test-frames-cpu ONLY=fields, runner: ubuntu-24.04-arm }
+          - { name: "CPU engine: requests in every order of three (x86)", make: test-frames-cpu test-frames-cpu-state ONLY=orders }
+          - { name: "CPU engine: requests in every order of three (arm64)", make: test-frames-cpu test-frames-cpu-state ONLY=orders, runner: ubuntu-24.04-arm }
+          - { name: "GPU engines: the worker's protocol, every field", make: test-gpu-frames-fuzz }
+          - { name: "GPU engines: several requests at random", make: fuzz-gpu-slots SLOTS_SECONDS=900 }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/test
+        with:
+          job: left ${{ matrix.name }}
+          make: ${{ matrix.make }}
+          packages: >-
+            nasm python3-numpy python3-jinja2 file strace binutils-aarch64-linux-gnu qemu-user qemu-system-x86 ovmf qemu-system-arm qemu-efi-aarch64
+            mtools dosfstools gdisk grub-common python3-pip
+          go: true
+          before: pip3 install --user --break-system-packages tokenizers==0.23.3
+
+  # On a Mac without a GPU that can run the kernels: files made to break tie-metal, and ids that a model doesn't have
+  mac:
+    name: a Mac's engine and files made to break it
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - run: command -v nasm || brew install --quiet nasm
+      - run: make test-metal-hostile-null
+
+  record:
+    name: What the green jobs of this run read
+    if: always()
+    needs: [records, prove, left]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/record
+        with: { of: security }

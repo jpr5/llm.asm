@@ -191,7 +191,8 @@ jobs:
           CERT_IDENTITY_REGEXP="^$(printf '%s' "$IDENT" | sed 's/[.]/\\./g')\$"
           export CERT_IDENTITY_REGEXP
           for R in "$REGISTRY/$OWNER/$IMAGE_NAME" "$MIRROR"; do
-            sh scripts/dist/verify.sh "$R@$DIGEST" | tee out
+            sh scripts/dist/verify.sh "$R@$DIGEST" > out || { cat out; exit 1; }
+            cat out
             grep -q '"row": "qwen3-0.6b-q8_0"' out
           done
       - name: The docs' commands, with each version of cosign they allow

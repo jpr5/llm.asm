@@ -74,11 +74,12 @@ class Test(unittest.TestCase):
         Registry.blobs[sha(b)] = b
         return {"digest": sha(b), "size": len(b)}
 
-    def push(self, tag, attest=True, files=None, arch="amd64", model=True):
+    def push(self, tag, attest=True, files=None, arch="amd64", model=True, more=None):
         build = json.dumps({"attest": attest, "model": {"sha256": "ab" * 32} if model else {}}).encode() + b"\n"
         files = files or {"server": b"the server", "asm-llm": b"the engine"}
         layers = [self.put(layer(files)), self.put(layer({"./licenses/BUILD.JSON": build})),
                   {"digest": "sha256:" + "0" * 64, "size": 3 << 30}]      # the model: never asked for
+        layers += [self.put(layer(more))] if more else []
         man = self.put(json.dumps({"layers": layers}).encode())
         man["platform"] = {"os": "linux", "architecture": arch}
         att = dict(self.put(b"{}"), platform={"os": "unknown", "architecture": "unknown"})
@@ -115,6 +116,20 @@ class Test(unittest.TestCase):
         for arg in ("m", "M X=y:z", "m=no-tag/at-all"):
             self.assertEqual(self.run_it(arg)[0], 1, arg)
 
+    def test_a_layer_that_covers(self):
+        """The list has the programs that run in the image, not those of a layer that a later one covers"""
+        for files, want in (({"./server": b"new"}, b"new"), ({"x/../server": b"new", "more": b""}, b"new"), ({".server": b"new", "..server": b"new"}, b"the server"),
+                            ({".wh.server": b""}, None), ({".wh..wh..opq": b"", "asm-llm": b"e"}, None)):
+            self.push("v1", more=files)
+            code, said = self.run_it("m=%s/o/tie:v1" % self.host)
+            if want is None:
+                self.assertTrue(code == 1 and "no /" in said, (files, said))
+                continue
+            self.assertEqual(code, 0, said)
+            with open(self.out) as f:
+                self.assertEqual(json.load(f)["images"][0]["server_sha256"], hashlib.sha256(want).hexdigest(), files)
+            os.unlink(self.out)
+
     def test_token_from_elsewhere(self):
         self.push("v1-attest")
         kept = os.path.join(self.dir, "kept.json")
@@ -132,8 +147,8 @@ class Test(unittest.TestCase):
             man["platform"] = {"os": "linux", "architecture": "amd64"}
             Registry.tags[tag] = self.put(json.dumps({"manifests": [man]}).encode())["digest"]
             return Registry.tags[tag]
-        digest = push("big", ["ENGINE_PATH=/tie-gpu", "MODEL_SIZE=12100000001", "PLE_SIZE=5"])
-        push("cpu", ["ENGINE_PATH=/asm-llm"])
+        digest = push("big", ["TIE_ENGINE_PATH=/tie-gpu", "TIE_MODEL_SIZE=12100000001", "TIE_PLE_SIZE=5"])
+        push("cpu", ["TIE_ENGINE_PATH=/asm-llm"])
         code, said = self.run_it("--container", "gpt-oss-20b-mxfp4=%s/o/tie:big" % self.host, "--container", "qwen3-0.6b-q8_0=%s/o/tie:big" % self.host)
         self.assertEqual((code, "left out" in said), (0, True), said)
         with open(self.out) as f:

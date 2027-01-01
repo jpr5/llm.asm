@@ -28,6 +28,8 @@ if [ "${1:-}" = --dry-run ]; then DRY_RUN=1; shift; fi
 die() { echo "$(basename "$0"): $*" >&2; exit 1; }
 # shellcheck source=scripts/dist/cfg.sh
 . "$DIST/cfg.sh"
+# shellcheck source=scripts/clock.sh
+. "$REPO/scripts/clock.sh"
 say() { printf '%s\n' "$*"; }
 
 # q WORD...: the words quoted for a shell, on one line
@@ -129,21 +131,22 @@ EOF
 # extra_upstream. Sets PIN_REPO PIN_COMMIT PIN_FILE PIN_SHA PIN_SIZE (empty if
 # not given) and PIN_URL; returns 1 when the row has no pin file. A fetch
 # row's FILE may have its folder in the repository (PIN_FILE is without it),
-# and that of a Qwen4 model has a second line, its PLE table: the same fields (any
-# repository, FILE with its folder there, SIZE required) and `ple` as the
-# sixth. Sets PLE_REPO PLE_COMMIT PLE_FILE (without the folder) PLE_SHA
-# PLE_SIZE PLE_URL, empty for a row without one.
+# and a row can have further files, each a line with the same fields (any repository, FILE with its folder there, SIZE required)
+# and a word as the sixth: `ple`, a Qwen4 model's PLE table, and `mtp` or `mtp-cpu`, the model's guessing layer (mtp-cpu: for
+# the CPU engines' images alone).  Sets PLE_REPO PLE_COMMIT PLE_FILE (without the folder) PLE_SHA TIE_PLE_SIZE TIE_PLE_URL, and
+# MTP_REPO .. TIE_MTP_URL and MTP_FOR (all, or cpu), empty for a row without one.
 gguf_pin() {
 	_pins="$DIST/pins/$ROW.tsv"
 	[ -f "$_pins" ] || return 1
-	_n=0; _np=0; _tab=$(printf '\t'); _l=""; _p=""
-	PLE_REPO="" PLE_COMMIT="" PLE_FILE="" PLE_SHA="" PLE_SIZE="" PLE_URL=""
+	_n=0; _np=0; _nm=0; _tab=$(printf '\t'); _l=""; _p=""; _m=""
+	PLE_REPO="" PLE_COMMIT="" PLE_FILE="" PLE_SHA="" TIE_PLE_SIZE="" TIE_PLE_URL=""
+	MTP_REPO="" MTP_COMMIT="" MTP_FILE="" MTP_SHA="" TIE_MTP_SIZE="" TIE_MTP_URL="" MTP_FOR=""
 	while IFS=$_tab read -r PIN_REPO PIN_COMMIT PIN_FILE PIN_SHA PIN_SIZE _more; do
 		case $PIN_REPO in ""|"#"*) continue ;; esac
-		if [ "$_more" = ple ]; then
-			_np=$((_np + 1)); _p="$PIN_REPO$_tab$PIN_COMMIT$_tab$PIN_FILE$_tab$PIN_SHA$_tab$PIN_SIZE"
-			continue
-		fi
+		case $_more in
+		ple) _np=$((_np + 1)); _p="$PIN_REPO$_tab$PIN_COMMIT$_tab$PIN_FILE$_tab$PIN_SHA$_tab$PIN_SIZE"; continue ;;
+		mtp|mtp-cpu) _nm=$((_nm + 1)); [ "$_more" = mtp ] && MTP_FOR=all || MTP_FOR=cpu; _m="$PIN_REPO$_tab$PIN_COMMIT$_tab$PIN_FILE$_tab$PIN_SHA$_tab$PIN_SIZE"; continue ;;
+		esac
 		[ -z "$_more" ] || die "$_pins: more than five fields in the line of $PIN_FILE"
 		_n=$((_n + 1)); _l="$PIN_REPO$_tab$PIN_COMMIT$_tab$PIN_FILE$_tab$PIN_SHA$_tab$PIN_SIZE"
 	done < "$_pins"
@@ -164,26 +167,38 @@ EOF
 	case $PIN_SIZE in *[!0-9]*) die "$_pins: $PIN_FILE: size is not a number of bytes" ;; esac
 	PIN_URL="${HF_ENDPOINT:-https://huggingface.co}/$PIN_REPO/resolve/$PIN_COMMIT/$PIN_FILE"
 	PIN_FILE=${PIN_FILE##*/}
-	[ "$_np" -gt 0 ] || return 0
-	{ [ "$_np" -eq 1 ] && [ "$R_KIND" = fetch ]; } || die "$_pins: one ple line, and only in a fetch row"
-	IFS=$_tab read -r PLE_REPO PLE_COMMIT PLE_FILE PLE_SHA PLE_SIZE <<EOF
-$_p
-EOF
-	case $PLE_REPO in
-	/*|*/|*..*|*/*/*|*[!A-Za-z0-9._/-]*) die "$_pins: ple: '$PLE_REPO' is not a repository" ;;
-	*/*) ;;
-	*) die "$_pins: ple: '$PLE_REPO' is not a repository" ;;
-	esac
-	case $PLE_COMMIT in *[!0-9a-f]*|"") die "$_pins: ple: commit is not 40 hex digits" ;; esac
-	[ ${#PLE_COMMIT} -eq 40 ] || die "$_pins: ple: commit is not 40 hex digits"
-	case $PLE_FILE in ""|/*|*/|.*|*/.*|*//*|*[!A-Za-z0-9._/-]*) die "$_pins: ple: '$PLE_FILE' is not a file of a repository" ;; esac
-	case $PLE_SHA in *[!0-9a-f]*|"") die "$_pins: ple: sha256 is not 64 hex digits" ;; esac
-	[ ${#PLE_SHA} -eq 64 ] || die "$_pins: ple: sha256 is not 64 hex digits"
-	case $PLE_SIZE in *[!0-9]*|"") die "$_pins: ple: size is not a number of bytes" ;; esac
-	PLE_URL="${HF_ENDPOINT:-https://huggingface.co}/$PLE_REPO/resolve/$PLE_COMMIT/$PLE_FILE"
-	PLE_FILE=${PLE_FILE##*/}
-	[ "$PLE_FILE" != "$PIN_FILE" ] || die "$_pins: the model and its PLE table have one file name"
+	if [ "$_np" -gt 0 ]; then
+		{ [ "$_np" -eq 1 ] && [ "$R_KIND" = fetch ]; } || die "$_pins: one ple line, and only in a fetch row"
+		further ple "$_p"
+		PLE_REPO=$_repo PLE_COMMIT=$_commit PLE_FILE=$_file PLE_SHA=$_sha TIE_PLE_SIZE=$_size TIE_PLE_URL=$_url
+		[ "$PLE_FILE" != "$PIN_FILE" ] || die "$_pins: the model and its PLE table have one file name"
+	fi
+	if [ "$_nm" -gt 0 ]; then
+		{ [ "$_nm" -eq 1 ] && [ "$R_KIND" = fetch ]; } || die "$_pins: one mtp line, and only in a fetch row"
+		further mtp "$_m"
+		MTP_REPO=$_repo MTP_COMMIT=$_commit MTP_FILE=$_file MTP_SHA=$_sha TIE_MTP_SIZE=$_size TIE_MTP_URL=$_url
+		case $MTP_FILE in "$PIN_FILE"|"$PLE_FILE") die "$_pins: the model and its guessing layer have one file name" ;; esac
+	fi
 	return 0
+}
+# further WORD LINE: the fields of a further file's line, checked: _repo _commit _file (without its folder) _sha _size _url
+further() {
+	IFS=$_tab read -r _repo _commit _file _sha _size <<EOF
+$2
+EOF
+	case $_repo in
+	/*|*/|*..*|*/*/*|*[!A-Za-z0-9._/-]*) die "$_pins: $1: '$_repo' is not a repository" ;;
+	*/*) ;;
+	*) die "$_pins: $1: '$_repo' is not a repository" ;;
+	esac
+	case $_commit in *[!0-9a-f]*|"") die "$_pins: $1: commit is not 40 hex digits" ;; esac
+	[ ${#_commit} -eq 40 ] || die "$_pins: $1: commit is not 40 hex digits"
+	case $_file in ""|/*|*/|.*|*/.*|*//*|*[!A-Za-z0-9._/-]*) die "$_pins: $1: '$_file' is not a file of a repository" ;; esac
+	case $_sha in *[!0-9a-f]*|"") die "$_pins: $1: sha256 is not 64 hex digits" ;; esac
+	[ ${#_sha} -eq 64 ] || die "$_pins: $1: sha256 is not 64 hex digits"
+	case $_size in *[!0-9]*|"") die "$_pins: $1: size is not a number of bytes" ;; esac
+	_url="${HF_ENDPOINT:-https://huggingface.co}/$_repo/resolve/$_commit/$_file"
+	_file=${_file##*/}
 }
 # weights_license: the licence of the row's weights, as the labels name it
 weights_license() {
@@ -258,12 +273,26 @@ cap() {
 		eval "$_var=\$_val"
 	fi
 }
+# What a publish script has made, in IDS (default IMG.ids.txt): one line for each image, with the id that the cloud gave it and the sha256 of the raw
+# image that it was made of.  Run again after a failure, a script takes up an image only if it stands here.  Its name, its description and its tags
+# are no sign: whoever may make images in the account writes them.  The release workflow hands the file from one attempt of a job to the next
+# kept CLOUD PLACE NAME ID: is it one that was made here, of this raw image?   keep CLOUD PLACE NAME ID: from now on it is
+kept() { : "${IDS:=$IMG.ids.txt}"; [ -f "$IDS" ] && grep -qxF "$1 $2 $3 $4 $ISHA" "$IDS"; }
+keep() {
+	[ -z "$DRY_RUN" ] || return 0
+	: "${IDS:=$IMG.ids.txt}"
+	mkdir -p "$(dirname "$IDS")" && printf '%s\n' "$1 $2 $3 $4 $ISHA" >> "$IDS" || die "$3 was made, $4, and can't be written down in $IDS"
+}
+# not_ours CLOUD PLACE NAME ID: the end, for an image of the name that isn't there
+not_ours() {
+	die "$2: $3 exists as $4, and $IDS doesn't have it, made of this raw image (sha256 $ISHA): somebody else can have made it, or an earlier release run. Delete it first to publish it again; or, if you know that it was made of this image, write it down: echo '$1 $2 $3 $4 $ISHA' >> $IDS"
+}
 # a name a cloud accepts: lower-case letters, digits and hyphens
 safe() { printf '%s' "$1" | tr 'A-Z._' 'a-z--' | tr -cd 'a-z0-9-'; }
 
 # cfg_gate IMG: refuse an image whose LLM.CFG must not go public. Under
-# VISIBILITY=public (the default) these are refused: a token= line (a secret
-# in the image), metadata=off without a token (the API would be open to
+# VISIBILITY=public (the default) these are refused: an api_key= line (a secret
+# in the image), a key that no image knows, metadata=off without a token (the API would be open to
 # whoever reaches the port), metadata_addr= (a test setting). An image whose
 # LLM.CFG cannot be read is refused too. CR counts as a line end, as in
 # platform/cfg.s. And so is one with anything but zeros where no file is: an
@@ -272,8 +301,9 @@ cfg_gate() {
 	: "${VISIBILITY:=public}"
 	_raw=$(MTOOLS_SKIP_CHECK=1 mtype -i "$1@@1048576" ::/LLM.CFG 2>/dev/null) || die "$1: cannot read LLM.CFG (mtools)"
 	_cfg=$(printf '%s\n' "$_raw" | tr '\r' '\n')
-	if printf '%s\n' "$_cfg" | grep -q '^token='; then
-		[ "$VISIBILITY" = private ] || die "$1 has a token= line in LLM.CFG: an image with a secret is never made public (VISIBILITY=private for your own account)"
+	printf '%s\n' "$_cfg" | cfg_known || exit 1
+	if printf '%s\n' "$_cfg" | grep -q '^api_key='; then
+		[ "$VISIBILITY" = private ] || die "$1 has an api_key= line in LLM.CFG: an image with a secret is never made public (VISIBILITY=private for your own account)"
 	elif printf '%s\n' "$_cfg" | grep -q '^metadata=off'; then
 		[ "$VISIBILITY" = private ] || die "$1 has metadata=off and no token: its API would be open to whoever reaches the port; such an image is not made public"
 		say "# note: LLM.CFG has metadata=off and no token: the API of this image is open to whoever reaches its port"
@@ -401,7 +431,7 @@ in_tools() {
 # 2 GiB. An estimate: the row's measured figure belongs in raw-sizes.tsv.
 ram_note() {
 	if _g=$("$REPO/build/tie" raw-memory "$1" "$RAW_ARCH" 2>/dev/null); then _from="the file's header"; else
-		_g=$(( ($(wc -c < "$1") / 10 * 15 + 1073741823) / 1073741824 + 2 )) _from="the file's size"
+		_g=$(( ($(bytes_of "$1") / 10 * 15 + 1073741823) / 1073741824 + 2 )) _from="the file's size"
 	fi
 	echo "the machine needs about $_g GiB of memory ($RAW_ARCH; an estimate from $_from)"
 }
@@ -430,7 +460,7 @@ prove() {
 	*) _t=$TOKEN _k="" ;;
 	esac
 	set -- verify --attest "$3" $_k --expect "$EXPECT" --attest-platform "$1" --fetch-certs --save "$_p" ${2:+--machine-id "$2"}
-	( export TIE_TOKEN="$_t"; retry "$TIE" "$@" ) || { rm -rf "$_p"; die "the image does not prove what it runs"; }
+	( export TIE_API_KEY="$_t"; retry "$TIE" "$@" ) || { rm -rf "$_p"; die "the image does not prove what it runs"; }
 	[ -z "$_k" ] || PIN=$(hex_pin "$(cat "$_p/tls-key.hex")")
 	rm -rf "$_p"
 	say "ok: it proves what it runs"
@@ -441,11 +471,8 @@ hex_pin() { python3 -c 'import base64, sys; b = bytes.fromhex(sys.argv[1].strip(
 
 # up URL: until a server answers there, WAIT seconds at most. It gets no token, and who it is isn't known yet.
 up() {
-	_i=0
-	until curl -fsk -m 10 -o /dev/null "$1/healthz"; do
-		_i=$((_i + 10)); [ "$_i" -le "${WAIT:-600}" ] || return 1
-		sleep 10
-	done
+	within "${WAIT:-600}"
+	until curl -fsk -m 10 -o /dev/null "$1/healthz"; do again 10 || return 1; done
 }
 
 # console_pin: PIN from the console of an image with HTTPS (on stdin), where nobody signs evidence: only the cloud
@@ -484,7 +511,7 @@ raw_image() {
 	fi
 	# built here, or by fetch-raw.sh, which refuses a release's image without a bundle
 	CHECKSUM_ONLY=1 sh "$DIST/verify.sh" --raw "$IMG" >/dev/null || die "$IMG does not match its checksum or signature"
-	GIB=$(( ($(wc -c < "$IMG") + 1073741823) / 1073741824 ))
+	GIB=$(( ($(bytes_of "$IMG") + 1073741823) / 1073741824 ))
 	cfg_gate "$IMG"
 	gpu_gate "$IMG"
 }

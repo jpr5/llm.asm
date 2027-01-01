@@ -15,6 +15,9 @@ The same for a GPU container on NVIDIA's driver, but nothing here can run it.
 And of the disk images without an operating system (--raw): every file on the disk (needs mtools), and with QEMU and its
 firmware here tie's boots and answers a chat.
 Last the engine and the server out of the image, given as files (--engine, --server): the same files again.
+--part modules is another test: every choice of the modules that tie build has (--steering, --splitting) finds its programs
+among those of a release (scripts/dist/build-parts.sh), and the images have these and no others.  --sets DIR: the sets made
+before, DIR/10, 00, 11 and 01 (steering, splitting), whole, and then the disks too; without it those for CPUs are made here.
 Not compared, because the scripts' own images differ in them from one build to the next: the times, the build records
 (SBOM and provenance, which only the scripts' have), the packing. Of the GPU container also not the labels.
 """
@@ -27,7 +30,6 @@ import json
 import os
 import re
 import shutil
-import socket
 import ssl
 import struct
 import subprocess
@@ -41,7 +43,10 @@ import urllib.request
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, os.path.join(REPO, "scripts"))
+from qemu_file import qemu_file  # noqa: E402
 from test_tie import with_template  # noqa: E402
+sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+from own_port import free_port                 # noqa: E402
 FAILS = []
 
 
@@ -82,10 +87,10 @@ class Archive:
                     out[name] = (m.type, oct(m.mode), m.uid, m.gid, sha(t.extractfile(m).read()) if m.isfile() else m.linkname)
         return out
 
-    def read(self, platform, name):
+    def read(self, platform, name, most=1 << 20):
         for l in reversed(self.images[platform]["layers"]):
             b = self.blobs[l["digest"]]
-            if len(b) < 1 << 20:
+            if len(b) < most:
                 with tarfile.open(fileobj=io.BytesIO(gzip.decompress(b) if l["mediaType"].endswith("gzip") else b)) as t:
                     if name in t.getnames():
                         return t.extractfile(name).read()
@@ -113,22 +118,21 @@ def boots(img, arch):
     code = {"amd64": "/usr/share/OVMF/OVMF_CODE_4M.fd", "arm64": "/usr/share/AAVMF/AAVMF_CODE.fd"}[arch]
     if not shutil.which(qemu) or not os.path.exists(code):
         return None
-    with tempfile.TemporaryDirectory() as d, socket.socket() as k:
-        k.bind(("127.0.0.1", 0))
-        port = k.getsockname()[1]
-        k.close()
+    with tempfile.TemporaryDirectory() as d:
+        port = free_port()
         shutil.copy(code.replace("CODE", "VARS"), d + "/vars")
         cmd = [qemu, "-M", {"amd64": "q35", "arm64": "virt"}[arch], "-cpu", {"amd64": "max", "arm64": "neoverse-n2"}[arch], "-smp", "2", "-m", "2G",
                "-display", "none", "-monitor", "none", "-no-reboot", "-serial", "file:" + d + "/log",
-               "-drive", "if=pflash,format=raw,readonly=on,file=" + code, "-drive", "if=pflash,format=raw,file=" + d + "/vars",
-               "-drive", "if=none,file=%s,format=raw,id=d0,readonly=on" % img, "-device", "nvme,drive=d0,serial=bm0,bootindex=0",
+               "-drive", "if=pflash,format=raw,readonly=on,file=" + qemu_file(code), "-drive", "if=pflash,format=raw,file=" + qemu_file(d + "/vars"),
+               "-drive", "if=none,file=%s,format=raw,id=d0,readonly=on" % qemu_file(img), "-device", "nvme,drive=d0,serial=bm0,bootindex=0",
                "-netdev", "user,id=n0,hostfwd=tcp:127.0.0.1:%d-:8443" % port, "-device", "virtio-net-pci,netdev=n0"]
         p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL)
         try:
             ask = urllib.request.Request("https://127.0.0.1:%d/v1/chat/completions" % port, headers={"Content-Type": "application/json"},
                                          data=b'{"messages":[{"role":"user","content":"Say hello."}],"max_tokens":8,"temperature":0}')
             own = ssl._create_unverified_context()      # the disk makes its key at the start, and nobody signs it
-            for _ in range(150):
+            end = time.monotonic() + 300
+            while time.monotonic() < end:
                 time.sleep(2)
                 try:
                     with urllib.request.urlopen(ask, timeout=120, context=own) as r:
@@ -154,8 +158,8 @@ def registry(archives, more):
         def do_GET(self):
             at = self.path.rsplit("/", 1)[1]
             b = tags.get(at) or blobs.get(at)
-            f = os.path.join(more, "blobs", *at.split(":"))
-            if not b and os.path.isfile(f):
+            f = os.path.join(more, "blobs", "sha256", at[7:])
+            if not b and re.fullmatch("sha256:[0-9a-f]{64}", at) and os.path.isfile(f):       # a blob, and no other file of this computer
                 with open(f, "rb") as h:
                     b = h.read()
             self.send_response(200 if b else 404)
@@ -189,7 +193,7 @@ def script(path, args, name, arch, weights, manifest, work, **more):
     with open(os.path.join(REPO, "licenses", "MIT-llm.asm.txt")) as f:
         own = "; ".join(l.strip() for l in f if l.startswith("Copyright"))
     env = dict(os.environ, PROJECT="tie", OWNER="local", REGISTRY="localhost", IMAGE_NAME=name, SOURCE_URL="https://github.com/jpr5/llm.asm",
-               LABEL_NS="io.github.jpr5.tie", COPYRIGHT_NOTICE=own, MODELS_TSV=table, USER_LICENSE=LICENSE, WEIGHTS=weights, BUILD_MANIFEST=manifest, FORCE_TAG="1", **more)
+               LABEL_NS="io.github.jpr5.tie", COPYRIGHT_NOTICE=own, MODELS_TSV=table, USER_LICENSE=LICENSE, WEIGHTS=weights, TIE_BUILD_MANIFEST=manifest, FORCE_TAG="1", **more)
     print("+ sh %s %s" % (path, " ".join(args)), flush=True)
     subprocess.run(["sh", os.path.join(REPO, path)] + args, check=True, env=env, cwd=REPO)
 
@@ -211,6 +215,58 @@ def gpu_model(src, dst):
 
 
 QUANT = {}
+STEERED = ["--steering"]        # what the release's scripts make has that module, tie build puts it in when it's asked to
+
+
+def modules(a, tie, weights, repo, tags, layout):
+    """tie build with each choice of modules, from a stand-in for the registry that has the programs of all four"""
+    sets = a.sets or os.path.join(a.work, "sets")
+    if not a.sets:
+        shutil.rmtree(sets, ignore_errors=True)
+        made = [subprocess.Popen(["sh", os.path.join(HERE, "build-parts.sh"), os.path.join(sets, s)], env=dict(os.environ, STEERING=s[0], SPLITTING=s[1], ONLY="cpus"), stdout=subprocess.DEVNULL)
+                for s in ("00", "11", "01")]
+        for s, p in zip(("00", "11", "01"), made):
+            ok(p.wait() == 0, "build-parts.sh: the set %s (steering, splitting)" % s)
+    given = []
+    for s in sorted(os.listdir(sets)):
+        if a.sets:
+            given += ["--from", os.path.join(sets, s)]
+        else:
+            with open(os.path.join(sets, s, "parts.list")) as f:
+                for name, file in (l.split() for l in f):
+                    given += ["--boot", "%s=%s" % (name, os.path.join(sets, s, file))]
+    parts = os.path.join(a.work, "parts-modules.json")
+    subprocess.run([sys.executable, os.path.join(HERE, "parts.py"), "--out", parts, "--layout", layout] + given + (["--boot", "firmware-nvidia=" + a.firmware] if a.firmware else []) +
+                   ["%s:%s" % (repo, t) for t in tags], check=True)
+    with open(parts) as f:
+        listed = json.load(f)["parts"]
+    for steering, splitting in ((s, p) for s in (False, True) for p in (False, True)):
+        want = {"steering": steering, "splitting": splitting}
+        said = " ".join("--" + m for m in want if want[m]) or "no module"
+        for name in weights:
+            out = os.path.join(a.work, "tie-%s-%d%d" % (name, steering, splitting))
+            disks = ["--raw", "arm64,amd64"] if a.sets and not splitting else []
+            build(tie, weights[name], name, out, ["--skip-reference", "--parts", parts] + disks + ["--" + m for m in want if want[m]])
+            y = Archive(os.path.join(out, name + "-server.oci.tar"))
+            for p in y.images:
+                for f, part in (("asm-llm", "engine"), ("server", "server")):
+                    b = y.read(p, f, 1 << 30)
+                    l = [x for x in listed if x["name"] == part and x["platform"] == p and x["sha256"] == sha(b)]
+                    ok(l and all(bool(x.get(m)) == want[m] == (("built without " + m).encode() not in b) for x in l for m in want), "%s, %s, %s: %s has just that" % (said, name, p, f))
+                labels = y.config(p)[1]
+                ok(all(labels["io.github.jpr5.tie.build." + m] == "01"[want[m]] for m in want), "%s, %s, %s: its labels say so" % (said, name, p))
+            for arch in ("arm64", "amd64") if disks else ():
+                img = os.path.join(out, "tie-%s-v%s-%s.img" % (name, os.environ["VERSION"], arch))
+                ok(os.path.getsize(img) > 0, "%s, %s: a disk for %s" % (said, name, arch))
+            shutil.rmtree(out)
+        if a.sets and not splitting:            # the disks and the container for a GPU: that each finds its programs, nothing here can run them
+            gpu, out = os.path.join(a.work, "gpu.gguf"), os.path.join(a.work, "tie-gpu-%d" % steering)
+            gpu_model(os.path.join(a.dir, "synth-g1.gguf"), gpu)
+            for family in ("nvidia-ga10x", "nvidia-ad10x", "nvidia-linux"):         # (Blackwell's takes none of these files: release.yml's dry run has a real one)
+                build(tie, gpu, "gpu", out, ["--gpu", family, "--platforms", "", "--skip-reference", "--parts", parts] + ["--form", "container"] * (family == "nvidia-linux") + ["--steering"] * steering)
+                made = [f for f in os.listdir(out) if f.endswith((".img", ".oci.tar"))]
+                ok(made, "%s: for %s: %s" % (said, family, " ".join(made)))
+                shutil.rmtree(out)
 
 
 def compare(what, x, y, p, labels=True):
@@ -234,9 +290,12 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--tie", required=True)
     ap.add_argument("--dir", required=True, help="the generated models (make build/gguf/gguf.json)")
+    ap.add_argument("--sets", help="with --part modules: the folders that build-parts.sh made, DIR/10 and so on")
+    ap.add_argument("--firmware", help="with --sets: the folder with NVIDIA's (scripts/gpu/firmware.sh fetch)")
+    ap.add_argument("--part", choices=("plain", "rest", "modules"), help="plain: the first model with its disks, and own programs; rest: the other one and the GPU container; default: both")
     ap.add_argument("--work", default=os.path.join(REPO, "build", "tie-build-test"))
     a = ap.parse_args()
-    os.environ.setdefault("VERSION", "9.8.7")
+    os.environ["TIE_VERSION"] = os.environ.setdefault("VERSION", "9.8.7")
     os.environ["TIE_CACHE"] = os.path.join(a.work, "cache")
     os.makedirs(a.work, exist_ok=True)
     tie = os.path.abspath(a.tie)
@@ -263,6 +322,12 @@ def main():
         archive = os.path.join(a.work, "published-%s.oci.tar" % name)
         script("scripts/dist/build-push.sh", [name, "server"], name, arch, weights[name], manifest, a.work, OCI_OUT=archive)
         first[name] = Archive(archive)
+    if a.part == "modules":
+        layout = os.path.join(a.work, "parts-modules")
+        shutil.rmtree(layout, ignore_errors=True)
+        modules(a, tie, weights, *registry(first.values(), layout), layout)
+        print("\n%d failed" % len(FAILS))
+        return 1 if FAILS else 0
     subprocess.run(["sh", os.path.join(REPO, "scripts", "gpu", "vfio.sh"), "nvidia-linux"], check=True)
     x86 = ["HOST_ARCH=x86_64"] + ["%s=x86_64-linux-gnu-%s" % (v, t) for v, t in (("LD", "ld"), ("X86_LD", "ld"), ("OBJCOPY", "objcopy"), ("X86_OBJCOPY", "objcopy"), ("BMX_OBJCOPY", "objcopy"))]
     subprocess.run(["make", "-C", REPO, "tls-sources", "TLS_ARCHS=aarch64 x86_64"], check=True, stdout=subprocess.DEVNULL)      # as a release: HTTPS
@@ -279,9 +344,10 @@ def main():
                     "--boot", "amd64:qwen3=%s/x86/bm/nitro-tls-asmllm/BOOTX64.EFI" % bm,
                     "--boot", "server-gpu=" + gpu_server, "--boot", "gpu-nvidia-linux=%s/gpu/vfio/nvidia-linux/tie-gpu" % bm] + ["%s:%s" % (repo, t) for t in tags], check=True)
 
+    models = [m for m in models if a.part in (None, "plain" if m[0] == "plain" else "rest")]        # (what is above, both parts need)
     for name, model, arch, options, forms in models:
         out = os.path.join(a.work, "tie-" + name)
-        build(tie, model, name, out, options + ["--parts", parts])
+        build(tie, model, name, out, options + STEERED + ["--parts", parts])
         for form in forms:
             archive = os.path.join(a.work, "script-%s-%s.oci.tar" % (name, form))
             more = {"USER_NOTICE": notice} if name == "plain" else {}
@@ -292,54 +358,56 @@ def main():
             for p in x.images:
                 compare("%s, %s, %s" % (name, form, p), x, y, p)
 
-    # the GPU container: the image that the script leaves with Docker
-    gpu, out = os.path.join(a.work, "gpu.gguf"), os.path.join(a.work, "tie-gpu")
-    gpu_model(os.path.join(a.dir, "synth-g1.gguf"), gpu)
-    build(tie, gpu, "gpu", out, ["--gpu", "nvidia-linux", "--form", "container", "--platforms", "", "--skip-reference", "--parts", parts])
-    y, lic, manifest = Archive(os.path.join(out, "gpu-gpu-nvidia-linux.oci.tar")), os.path.join(a.work, "licenses-gpu"), os.path.join(out, "BUILD-gpu-container-nvidia-linux.json")
-    with open(manifest) as f:
-        QUANT["gpu"] = json.load(f)["model"]["quant"]
-    script("scripts/dist/licenses.sh", ["gpu", "gpu-container", lic], "gpu", "qwen3", gpu, manifest, a.work)
-    saved = os.path.join(a.work, "script-gpu.tar")
-    script("scripts/gpu/container.sh", ["nvidia-linux", y.ref], "gpu", "qwen3", gpu, manifest, a.work, MODEL_NAME="gpu", LICENSES_DIR=lic, OCI_OUT=saved,
-           GPU_PROGRAM="%s/gpu/vfio/nvidia-linux/tie-gpu" % bm)
-    subprocess.run(["docker", "rmi", y.ref], capture_output=True)
-    compare("gpu, linux/amd64", Archive(saved), y, "linux/amd64", labels=False)
+    if a.part != "plain":
+        # the GPU container: the image that the script leaves with Docker
+        gpu, out = os.path.join(a.work, "gpu.gguf"), os.path.join(a.work, "tie-gpu")
+        gpu_model(os.path.join(a.dir, "synth-g1.gguf"), gpu)
+        build(tie, gpu, "gpu", out, ["--gpu", "nvidia-linux", "--form", "container", "--platforms", "", "--skip-reference", "--parts", parts] + STEERED)
+        y, lic, manifest = Archive(os.path.join(out, "gpu-gpu-nvidia-linux.oci.tar")), os.path.join(a.work, "licenses-gpu"), os.path.join(out, "BUILD-gpu-container-nvidia-linux.json")
+        with open(manifest) as f:
+            QUANT["gpu"] = json.load(f)["model"]["quant"]
+        script("scripts/dist/licenses.sh", ["gpu", "gpu-container", lic], "gpu", "qwen3", gpu, manifest, a.work)
+        saved = os.path.join(a.work, "script-gpu.tar")
+        script("scripts/gpu/container.sh", ["nvidia-linux", y.ref], "gpu", "qwen3", gpu, manifest, a.work, TIE_MODEL_NAME="gpu", LICENSES_DIR=lic, OCI_OUT=saved,
+               GPU_PROGRAM="%s/gpu/vfio/nvidia-linux/tie-gpu" % bm)
+        subprocess.run(["docker", "rmi", y.ref], capture_output=True)
+        compare("gpu, linux/amd64", Archive(saved), y, "linux/amd64", labels=False)
 
-    # the disks
-    for arch in ("arm64", "amd64"):
-        name = "tie-plain-v%s-%s.img" % (os.environ["VERSION"], arch)
-        x, y = os.path.join(REPO, "build", "dist", "plain", "raw", name), os.path.join(a.work, "tie-plain", name)
-        script("scripts/dist/raw-image.sh", ["plain"], "plain", "qwen3", os.path.join(a.work, "tie-plain", "plain.gguf"), os.path.join(a.work, "tie-plain", "BUILD-raw-%s.json" % arch),
-               a.work, RAW_ARCH=arch, STEPS="build", USER_NOTICE=notice)
-        ok(os.path.getsize(x) == os.path.getsize(y), "raw, %s: a disk of the same size" % arch)
-        about = []
-        for f in (x, y):
-            with open(f + ".json") as h:
-                about.append(json.load(h))
-            with open(f, "rb") as h, open(f + ".sha256") as g:
-                sum = hashlib.file_digest(h, "sha256").hexdigest() if hasattr(hashlib, "file_digest") else sha(h.read())
-                ok(about[-1].pop("sha256") == sum and g.read() == "%s  %s\n" % (sum, name), "raw, %s: its sha256" % arch)
-        manifests = [m["build_manifest_sha256"] for m in about]
-        with open(x + ".expect.json") as f, open(y + ".expect.json") as g:
-            ok(json.load(f) == json.load(g), "raw, %s: the same .expect.json" % arch)
-        ok(about[0] == about[1] and list(about[0]) == list(about[1]), "raw, %s: the same .json %s" % (arch, "" if about[0] == about[1] else about))
-        if shutil.which("mcopy"):
-            fx, fy = disk_files(x), disk_files(y)
-            ok(manifests == [sha(d["LICENSES/BUILD.JSON"]) for d in (fx, fy)], "raw, %s: the .json names BUILD.JSON" % arch)
-            differ = [f for f in sorted(set(fx) | set(fy)) if fx.get(f) != fy.get(f)]
-            ok(not differ and "MODEL.BIN" in fy, "raw, %s: the same %d files on the disk %s" % (arch, len(fy), " ".join(differ)))
-            if "LLM.CFG" in differ:
-                print(fx["LLM.CFG"].decode(), fy["LLM.CFG"].decode())
-        else:
-            print("SKIP raw, %s: no mtools" % arch)
-        for who, img in (("tie", y), ("script", x)):
-            said = boots(img, arch)
-            if said is None:
-                print("SKIP raw, %s: no QEMU with firmware here" % arch)
-                break
-            first = said if who == "tie" else first
-            ok(isinstance(said, dict) and said == first, "raw, %s: the %s's disk boots and answers: %s" % (arch, who, said))
+    if a.part != "rest":
+        # the disks
+        for arch in ("arm64", "amd64"):
+            name = "tie-plain-v%s-%s.img" % (os.environ["VERSION"], arch)
+            x, y = os.path.join(REPO, "build", "dist", "plain", "raw", name), os.path.join(a.work, "tie-plain", name)
+            script("scripts/dist/raw-image.sh", ["plain"], "plain", "qwen3", os.path.join(a.work, "tie-plain", "plain.gguf"), os.path.join(a.work, "tie-plain", "BUILD-raw-%s.json" % arch),
+                   a.work, RAW_ARCH=arch, STEPS="build", USER_NOTICE=notice)
+            ok(os.path.getsize(x) == os.path.getsize(y), "raw, %s: a disk of the same size" % arch)
+            about = []
+            for f in (x, y):
+                with open(f + ".json") as h:
+                    about.append(json.load(h))
+                with open(f, "rb") as h, open(f + ".sha256") as g:
+                    sum = hashlib.file_digest(h, "sha256").hexdigest() if hasattr(hashlib, "file_digest") else sha(h.read())
+                    ok(about[-1].pop("sha256") == sum and g.read() == "%s  %s\n" % (sum, name), "raw, %s: its sha256" % arch)
+            manifests = [m["build_manifest_sha256"] for m in about]
+            with open(x + ".expect.json") as f, open(y + ".expect.json") as g:
+                ok(json.load(f) == json.load(g), "raw, %s: the same .expect.json" % arch)
+            ok(about[0] == about[1] and list(about[0]) == list(about[1]), "raw, %s: the same .json %s" % (arch, "" if about[0] == about[1] else about))
+            if shutil.which("mcopy"):
+                fx, fy = disk_files(x), disk_files(y)
+                ok(manifests == [sha(d["LICENSES/BUILD.JSON"]) for d in (fx, fy)], "raw, %s: the .json names BUILD.JSON" % arch)
+                differ = [f for f in sorted(set(fx) | set(fy)) if fx.get(f) != fy.get(f)]
+                ok(not differ and "MODEL.BIN" in fy, "raw, %s: the same %d files on the disk %s" % (arch, len(fy), " ".join(differ)))
+                if "LLM.CFG" in differ:
+                    print(fx["LLM.CFG"].decode(), fy["LLM.CFG"].decode())
+            else:
+                print("SKIP raw, %s: no mtools" % arch)
+            for who, img in (("tie", y), ("script", x)):
+                said = boots(img, arch)
+                if said is None:
+                    print("SKIP raw, %s: no QEMU with firmware here" % arch)
+                    break
+                first = said if who == "tie" else first
+                ok(isinstance(said, dict) and said == first, "raw, %s: the %s's disk boots and answers: %s" % (arch, who, said))
 
     # it serves, and gives the reference answer
     arch = {"aarch64": "arm64", "x86_64": "amd64"}[subprocess.run(["docker", "info", "--format", "{{.Architecture}}"], capture_output=True, text=True).stdout.strip()]
@@ -348,12 +416,13 @@ def main():
         out = os.path.join(a.work, "tie-" + name)
         r = subprocess.run(["docker", "load", "-i", os.path.join(out, name + "-server.oci.tar")], capture_output=True, text=True)
         ok(r.returncode == 0, "%s: docker load: %s" % (name, (r.stdout + r.stderr).strip()))
-        r = subprocess.run(["docker", "run", "-d", "--memory", "4g", "-p", "127.0.0.1::8080", "-e", "TIE_EXACT=1", "-e", "NO_API_KEY=1", tag], capture_output=True, text=True)
+        r = subprocess.run(["docker", "run", "-d", "--memory", "4g", "-p", "127.0.0.1::8080", "-e", "TIE_EXACT=1", "-e", "TIE_NO_API_KEY=1", tag], capture_output=True, text=True)
         cid = r.stdout.strip()
         try:
             port = subprocess.run(["docker", "port", cid, "8080"], capture_output=True, text=True).stdout.split(":")[-1].strip()
             manifest = os.path.join(out, "BUILD-server.json")
-            for _ in range(60):
+            end = time.monotonic() + 60
+            while time.monotonic() < end:
                 time.sleep(1)
                 if subprocess.run(["curl", "-sf", "http://127.0.0.1:%s/readyz" % port], capture_output=True).returncode == 0:
                     break
@@ -367,19 +436,20 @@ def main():
         ok(r.returncode == 0, "%s: tie verify --image --rerun" % name)
         subprocess.run(["docker", "rmi", tag], capture_output=True)
 
-    # the engine and the server as files
-    x, out = theirs["plain", "server"], os.path.join(a.work, "tie-own")
-    for f in ("asm-llm", "server"):
-        for l in x.images["linux/amd64"]["layers"]:
-            b = x.blobs[l["digest"]]
-            with tarfile.open(fileobj=io.BytesIO(gzip.decompress(b) if l["mediaType"].endswith("gzip") else b)) as t:
-                if f in t.getnames():
-                    with open(os.path.join(a.work, f), "wb") as g:
-                        g.write(t.extractfile(f).read())
-    build(tie, fine, "plain", out, ["--notice", notice, "--skip-reference", "--engine", os.path.join(a.work, "asm-llm"), "--server", os.path.join(a.work, "server")])
-    y = Archive(os.path.join(out, "plain-server.oci.tar"))
-    fx, fy = x.files("linux/amd64"), y.files("linux/amd64")
-    ok(list(y.images) == ["linux/amd64"] and [f for f in fx if fx[f] != fy.get(f)] == ["/licenses/BUILD.JSON"] and set(fx) == set(fy), "own programs: the same files but for BUILD.JSON")
+    if a.part != "rest":
+        # the engine and the server as files
+        x, out = theirs["plain", "server"], os.path.join(a.work, "tie-own")
+        for f in ("asm-llm", "server"):
+            for l in x.images["linux/amd64"]["layers"]:
+                b = x.blobs[l["digest"]]
+                with tarfile.open(fileobj=io.BytesIO(gzip.decompress(b) if l["mediaType"].endswith("gzip") else b)) as t:
+                    if f in t.getnames():
+                        with open(os.path.join(a.work, f), "wb") as g:
+                            g.write(t.extractfile(f).read())
+        build(tie, fine, "plain", out, ["--notice", notice, "--skip-reference", "--engine", os.path.join(a.work, "asm-llm"), "--server", os.path.join(a.work, "server")])
+        y = Archive(os.path.join(out, "plain-server.oci.tar"))
+        fx, fy = x.files("linux/amd64"), y.files("linux/amd64")
+        ok(list(y.images) == ["linux/amd64"] and [f for f in fx if fx[f] != fy.get(f)] == ["/licenses/BUILD.JSON"] and set(fx) == set(fy), "own programs: the same files but for BUILD.JSON")
     print("\n%d failed" % len(FAILS))
     return 1 if FAILS else 0
 

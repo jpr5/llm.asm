@@ -48,12 +48,12 @@ jobs:
           helm template t "$CHART" --set model=none,memory=1Gi | grep -q 'image: "ghcr.io/jpr5/tie:server-none"'
           # threads from requests.cpu when there is no CPU limit
           helm template t "$CHART" --set resources.requests.cpu=1500m,resources.requests.memory=2Gi \
-            | grep -A1 'name: THREADS' | grep -q '"2"'
+            | grep -A1 'name: TIE_THREADS' | grep -q '"2"'
           # a fetch preset runs a StatefulSet with a claim per replica
           helm template t "$CHART" --set model=qwen3.6-35b-a3b-ud-q4_k_m | grep -q '^kind: StatefulSet'
           # a large model size stays an integer, from --set or a values file
           helm template t "$CHART" --set modelFile.url=https://x/y,modelFile.sha256=ab,modelFile.size=22134528992 \
-            | grep -A1 'name: MODEL_SIZE' | grep -q '"22134528992"'
+            | grep -A1 'name: TIE_MODEL_SIZE' | grep -q '"22134528992"'
           # the test pod is outside the Service's and NetworkPolicy's selector
           helm template t "$CHART" --show-only templates/tests/test-api.yaml | grep -q 'app.kubernetes.io/name: tie-test'
           # a released chart pins the image to its version
@@ -109,10 +109,10 @@ jobs:
         run: |
           helm template t "$CHART" > on.yaml
           helm template t "$CHART" --set apiKey.enabled=false > off.yaml
-          helm template t "$CHART" --set apiKey.enabled=false,env.API_KEY_FILE=/x > own.yaml
-          helm template t "$CHART" --set 'apiKey.enabled=false,extraEnv[0].name=API_KEY,extraEnv[0].value=x' > extra.yaml
-          for f in on own extra; do grep -q 'name: NO_API_KEY' $f.yaml && { echo "$f: NO_API_KEY beside a token"; exit 1; }; done
-          grep -A 1 'name: NO_API_KEY' off.yaml | grep -q 'value: "1"'
+          helm template t "$CHART" --set apiKey.enabled=false,env.TIE_API_KEY_FILE=/x > own.yaml
+          helm template t "$CHART" --set 'apiKey.enabled=false,extraEnv[0].name=TIE_API_KEY,extraEnv[0].value=x' > extra.yaml
+          for f in on own extra; do grep -q 'name: TIE_NO_API_KEY' $f.yaml && { echo "$f: TIE_NO_API_KEY beside a token"; exit 1; }; done
+          grep -A 1 'name: TIE_NO_API_KEY' off.yaml | grep -q 'value: "1"'
       - name: Install Qwen3-0.6B
         run: |
           # 2 of the runner's 4 CPUs: the cluster's own pods take the rest
@@ -121,7 +121,8 @@ jobs:
       - name: Chat answers, and 401 without the token
         run: |
           kubectl -n tie port-forward svc/tie 8080:8080 > /tmp/pf.log 2>&1 &
-          for _ in $(seq 30); do curl -fs localhost:8080/readyz >/dev/null && break; sleep 1; done
+          end=$(($(date +%s) + 60))
+          until curl -fs -m 5 localhost:8080/readyz >/dev/null || [ "$(date +%s)" -ge $end ]; do sleep 1; done
           TOKEN=$(kubectl -n tie get secret tie -o jsonpath='{.data.api-key}' | base64 -d)
           code=$(curl -s -o /dev/null -w '%{http_code}' localhost:8080/v1/models)
           echo "without the token: $code"; [ "$code" = 401 ]
@@ -158,13 +159,13 @@ jobs:
       - name: The NetworkPolicy keeps other namespaces out
         run: |
           kubectl create namespace other
-          kubectl -n other run probe --image=curlimages/curl:8.11.1@sha256:c1fe1679c34d9784c1b0d1e5f62ac0a79fca01fb6377cdd33e90473c6f9f9a69 --restart=Never --command -- \
+          kubectl -n other run probe --image=curlimages/curl:8.24.0@sha256:7e4453d5b75226300a567e6b7b865d8c0da503d1550bbf5cd57849d69c8d9d4c --restart=Never --command -- \
             curl -s -m 5 -o /dev/null -w '%{http_code}' http://fetch-tie.tie:8080/readyz
           kubectl -n other wait --for=jsonpath='{.status.phase}'=Failed pod/probe --timeout 2m
           kubectl -n other logs probe; echo
       - name: An upgrade reuses the downloaded file
         run: |
-          helm upgrade fetch "$CHART" -n tie --reuse-values --set env.LOG_FORMAT=json --wait --timeout 5m
+          helm upgrade fetch "$CHART" -n tie --reuse-values --set env.TIE_LOG_FORMAT=json --wait --timeout 5m
           kubectl -n tie logs fetch-tie-0 | grep -q '"model file present"'
           helm test fetch -n tie --timeout 2m
       - name: Download logs

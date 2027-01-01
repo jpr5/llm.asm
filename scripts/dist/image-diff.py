@@ -20,6 +20,8 @@ import hashlib
 import io
 import json
 import os
+import posixpath
+import re
 import subprocess
 import sys
 import tarfile
@@ -40,7 +42,9 @@ def image_files(ref, platform):
     files = {}
     with tarfile.open(fileobj=p.stdout, mode="r|") as t:
         for m in t:
-            name = "/" + m.name.lstrip("./")
+            name = posixpath.normpath("/" + m.name).replace("//", "/")      # (".a" isn't a)
+            if name in files:
+                sys.exit("image-diff: %s has %s twice" % (ref, name))
             if m.isfile():
                 h = hashlib.sha256()
                 f = t.extractfile(m)
@@ -49,6 +53,8 @@ def image_files(ref, platform):
                 files[name] = (m.size, h.hexdigest())
             elif m.issym():
                 files[name] = (0, "-> " + m.linkname)
+            elif not m.isdir():
+                files[name] = (0, "-> %s, a hard link" % m.linkname if m.islnk() else "a device")
     if p.wait():
         sys.exit("image-diff: crane export %s failed" % ref)
     return files
@@ -90,7 +96,7 @@ def compare(fa, fb):
 
 
 def short(x):
-    return "-" if x is None else "%d B %s" % (x[0], x[1][:12] if not x[1].startswith("->") else x[1])
+    return "-" if x is None else "%d B %s" % (x[0], x[1][:12] if re.fullmatch("[0-9a-f]{64}", x[1]) else x[1])
 
 
 def main():

@@ -30,7 +30,7 @@
 # instance's console.  NOOS_HTTPS=0: an image without HTTPS, on 8080, as before v0.9.0.
 #
 # The instance: no service account, no SSH key, Secure Boot off (the image
-# is not signed), TIE_TOKEN=<random> in the user-data attribute, and a
+# is not signed), TIE_API_KEY=<random> in the user-data attribute, and a
 # maximum run time of an hour after which Compute Engine deletes it whatever
 # happens here.
 . "$(dirname "$0")/config.sh"
@@ -86,7 +86,7 @@ trap on_exit EXIT
 TOKEN=$(openssl rand -hex 16)
 [ -z "${GITHUB_ACTIONS:-}" ] || echo "::add-mask::$TOKEN"
 UD=$(mktemp "${TMPDIR:-/tmp}/userdata.XXXXXX")
-printf 'TIE_TOKEN=%s\nTIE_ATTEST_OPEN=1\n' "$TOKEN" > "$UD"
+printf 'TIE_API_KEY=%s\nTIE_ATTEST_OPEN=1\n' "$TOKEN" > "$UD"
 
 if [ -n "$EXTERNAL_IP" ]; then
 	: "${MYIP:=$(curl -fsS --retry 5 --retry-all-errors https://checkip.amazonaws.com)}"
@@ -129,11 +129,11 @@ else
 		gcloud compute start-iap-tunnel "$N" "$PORT" --local-host-port "127.0.0.1:$TUNNEL_PORT" \
 			--zone "$ZONE" --project "$GCP_PROJECT" > "$LOG" 2>&1 &
 		TPID=$!
-		i=0
-		while [ $i -lt 20 ] && kill -0 "$TPID" 2>/dev/null; do
+		within 60
+		while kill -0 "$TPID" 2>/dev/null; do
 			# (the tunnel itself has to hold the port, not another program of this computer)
 			if python3 "$REPO/scripts/baremetal/rig.py" owns "$TUNNEL_PORT" "$TPID" && curl -sk -m 5 -o /dev/null "$URL/healthz"; then break 2; fi
-			i=$((i + 1)); sleep 3
+			again 3 || break
 		done
 		kill "$TPID" 2>/dev/null || true; wait "$TPID" 2>/dev/null || true; TPID=""
 		[ "$(date +%s)" -lt "$END" ] || { sed 's/^/   /' "$LOG"; die "no answer through IAP"; }

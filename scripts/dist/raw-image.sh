@@ -5,7 +5,7 @@
 #                  more goes on the volume in parts of 4000 MiB, MODEL.BIN,
 #                  MODEL.BIN.2 ... (FAT32 holds no larger file)
 #   PART_BYTES=N   tests: parts of N bytes, whatever the model's size
-#   BUILD_MANIFEST=FILE  the build manifest of tie build: on the FAT
+#   TIE_BUILD_MANIFEST=FILE  the build manifest of tie build: on the FAT
 #                  volume as \LICENSES\BUILD.JSON, its sha256 in .img.json.  With
 #                  go and no baked token IMG.expect.json comes beside the image,
 #                  as with ATTEST=1: on AWS the image proves that with NitroTPM
@@ -16,7 +16,10 @@
 #   NOOS_HTTPS=0   without HTTPS, on port 8080, PROJECT-ROW-vVERSION-ARCH[-attest]-http.img.  By default
 #                  an image has HTTPS of its own, on port 8443 (shared/tls): arm64 make
 #                  baremetal-a64-tls; amd64 with ATTEST=1 make baremetal-x86-tls, else make
-#                  baremetal-x86-nitro-tls.  It needs a BUILD_MANIFEST and a Linux host, x86-64 or ARM64
+#                  baremetal-x86-nitro-tls.  It needs a TIE_BUILD_MANIFEST and a Linux host, x86-64 or ARM64
+#   ROW_PARTS=yes  with HTTPS, not with ATTEST=1: the boot file has only what the row's model file needs
+#                  (scripts/image_parts.py), if that very file has run in such an image (image_parts_ran.tsv).
+#                  Unset, and for any other file: the general one, which boots any model
 #   STEPS="build" (default), or any of: build pack sign upload
 #   GPU_FAMILY=nvidia-ga10x|nvidia-ad10x|nvidia-gb20x|nvidia-gb20x-cc   the row's no-OS GPU image of that
 #                  family instead (amd64; the row lists the form gpu-FAMILY):
@@ -41,7 +44,7 @@
 #            build/dist/ROW/raw/PROJECT-ROW-vVERSION-ARCH.img
 #          with .img.sha256 (sha256sum format) and .img.json (what is inside).
 # pack     gzip -9n of the image: .img.gz and .img.gz.sha256.
-# sign     cosign sign-blob of the .img and of the .img.gz -> .sigstore.json
+# sign     cosign sign-blob of the .img, of the .img.gz and of their .sha256 (their names) -> .sigstore.json
 #          bundles beside them (keyless in the release workflow, or
 #          COSIGN_KEY as in sign.sh); of IMG.expect.json too, if there
 #          is one: what the image has to prove (tie verify --expect).
@@ -52,7 +55,7 @@
 #          the repository of SOURCE_URL): the .img.gz with its .sha256 and
 #          bundle, and the .img's .sha256, bundle and .json (to check the
 #          image after gunzip). Refused unless LLM.CFG passes cfg_gate
-#          (config.sh: no token=, no metadata=off, no metadata_addr=) and the
+#          (config.sh: no api_key=, no metadata=off, no metadata_addr=) and the
 #          .img.gz unpacks to the checked .img. A release that does not exist
 #          is created as a draft, so nothing is public until it is published
 #          (the release workflow's publish job, or by hand). On a draft,
@@ -61,16 +64,16 @@
 #          2 GiB or more is uploaded in parts (GitHub's limit per asset);
 #          `cat IMG.gz.part-* > IMG.gz` puts it together again.
 #
-# LLM.CFG of a released image: mode=server, model=MODEL.BIN, port, name. No
+# LLM.CFG of a released image: mode=server, model_path=MODEL.BIN, port, name. No
 # trace, and NO token: a released image must not carry a secret. On a cloud
-# it takes the token from TIE_TOKEN in the instance's user data at boot, and
+# it takes the token from TIE_API_KEY in the instance's user data at boot, and
 # without one it refuses every /v1/ request; under QEMU (no metadata
 # service) it is open (docs/BAREMETAL.md, "Token from the instance
 # metadata"). A deployer can also set a token in a private copy with
 # set-config.sh (docs/DISTRIBUTION.md, "The bearer token"). For a private
 # build only:
-#   BAKE_TOKEN=yes TOKEN_FILE=file   put token=<first line of file> into LLM.CFG
-#   EXTRA_CFG="key=value ..."        more LLM.CFG lines (no token= here)
+#   BAKE_TOKEN=yes TOKEN_FILE=file   put api_key=<first line of file> into LLM.CFG
+#   EXTRA_CFG="key=value ..."        more LLM.CFG lines (no api_key= here)
 . "$(dirname "$0")/config.sh"
 [ $# -eq 1 ] || die "usage: raw-image.sh [--dry-run] ROW   (WEIGHTS=file, STEPS=\"build pack sign upload\")"
 row "$1"
@@ -102,7 +105,7 @@ step_build() {
 	raw_tools
 	DISK_WEIGHTS=$WEIGHTS                   # its path where the disk is made
 	[ "$RAW_TOOLS" = host ] || DISK_WEIGHTS=/weights/$(basename "$WEIGHTS")
-	BYTES=$(wc -c < "$WEIGHTS" | tr -d ' ')
+	BYTES=$(bytes_of "$WEIGHTS")
 	PART=${PART_BYTES:-0} NPARTS=1
 	[ "$BYTES" -lt 4294967296 ] || [ "$PART" -gt 0 ] || PART=4194304000
 	[ "$PART" -eq 0 ] || NPARTS=$(( (BYTES + PART - 1) / PART ))
@@ -112,25 +115,25 @@ step_build() {
 	[ "$NPARTS" -eq 1 ] || say "# on the volume in $NPARTS parts of $PART bytes"
 	say "# $(ram_note "$WEIGHTS")"
 	[ "$R_SHIP" = yes ] || say "# note: models.tsv marks this row '$R_SHIP' (docs/DISTRIBUTION.md, model matrix)"
-	case " $EXTRA_CFG" in *" token="*) die "no token= in EXTRA_CFG: use BAKE_TOKEN=yes TOKEN_FILE=file" ;; esac
+	case " $EXTRA_CFG" in *" api_key="*) die "no api_key= in EXTRA_CFG: use BAKE_TOKEN=yes TOKEN_FILE=file" ;; esac
 	if [ "$ATTEST" = 1 ]; then
-		[ "${BAKE_TOKEN:-}" != yes ] || die "ATTEST=1: LLM.CFG is measured, and the image refuses a token in it (TIE_TOKEN in the user data)"
-		need_var BUILD_MANIFEST "the build manifest, which the image measures (tie build --row $ROW --form raw --attest)"
+		[ "${BAKE_TOKEN:-}" != yes ] || die "ATTEST=1: LLM.CFG is measured, and the image refuses a token in it (TIE_API_KEY in the user data)"
+		need_var TIE_BUILD_MANIFEST "the build manifest, which the image measures (tie build --row $ROW --form raw --attest)"
 		[ -n "$DRY_RUN" ] || need_tool go "for IMG.expect.json"
 	fi
 
-	[ "$NOOS_HTTPS" = 0 ] || need_var BUILD_MANIFEST "the build manifest (tie build --row $ROW --form raw): whoever checks the key of HTTPS checks the rest of the evidence too"
+	[ "$NOOS_HTTPS" = 0 ] || need_var TIE_BUILD_MANIFEST "the build manifest (tie build --row $ROW --form raw): whoever checks the key of HTTPS checks the rest of the evidence too"
 
 	CFG="$OUT/LLM.CFG"
 	cfg() {
 		say "mode=server"
-		say "model=MODEL.BIN"
+		say "model_path=MODEL.BIN"
 		say "port=$HTTP_PORT"
 		cfg_value "the row's model name" "$R_MODEL"
-		say "name=$R_MODEL"
+		say "model_name=$R_MODEL"
 		# arm64: as the server picks there. amd64: exact, which runs on any
 		# AVX2 CPU; --fast needs AVX-512 VNNI and changes only Q4_K prompts
-		if [ "$RAW_ARCH" = arm64 ]; then say "engine=--fast"; else say "engine=--exact"; fi
+		if [ "$RAW_ARCH" = arm64 ]; then say "engine_args=--fast"; else say "engine_args=--exact"; fi
 		set -f
 		for _kv in $EXTRA_CFG; do say "$_kv"; done
 		set +f
@@ -138,14 +141,14 @@ step_build() {
 	if [ "${BAKE_TOKEN:-}" = yes ]; then
 		need_var TOKEN_FILE "the file whose first line is the token (BAKE_TOKEN=yes)"
 		[ -s "$TOKEN_FILE" ] || die "TOKEN_FILE=$TOKEN_FILE is empty or missing"
-		say "# LLM.CFG gets token= from $TOKEN_FILE: this image is PRIVATE and must not be published"
+		say "# LLM.CFG gets api_key= from $TOKEN_FILE: this image is PRIVATE and must not be published"
 	else
 		say "# LLM.CFG gets no token (released images never carry one)"
 	fi
 	if [ -n "$DRY_RUN" ]; then
 		say "# LLM.CFG would read:"
 		cfg | sed 's/^/    /'
-		[ "${BAKE_TOKEN:-}" = yes ] && say "    token=<first line of $TOKEN_FILE>"
+		[ "${BAKE_TOKEN:-}" = yes ] && say "    api_key=<first line of $TOKEN_FILE>"
 	else
 		mkdir -p "$OUT"
 		_baked=no
@@ -161,8 +164,16 @@ step_build() {
 			_form=-tls _tls=tls-
 			run make -C "$REPO" tls-sources TLS_ARCHS=aarch64
 		fi
-		in_tools make -C "$REPO" "baremetal-a64$_form" BM_ENGINE=asmllm
-		EFI="$REPO/build/a64/bm/${_tls}asmllm-dual/BOOTAA64.EFI" BOOT=BOOTAA64.EFI
+		BOOT=BOOTAA64.EFI
+		if [ "${ROW_PARTS:-}" = yes ]; then
+			[ "$NOOS_HTTPS" = 1 ] && [ "$RAW_TOOLS" = host ] || die "ROW_PARTS=yes is for an image with HTTPS, on a host with the tools (and python3)"
+			in_tools make -C "$REPO" tls TLS_ARCHS=aarch64
+			in_tools python3 "$REPO/scripts/image_parts.py" build "$DISK_WEIGHTS" any "$OUT/parts"
+			EFI="$OUT/parts/BOOTAA64.EFI"
+		else
+			in_tools make -C "$REPO" "baremetal-a64$_form" BM_ENGINE=asmllm
+			EFI="$REPO/build/a64/bm/${_tls}asmllm-dual/BOOTAA64.EFI"
+		fi
 	else
 		# the x86 engine is two builds: Qwen3 (and the GGUF families), and the
 		# QWEN35 one for Qwen3.5; the ARM image holds both
@@ -175,8 +186,16 @@ step_build() {
 			if [ "$ATTEST" = 1 ]; then _cvm=tls- _form=-tls; else _cvm=nitro-tls- _form=-nitro-tls; fi
 			run make -C "$REPO" tls-sources TLS_ARCHS=x86_64
 		fi
-		in_tools make -C "$REPO" "baremetal-x86$_form" "BMX_ENGINE=$BMX" "$@"
-		EFI="$REPO/build/x86/bm/$_cvm$BMX/BOOTX64.EFI" BOOT=BOOTX64.EFI
+		BOOT=BOOTX64.EFI
+		if [ "${ROW_PARTS:-}" = yes ] && [ "$ATTEST" = 0 ]; then
+			[ "$NOOS_HTTPS" = 1 ] && [ "$RAW_TOOLS" = host ] && [ $# -eq 0 ] || die "ROW_PARTS=yes is for an image with HTTPS, on an x86-64 host with the tools (and python3)"
+			in_tools make -C "$REPO" tls TLS_ARCHS=x86_64
+			in_tools env RAW_ARCH=amd64 python3 "$REPO/scripts/image_parts.py" build "$DISK_WEIGHTS" any "$OUT/parts"
+			EFI="$OUT/parts/BOOTX64.EFI"
+		else
+			in_tools make -C "$REPO" "baremetal-x86$_form" "BMX_ENGINE=$BMX" "$@"
+			EFI="$REPO/build/x86/bm/$_cvm$BMX/BOOTX64.EFI"
+		fi
 	fi
 	if [ -n "$DRY_RUN" ]; then
 		say "+ $(q sh "$DIST/licenses.sh" "$ROW" raw "$OUT/licenses")"
@@ -203,17 +222,17 @@ step_build() {
 		return 0
 	fi
 	rm -f "$IMG.expect.json"
-	if [ "$ATTEST" = 1 ] || { [ -n "${BUILD_MANIFEST:-}" ] && [ "${BAKE_TOKEN:-}" != yes ] && command -v go >/dev/null 2>&1; }; then
+	if [ "$ATTEST" = 1 ] || { [ -n "${TIE_BUILD_MANIFEST:-}" ] && [ "${BAKE_TOKEN:-}" != yes ] && command -v go >/dev/null 2>&1; }; then
 		run make -s -C "$REPO" tie
 		"$REPO/build/tie" expect --efi "$EFI" --config "$CFG" --manifest "$OUT/licenses/BUILD.JSON" > "$IMG.expect.json.new"
 		mv "$IMG.expect.json.new" "$IMG.expect.json"
 	fi
 	[ "${BAKE_TOKEN:-}" = yes ] && : > "$CFG"      # the token stays in the image only
 	ISHA=$(sha256_of "$IMG")
-	IBYTES=$(wc -c < "$IMG" | tr -d ' ')
+	IBYTES=$(bytes_of "$IMG")
 	printf '%s  %s\n' "$ISHA" "$NAME" > "$IMG.sha256"
 	MANIFEST_SHA=""
-	[ -z "${BUILD_MANIFEST:-}" ] || MANIFEST_SHA=$(sha256_of "$BUILD_MANIFEST")
+	[ -z "${TIE_BUILD_MANIFEST:-}" ] || MANIFEST_SHA=$(sha256_of "$TIE_BUILD_MANIFEST")
 	WLIC=$(weights_license)
 	printf '{"file":"%s","bytes":%s,"sha256":"%s","arch":"%s","boot":"uefi","row":"%s","model":"%s","quant":"%s","model_file":"MODEL.BIN","model_check_file":"MODEL.CRC","model_format":"%s","model_bytes":%s,"model_sha256":"%s","upstream":"%s","upstream_revision":"%s","extra_upstream":"%s","version":"%s","revision":"%s","licenses":"MIT AND %s","token_baked":%s%s%s}\n' \
 		"$NAME" "$IBYTES" "$ISHA" "$RAW_ARCH" "$ROW" "$R_MODEL" "$R_QUANT" "${WEIGHTS##*.}" "$BYTES" "$SHA" "$R_UPSTREAM" "$R_REVISION" "$R_EXTRA" "$VERSION" "$REVISION" "$WLIC" \
@@ -234,7 +253,7 @@ step_pack() {
 	gzip -9 -n -c "$IMG" > "$GZ.tmp"
 	mv "$GZ.tmp" "$GZ"
 	ZSHA=$(sha256_of "$GZ")
-	ZBYTES=$(wc -c < "$GZ" | tr -d ' ')
+	ZBYTES=$(bytes_of "$GZ")
 	printf '%s  %s\n' "$ZSHA" "$NAME.gz" > "$GZ.sha256"
 	say "$GZ: $ZBYTES bytes, sha256 $ZSHA"
 	[ "$ZBYTES" -lt "$LIMIT" ] || say "# note: 2 GiB or more: the upload step sends it in parts"
@@ -243,14 +262,14 @@ step_pack() {
 step_sign() {
 	need_tool cosign
 	[ -n "$DRY_RUN" ] || [ -f "$IMG" ] || die "no $IMG: run the build step first"
-	_files=$IMG
+	_files="$IMG $IMG.sha256"
 	[ "$ATTACH" = yes ] || _files="$IMG.sha256"
-	if [ "$ATTACH" = yes ]; then if [ -n "$DRY_RUN" ] || [ -f "$GZ" ]; then _files="$IMG $GZ"; fi; fi
+	if [ "$ATTACH" = yes ]; then if [ -n "$DRY_RUN" ] || [ -f "$GZ" ]; then _files="$_files $GZ $GZ.sha256"; fi; fi
 	[ -n "$PROOF" ] || [ ! -f "$IMG.expect.json" ] || PROOF="$IMG.expect.json"     # (a CPU image built with its manifest has one, too)
 	_files="$_files${PROOF:+ $PROOF}"
 	[ -n "$DRY_RUN" ] || [ -z "$PROOF" ] || [ -f "$PROOF" ] || die "no $PROOF: run the build step first"
 	for _f in $_files; do
-		[ -n "$DRY_RUN" ] || [ "$(wc -c < "$_f")" -lt 5368709120 ] || die "$_f: 5 GiB or more, and cosign holds a file in memory more than twice over: sign its checksum"
+		[ -n "$DRY_RUN" ] || [ "$(bytes_of "$_f")" -lt 5368709120 ] || die "$_f: 5 GiB or more, and cosign holds a file in memory more than twice over: sign its checksum"
 	done
 	if [ -n "${COSIGN_KEY:-}" ]; then
 		# (COSIGN_CONFIG: a rehearsal's, without the public log)
@@ -285,14 +304,14 @@ step_upload() {
 			CHECKSUM_ONLY=1 sh "$DIST/verify.sh" --raw "$GZ" >/dev/null || die "$GZ does not match its checksum or signature"
 			_unz=$(gzip -dc "$GZ" | sha256sum | cut -d ' ' -f 1)
 			[ "$_unz" = "$(cut -d ' ' -f 1 < "$IMG.sha256")" ] || die "$GZ does not unpack to $IMG"
-			ZBYTES=$(wc -c < "$GZ" | tr -d ' ')
+			ZBYTES=$(bytes_of "$GZ")
 		fi
 	elif [ "$ATTACH" = no ]; then
 		ZBYTES=0
-		say "+ check LLM.CFG of $IMG (no token=, no metadata=off, no metadata_addr=) and $IMG against its .sha256 and bundle; the image is not attached"
+		say "+ check LLM.CFG of $IMG (no api_key=, no metadata=off, no metadata_addr=) and $IMG against its .sha256 and bundle; the image is not attached"
 	else
 		ZBYTES=${ZBYTES:-0}
-		say "+ check LLM.CFG of $IMG (no token=, no metadata=off, no metadata_addr=), $IMG and $GZ against their .sha256 and bundles, and that $GZ unpacks to $IMG"
+		say "+ check LLM.CFG of $IMG (no api_key=, no metadata=off, no metadata_addr=), $IMG and $GZ against their .sha256 and bundles, and that $GZ unpacks to $IMG"
 	fi
 	FILES="$IMG.sha256 $IMG.json"
 	[ "$ATTACH" = no ] || FILES="$GZ.sha256 $FILES"
@@ -302,7 +321,7 @@ step_upload() {
 		FILES="$FILES $PROOF"
 	fi
 	set -- ${PROOF:+"$PROOF.sigstore.json"}
-	if [ "$ATTACH" = no ]; then set -- "$IMG.sha256.sigstore.json" "$@"; else set -- "$GZ.sigstore.json" "$IMG.sigstore.json" "$@"; fi
+	if [ "$ATTACH" = no ]; then set -- "$IMG.sha256.sigstore.json" "$@"; else set -- "$GZ.sigstore.json" "$GZ.sha256.sigstore.json" "$IMG.sigstore.json" "$IMG.sha256.sigstore.json" "$@"; fi
 	for _b in "$@"; do
 		if [ -f "$_b" ] || [ -n "$DRY_RUN" ]; then FILES="$FILES $_b"; fi
 	done

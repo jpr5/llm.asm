@@ -1,0 +1,22 @@
+# The last job of such a workflow: what its green jobs read, for the next runs
+name: record
+description: keeps what the green jobs of this run read
+inputs:
+  of:
+    description: the workflow, as in records
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: actions/download-artifact@v7
+      continue-on-error: true
+      with:
+        pattern: "{needed-records,reads-*}"
+        path: got
+    - shell: bash
+      run: python3 scripts/ci/needed/needed.py merge needed got
+    - uses: actions/upload-artifact@v7
+      with:
+        name: needed-v3-${{ inputs.of }}
+        path: needed/
+        retention-days: 14

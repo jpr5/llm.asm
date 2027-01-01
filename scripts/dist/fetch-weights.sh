@@ -89,7 +89,7 @@ gguf:*)
 			hub_get "$DEST.part" "$URL"
 			GOT=$(sha256_of "$DEST.part")
 			[ "$GOT" = "$GGUF_SHA256" ] || { rm -f "$DEST.part"; die "$URL: sha256 is $GOT, expected $GGUF_SHA256"; }
-			[ -z "$GGUF_SIZE" ] || [ "$(wc -c < "$DEST.part" | tr -d ' ')" = "$GGUF_SIZE" ] || die "$URL: not $GGUF_SIZE bytes"
+			[ -z "$GGUF_SIZE" ] || [ "$(bytes_of "$DEST.part")" = "$GGUF_SIZE" ] || die "$URL: not $GGUF_SIZE bytes"
 			mv "$DEST.part" "$DEST"
 		fi
 	else
@@ -112,8 +112,8 @@ fetch:*)
 			mv "$1.part" "$1"
 		}
 		get_pinned "$WORK/weights/$PIN_FILE" "$PIN_URL" "$PIN_SHA"
-		if [ -n "$PLE_URL" ]; then	# a Qwen4 model's second file, its PLE table
-			get_pinned "$WORK/weights/$PLE_FILE" "$PLE_URL" "$PLE_SHA"
+		if [ -n "$TIE_PLE_URL" ]; then	# a Qwen4 model's second file, its PLE table
+			get_pinned "$WORK/weights/$PLE_FILE" "$TIE_PLE_URL" "$PLE_SHA"
 			say "PLE=$WORK/weights/$PLE_FILE"
 			if [ -z "$DRY_RUN" ] && [ -n "${GITHUB_ENV:-}" ]; then say "PLE=$WORK/weights/$PLE_FILE" >> "$GITHUB_ENV"; fi
 		fi
@@ -124,7 +124,8 @@ fetch:*)
 	gguf_pin || die "row $ROW (fetch) needs its pin file $DIST/pins/$ROW.tsv"
 	say "EXTRA_REVISION=$PIN_COMMIT"
 	say "# $ROW: the image downloads $PIN_URL (sha256 $PIN_SHA) when it starts; nothing to fetch now"
-	[ -z "$PLE_URL" ] || say "# $ROW: and its PLE table $PLE_URL (sha256 $PLE_SHA)"
+	[ -z "$TIE_PLE_URL" ] || say "# $ROW: and its PLE table $TIE_PLE_URL (sha256 $PLE_SHA)"
+	[ -z "$TIE_MTP_URL" ] || say "# $ROW: and its guessing layer $TIE_MTP_URL (sha256 $MTP_SHA)"
 	if [ -z "$DRY_RUN" ] && [ -n "${GITHUB_ENV:-}" ]; then say "EXTRA_REVISION=$PIN_COMMIT" >> "$GITHUB_ENV"; fi
 	exit 0 ;;
 kev:*)

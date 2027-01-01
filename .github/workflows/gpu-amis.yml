@@ -8,21 +8,23 @@ name: GPU AMIs
 # smoke.sh asks of the row (GPU images read their model from EBS cold: up to
 # 25 minutes), and before that has it prove with NitroTPM that it is the image of this release,
 # with this model and these settings, on the instance just started (tie verify
-# with IMG.expect.json, a file of the release), and whose key the HTTPS has (ask-aws.sh), and only with make_public, once every row and family answered
-# on at least one of its instance types, makes them public as the account's
-# public AMI quota allows (scripts/dist/public-amis.sh) and attaches the AMI
-# lists to the release. Which AMIs these are is looked up once, by their names, at the start; from
+# with IMG.expect.json, a file of the release), and whose key the HTTPS has (ask-aws.sh).
+#
+# Each image stands for itself (scripts/dist/gpu-outcomes.py).  With make_public it is made public, as the account's public AMI
+# quota allows (scripts/dist/public-amis.sh), when it has answered on one of its instance types and failed on none, and its AMI
+# list goes to the release.  An instance type without capacity holds nothing up: every zone is asked for two minutes, and
+# once the others are public, `again` asks every zone each minute for almost two hours more.  What answers then
+# goes public too.  The last job names what is still missing, and is red if an image stays private.
+#
+# Which AMIs these are is looked up once, by their names, at the start; from
 # then on it goes by their ids (scripts/dist/ami-ids.sh): the one that proved itself is the one
-# that goes public. An instance type without capacity counts as not
-# booted, not as a failure; the first type of a family is asked again for 15
-# minutes. While a family none of whose types booted is left, nothing is made
-# public: run that boot job again from the Actions page, and `public` follows. GitHub's runners have no GPU, so this is the only GPU check of a
+# that goes public.  GitHub's runners have no GPU, so this is the only GPU check of a
 # release; docs/DISTRIBUTION.md, "GPU images".
 #
 # Needs, in the release account: the role DIST_AMI_ROLE_ARN allowed to start
 # the instance types below (its statement BootRunInstance names them), and an
 # on-demand G and VT instance quota (vCPUs, ec2 L-DB2E81BA) of at least 40 in
-# us-west-2 (g7 and g7e have 8 vCPUs, the others 4; five boots run at once).
+# us-west-2 (g7 and g7e have 8 vCPUs, the others 4).  A boot that finds the quota used up waits for the others.
 on:
   workflow_dispatch:
     inputs:
@@ -109,12 +111,10 @@ jobs:
                       print("::notice::row %s has not run on a card of %s (scripts/dist/gpu-instances.tsv): not started, not made public" % (name, f))
                       continue
                   public.append("%s:amd64:%s" % (name, f))
-                  # a family's first type is waited for when there is no capacity
-                  # (15 minutes); the others are asked once
                   types = [t for g, t in pairs if g == f and (name not in only or t.split(".")[0] in only[name])]
                   if not types and pairs:
                       sys.exit("::error::row %s: none of the instance types is one of scripts/dist/gpu-instances.tsv" % name)
-                  boot += [{"row": name, "family": f, "instance": t, "wait": 0 if i else 900} for i, t in enumerate(types)]
+                  boot += [{"row": name, "family": f, "instance": t} for t in types]
           json.dump(boot, open("boot.json", "w"))
           open("public.txt", "w").write(" ".join(public))
           PY
@@ -165,13 +165,13 @@ jobs:
     needs: plan
     if: needs.plan.outputs.boot != '[]' && needs.plan.outputs.boot != ''
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 180
     permissions:
       contents: read
       id-token: write      # the role for the AMIs
     strategy:
       fail-fast: false
-      max-parallel: 5      # at most 40 vCPUs of the account's G quota
+      max-parallel: 14     # (ten of them fill the account's G quota)
       matrix:
         include: ${{ fromJSON(needs.plan.outputs.boot) }}
     env:
@@ -180,34 +180,41 @@ jobs:
       FAMILY: ${{ matrix.family }}
       INSTANCE_TYPE: ${{ matrix.instance }}
       AWS_REGION: us-west-2
+      CAPACITY_WAIT: 120      # seconds
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+      - &go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version-file: server/go.mod
           cache: false
-      - name: The program that checks the proof
+      - &tie
+        name: The program that checks the proof
         run: make tie
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - &expect
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: expect
           path: expect
-      - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
+      - &aws
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
         with:
           role-to-assume: ${{ vars.DIST_AMI_ROLE_ARN }}
           aws-region: us-west-2
-      - name: AMI of the row and family
+          role-duration-seconds: 7200
+      - &ami
+        name: AMI of the row and family
         run: |
           N="$PROJECT-$ROW-v$VERSION-amd64-$FAMILY"
           AMI=$(awk -v n="$N" '$1 == "us-west-2" && $2 == n { print $3 }' expect/amis.txt)
           case "$AMI" in ami-*) ;; *) echo "::error::no us-west-2 AMI named $N"; exit 1 ;; esac
           echo "AMI=$AMI" >> "$GITHUB_ENV"
           mkdir -p outcome; echo "$ROW $FAMILY $INSTANCE_TYPE none $AMI" > "outcome/$ROW-$FAMILY-$INSTANCE_TYPE"
-      - name: Launch
-        env:
-          CAPACITY_WAIT: ${{ matrix.wait }}   # seconds
+      - &launch
+        name: Launch
         run: |
           TOKEN=$(openssl rand -hex 16)
           echo "::add-mask::$TOKEN"
@@ -219,15 +226,16 @@ jobs:
                --tag-specifications "ResourceType=security-group,Tags=[{Key=Name,Value=tie-boot-v$VERSION}]" --query GroupId --output text)
           echo "SG=$SG" >> "$GITHUB_ENV"
           aws ec2 authorize-security-group-ingress --group-id "$SG" --protocol tcp --port 8443 --cidr "$MYIP/32" > /dev/null
-          printf 'TIE_TOKEN=%s\nTIE_ATTEST_OPEN=1\n' "$TOKEN" > userdata.txt
+          printf 'TIE_API_KEY=%s\nTIE_ATTEST_OPEN=1\n' "$TOKEN" > userdata.txt
           # every subnet of the default VPC in turn: GPU capacity differs by zone
           # (listed first: an error here fails the job, it is not "no capacity")
           ID=""
           SUBNETS=$(aws ec2 describe-subnets --filters "Name=vpc-id,Values=$VPC" Name=default-for-az,Values=true \
                     --query 'Subnets[].SubnetId' --output text)
           [ -n "$SUBNETS" ] || { echo "::error::no default subnets in $VPC"; exit 1; }
-          T0=$(date +%s)
+          T0=$(date +%s) END=$(($(date +%s) + 6600))      # (the role's login lasts for 7,200 s)
           while :; do
+            FULL=""
             for SUBNET in $SUBNETS; do
               if OUT=$(aws ec2 run-instances --image-id "$AMI" --instance-type "$INSTANCE_TYPE" --subnet-id "$SUBNET" \
                        --security-group-ids "$SG" --instance-initiated-shutdown-behavior terminate --associate-public-ip-address \
@@ -235,11 +243,18 @@ jobs:
                        --tag-specifications "ResourceType=instance,Tags=[{Key=Name,Value=tie-boot-v$VERSION}]" \
                        --query 'Instances[0].InstanceId' --output text 2>&1); then ID=$OUT; break; fi
               echo "$SUBNET: $OUT"
-              case $OUT in *InsufficientInstanceCapacity*|*Unsupported*) ;; *) rm -f userdata.txt; exit 1 ;; esac
+              case $OUT in
+              *InsufficientInstanceCapacity*|*Unsupported*) ;;
+              *VcpuLimitExceeded*) FULL=yes; break ;;
+              *) rm -f userdata.txt; exit 1 ;;
+              esac
             done
-            [ -z "$ID" ] && [ $(($(date +%s) - T0)) -lt "$CAPACITY_WAIT" ] || break
-            echo "no $INSTANCE_TYPE capacity in any zone, again in 60 s"
-            sleep 60
+            [ -z "$ID" ] || break
+            # the account's quota is in use: by the other boots, whose end is waited for.  That is no answer about capacity
+            [ -z "$FULL" ] || T0=$(date +%s)
+            [ $(($(date +%s) - T0)) -lt "$CAPACITY_WAIT" ] && [ "$(date +%s)" -lt "$END" ] || break
+            echo "$([ -n "$FULL" ] && echo "the account's GPU quota is in use" || echo "no $INSTANCE_TYPE capacity in any zone"), again in a minute"
+            sleep "${PAUSE:-60}"
           done
           rm -f userdata.txt
           if [ -z "$ID" ]; then
@@ -252,7 +267,9 @@ jobs:
           IP=$(aws ec2 describe-instances --instance-ids "$ID" --query 'Reservations[0].Instances[0].PublicIpAddress' --output text)
           echo "IP=$IP" >> "$GITHUB_ENV"
           echo "$ID ($INSTANCE_TYPE, $AMI) at $IP"
-      - name: Answer
+      - *aws          # (new, for the time that the answer takes)
+      - &answer
+        name: Answer
         if: env.ID != ''
         env:
           WAIT: "1500"   # the model is read cold from EBS at boot
@@ -268,14 +285,16 @@ jobs:
             aws ec2 get-console-output --instance-id "$ID" --latest --query Output --output text | tail -60 || true
             exit 1
           fi
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - &outcome
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
           name: outcome-${{ matrix.row }}-${{ matrix.family }}-${{ matrix.instance }}
           path: outcome/
           retention-days: 30   # (another run can name this one, shown_by)
           overwrite: true      # an earlier attempt's
-      - name: Terminate
+      - &terminate
+        name: Terminate
         if: always()
         run: |
           if [ -n "${ID:-}" ]; then
@@ -290,35 +309,33 @@ jobs:
             echo "::error::security group $SG not deleted"; exit 1
           fi
 
-  public:
-    name: make the GPU AMIs public
+  # Which images may be made public, and what had no capacity
+  so-far:
+    name: what has answered so far
     needs: [plan, boot]
-    if: >-
-      !cancelled() && inputs.make_public && needs.plan.result == 'success' &&
-      (needs.boot.result == 'success' || needs.boot.result == 'skipped')
+    if: "!cancelled() && needs.plan.result == 'success'"
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-    concurrency: public-amis   # with the release's public job: one counts the quota at a time
+    timeout-minutes: 10
     permissions:
-      contents: write      # upload the AMI lists
-      id-token: write      # the role for the AMIs
+      contents: read
       actions: read        # what the run of shown_by wrote down
+    outputs:
+      answered: ${{ steps.judge.outputs.answered }}
+      missing: ${{ steps.judge.outputs.missing }}
+      left: ${{ steps.judge.outputs.left }}
     env:
       VERSION: ${{ needs.plan.outputs.version }}
-      PUBLIC: ${{ needs.plan.outputs.public }}
-      BOOTS: ${{ needs.plan.outputs.boot }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        if: needs.boot.result == 'success'
+      - *checkout
+      - &outcomes
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        if: needs.boot.result != 'skipped'
         with:
           pattern: outcome-*
           path: outcome
           merge-multiple: true
       - name: No boots asked for, so what the named run wrote down
-        if: needs.boot.result == 'skipped'
+        if: needs.boot.result == 'skipped' && inputs.make_public
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -330,28 +347,46 @@ jobs:
             { echo "::error::run $SHOWN_BY is not one of this workflow at $GITHUB_REF_NAME ($IS)"; exit 1; }
           gh run download "$SHOWN_BY" --pattern 'outcome-*' --dir shown
           mkdir -p outcome; cp shown/*/* outcome/
-      - name: Which AMIs were started
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          name: expect
-          path: expect
-      - name: Every one of them answered on a GPU
+      - *expect
+      - &judge
+        name: Each image, and where it has answered
+        id: judge
+        env:
+          PUBLIC: ${{ needs.plan.outputs.public }}
+          BOOTS: ${{ needs.plan.outputs.boot }}
         run: |
-          cat outcome/* | tee -a "$GITHUB_STEP_SUMMARY"
+          mkdir -p outcome
           # shellcheck disable=SC2086
-          sh scripts/dist/ami-ids.sh proved expect/amis.txt outcome $PUBLIC
-      - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
-        with:
-          role-to-assume: ${{ vars.DIST_AMI_ROLE_ARN }}
-          aws-region: us-west-2
-      - name: Public, as the quota allows
+          python3 scripts/dist/gpu-outcomes.py expect/amis.txt outcome "$BOOTS" $PUBLIC >> "$GITHUB_OUTPUT" 2> table.md || { cat table.md; exit 1; }
+          cat table.md; { echo; cat table.md; } >> "$GITHUB_STEP_SUMMARY"
+
+  public:
+    name: make the GPU AMIs public
+    needs: [plan, so-far]
+    if: "!cancelled() && inputs.make_public && needs.so-far.outputs.answered != ''"
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency: public-amis   # with the release's public job: one counts the quota at a time
+    permissions:
+      contents: write      # upload the AMI lists
+      id-token: write      # the role for the AMIs
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      PUBLIC: ${{ needs.so-far.outputs.answered }}
+    steps:
+      - *checkout
+      - *expect
+      - *aws
+      - &public
+        name: Public, as the quota allows
         env:
           PUBLISH_REGIONS: ${{ vars.DIST_AMI_REGIONS || 'us-west-2' }}
           SHARE_SNAPSHOTS: ${{ vars.DIST_AMI_SHARE_SNAPSHOTS }}
         run: |
           # shellcheck disable=SC2086
           PUBLISH=yes AMI_IDS=expect/amis.txt sh scripts/dist/public-amis.sh $PUBLIC
-      - name: AMI lists to the release
+      - &lists
+        name: AMI lists to the release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -361,3 +396,94 @@ jobs:
             sh scripts/ci/retry.sh gh release upload "v$VERSION" --clobber "$f"
             { echo; echo '```'; cat "$f"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           done
+
+  # What had no capacity, once more and side by side, when the others are public
+  again:
+    name: again ${{ matrix.row }} ${{ matrix.family }} ${{ matrix.instance }}
+    needs: [plan, so-far, public]
+    if: "!cancelled() && needs.so-far.result == 'success' && needs.so-far.outputs.missing != '[]'"
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    permissions:
+      contents: read
+      id-token: write      # the role for the AMIs
+    strategy:
+      fail-fast: false
+      max-parallel: 14
+      matrix:
+        include: ${{ fromJSON(needs.so-far.outputs.missing) }}
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      ROW: ${{ matrix.row }}
+      FAMILY: ${{ matrix.family }}
+      INSTANCE_TYPE: ${{ matrix.instance }}
+      AWS_REGION: us-west-2
+      CAPACITY_WAIT: 6500     # seconds
+    steps:
+      - *checkout
+      - *go
+      - *tie
+      - *expect
+      - *aws
+      - *ami
+      - *launch
+      - *aws
+      - *answer
+      - *outcome
+      - *terminate
+
+  in-the-end:
+    name: what has answered in the end
+    needs: [plan, boot, so-far, again]
+    if: "!cancelled() && needs.so-far.result == 'success' && needs.again.result != 'skipped'"
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      answered: ${{ steps.judge.outputs.answered }}
+      missing: ${{ steps.judge.outputs.missing }}
+      left: ${{ steps.judge.outputs.left }}
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - *checkout
+      - *outcomes      # (a second boot's word stands in the place of the first one's)
+      - *expect
+      - *judge
+
+  public-again:
+    name: make those public that answered later
+    needs: [plan, so-far, in-the-end]
+    if: "!cancelled() && inputs.make_public && needs.in-the-end.outputs.answered != '' && needs.in-the-end.outputs.answered != needs.so-far.outputs.answered"
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency: public-amis   # with the release's public job: one counts the quota at a time
+    permissions:
+      contents: write      # upload the AMI lists
+      id-token: write      # the role for the AMIs
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      PUBLIC: ${{ needs.in-the-end.outputs.answered }}
+    steps:
+      - *checkout
+      - *expect
+      - *aws
+      - *public
+      - *lists
+
+  missing:
+    name: every image has answered
+    needs: [plan, so-far, in-the-end]
+    if: "!cancelled() && needs.so-far.result == 'success'"
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      LEFT: ${{ needs.in-the-end.result == 'skipped' && needs.so-far.outputs.left || needs.in-the-end.outputs.left }}
+      MISSING: ${{ needs.in-the-end.result == 'skipped' && needs.so-far.outputs.missing || needs.in-the-end.outputs.missing }}
+    steps:
+      - name: What is missing
+        run: |
+          printf '%s' "$MISSING" | jq -r '.[] | "::warning::no capacity for two hours: \(.row) \(.family) has not been seen on \(.instance)"'
+          for X in $LEFT; do echo "::error::${X%%:*} ${X##*:} stays private: it answered on none of its cards, or failed on one"; done
+          [ -z "$LEFT" ]

@@ -11,9 +11,9 @@
 #                     256 tokens (they reason first): a non-empty answer. The
 #                     no-OS images take no reasoning_effort: asked again
 #                     without it, with 1,024 tokens
-#   any other row     POST /v1/chat/completions: a non-empty answer; with
-#                     TAIL="N ...", then a prompt of exactly N tokens for
-#                     each. A GPU engine
+#   any other row     POST /v1/chat/completions: a non-empty answer
+#   TAIL="N ..."      a row that chats, one that reasons first too: then a
+#                     prompt of exactly N tokens for each. A GPU engine
 #                     takes a prompt in chunks of 512, so 513 ends in a chunk
 #                     of one token (gpu-amis.yml): v0.8.2's logits there were
 #                     all 0 on an L4, which reads as an answer that starts
@@ -21,14 +21,14 @@
 #                     where Qwen3.5's decode attention changes kernels: v0.8.2
 #                     hung there
 # URL is where the server listens, e.g. http://127.0.0.1:8080. While the
-# image starts, tries again every 10 s, until it has waited WAIT seconds
-# (default 600) between tries. A question that the server refuses (400) is
+# image starts, tries again every 10 s, for WAIT seconds
+# (default 600). A question that the server refuses (400) is
 # an error at once: no wait changes that.
 #   TOKEN   the bearer token, if the server wants one
 #   PIN     https: the SHA-256 of the key that the server has to have, in base64, as curl's
 #           --pinnedpubkey takes it. The token goes to no other (config.sh, prove and
 #           console_pin, get it from the evidence or the console)
-#   TAIL    the lengths in tokens of a chat row's further prompts (none if unset)
+#   TAIL    the lengths in tokens of a chat row's further prompts (none if unset; refused for a row that doesn't chat)
 . "$(dirname "$0")/config.sh"
 [ $# -eq 2 ] || die "usage: smoke.sh ROW URL   (TOKEN, WAIT, TAIL)"
 row "$1"
@@ -64,7 +64,7 @@ request() {
 		-d '{"messages":[{"role":"user","content":"Say hello."}],"max_tokens":16}' ;;
 	tail) curl "$@" -H 'Content-Type: application/json' "$URL/v1/chat/completions" \
 		-d "$(python3 -c 'import json, sys
-print(json.dumps({"messages": [{"role": "user", "content": "Say hello." + " word" * int(sys.argv[1])}], "max_tokens": 16, "temperature": 0}))' "$WORDS")" ;;
+print(json.dumps({"messages": [{"role": "user", "content": "Say hello." + " word" * int(sys.argv[1])}], "temperature": 0, **json.loads("{%s}" % sys.argv[2])}))' "$WORDS" "$ROOM")" ;;
 	reasoning) curl "$@" -H 'Content-Type: application/json' "$URL/v1/chat/completions" \
 		-d "{\"messages\":[{\"role\":\"user\",\"content\":\"Say hello.\"}],$EFFORT}" ;;
 	esac
@@ -111,6 +111,7 @@ EFFORT='"reasoning_effort":"low","max_tokens":256'
 # tail: the prompt of TAIL tokens. " word" is one token to these models'
 # tokenizers; the count the server gives back sets how many
 tail_prompt() {
+	if [ "$WHAT" = reasoning ]; then ROOM=$EFFORT; elif [ "$WHAT" = chat ]; then ROOM='"max_tokens":16'; fi     # (WHAT is tail from the second length on)
 	WHAT=tail WORDS=$((TAIL - 50))
 	for _ in 1 2 3 4; do
 		ask > /dev/null || die "$ROW: no answer to a prompt of about $TAIL tokens"
@@ -131,13 +132,16 @@ while :; do
 	if CODE=$(ask 2>/dev/null); then
 		check || die "$ROW: $WHAT: the answer is wrong: $(head -c 400 "$OUT")"
 		say "$ROW answered after $(( $(date +%s) - t0 )) s"
-		[ "$WHAT" != chat ] || [ -z "${TAIL:-}" ] || for TAIL in $TAIL; do tail_prompt; done
+		[ -z "${TAIL:-}" ] || case $WHAT in
+		chat|reasoning) for TAIL in $TAIL; do tail_prompt; done ;;
+		*) die "$ROW: TAIL asks for longer prompts, and this row answers none" ;;
+		esac
 		exit 0
 	fi
 	if [ "$CODE" = 400 ]; then
 		case $WHAT:$EFFORT in reasoning:*reasoning_effort*) EFFORT='"max_tokens":1024'; continue ;; esac
 		die "$ROW: $URL refuses the question (400)"
 	fi
-	[ "$waited" -lt "$WAIT" ] || die "$ROW: no answer from $URL in $WAIT s"
+	[ "$waited" -lt "$WAIT" ] && [ $(($(date +%s) - t0)) -lt "$WAIT" ] || die "$ROW: no answer from $URL in $WAIT s"
 	sleep 10; waited=$((waited + 10))
 done

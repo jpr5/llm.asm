@@ -5,6 +5,7 @@ gone when no snapshot has it any more.  A block that a snapshot lacks doesn't re
 import hashlib
 import json
 import os
+import pathlib
 import shutil
 import subprocess
 import sys
@@ -157,7 +158,7 @@ class Share(unittest.TestCase):
                     b = g.read()
                 f.write("\t".join(["r/m", "c", "m%d.gguf" % i, hashlib.sha256(b).hexdigest(), str(len(b))] + ["ple"] * (i > 0)) + "\n")
 
-    def image(self, name, efi, cfg="a=1\n", model=None, ple=None, part=3 * BLOCK, **env):
+    def image(self, name, efi, cfg="trace=0\n", model=None, ple=None, part=3 * BLOCK, **env):
         """As scripts/gpu/image.sh makes it: the check files name a part size at byte 24."""
         crc = self.file("crc", bytes(24) + part.to_bytes(4, "little") + bytes(100))
         lic = self.path("lic")
@@ -178,8 +179,11 @@ class Share(unittest.TestCase):
         self.load()
         return p.stdout.strip()
 
-    def child(self, img, name="n", **k):
-        return self.share("child", img, ROW, "--region", REGION, "--name", name, "--tag", "tie:row=" + ROW, **k)
+    def child(self, img, *more, name="n", **k):
+        return self.share("child", img, ROW, "--region", REGION, "--name", name, "--tag", "tie:row=" + ROW, *more, **k)
+
+    def regions(self, img):
+        return [(int(at), int(n), h) for at, n, h in (r.split(":") for r in self.share("regions", img).split(","))]
 
     def whole(self, img):
         """The image as import-snapshot writes it."""
@@ -408,12 +412,13 @@ class Share(unittest.TestCase):
         add(0, "ga10x", first, img)
         for v in range(1, 5):
             for fam in ("ga10x", "ad10x"):
-                x = self.image("%d%s.img" % (v, fam), (b"%d%s" % (v, fam.encode())) * 100000, cfg="v=%d" % v)
+                x = self.image("%d%s.img" % (v, fam), (b"%d%s" % (v, fam.encode())) * 100000, cfg="slots=%d" % v)
                 add(v, fam, self.child(x), x)
         r = self.path("repo/scripts/dist")
         shutil.copytree(HERE, r)
         os.makedirs(self.path("repo/server"))
         shutil.copy(REPO + "/server/exact.version", self.path("repo/server"))
+        shutil.copy(REPO + "/scripts/clock.sh", self.path("repo/scripts"))
         subprocess.run(["git", "init", "-q", self.path("repo")], check=True)
         p = subprocess.run(["sh", r + "/prune-amis.sh", REGION], env=dict(self.env, KEEP="2", VERSION="0.9.4", PUBLISH="yes", EXACT_SUPPORT=self.support()), capture_output=True, text=True)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
@@ -436,20 +441,31 @@ class Share(unittest.TestCase):
             head = [x for x in f if x.startswith("#")]
         return self.file("support.tsv", "".join(head).encode())
 
-    def publish(self, **env):
+    def publish(self, damage=None, **env):
         r = self.path("repo")
         if not os.path.isdir(r):
-            for d in ("scripts/dist", "scripts/ci", "scripts/gpu", "gpu"):
+            for d in ("scripts/dist", "scripts/ci", "scripts/gpu", "gpu", "server/internal/settings"):
                 shutil.copytree(os.path.join(REPO, d), os.path.join(r, d), ignore=shutil.ignore_patterns("*.asm", "*.inc", "*.gguf"))
+            shutil.copy(REPO + "/scripts/clock.sh", r + "/scripts")
             self.file("repo/scripts/gpu/firmware.sh", b"exit 0\n")
             subprocess.run(["git", "init", "-q", r], check=True)
-        img = self.image("tie-%s-v0.9.9-amd64-nvidia-ad10x.img" % ROW, b"P" * 100000, cfg="mode=server\nmodel=MODEL.GGUF\nport=8080\nname=x\n")
+        img = self.image("tie-%s-v0.9.9-amd64-nvidia-ad10x.img" % ROW, b"P" * 100000, cfg="mode=server\nmodel_path=MODEL.GGUF\nport=8080\nmodel_name=x\n")
         with open(img + ".sha256", "w") as f:
             f.write("%s  %s\n" % (sha(img), os.path.basename(img)))
+        if damage:
+            with open(img, "r+b") as f:
+                f.seek(damage(img))
+                b = f.read(1)
+                f.seek(-1, 1)
+                f.write(bytes([b[0] ^ 1]))
         p = subprocess.run(["sh", r + "/scripts/dist/publish-aws.sh", ROW], capture_output=True, text=True, env=dict(
             self.env, IMG=img, GPU_FAMILY="nvidia-ad10x", RAW_ARCH="amd64", BUCKET="b", VERSION="0.9.9", VISIBILITY="private", PUBLISH="yes", COPYRIGHT_NOTICE="x", **env))
-        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.load()
+        if damage:
+            self.assertNotEqual(p.returncode, 0, p.stdout + p.stderr)
+            self.assertEqual(self.state["amis"], {})
+            return p.stdout + p.stderr
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         (ami,) = self.state["amis"].values()
         self.same(ami["snap"], img)
         return p.stdout + p.stderr
@@ -459,6 +475,23 @@ class Share(unittest.TestCase):
         n = len(self.calls("s3 cp"))
         self.assertIn("on top of its model's base", self.publish())
         self.assertEqual(len(self.calls("s3 cp")), n)
+
+    def test_an_image_changed_after_its_sum_was_written(self):
+        """One bit of the model, one beside it: found by the read before anything is made, and no snapshot is started."""
+        self.make_base()
+        n = set(self.state["snaps"])
+        for where in (lambda img: self.regions(img)[0][0] + 3 * BLOCK, lambda img: pathlib.Path(img).read_bytes().index(b"P" * 1000)):
+            self.assertIn("does not match its checksum", self.publish(damage=where))
+            self.assertEqual(set(self.state["snaps"]), n)
+
+    def test_regions_told(self):
+        self.make_base()
+        x = self.image("t.img", b"T" * 1000)
+        text = ",".join("%d:%d:%s" % r for r in self.regions(x))
+        self.same(self.child(x, "--regions", self.file("r", text.encode() + b"\n")), x)
+        at, n, h = self.regions(x)[0]
+        for wrong, says in (("", "not what"), ("x", "not what"), (text + ",", "not what"), ("%d:%d:%s" % (at, n, "0" * 64), "not the one"), ("%d:%d:%s" % (at + 512, n, h), "another place")):
+            self.child(x, "--regions", self.file("r", wrong.encode()), status=3, says=says)
 
     def test_the_release_without_a_base_writes_it_whole(self):
         self.assertIn("written whole", self.publish())

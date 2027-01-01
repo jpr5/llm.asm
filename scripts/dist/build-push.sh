@@ -12,11 +12,15 @@
 #                  takes none: its server image (target server-fetch) carries
 #                  the URL, size and sha256 of its pin file and downloads the
 #                  file on first start.
-#   BUILD_MANIFEST=FILE  the build manifest of tie build: copied into
+#   TIE_BUILD_MANIFEST=FILE  the build manifest of tie build: copied into
 #                  /licenses as BUILD.JSON (licenses.sh), its sha256 in the label
 #                  LABEL_NS.build.manifest.sha256 and in the model attestation.
 #                  tie build is the way in: it checks the model file,
 #                  records the reference answer and calls this script.
+#   STEERING=0     an image without the module that steers a model (docs/STEERING.md), for a
+#                  build of your own; label LABEL_NS.build.steering. Default 1.
+#   SPLITTING=1    an image with the module that runs one model on several machines
+#                  (docs/MODELS.md); label LABEL_NS.build.splitting. Default 0.
 #   ATTEST=0       a server image without the code for attestation
 #                  (docs/ATTESTATION.md), for a build of your own; label
 #                  LABEL_NS.build.attest. Default 1.
@@ -65,6 +69,7 @@ case $KIND in server|eval) ;; *) die "KIND is server or eval" ;; esac
 [ "$KIND" = server ] || ATTEST=0
 : "${ATTEST:=1}"
 case $ATTEST in 0|1) ;; *) die "ATTEST is 0 or 1" ;; esac
+ATTESTATION=$ATTEST; top=$REPO; . "$REPO/scripts/modules.sh"
 has_form "$KIND" || die "row $ROW has no $KIND image (forms: $R_FORMS)"
 dist_names; dist_version; dist_revision; tags "$KIND"
 need_tool docker "with the buildx plugin"
@@ -111,10 +116,11 @@ STAGE="$WORK/weights-$KIND"
 if [ "$R_KIND" = fetch ]; then
 	SHA=$PIN_SHA BYTES=$PIN_SIZE EXT=${PIN_FILE##*.}
 	say "# no weights in the image: it downloads $PIN_URL ($BYTES bytes, sha256 $SHA) on first start"
-	[ -z "$PLE_URL" ] || say "# and its PLE table $PLE_URL ($PLE_SIZE bytes, sha256 $PLE_SHA)"
+	[ -z "$TIE_PLE_URL" ] || say "# and its PLE table $TIE_PLE_URL ($TIE_PLE_SIZE bytes, sha256 $PLE_SHA)"
+	[ -z "$TIE_MTP_URL" ] || say "# and its guessing layer $TIE_MTP_URL ($TIE_MTP_SIZE bytes, sha256 $MTP_SHA)"
 else
 	SHA=$(sha256_of "$WEIGHTS")
-	BYTES=$(wc -c < "$WEIGHTS" | tr -d ' ')
+	BYTES=$(bytes_of "$WEIGHTS")
 	say "# weights $WEIGHTS: $BYTES bytes, sha256 $SHA"
 	EXT=${WEIGHTS##*.}
 fi
@@ -138,18 +144,20 @@ fi
 
 # the build manifest of tie build, if any
 MANIFEST_SHA=""
-if [ -n "${BUILD_MANIFEST:-}" ]; then
-	[ -f "$BUILD_MANIFEST" ] || die "BUILD_MANIFEST=$BUILD_MANIFEST is not a file"
-	MANIFEST_SHA=$(sha256_of "$BUILD_MANIFEST")
-	say "# build manifest $BUILD_MANIFEST: sha256 $MANIFEST_SHA"
+if [ -n "${TIE_BUILD_MANIFEST:-}" ]; then
+	[ -f "$TIE_BUILD_MANIFEST" ] || die "TIE_BUILD_MANIFEST=$TIE_BUILD_MANIFEST is not a file"
+	MANIFEST_SHA=$(sha256_of "$TIE_BUILD_MANIFEST")
+	say "# build manifest $TIE_BUILD_MANIFEST: sha256 $MANIFEST_SHA"
 fi
 # the attestation sign.sh attaches, written beside the digest
 model_json() {
 	_ple=""
-	[ -z "${PLE_URL:-}" ] || _ple=$(printf ',"ple":{"bytes":%s,"sha256":"%s","upstream":"%s","upstream_revision":"%s"}' "$PLE_SIZE" "$PLE_SHA" "$PLE_REPO" "$PLE_COMMIT")
-	printf '{"row":"%s","kind":"%s","model":"%s","quant":"%s","format":"%s","bytes":%s,"sha256":"%s","upstream":"%s","upstream_revision":"%s","extra_upstream":"%s","extra_upstream_revision":"%s","version":"%s","revision":"%s","licenses":"%s"%s%s}\n' \
+	[ -z "${TIE_PLE_URL:-}" ] || _ple=$(printf ',"ple":{"bytes":%s,"sha256":"%s","upstream":"%s","upstream_revision":"%s"}' "$TIE_PLE_SIZE" "$PLE_SHA" "$PLE_REPO" "$PLE_COMMIT")
+	_mtp=""
+	[ -z "${TIE_MTP_URL:-}" ] || _mtp=$(printf ',"mtp":{"bytes":%s,"sha256":"%s","upstream":"%s","upstream_revision":"%s"}' "$TIE_MTP_SIZE" "$MTP_SHA" "$MTP_REPO" "$MTP_COMMIT")
+	printf '{"row":"%s","kind":"%s","model":"%s","quant":"%s","format":"%s","bytes":%s,"sha256":"%s","upstream":"%s","upstream_revision":"%s","extra_upstream":"%s","extra_upstream_revision":"%s","version":"%s","revision":"%s","licenses":"%s"%s%s%s}\n' \
 		"$ROW" "$KIND" "$R_MODEL" "$R_QUANT" "$EXT" "$BYTES" "$SHA" "$R_UPSTREAM" "$MODEL_REVISION" "$R_EXTRA" "$EXTRA_REVISION" "$VERSION" "$REVISION" "$LICENSES" \
-		"$_ple" "${MANIFEST_SHA:+,\"build_manifest_sha256\":\"$MANIFEST_SHA\"}" > "$WORK/$KIND.model.json"
+		"$_ple" "$_mtp" "${MANIFEST_SHA:+,\"build_manifest_sha256\":\"$MANIFEST_SHA\"}" > "$WORK/$KIND.model.json"
 }
 WLIC=$(weights_license)
 LICENSES="MIT AND $WLIC"
@@ -233,23 +241,33 @@ label "$LABEL_NS.model.upstream" "$R_UPSTREAM${MODEL_REVISION:+@$MODEL_REVISION}
 [ -n "$RUN_URL" ] && label "$LABEL_NS.build.run" "$RUN_URL"
 [ -n "$MANIFEST_SHA" ] && label "$LABEL_NS.build.manifest.sha256" "$MANIFEST_SHA"
 [ "$KIND" = server ] && label "$LABEL_NS.build.attest" "$ATTEST"
+[ "$KIND" != server ] || for m in $MODULE_LABELS; do label "$LABEL_NS.build.${m%%=*}" "${m#*=}"; done
 flag --build-context; flag "licenses=$LIC"
 flag --build-arg; flag "MODEL_ARCH=$R_ARCH"
-if [ "$R_KIND" = kev ] && [ "$KIND" = server ]; then flag --build-arg; flag "KEV_HEAD=/model/model.asmbin.kev"; fi
+if [ "$R_KIND" = kev ] && [ "$KIND" = server ]; then flag --build-arg; flag "TIE_KEV_HEAD=/model/model.asmbin.kev"; fi
 if [ "$R_KIND" = fetch ]; then
 	label "$LABEL_NS.model.url" "$PIN_URL"
-	flag --build-arg; flag "MODEL_URL=$PIN_URL"
-	flag --build-arg; flag "MODEL_SHA256=$PIN_SHA"
-	flag --build-arg; flag "MODEL_SIZE=$PIN_SIZE"
+	flag --build-arg; flag "TIE_MODEL_URL=$PIN_URL"
+	flag --build-arg; flag "TIE_MODEL_SHA256=$PIN_SHA"
+	flag --build-arg; flag "TIE_MODEL_SIZE=$PIN_SIZE"
 	flag --build-arg; flag "MODEL_FILE=$PIN_FILE"
-	if [ -n "$PLE_URL" ]; then
+	if [ -n "$TIE_PLE_URL" ]; then
 		label "$LABEL_NS.model.ple.sha256" "$PLE_SHA"
-		label "$LABEL_NS.model.ple.bytes" "$PLE_SIZE"
-		label "$LABEL_NS.model.ple.url" "$PLE_URL"
-		flag --build-arg; flag "PLE_URL=$PLE_URL"
-		flag --build-arg; flag "PLE_SHA256=$PLE_SHA"
-		flag --build-arg; flag "PLE_SIZE=$PLE_SIZE"
+		label "$LABEL_NS.model.ple.bytes" "$TIE_PLE_SIZE"
+		label "$LABEL_NS.model.ple.url" "$TIE_PLE_URL"
+		flag --build-arg; flag "TIE_PLE_URL=$TIE_PLE_URL"
+		flag --build-arg; flag "TIE_PLE_SHA256=$PLE_SHA"
+		flag --build-arg; flag "TIE_PLE_SIZE=$TIE_PLE_SIZE"
 		flag --build-arg; flag "PLE_FILE=$PLE_FILE"
+	fi
+	if [ -n "$TIE_MTP_URL" ]; then
+		label "$LABEL_NS.model.mtp.sha256" "$MTP_SHA"
+		label "$LABEL_NS.model.mtp.bytes" "$TIE_MTP_SIZE"
+		label "$LABEL_NS.model.mtp.url" "$TIE_MTP_URL"
+		flag --build-arg; flag "TIE_MTP_URL=$TIE_MTP_URL"
+		flag --build-arg; flag "TIE_MTP_SHA256=$MTP_SHA"
+		flag --build-arg; flag "TIE_MTP_SIZE=$TIE_MTP_SIZE"
+		flag --build-arg; flag "MTP_FILE=$MTP_FILE"
 	fi
 fi
 flag --provenance=mode=max
@@ -269,8 +287,9 @@ if [ -n "${BUILD_PLATFORMS:-}" ]; then
 	PLATS=$BUILD_PLATFORMS
 	say "# only $PLATS of $R_PLATFORMS (BUILD_PLATFORMS)"
 fi
-set -- make -C "$REPO" "image-$KIND-multi" "IMAGE=$IMAGE" "WEIGHTS=$STAGE" "MODEL_NAME=$R_MODEL" \
-	"PLATFORMS=$PLATS" "DOCKER_FLAGS=$FLAGS" "ATTEST=$ATTEST"
+set -- make -C "$REPO" "image-$KIND-multi" "IMAGE=$IMAGE" "WEIGHTS=$STAGE" "TIE_MODEL_NAME=$R_MODEL" \
+	"PLATFORMS=$PLATS" "DOCKER_FLAGS=$FLAGS"
+for m in $MODULE_ARGS; do set -- "$@" "$m"; done
 [ "$R_KIND" = fetch ] && set -- "$@" SERVER_TARGET=server-fetch
 if [ -n "$PUSH" ]; then set -- "$@" PUSH=1; else set -- "$@" "OCI_OUT=$OCI_OUT"; fi
 run "$@"

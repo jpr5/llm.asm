@@ -1,5 +1,6 @@
-# gpu-instances.tsv -- on which NVIDIA card at AWS a row of models.tsv has run, by the kind of machine: g5 (A10G), g6 (L4), g6e (L40S),
+# gpu-instances.tsv -- the NVIDIA cards that tie start takes at AWS for a row of models.tsv, by the kind of machine: g5 (A10G), g6 (L4), g6e (L40S),
 # g7 (RTX PRO 4500 Blackwell), g7e (RTX PRO 6000 Blackwell).
+# On which cards a model has run stands in server/internal/cards/cards.tsv; a card that isn't there for the model can't be here (ci-tree-cards).
 # tie start takes the first one by itself, and refuses the cards that aren't named (start-images.py puts this into images.json).  First: the cheapest
 # card on which the model writes 20 tokens a second or more.  -: none yet.  A line is the row of models.tsv, no_os and container, tab-separated:
 #   no_os      the image without an operating system, only where the row has run in exact mode, which the image proves.  gpu-amis.yml starts and

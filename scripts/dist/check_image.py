@@ -9,6 +9,7 @@ mirrors and signs it (release.yml). For each platform it checks
                 here, and nothing else is in it. No link, no device, nothing that runs as another user
   the programs  static, so there is no loader and no library to look for. The server is the one that was
                 built for such an image: its build tags, and no module but those of attestation
+  tie build     takes the layers whose programs are those that run here (parts.py): none that another layer covers
   the start     user 65532, /server or the engine alone, and no setting that isn't named here
 
 and prints every fault it finds. Whoever adds a file or a setting to an image adds it here too.
@@ -23,6 +24,9 @@ import struct
 import subprocess
 import sys
 import tarfile
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import parts  # noqa: E402
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 PROGRAMS = ("server", "asm-llm", "tie-gpu")
@@ -76,6 +80,20 @@ def server_faults(b, arch, fetch, gpu=False):
     return bad
 
 
+def taken(ref, platform):
+    """{program: sha256} of what parts.py would take out of this image for tie build, or for the list of parts"""
+    reg, images = parts.images(ref)
+    return {n: x["sha256"] for p, d in images if p == platform for n, x in parts.programs(reg, d["layers"])[0].items()}
+
+
+def taken_faults(files, took):
+    """files: {name: bytes} of the programs that run in the image, all of its layers applied; took: taken()"""
+    runs = {n: hashlib.sha256(b).hexdigest() for n, b in files.items()}
+    return ["/%s: tie build would take another one than runs in this image, from a layer that a later one covers" % n if n in runs and n in took else
+            "/%s: %s" % (n, "is in no layer of its own, so tie build can't take it" if n in runs else "tie build would take one that this image doesn't show")
+            for n in sorted(set(runs) | set(took)) if runs.get(n) != took.get(n)]
+
+
 def row_of(name):
     with open(os.path.join(ROOT, "scripts", "dist", "models.tsv")) as f:
         head = f.readline().rstrip("\n").split("\t")
@@ -97,17 +115,17 @@ def problems(image, row, kind, arch):
     if kind == "server":
         expect.add("server")
         texts.add("GO-LICENSE.TXT")
-        settings |= {"LISTEN", "ENGINE_PATH", "MODEL_PATH", "MODEL_NAME"}
+        settings |= {"TIE_LISTEN", "TIE_ENGINE_PATH", "TIE_MODEL_PATH", "TIE_MODEL_NAME"}
     if fetch:
         texts |= {"MPL-2.0.TXT", "CA-CERTIFICATES.TXT"}
         expect.add("etc/ssl/certs/ca-certificates.crt")
-        settings |= {"MODEL_URL", "MODEL_SHA256", "MODEL_SIZE", "PLE_PATH", "PLE_URL", "PLE_SHA256", "PLE_SIZE", "CTX_LEN"}
+        settings |= {"TIE_MODEL_URL", "TIE_MODEL_SHA256", "TIE_MODEL_SIZE", "TIE_PLE_PATH", "TIE_PLE_URL", "TIE_PLE_SHA256", "TIE_PLE_SIZE", "TIE_MTP_PATH", "TIE_MTP_URL", "TIE_MTP_SHA256", "TIE_MTP_SIZE", "TIE_CTX_LEN"}
         want("models" in image["dirs"] and not [n for n in files if n.startswith("models/")], "/models is not an empty folder")
     else:
         expect.add("model/model.asmbin")
         if kind == "server":
             expect.add("model/model.asmbin.crc")
-            settings.add("KEV_HEAD")
+            settings.add("TIE_KEV_HEAD")
         if kev:
             expect.add("model/model.asmbin.kev")
     expect |= {"licenses/" + t for t in texts}
@@ -124,7 +142,7 @@ def problems(image, row, kind, arch):
         bad += server_faults(files["server"].get("bytes", b""), arch, fetch)
     env = dict(e.split("=", 1) for e in config.get("Env") or [])
     want(not set(env) - settings, "settings that nobody asked for: " + " ".join(sorted(set(env) - settings)))
-    want(bool(env.get("KEV_HEAD")) == kev, "KEV_HEAD is %r" % env.get("KEV_HEAD"))
+    want(bool(env.get("TIE_KEV_HEAD")) == kev, "TIE_KEV_HEAD is %r" % env.get("TIE_KEV_HEAD"))
     want(config.get("User") == "65532:65532", "runs as user %r" % config.get("User"))
     start = {"server": (["/server"], None), "eval": (["/asm-llm", "-m", "/model/model.asmbin"], ["--chat"])}[kind]
     want((config.get("Entrypoint"), config.get("Cmd") or None) == start, "starts %r %r" % (config.get("Entrypoint"), config.get("Cmd")))
@@ -171,6 +189,11 @@ def main():
         if c.wait():
             sys.exit("check_image.py: crane export failed")
         bad = problems(image, a.row, a.kind, p.split("/")[1])
+        if a.kind == "server":
+            try:
+                bad += taken_faults({n: f["bytes"] for n, f in image["files"].items() if "bytes" in f}, taken(a.ref, p))
+            except (parts.Refused, OSError, ValueError, KeyError) as e:
+                bad.append("tie build couldn't read it: %s" % e)
         failed += len(bad)
         for b in bad:
             print("check_image.py: %s: %s" % (p, b), file=sys.stderr)

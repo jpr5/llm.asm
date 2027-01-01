@@ -26,8 +26,8 @@ if [ -n "${MADE:-}" ] && [ -z "$DRY_RUN" ]; then
 	case $MADE_SHA in *[!0-9a-f]*|"") die "$MADE has no sha256" ;; esac
 	[ ${#MADE_SHA} -eq 64 ] || die "$MADE has no sha256"
 fi
-[ -n "$DRY_RUN" ] || rm -f "$D/$F.sigstore.json"   # not one of an earlier run
-retry gh release download "v$VERSION" --dir "$D" --clobber -p "$F.gz" -p "$F.gz.part-*" -p "$F.sha256" -p "$F.sigstore.json"
+[ -n "$DRY_RUN" ] || rm -f "$D/$F.sigstore.json" "$D/$F.sha256.sigstore.json"   # not one of an earlier run
+retry gh release download "v$VERSION" --dir "$D" --clobber -p "$F.gz" -p "$F.gz.part-*" -p "$F.sha256" -p "$F.sigstore.json" -p "$F.sha256.sigstore.json"
 [ -z "$DRY_RUN" ] || exit 0
 cd "$D" || exit 1
 if [ ! -f "$F.gz" ]; then
@@ -44,4 +44,4 @@ if [ -n "${MADE:-}" ]; then
 fi
 # a release's images are signed: one without its bundle is not taken for a cloud image
 [ -f "$F.sigstore.json" ] || [ "${CHECKSUM_ONLY:-}" = 1 ] || die "release v$VERSION has no signature for $F ($F.sigstore.json)"
-say "$D/$F ($(wc -c < "$F") bytes)"
+say "$D/$F ($(bytes_of "$F") bytes)"

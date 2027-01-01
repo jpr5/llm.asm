@@ -6,7 +6,8 @@
 #      `gh repo edit` command that fixes it: the workflow's token may read
 #      them, not change them.
 #   2. With vVERSION: CHANGELOG.md has an entry for it, a line
-#      "## vVERSION (Month D, YYYY)" with text under it.
+#      "## vVERSION (Month D, YYYY)" with text under it, and changelog.d has
+#      no entries left (scripts/changelog.py fold).
 #   3. exact-support.tsv fits the exact version of this tree, and names vVERSION
 #      if that is a release of an exact version with support
 #      (exact-support.sh check; EXACT_SUPPORT as there).
@@ -56,6 +57,10 @@ if tag:
         text.append(l.strip())
     if not any(text):
         bad.append("CHANGELOG.md has no entry for %s: a line \"## %s (Month D, YYYY)\" with text under it" % (tag, tag))
+    entries = os.path.join(os.path.dirname(changelog), "changelog.d")
+    left = sorted(set(os.listdir(entries)) - {"README.md"}) if os.path.isdir(entries) else []
+    if left:
+        bad.append("changelog.d still has %s: python3 scripts/changelog.py fold %s \"Month D, YYYY\"" % (", ".join(left), tag))
 
 for b in bad:
     print("check-release.sh: " + b, file=sys.stderr)

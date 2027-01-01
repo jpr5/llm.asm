@@ -10,11 +10,14 @@
 #      model, quantization, sha256 of the weights, upstream, licences;
 # and then lists the provenance and SBOM attestations buildx attached, if
 # docker is at hand. --raw checks FILE against FILE.sha256 and against the
-# signature bundle FILE.sigstore.json, or, for a file of 12 GB and more, the
-# bundle of its checksum, FILE.sha256.sigstore.json. The checksum shows that the download is
-# whole; only the signature shows who made the file. So without the bundle
-# --raw fails, unless CHECKSUM_ONLY=1 says that the checksum is enough (an image
-# you built yourself).
+# signature bundles FILE.sigstore.json (of the file; not for one of 12 GB and more) and
+# FILE.sha256.sigstore.json (of its checksum, which has its name in it). The checksum
+# shows that the download is whole; only a signature shows who made the file, and only
+# the second one that it is the file of this name and not another of the same release.
+# So without them --raw fails, unless CHECKSUM_ONLY=1 says that the checksum is
+# enough (an image you built yourself). Releases before v0.9.4 have only the first for
+# most files; that is said, and the name has to do. With a version in FILE's name the signer
+# has to be that version's release.
 #
 # The signer is fixed by SOURCE_URL (or PROJECT and OWNER): the certificate
 # must come from SOURCE_URL/.github/workflows/release.yml at a tag v*.
@@ -34,10 +37,17 @@
 #     --certificate-identity-regexp '^https://github\.com/OWNER/PROJECT/\.github/workflows/release\.yml@refs/tags/v' \
 #     --certificate-oidc-issuer https://token.actions.githubusercontent.com
 . "$(dirname "$0")/config.sh"
+set -f                          # (the signer is a pattern for cosign, not one for files that lie here)
 MODE=image
 if [ "${1:-}" = --raw ]; then MODE=raw; shift; fi
 [ $# -eq 1 ] || die "usage: verify.sh [--dry-run] IMAGE | --raw FILE"
 if [ -z "${SOURCE_URL:-}" ]; then dist_names; fi
+VERSION_IN=""
+if [ "$MODE" = raw ] && [ -z "${CERT_IDENTITY_REGEXP:-}" ]; then
+	VERSION_IN=$(basename -- "$1" | sed -n 's/.*-v\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)[-.].*/\1/p')
+	cert_identity
+	[ -z "$VERSION_IN" ] || CERT_IDENTITY_REGEXP="^$(printf '%s/%s@refs/tags/v%s' "$SOURCE_URL" "$RELEASE_WORKFLOW" "$VERSION_IN" | sed 's/[.]/\\./g')\$"
+fi
 cert_identity
 if [ -n "${COSIGN_PUBKEY:-}" ]; then
 	IDARGS="--key $COSIGN_PUBKEY${COSIGN_NO_LOG:+ --insecure-ignore-tlog=true}"     # (COSIGN_NO_LOG=1: a rehearsal's key, not in the public log)
@@ -63,16 +73,24 @@ if [ "$MODE" = raw ]; then
 	GOT=$(sha256_of "$F")
 	[ "$WANT" = "$GOT" ] || die "$F: sha256 is $GOT, $F.sha256 says $WANT"
 	say "$F: sha256 $GOT matches"
-	if [ -f "$F.sigstore.json" ]; then
+	NAME=$(basename -- "$F")
+	_n=$(sed -n '1s/^[0-9a-f]*  //p' "$F.sha256")
+	[ "$_n" = "$NAME" ] || die "$F.sha256 is the checksum of $_n"     # (another image of the same signer)
+	if [ -f "$F.sigstore.json" ] || [ -f "$F.sha256.sigstore.json" ]; then
 		need_tool cosign
-		# shellcheck disable=SC2086
-		blob "$F.sigstore.json" "$F" $IDARGS
-	elif [ -f "$F.sha256.sigstore.json" ]; then
-		need_tool cosign
-		_n=$(sed -n '1s/^[0-9a-f]*  //p' "$F.sha256")
-		[ "$_n" = "$(basename "$F")" ] || die "$F.sha256 is the checksum of $_n"     # (another image of the same signer)
-		# shellcheck disable=SC2086
-		blob "$F.sha256.sigstore.json" "$F.sha256" $IDARGS
+		if [ -f "$F.sigstore.json" ]; then
+			# shellcheck disable=SC2086
+			blob "$F.sigstore.json" "$F" $IDARGS
+		fi
+		if [ -f "$F.sha256.sigstore.json" ]; then
+			# shellcheck disable=SC2086
+			blob "$F.sha256.sigstore.json" "$F.sha256" $IDARGS
+		elif [ "${CHECKSUM_ONLY:-}" = 1 ] || printf '%s\n' "$NAME" | sed -n 's/.*-v\([0-9]*\)\.\([0-9]*\)\.\([0-9]*\)[-.].*/\1 \2 \3/p' |
+			awk '{old = $1 * 1000000 + $2 * 1000 + $3 < 9004} END {exit !old}'; then
+			say "$F: no $NAME.sha256.sigstore.json beside it: the signature shows whose file it is, and not that it's the one of this name"
+		else
+			die "$F: signed, but nothing signed says that it is $NAME: get $NAME.sha256.sigstore.json too"
+		fi
 	elif [ "${CHECKSUM_ONLY:-}" = 1 ]; then
 		say "$F: no signature bundle ($F.sigstore.json) beside it: checksum only, which does not show who made it"
 	else
@@ -86,7 +104,7 @@ case $REF in ""|-*|*[!A-Za-z0-9:/@._-]*) die "'$REF' is no image reference" ;; e
 need_tool cosign
 : "${VERIFY_WAIT:=0}" "${VERIFY_BACKOFF:=5}"
 case $VERIFY_WAIT$VERIFY_BACKOFF in *[!0-9]*) die "VERIFY_WAIT and VERIFY_BACKOFF are whole seconds" ;; esac
-WAITED=0
+T0=$(date +%s) SLEPT=0
 PAUSE=$VERIFY_BACKOFF
 [ "$PAUSE" -gt 0 ] || PAUSE=1
 TMPD=$(mktemp -d "${TMPDIR:-/tmp}/verify.XXXXXX")
@@ -125,6 +143,7 @@ check() {
 			sed 's/^/    /' "$TMPD/err" >&2
 			die "$REF: $_what"
 		fi
+		WAITED=$(($(date +%s) - T0)); [ "$WAITED" -ge "$SLEPT" ] || WAITED=$SLEPT       # (what cosign took counts, too)
 		if [ "$WAITED" -ge "$VERIFY_WAIT" ]; then
 			sed 's/^/    /' "$TMPD/err" >&2
 			if [ "$VERIFY_WAIT" -gt 0 ]; then die "$REF: $_what (still not there after waiting ${WAITED} s)"; fi
@@ -133,7 +152,7 @@ check() {
 		[ $((WAITED + PAUSE)) -le "$VERIFY_WAIT" ] || PAUSE=$((VERIFY_WAIT - WAITED))
 		say "$REF: not there yet ($(grep -v '^$' "$TMPD/err" | tail -n 1 | cut -c 1-160)); again in ${PAUSE} s"
 		sleep "$PAUSE"
-		WAITED=$((WAITED + PAUSE))
+		SLEPT=$((SLEPT + PAUSE))
 		PAUSE=$((PAUSE * 2)); [ "$PAUSE" -le 30 ] || PAUSE=30
 	done
 }

@@ -10,7 +10,7 @@
 #                     Nemotron Open Model License; for a row of kind user, the
 #                     file USER_LICENSE names)
 #   MODEL-NOTICE.TXT  kind user: the owner's own notice (USER_NOTICE), if any
-#   BUILD.JSON        the build manifest of tie build (BUILD_MANIFEST),
+#   BUILD.JSON        the build manifest of tie build (TIE_BUILD_MANIFEST),
 #                     if set: model sha256, sources, recipe, reference answer
 # FORM is server, eval, raw or gpu-container (tie build --form container:
 # the server's texts; scripts/gpu/container.sh adds AMD's for a V710). The container build copies OUTDIR to /licenses
@@ -23,7 +23,7 @@
 #   MODEL_REVISION, EXTRA_REVISION   revisions of the upstream repositories
 #                                    the weights were taken from
 #   EXTRA_UPSTREAM                   the GGUF or Kev repository, if not the row's
-#   BUILD_MANIFEST                   the build manifest to add as BUILD.JSON
+#   TIE_BUILD_MANIFEST                   the build manifest to add as BUILD.JSON
 #   NOOS_HTTPS=1                     FORM raw: the image has HTTPS (notices/tls.txt).  raw-image.sh and tie build say so
 #   GPU_CC=1                         FORM raw: the image has the session with a GPU in confidential mode
 #                                    (notices/gpu-cc-session.txt).  tie build says so
@@ -62,7 +62,9 @@ fill() {  # fill FRAGMENT: the notice fragment with its @FIELDS@ replaced
 	    -e "s|@KEV_UPSTREAM@|$EXTRA_UPSTREAM|g" -e "s|@KEV_REVISION@|$(rev "$EXTRA_REVISION")|g" \
 	    -e "s|@FETCH_URL@|${PIN_URL:-}|g" -e "s|@FETCH_SHA256@|${PIN_SHA:-}|g" \
 	    -e "s|@PLE_UPSTREAM@|${PLE_REPO:-}|g" -e "s|@PLE_REVISION@|$(rev "${PLE_COMMIT:-}")|g" \
-	    -e "s|@PLE_URL@|${PLE_URL:-}|g" -e "s|@PLE_SHA256@|${PLE_SHA:-}|g" \
+	    -e "s|@PLE_URL@|${TIE_PLE_URL:-}|g" -e "s|@PLE_SHA256@|${PLE_SHA:-}|g" \
+	    -e "s|@MTP_UPSTREAM@|${MTP_REPO:-}|g" -e "s|@MTP_REVISION@|$(rev "${MTP_COMMIT:-}")|g" \
+	    -e "s|@MTP_URL@|${TIE_MTP_URL:-}|g" -e "s|@MTP_SHA256@|${MTP_SHA:-}|g" \
 	    -e "s|@KEV_NAME@|$R_MODEL|g" -e "s|@MODEL_NAME@|$R_MODEL|g" -e "s|@QUANT@|$(printf '%s' "$R_QUANT" | tr a-z A-Z)|g" -e "s|@QUANT_DESC@|$QUANT_DESC|g" \
 	    "$L/notices/$1.txt"
 }
@@ -71,7 +73,7 @@ if [ "$R_KIND" = user ]; then
 	[ -f "$USER_LICENSE" ] || die "USER_LICENSE=$USER_LICENSE is not a file"
 	[ -z "${USER_NOTICE:-}" ] || [ -f "$USER_NOTICE" ] || die "USER_NOTICE=$USER_NOTICE is not a file"
 fi
-[ -z "${BUILD_MANIFEST:-}" ] || [ -f "$BUILD_MANIFEST" ] || die "BUILD_MANIFEST=$BUILD_MANIFEST is not a file"
+[ -z "${TIE_BUILD_MANIFEST:-}" ] || [ -f "$TIE_BUILD_MANIFEST" ] || die "TIE_BUILD_MANIFEST=$TIE_BUILD_MANIFEST is not a file"
 if [ "$R_KIND" = fetch ]; then
 	gguf_pin || die "row $ROW (fetch) needs its pin file $DIST/pins/$ROW.tsv"
 	case $FORM in server|gpu-container) ;; raw) [ -n "$GPU_DISK" ] || die "row $ROW (fetch) has no disk image" ;; *) die "row $ROW (fetch) has no $FORM image" ;; esac
@@ -95,6 +97,7 @@ notice() {
 		say ""; fill server
 		if [ "${ATTEST:-1}" = 1 ]; then fill server-attest; say ""; fill nvidia-open; fi
 	fi
+	case $FORM in server|gpu-container|raw) say ""; fill tools ;; esac
 	if [ "$FORM" = raw ] && [ "${NOOS_HTTPS:-0}" = 1 ]; then say ""; fill tls; fi
 	if [ "$FORM" = raw ] && [ -n "${GPU_FAMILY:-}" ]; then say ""; fill gpu-disk; fi
 	if [ "$FORM" = raw ] && [ "${GPU_CC:-0}" = 1 ]; then say ""; fill gpu-cc-session; say ""; fill nvidia-open; fi
@@ -111,9 +114,10 @@ notice() {
 	gguf)   [ -n "$EXTRA_UPSTREAM" ] || die "row $ROW: the GGUF repository is not known (EXTRA_UPSTREAM=)"
 	        say ""; fill "$GGUF_NOTE" ;;
 	fetch)  say ""; fill "$GGUF_NOTE"
-	        [ "$FORM" != raw ] || { [ -z "$PLE_URL" ] || { say ""; fill disk-ple; }; return 0; }  # it is on the disk
+	        [ "$FORM" != raw ] || { [ -z "$TIE_PLE_URL" ] || { say ""; fill disk-ple; }; return 0; }  # it is on the disk
 	        say ""; fill fetch
-	        if [ -n "$PLE_URL" ]; then say ""; fill fetch-ple; fi ;;
+	        if [ -n "$TIE_PLE_URL" ]; then say ""; fill fetch-ple; fi
+	        if [ -n "$TIE_MTP_URL" ] && { [ "$FORM" = server ] || [ "$MTP_FOR" = all ]; }; then say ""; fill fetch-mtp; fi ;;
 	kev)    [ -n "$EXTRA_UPSTREAM" ] && [ "$EXTRA_UPSTREAM" != unknown ] || die "row $ROW: the Kev repository is not known (EXTRA_UPSTREAM=)"
 	        say ""; fill kev; say ""; fill changes-kev; say ""; fill kev-data ;;
 	*) die "row $ROW: unknown kind $R_KIND" ;;
@@ -121,7 +125,7 @@ notice() {
 }
 
 if [ -n "$DRY_RUN" ]; then
-	say "# would write into $OUT: NOTICE.TXT MIT-LLMASM.TXT APACHE-2.0.TXT$([ -n "$SERVER" ] && echo ' GO-LICENSE.TXT')$([ -n "${BUILD_MANIFEST:-}" ] && echo ' BUILD.JSON')"
+	say "# would write into $OUT: NOTICE.TXT MIT-LLMASM.TXT APACHE-2.0.TXT$([ -n "$SERVER" ] && echo ' GO-LICENSE.TXT')$([ -n "${TIE_BUILD_MANIFEST:-}" ] && echo ' BUILD.JSON')"
 	say "# NOTICE.TXT would read:"
 	notice | sed 's/^/    /'
 	exit 0
@@ -147,5 +151,5 @@ else
 	nemotron-3-nano-*) cp "$L/NVIDIA-Nemotron-Open-Model-License.txt" "$OUT/WEIGHTS-LICENSE.TXT" ;;
 	esac
 fi
-[ -z "${BUILD_MANIFEST:-}" ] || cp "$BUILD_MANIFEST" "$OUT/BUILD.JSON"
+[ -z "${TIE_BUILD_MANIFEST:-}" ] || cp "$TIE_BUILD_MANIFEST" "$OUT/BUILD.JSON"
 say "$OUT: $(ls "$OUT" | tr '\n' ' ')"

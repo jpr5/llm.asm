@@ -1,0 +1,23 @@
+# Lines that say that a test was skipped in CI, and why that is right (skips.py): a regular expression, a tab, the reason
+--- SKIP: TestAnswerAsm\w*: .*ANSWER_DRV is not set	make test-answer-x86 and -a64 run them (baremetal.yml)
+--- SKIP: TestChatAsm: .*CHAT_DRV is not set	make test-chat-x86 and -a64 run it (baremetal.yml)
+--- SKIP: TestRulesAsm(Kinds)?: .*RULES_(DRV|KINDS) is not set	make test-rules-x86 and -a64 run them (security.yml, with sec-proof-next)
+--- SKIP: TestFmtRef: .*FMT_REF_IN not set	no test: the reference that make test-fmt-x86 and -a64 ask (baremetal.yml)
+--- SKIP: TestBodiesOne:	for a person with one body in hand; make test-bodies sends all of them (nightly.yml)
+--- SKIP: Test\S+: .*: \.\./build/a64/asm-llm not found	the server without an engine beside it: make test-server and test-server-x86 name one, by its whole path (suites.yml)
+--- SKIP: TestIntegrationWorker: .*set ASMLLM_WORKER	by hand, on a card: the engine of the GPU containers
+--- SKIP: TestIntegrationArchGGUF: .*set ASMLLM_ARCH_GGUF	by hand, with the real files: make test-server-arch-x86 and -a64
+--- SKIP: TestChatFormTry: .*by hand	scripts/scan_templates.py runs it with the templates that it has fetched (nightly.yml)
+--- SKIP: TestTemplateOfLlama: .*LLAMA_TEMPLATE is not set	by hand, with Meta's template, which isn't ours to give
+--- SKIP: TestEveryFloat32: .*DECIMAL_ALL=1	make test-decimal runs it (nightly.yml)
+--- SKIP: Test\S+: \w+\.go:\d+: make test-[\w-]+( and -a64)? runs? it$	the target that it names runs it (baremetal.yml, gpu.yml)
+--- SKIP: Test\S+: \w+\.go:\d+: Test\w+ of cmd/tie runs it$	its half of that test
+--- SKIP: Test\S+: .*(CC_SESSION|LIBSPDM_PEER) is not set	make test-gpu-cc runs them (gpu.yml)
+--- SKIP: Test\S+: .*: make test-gpu-cc$	make test-gpu-cc makes the files and runs them (gpu.yml)
+--- SKIP: Test\S+: .*(under the race detector|race detector takes that for a race|as TestForgedAnswer)$	make test-gpu-cc runs them without the race detector (gpu.yml)
+--- SKIP: TestNitroEngine/no_room 	only on x86-64
+^skip (default max_tokens|to the context limit) +\(x86 under TCG	2 s a token without KVM; the same questions with KVM and on ARM64 (baremetal.yml)
+^skip  a real memory limit: no root, or systemd doesn't run here$	GitHub's machines have both (suites.yml); a run in a room of a container doesn't
+^SKIP comparison with the exporter of upstream pull request #64 \(no --q4-ref\)$	by hand, with a checkout of upstream's; the recorded sums are compared in every run
+^SKIP qwen35( Q4_0 slots)?: comparison with (the upstream v3|upstream's) exporter \(no --(old35|up35q4)\)$	the same
+--- SKIP: TestIntegration(Slots|DecideInSlot): .*engine runs 1 slot\(s\)$	Qwen3.5's engine for x86-64 has one slot; the job race server runs them with Qwen3's (ci.yml)

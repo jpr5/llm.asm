@@ -31,6 +31,21 @@ def layer(**files):
     return gzip.compress(o.getvalue(), mtime=0)
 
 
+def tar(*entries):
+    """A layer with these entries: (name, bytes), or (name, type of tar, where it points)"""
+    o = io.BytesIO()
+    with tarfile.open(fileobj=o, mode="w") as t:
+        for name, *x in entries:
+            i = tarfile.TarInfo(name)
+            if len(x) == 2:
+                i.type, i.linkname = x
+                t.addfile(i)
+            else:
+                i.size = len(x[0])
+                t.addfile(i, io.BytesIO(x[0]))
+    return gzip.compress(o.getvalue(), mtime=0)
+
+
 class Parts(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -57,6 +72,8 @@ class Parts(unittest.TestCase):
         cls.image("other", "qwen35", server=b"another server")
         cls.image("joined", "qwen3", joined=True)
         cls.image("gpu", "qwen3", gpu=True, server=b"gpu server")
+        cls.image("whole3", "qwen3", says=b" built without splitting")         # as published
+        cls.image("whole35", "qwen35", says=b" built without splitting")
 
     @classmethod
     def tearDownClass(cls):
@@ -71,14 +88,15 @@ class Parts(unittest.TestCase):
         return {"digest": sha(b), "size": len(b)}
 
     @classmethod
-    def image(cls, tag, arch, version="1.2.3", attest=True, server=b"server", joined=False, gpu=False):
+    def image(cls, tag, arch, version="1.2.3", attest=True, server=b"server", joined=False, gpu=False, more=(), says=b""):
         index = [{"digest": sha(b"x"), "size": 1, "platform": {"architecture": "unknown", "os": "unknown"}}]
         for machine in ("amd64",) if gpu else ("amd64", "arm64"):
-            engine = machine.encode() + (arch.encode() if machine == "amd64" else b"")
-            layers = [layer(asm_llm=engine), layer(model__model=b"weights"), layer(server=server + machine.encode()),
+            engine = machine.encode() + (arch.encode() if machine == "amd64" else b"") + says
+            layers = [layer(asm_llm=engine), layer(model__model=b"weights"), layer(server=server + machine.encode() + says),
                       layer(licenses__BUILD=json.dumps({"model": {"arch": arch}}).encode())]
             if joined:
                 layers[0:3] = [layer(asm_llm=engine, server=server)]
+            layers += more
             oci = "org.opencontainers.image."
             labels = {oci + "version": version, oci + "revision": "ab" * 20, oci + "created": "2026-12-23T09:34:45-08:00", "x.build.attest": "1" if attest else "0"}
             if gpu:
@@ -130,6 +148,27 @@ class Parts(unittest.TestCase):
         self.assertIn("404", self.run_parts(*self.refs("none")))
         self.assertIn("--boot needs --layout", self.run_parts("--boot", "arm64=x", *self.refs("q3")))
 
+    def test_a_layer_that_covers(self):
+        """What tie build takes is what runs in the image that was signed, or nothing"""
+        def engine(*more):
+            self.image("covered", "qwen3", more=[tar(*l) for l in more])
+            p = self.run_parts(*self.refs("covered"))
+            return p if isinstance(p, str) else {x["sha256"] for x in p["parts"] if x["name"] == "engine" and x["platform"] == "linux/amd64" and x["arch"] == "qwen3"}
+        own, other = {hashlib.sha256(b"amd64qwen3").hexdigest()}, {hashlib.sha256(b"other").hexdigest()}
+        for name in ("asm-llm", "./asm-llm", "/asm-llm", "x/../asm-llm", ".//asm-llm"):
+            self.assertEqual(engine([(name, b"other")]), other, name)                                   # a layer of its own: that is the engine
+            self.assertIn("each in its own layer", engine([(name, b"other"), ("more", b"x")]), name)    # and here no layer has it alone
+        for mark in (".wh.asm-llm", "./.wh.asm-llm", ".wh..wh..opq"):
+            self.assertIn("each in its own layer", engine([(mark, b"")]), mark)
+        for what in (tarfile.DIRTYPE, ), (tarfile.SYMTYPE, ), (tarfile.LNKTYPE, ):
+            self.assertIsInstance(engine([("asm-llm", what[0], "server")]), str)
+        self.assertIsInstance(engine([("asm-llm/more", b"x")]), str)
+        # these are other files, whatever they look like
+        for name in (".asm-llm", "..asm-llm", "x/asm-llm", "asm-llm.", "x/.wh.asm-llm"):
+            self.assertEqual(engine([(name, b"other")]), own, name)
+        for name in (".licenses/BUILD.JSON", "..licenses/BUILD.JSON"):
+            self.assertEqual(engine([(name, b'{"model": {"arch": "qwen35"}}')]), own, name)
+
     def test_digest(self):
         top = self.tags["q3"]
         self.tags[sha(top)] = top
@@ -175,6 +214,79 @@ class Parts(unittest.TestCase):
             self.assertEqual(c["rootfs"]["diff_ids"], [sha(gzip.decompress(blob(l))) for l in i["layers"]])
             layers.update({l["digest"]: l for l in i["layers"]})
         self.assertEqual(set(layers), {x["layer"] for x in p["parts"]})     # every part is in it, each once
+
+    def test_steering(self):
+        """Programs with the module that steers and without it: the file says which it is, and there is no list with half of either kind"""
+        def elf(machine, what):
+            return (b"\x7fELF".ljust(18) + machine + what)
+        x86, arm, none = b"\x3e\0", b"\xb7\0", b" error: --steer: this engine was built without steering"
+        with tempfile.TemporaryDirectory() as t:
+            def boot(name, data):
+                with open(os.path.join(t, name.replace(":", "-")), "wb") as f:
+                    f.write(data)
+                return ["--boot", "%s=%s" % (name, f.name)]
+            half = boot("engine-amd64:qwen3", elf(x86, b"3" + none)) + boot("engine-amd64:qwen35", elf(x86, b"35" + none)) + boot("engine-arm64", elf(arm, none))
+            whole = half + boot("server-amd64", elf(x86, none)) + boot("server-arm64", elf(arm, none))
+            run = lambda *a: self.run_parts("--layout", "DIR/l", *a, *self.refs("q3", "q35"))
+            self.assertIn("server for linux/amd64: only the one with steering is there", run(*half))
+            self.assertIn("boot qwen3 for linux/arm64: only the one without steering is there", run(*whole, *boot("arm64", b"MZ" + none)))
+            p = run(*whole)["parts"]
+            self.assertIn("is no program for arm64", run(*whole, *boot("engine-arm64", elf(x86, none))))
+        kinds = {}
+        for x in p:
+            kinds.setdefault((x["name"], x["platform"], x.get("arch")), []).append(x.get("steering"))
+        self.assertEqual((len(kinds), {tuple(k) for k in kinds.values()}), (6, {(None, True)}))
+
+    def test_from(self):
+        """The folders of build-parts.sh: with one of them every program that tie build can ask for has to be there, with every choice of modules"""
+        with tempfile.TemporaryDirectory() as t:
+            sets = ("10", "00", "11", "01")
+            for v in sets:
+                d = os.path.join(t, v)
+                subprocess.run(["sh", os.path.join(HERE, "build-parts.sh"), d], check=True, capture_output=True, env=dict(os.environ, DRY_RUN="1", STEERING=v[0], SPLITTING=v[1]))
+                says = (b"" if v[0] == "1" else b" built without steering") + (b"" if v[1] == "1" else b" built without splitting")
+                with open(os.path.join(d, "parts.list")) as f:
+                    for name, file in (l.split() for l in f):
+                        head = b"MZ" if file.endswith(".efi") else b"\x7fELF".ljust(18) + (b"\xb7\0" if "arm64" in file else b"\x3e\0")
+                        with open(os.path.join(d, file), "wb") as g:
+                            g.write(head + file.encode() + says)
+            run = lambda *l: self.run_parts("--layout", "DIR/l", *(x for v in l for x in ("--from", os.path.join(t, v))), *self.refs("whole3", "whole35"))
+            said = run(*sets)
+            self.assertIn("tie build would miss: firmware-nvidia", said)
+            self.assertNotIn(";", said)
+            for gone in sets[1:]:       # each of the sets is missed, and by its modules' names
+                self.assertRegex(run(*(v for v in sets if v != gone)), "steering|splitting")
+            # one program with splitting but not without steering
+            with open(os.path.join(t, "01", "parts.list")) as f:
+                l = f.readlines()
+            with open(os.path.join(t, "01", "parts.list"), "w") as f:
+                f.writelines(x for x in l if not x.startswith("server-arm64 "))
+            self.assertRegex(run(*sets), "server for linux/arm64")
+
+    def test_splitting(self):
+        """The module that only the CPU containers' programs can have: a boot file and a GPU's program are never asked about it"""
+        def elf(machine, what):
+            return (b"\x7fELF".ljust(18) + machine + what)
+        x86, arm, none = b"\x3e\0", b"\xb7\0", b" error: --split: this engine was built without splitting"
+        with tempfile.TemporaryDirectory() as t:
+            def boot(name, data):
+                with open(os.path.join(t, name.replace(":", "-")), "wb") as f:
+                    f.write(data)
+                return ["--boot", "%s=%s" % (name, f.name)]
+            half = boot("engine-amd64:qwen3", elf(x86, b"3" + none)) + boot("engine-amd64:qwen35", elf(x86, b"35" + none)) + boot("engine-arm64", elf(arm, none))
+            whole = half + boot("server-amd64", elf(x86, none)) + boot("server-arm64", elf(arm, none))
+            run = lambda *a: self.run_parts("--layout", "DIR/l", *a, *self.refs("q3", "q35", "gpu"))
+            self.assertIn("server for linux/amd64: only the one with splitting is there", run(*half))
+            p = run(*whole, *boot("arm64", b"MZ" + none))["parts"]
+            # without steering as well: then each of the two has to be there with splitting and without
+            both = b" built without steering" + none
+            self.assertIn("only the one", run(*whole, *boot("server-arm64", elf(arm, both))))
+        kinds = {}
+        for x in p:
+            kinds.setdefault((x["name"], x["platform"], x.get("arch")), []).append(x.get("splitting"))
+        cpu = {k: tuple(v) for k, v in kinds.items() if k[0] in ("engine", "server")}
+        self.assertEqual((len(cpu), set(cpu.values())), (6, {(None, True)}))
+        self.assertEqual({k[0]: v for k, v in kinds.items() if k not in cpu}, {"boot": [None], "gpu-nvidia-linux": [None], "server-gpu": [None]})
 
     def test_firmware(self):
         # NVIDIA's files are not here: only that another file is refused, and what stands beside them

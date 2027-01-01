@@ -157,6 +157,7 @@ jobs:
           path: parts
       - name: Merge
         run: |
+          set -o pipefail
           rc=0
           python3 tests/exact/answers.py merge parts/* | tee merged || rc=1
           python3 tests/exact/answers.py changes | tee -a merged

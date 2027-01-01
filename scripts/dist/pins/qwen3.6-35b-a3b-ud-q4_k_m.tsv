@@ -1,3 +1,6 @@
 # Qwen3.6-35B-A3B, Unsloth's UD-Q4_K_M file, downloaded by the image on first start (fetch row).
-# sha256 and size: the LFS checksum and size Hugging Face reports for the file at this commit.
+# Behind it the model's guessing layer (docs/USAGE.md), ggml-org's file, which the server starts without where it can't be had.  mtp: every image
+# downloads it; mtp-cpu: the CPU engines' alone.  This word is all that turns it on for the NVIDIA container (docs/DISTRIBUTION.md, Fetch rows).
+# sha256 and size: the LFS checksum and size Hugging Face reports for the files at these commits.
 unsloth/Qwen3.6-35B-A3B-GGUF	a483e9e6cbd595906af30beda3187c2663a1118c	Qwen3.6-35B-A3B-UD-Q4_K_M.gguf	ac0e2c1189e055faa36eff361580e79c5bd6f8e76bffb4ce547f167d53e31a61	22134528992
+ggml-org/Qwen3.6-35B-A3B-GGUF	52f9f9b8052fb9c8b69bba4a95eda0f319ac3d2a	mtp-Qwen3.6-35B-A3B-Q8_0.gguf	8c59eac56ba630eeba657700fc7c4d252a8c9eea8dd4eb793e46558c14762ed0	1990649920	mtp-cpu

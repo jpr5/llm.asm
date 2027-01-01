@@ -4,7 +4,7 @@
 # (smoke.sh).  With HTTPS the proof comes first, and the token goes only to
 # the key that it names.
 #
-#   TOKEN     the instance's TIE_TOKEN (required); its user data have TIE_ATTEST_OPEN=1 too
+#   TOKEN     the instance's TIE_API_KEY (required); its user data have TIE_ATTEST_OPEN=1 too
 #   TIE       the program tie (default build/tie)
 #   EXPECT    IMG.expect.json, what the image has to prove (required)
 #   RAW_ARCH  amd64 (default) or arm64;  NOOS_HTTPS=0: an image without HTTPS

@@ -34,9 +34,9 @@ step_sign() {
 	need_tool cosign
 	[ -n "$DRY_RUN" ] || [ -f "$TGZ" ] || die "no $TGZ: run the build step first"
 	if [ -n "${COSIGN_KEY:-}" ]; then
-		retry cosign sign-blob --yes --key "$COSIGN_KEY" --bundle "$TGZ.sigstore.json" "$TGZ"
+		for _f in "$TGZ" "$TGZ.sha256"; do retry cosign sign-blob --yes --key "$COSIGN_KEY" --bundle "$_f.sigstore.json" "$_f"; done
 	elif [ -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ] || [ -n "${KEYLESS_INTERACTIVE:-}" ] || [ -n "$DRY_RUN" ]; then
-		retry cosign sign-blob --yes --bundle "$TGZ.sigstore.json" "$TGZ"
+		for _f in "$TGZ" "$TGZ.sha256"; do retry cosign sign-blob --yes --bundle "$_f.sigstore.json" "$_f"; done
 	else
 		die "keyless signing needs the OIDC token of a GitHub Actions run; set COSIGN_KEY, or KEYLESS_INTERACTIVE=1"
 	fi
@@ -54,7 +54,7 @@ step_upload() {
 		[ "$_draft" != true ] || CLOBBER=--clobber
 	fi
 	# shellcheck disable=SC2086
-	retry gh release upload "v$VERSION" --repo "$GH_REPO" $CLOBBER "$TGZ" "$TGZ.sha256" "$TGZ.sigstore.json"
+	retry gh release upload "v$VERSION" --repo "$GH_REPO" $CLOBBER "$TGZ" "$TGZ.sha256" "$TGZ.sigstore.json" "$TGZ.sha256.sigstore.json"
 }
 
 for S in $STEPS; do "step_$S"; done

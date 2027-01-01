@@ -50,8 +50,9 @@ def build(src, work, arch, xflags, what):
     tree = os.path.join(work, what)
     os.mkdir(tree)
     shutil.copy2(os.path.join(src, "Makefile"), tree)
-    for d in ("shared", "aarch64", "tests", "01-qwen3-inference"):
-        shutil.copytree(os.path.join(src, d), os.path.join(tree, d), symlinks=True)
+    for d in ("shared", "aarch64", "tests/exact", "01-qwen3-inference"):       # (as plant.py: not what lies beside it)
+        shutil.copytree(os.path.join(src, d), os.path.join(tree, d), symlinks=True, ignore=lambda at, names: {"aarch64": ("baremetal",), "tests/exact": ("gpu",)}.get(os.path.relpath(at, src), ()))
+    shutil.copytree(os.path.join(src, "server", "internal", "modules"), os.path.join(tree, "server", "internal", "modules"))    # (the Makefile reads its list)
     b = os.path.join(tree, "build")
     if arch == "aarch64":
         tgt = [b + "/exact/a64/kx_a64-rt"]

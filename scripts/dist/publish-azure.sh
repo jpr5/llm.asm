@@ -41,9 +41,9 @@
 # The version carries the raw image's sha256 as the tag sha256; the ids are
 # written to IMG.azure.txt for the release.
 #
-# Run again after a failure it goes on where it stopped: a version that is
-# there, complete and with this raw image's sha256, is taken up; any other is
-# refused. In GitHub Actions the storage account is deleted when a step fails
+# Run again after a failure it goes on where it stopped: the version
+# that it has made of this raw image is taken up, by when Azure says it was
+# made (IDS, config.sh); any other one is refused. In GitHub Actions the storage account is deleted when a step fails
 # (elsewhere it is kept, and used by the next run).
 . "$(dirname "$0")/config.sh"
 [ $# -eq 1 ] || die "usage: publish-azure.sh [--dry-run] ROW"
@@ -136,13 +136,13 @@ HAVE_DEF="" HAVE_VER=""
 [ -z "$HAVE_GALLERY" ] || HAVE_DEF=$(azq sig image-definition show -g "$RG" --gallery-name "$GALLERY" --gallery-image-definition "$DEF" --query name -o tsv)
 if [ -n "$HAVE_DEF" ]; then
 	HAVE_VER=$(azq sig image-version show -g "$RG" --gallery-name "$GALLERY" --gallery-image-definition "$DEF" --gallery-image-version "$VERSION" \
-	           --query '[provisioningState, tags.sha256]' -o tsv)
-	[ -z "$HAVE_VER" ] || HAVE_VER=$(printf '%s\n' "$HAVE_VER" | tr '\t\n' '  ')
-	case $HAVE_VER in
-	'') ;;
-	"Succeeded $ISHA ") say "# image version $DEF $VERSION exists in $GALLERY, of this raw image: taken up" ;;
-	*) die "image version $DEF $VERSION exists in $GALLERY already and is not complete or not of this raw image (sha256 $ISHA): $HAVE_VER. Delete it first to publish it again" ;;
-	esac
+	           --query '[provisioningState, publishingProfile.publishedDate]' -o tsv)
+	if [ -n "$HAVE_VER" ]; then
+		HAVE_VER=$(printf '%s\n' "$HAVE_VER" | tr '\t\n' '  ') WHEN=${HAVE_VER#* } WHEN=${WHEN%% *}
+		kept azure "$GALLERY" "$DEF/$VERSION" "$WHEN" || [ -n "$DRY_RUN" ] || not_ours azure "$GALLERY" "$DEF/$VERSION" "$WHEN"
+		[ "${HAVE_VER%% *}" = Succeeded ] || die "image version $DEF $VERSION in $GALLERY is not complete: $HAVE_VER. Delete it first to publish it again"
+		say "# image version $DEF $VERSION exists in $GALLERY, of this raw image: taken up"
+	fi
 fi
 
 say "publish-azure: gallery $GALLERY, image $DEF, version $VERSION ($VISIBILITY), subscription $SUBSCRIPTION"
@@ -190,6 +190,10 @@ cap SAKEY az storage account keys list -g "$RG" -n "$SA" --query '[0].value' -o 
 if [ -z "$DRY_RUN" ]; then export AZURE_STORAGE_ACCOUNT="$SA" AZURE_STORAGE_KEY="$SAKEY"; fi
 az_ storage container create --name vhds -o none
 az_ storage blob upload --container-name vhds --name "${RAWNAME%.img}.vhd" --file "$VHD" --type page --overwrite -o none
+# The version is made of what the blob holds at that moment, so nobody may have written to it since: its ETag is another one after every write
+blob_tag() { az storage blob show --container-name vhds --name "${RAWNAME%.img}.vhd" --query properties.etag -o tsv --subscription "$SUBSCRIPTION" --only-show-errors; }
+if [ -n "$DRY_RUN" ]; then say "+ az storage blob show ... --query properties.etag   # the same after the version is made"
+else WAS=$(blob_tag) && [ -n "$WAS" ] || die "Azure does not say what was uploaded to $SA: nothing was made of it"; fi
 
 # 3. gallery (once), definition (once per row and arch), version
 if [ -z "$HAVE_GALLERY" ]; then
@@ -216,6 +220,18 @@ fi
 az_ sig image-version create -g "$RG" --gallery-name "$GALLERY" --gallery-image-definition "$DEF" \
 	--gallery-image-version "$VERSION" -l "$LOCATION" --os-vhd-storage-account "$SA" --os-vhd-uri "$BLOB" \
 	--target-regions $TARGET_REGIONS --replica-count "$REPLICAS" --tags "sha256=$ISHA" "release=v$VERSION" -o none
+# (a version has no id but its name. When it was made is Azure's own word, which nobody sets)
+if [ -z "$DRY_RUN" ]; then
+	NOW=$(blob_tag) || NOW=""
+	if [ "$NOW" != "$WAS" ]; then
+		az_ sig image-version delete -g "$RG" --gallery-name "$GALLERY" --gallery-image-definition "$DEF" --gallery-image-version "$VERSION" -o none ||
+			say "::error::$DEF $VERSION in $GALLERY is still there, and may hold another image: delete it"
+		die "the upload in $SA changed while $DEF $VERSION was made of it, or could not be read: the version is deleted again. Look at who has the keys of $RG, and run again"
+	fi
+	WHEN=$(az sig image-version show -g "$RG" --gallery-name "$GALLERY" --gallery-image-definition "$DEF" --gallery-image-version "$VERSION" \
+	       --query publishingProfile.publishedDate -o tsv --subscription "$SUBSCRIPTION" --only-show-errors) && [ -n "$WHEN" ] || die "Azure does not say when $DEF $VERSION was made"
+	keep azure "$GALLERY" "$DEF/$VERSION" "$WHEN"
+fi
 
 # 4. the upload is no longer needed: the version holds its own copy
 az_ storage account delete -g "$RG" -n "$SA" --yes -o none

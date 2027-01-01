@@ -154,12 +154,22 @@ PLANTS = [
 ]
 
 
+BESIDE = {"aarch64": ("baremetal",), "scripts": ("dist", "gpu", "ci", "metal", "site", "baremetal")}
+FROM_GPU = ("gen_fam_gguf.py",)                      # all that tests/exact needs of tests/exact/gpu (models_test.py)
+
+
+def beside(at, names):
+    return [n for n in names if n not in FROM_GPU] if at == os.path.join("tests", "exact", "gpu") else BESIDE.get(at, ())
+
+
 def copy_tree(src, dst, models=False):
     shutil.copy2(os.path.join(src, "Makefile"), dst)
-    for d in ("shared", "aarch64", "tests") + (("01-qwen3-inference", "scripts") if models else ()):
-        shutil.copytree(os.path.join(src, d), os.path.join(dst, d), symlinks=True)
+    # (not the no-OS platform, the release's scripts and the like: what is copied here counts as read, and each change of it would run this again)
+    for d in ("shared", "aarch64", "tests/exact", "tests/gate") + (("01-qwen3-inference", "scripts") if models else ()):
+        shutil.copytree(os.path.join(src, d), os.path.join(dst, d), symlinks=True, ignore=lambda at, names: beside(os.path.relpath(at, src), names))
     os.makedirs(os.path.join(dst, "server"))      # the contract's version (golden_sum.py, the Makefile)
     shutil.copy2(os.path.join(src, "server", "exact.version"), os.path.join(dst, "server"))
+    shutil.copytree(os.path.join(src, "server", "internal", "modules"), os.path.join(dst, "server", "internal", "modules"))      # (the Makefile reads its list)
 
 
 def run_suite(tree, arch, groups, models=None):

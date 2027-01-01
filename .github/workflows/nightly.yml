@@ -50,6 +50,14 @@ jobs:
           - { targets: test-fast-e2e-x86 test-fast-prompt-x86 test-fast-native-x86 }
           - { targets: test-tie-chip }
           - { targets: test-gpu-kq128 }
+          # steering files on GPUs, whole models on the emulators against the CPU engines
+          - { targets: test-gpu-steer }
+          - { targets: test-gpu-steer-sm120 }
+          - { targets: test-gpu-lengths }
+          - { targets: test-gpu-steer-gfx11 }
+          - { targets: test-gpu-steer-families-1 }
+          - { targets: test-gpu-steer-families-2 }
+          - { targets: test-gpu-steer-families-3 }
           # what a real ARM machine can't show (the SKIP lines of rt and numa in Suites): a CPU
           # without i8mm, and a trace of the system calls. Both are qemu's
           - { targets: test-rt-sel-a64 test-numa-sel-a64 }
@@ -58,6 +66,30 @@ jobs:
           # requests at the same time on every small model, each engine on its own kind of machine
           - { targets: test-together }
           - { targets: test-together, on: ubuntu-24.04-arm }
+          - { targets: test-behind }
+          - { targets: test-behind, on: ubuntu-24.04-arm }
+          - { targets: test-behind-gpu }
+          # what those engines keep from one step to the next, by overwriting it; and a fence behind each of their buffers
+          - { targets: test-carry-exact }
+          - { targets: test-carry-fast }
+          - { targets: test-carry-exact, on: ubuntu-24.04-arm }
+          - { targets: test-carry-fast, on: ubuntu-24.04-arm }
+          - { targets: test-fence }
+          - { targets: test-fence, on: ubuntu-24.04-arm }
+          - { targets: test-together-server }
+          - { targets: test-together-server, on: ubuntu-24.04-arm }
+          - { targets: test-pressure }
+          - { targets: test-pressure, on: ubuntu-24.04-arm }
+          # one model on several machines: every pull request has it on x86-64
+          - { targets: test-split test-split-plain test-split-server test-split-serve, on: ubuntu-24.04-arm }
+          # and the engine and the server without each module
+          - { targets: test-modules-plain test-modules-plain-more, on: ubuntu-24.04-arm }
+          - { targets: test-deepseek-chat test-deepseek-finite, on: ubuntu-24.04-arm }
+          # every body that can be made of every field of the HTTP API, and the memory that it takes the server
+          - { targets: test-bodies-1 }
+          - { targets: test-bodies-2 }
+          - { targets: test-bodies-3 }
+          - { targets: test-bodies-4 }
     steps:
       - uses: actions/checkout@v7
       - name: Install toolchain
@@ -66,7 +98,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends binutils make python3-numpy python3-jinja2 \
             ${{ !matrix.on && 'nasm binutils-aarch64-linux-gnu qemu-user' || '' }}
       - uses: actions/setup-go@v6
-        if: matrix.targets == 'test-decimal'
+        if: matrix.targets == 'test-decimal' || startsWith(matrix.targets, 'test-gpu-steer') || matrix.targets == 'test-together-server' || matrix.targets == 'test-pressure' || startsWith(matrix.targets, 'test-bodies')
         with:
           go-version-file: server/go.mod
           cache-dependency-path: server/go.sum
@@ -162,6 +194,49 @@ jobs:
           if-no-files-found: ignore
           retention-days: 30
 
+  # The chat templates in the files that people download (tests/chat-templates.tsv): each still gets the form of prompt that the
+  # list says.  Reads headers alone, from Hugging Face; every night, since an uploader can change a template without us
+  chat-templates:
+    name: the chat templates of downloaded files
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      - run: make test-chat-templates
+
+  # Every number that tie-metal is given, and model files of every width.  The machine's GPU isn't used
+  mac:
+    name: tie-metal, every number and every width
+    needs: changed
+    if: needs.changed.outputs.run == 'true'
+    runs-on: macos-26
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - run: command -v nasm || brew install --quiet nasm
+      - run: make test-metal-shapes SHAPES=6000
+      - run: make test-metal-fuzz FUZZ=0/1
+
+  # Every model file of tests/readers on tie-metal: refused with a line of its own or the gate's, or taken as accepted.txt says
+  mac-files:
+    name: tie-metal, every reader's model files
+    needs: changed
+    if: needs.changed.outputs.run == 'true'
+    runs-on: macos-26
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      - run: command -v nasm || brew install --quiet nasm
+      - run: make test-readers-mac
+
   # The same for model files: changed at random, on both CPU engines and the GPU engines without a GPU
   fuzz-files:
     name: hostile model files, ${{ matrix.what }}
@@ -176,10 +251,72 @@ jobs:
         # an hour.  null and trace are all of test-gpu-hostile-files)
         include:
           - { what: the x86 CPU engines, on: ubuntu-latest, make: -j4 fuzz-files FUZZ_FILES_SECONDS=1200 }
+          - { what: steering files on x86-64, on: ubuntu-latest, make: fuzz-steer STEER_FUZZ_SECONDS=1200 }
+          - { what: steering files on ARM64, on: ubuntu-24.04-arm, make: fuzz-steer STEER_FUZZ_SECONDS=1200 }
           - { what: the GPU containers' and no-OS images' engine, on: ubuntu-latest, make: test-gpu-hostile-files HOSTILE_PART=null HOSTILE_SECONDS=120 }
           - { what: the GPU runtime on the tracing driver, on: ubuntu-latest, make: test-gpu-hostile-files HOSTILE_PART=trace HOSTILE_SECONDS=120 }
+          - { what: the V710's engine, on: ubuntu-latest, make: test-gpu-hostile-files HOSTILE_PART=amd HOSTILE_SECONDS=300 }
+          - { what: the V710's launches, on: ubuntu-latest, make: test-amd-left AMD_LEFT=--all AMD_SECONDS=2400 AMD_SEED="$GITHUB_RUN_ID" }
+          - { what: "the AMD engines' launches for every model file", on: ubuntu-latest, make: test-amd-files READERS=--only=head_count }
+          - { what: files in types that no AMD kernel reads, on: ubuntu-latest, make: test-amd-formats AMD_PACKS=gfx11 }
+          - { what: files in types that no NVIDIA kernel reads, on: ubuntu-latest, make: test-gpu-formats test-gpu-formats-sm120 }
           - { what: the ARM64 CPU engine, on: ubuntu-24.04-arm, make: -j4 fuzz-files FUZZ_FILES_SECONDS=1200 }
+          # (where the launches read and write that the NVIDIA runtime makes: for these files, for every family up to a context's end; and what a request leaves)
+          - { what: the NVIDIA runtime's launches, on: ubuntu-latest, make: 'test-gpu-file-edges READERS=--only=head_count,sliding_window,expert_feed' }
+          - { what: the NVIDIA runtime's launches on ARM64, on: ubuntu-latest, make: 'test-spark-file-rooms READERS=--only=head_count,sliding_window,expert_feed,rope.dimension_count' }
+          - { what: an answer after others on ARM64, on: ubuntu-latest, make: test-spark-left }
+          - { what: 'an answer after others on ARM64, other families', on: ubuntu-latest, make: 'test-spark-left SPARK_LEFT="Q4_K_M gpt-oss"' }
+          - { what: each launch's kernel on ARM64 and its matrix, on: ubuntu-24.04-arm, make: 'test-spark-launch-types LAUNCH_TYPES="--short --max 20"' }
+          - { what: exact mode's launches, on: ubuntu-latest, make: 'test-gpu-edges EDGES="--contexts 64,257 --modes exact"' }
+          - { what: fast mode's launches, on: ubuntu-latest, make: 'test-gpu-edges EDGES="--contexts 64,257 --modes fast"' }
+          - { what: "each of upstream's kernels, on the cards that take it", on: ubuntu-latest, make: test-gpu-upstream-kernels }
+          - { what: one request after another in exact mode, on: ubuntu-latest, make: 'test-gpu-left LEFT="--modes exact --one"' }
+          - { what: one request after another in fast mode, on: ubuntu-latest, make: 'test-gpu-left LEFT="--modes fast --one"' }
+          - { what: several requests and what they leave, on: ubuntu-latest, make: test-gpu-left LEFT=--several }
+          - { what: one request after another with drafts on a Blackwell card's launches, on: ubuntu-latest, make: test-gpu-left-drafts-blackwell }
+          # (each launch's kernel for its matrix's type, with every type in every place)
+          # Each row of the NVIDIA pack's table with the sizes that its condition takes, a quarter a job
+          - { what: "the rows of the A10G's pack, 1", on: ubuntu-latest, make: test-gpu-rows ROWS='--first 3 --shard 0/4' }
+          - { what: "the rows of the A10G's pack, 2", on: ubuntu-latest, make: test-gpu-rows ROWS='--first 3 --shard 1/4' }
+          - { what: "the rows of the A10G's pack, 3", on: ubuntu-latest, make: test-gpu-rows ROWS='--first 3 --shard 2/4' }
+          - { what: "the rows of the A10G's pack, 4", on: ubuntu-latest, make: test-gpu-rows ROWS='--first 3 --shard 3/4' }
+          - { what: "the rows of Blackwell's pack, 1", on: ubuntu-latest, make: test-gpu-rows PACK=sm120 ROWS='--first 3 --shard 0/3' }
+          - { what: "the rows of Blackwell's pack, 2", on: ubuntu-latest, make: test-gpu-rows PACK=sm120 ROWS='--first 3 --shard 1/3' }
+          - { what: "the rows of Blackwell's pack, 3", on: ubuntu-latest, make: test-gpu-rows PACK=sm120 ROWS='--first 3 --shard 2/3' }
+          - { what: "the rows of the L4's and L40S's pack, 1", on: ubuntu-latest, make: test-gpu-rows CARD=l4 ROWS='--first 3 --shard 0/4' }
+          - { what: "the rows of the L4's and L40S's pack, 2", on: ubuntu-latest, make: test-gpu-rows CARD=l4 ROWS='--first 3 --shard 1/4' }
+          - { what: "the rows of the L4's and L40S's pack, 3", on: ubuntu-latest, make: test-gpu-rows CARD=l4 ROWS='--first 3 --shard 2/4' }
+          - { what: "the rows of the L4's and L40S's pack, 4", on: ubuntu-latest, make: test-gpu-rows CARD=l4 ROWS='--first 3 --shard 3/4' }
+          - { what: "kernels with a state, the A10G's pack", on: ubuntu-latest, make: test-gpu-narrow }
+          - { what: "kernels with a state, Blackwell's pack", on: ubuntu-latest, make: test-gpu-narrow PACK=sm120 }
+          - { what: 'kernels and their matrices, L4, A10G and L40S', on: ubuntu-latest, make: test-gpu-launch-types }
+          - { what: 'kernels and their matrices, the other cards', on: ubuntu-latest, make: test-gpu-launch-types-more }
+          - { what: kernels at every width that their checks let through, on: ubuntu-latest, make: test-gpu-kernel-widths }
+          # (files in which no two numbers are the same, in exact mode)
+          - { what: 'a model''s numbers taken for one another, L4, A10G and L40S, dense', on: ubuntu-latest, make: 'test-gpu-apart APART="qwen3 llama qwen2 granite phi3 granite4h nemotron"' }
+          - { what: 'a model''s numbers taken for one another, L4, A10G and L40S, Gemma to Inkling', on: ubuntu-latest, make: 'test-gpu-apart APART="gemma4 gemma4-ple gemma4-moe muse gpt-oss inkling nemotron-moe"' }
+          - { what: 'a model''s numbers taken for one another, L4, A10G and L40S, Qwen3.5 and 4', on: ubuntu-latest, make: 'test-gpu-apart APART="qwen35 qwen35-moe qwen3-moe qwen4"' }
+          - { what: 'a model''s numbers taken for one another, Blackwell, dense', on: ubuntu-latest, make: 'test-gpu-apart-sm120 APART="qwen3 llama qwen2 granite phi3 granite4h nemotron"' }
+          - { what: 'a model''s numbers taken for one another, Blackwell, Gemma to Inkling', on: ubuntu-latest, make: 'test-gpu-apart-sm120 APART="gemma4 gemma4-ple gemma4-moe muse gpt-oss inkling nemotron-moe"' }
+          - { what: 'a model''s numbers taken for one another, Blackwell, Qwen3.5 and 4', on: ubuntu-latest, make: 'test-gpu-apart-sm120 APART="qwen35 qwen35-moe qwen3-moe qwen4"' }
+          - { what: 'a model''s numbers taken for one another, AMD', on: ubuntu-latest, make: test-gpu-apart-gfx11 }
+          - { what: 'numbers near zero, zeros and equal ones, L4, A10G and L40S, dense', on: ubuntu-latest, make: 'test-gpu-rare APART="qwen3 llama qwen2 granite phi3 nemotron"' }
+          - { what: 'numbers near zero, zeros and equal ones, L4, A10G and L40S, Gemma to Nemotron', on: ubuntu-latest, make: 'test-gpu-rare APART="gemma4 gemma4-moe gpt-oss nemotron-moe"' }
+          - { what: 'numbers near zero, zeros and equal ones, L4, A10G and L40S, Qwen3.5 and 4', on: ubuntu-latest, make: 'test-gpu-rare APART="qwen35 qwen35-moe qwen3-moe qwen4"' }
+          - { what: 'numbers near zero, zeros and equal ones, L4, A10G and L40S, Granite 4 to Inkling', on: ubuntu-latest, make: 'test-gpu-rare APART="granite4h gemma4-ple muse inkling"' }
+          - { what: 'numbers near zero, zeros and equal ones, Blackwell, dense', on: ubuntu-latest, make: 'test-gpu-rare-sm120 APART="qwen3 llama qwen2 granite phi3 nemotron"' }
+          - { what: 'numbers near zero, zeros and equal ones, Blackwell, Gemma to Nemotron', on: ubuntu-latest, make: 'test-gpu-rare-sm120 APART="gemma4 gemma4-moe gpt-oss nemotron-moe"' }
+          - { what: 'numbers near zero, zeros and equal ones, Blackwell, Qwen3.5 and 4', on: ubuntu-latest, make: 'test-gpu-rare-sm120 APART="qwen35 qwen35-moe qwen3-moe qwen4"' }
+          - { what: 'numbers near zero, zeros and equal ones, AMD', on: ubuntu-latest, make: test-gpu-rare-gfx11 }
           - { what: the ARM64 engine for NVIDIA's driver, on: ubuntu-24.04-arm, make: test-gpu-hostile-nv HOSTILE_SECONDS=600 }
+          # (the engines with a page that nobody can touch behind every array of theirs; fuzz-rooms: numbers whose product is about as large as one)
+          - { what: past no array on x86-64, on: ubuntu-latest, make: -j4 test-guarded }
+          - { what: past no array on ARM64, on: ubuntu-24.04-arm, make: -j4 test-guarded }
+          - { what: products on x86-64, on: ubuntu-latest, make: -j4 fuzz-rooms ROOMS_SECONDS=1200 }
+          - { what: products on ARM64, on: ubuntu-24.04-arm, make: -j4 fuzz-rooms ROOMS_SECONDS=1200 }
+          # (behind each piece of the grammar's memory a page that nobody may touch)
+          - { what: the grammar's memory on x86-64, on: ubuntu-latest, make: test-jgram-guard-x86 }
+          - { what: the grammar's memory on ARM64, on: ubuntu-24.04-arm, make: test-jgram-guard-a64 }
           # (every number that a reader takes out of a model file, not one of each kind; the GPU's runtime beside the CPU engine)
           - { what: every number on x86-64, on: ubuntu-latest, make: test-readers-cpu test-readers-gpu READERS=--every }
           - { what: every number on ARM64, on: ubuntu-24.04-arm, make: test-readers-cpu test-readers-nv READERS=--every }
@@ -190,11 +327,18 @@ jobs:
           sudo sh scripts/ci/apt-update.sh
           sudo apt-get install -y --no-install-recommends binutils make gcc libc6-dev python3-numpy python3-jinja2 \
             ${{ matrix.on == 'ubuntu-latest' && 'nasm binutils-aarch64-linux-gnu qemu-user' || '' }}
-      - run: make ${{ matrix.make }} FUZZ_FILES_SEED="$GITHUB_RUN_ID"
+      - uses: actions/setup-go@v6
+        if: startsWith(matrix.make, 'fuzz-steer')
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      - run: make ${{ matrix.make }} FUZZ_FILES_SEED="$GITHUB_RUN_ID" ROOMS_SEED="$GITHUB_RUN_ID"
       - uses: actions/upload-artifact@v7
         if: failure()
         with:
           name: hostile-files-${{ strategy.job-index }}
-          path: build/fuzz-files/
+          path: |
+            build/fuzz-files/
+            build/fuzz-rooms/
           if-no-files-found: ignore
           retention-days: 30

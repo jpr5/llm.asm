@@ -1,0 +1,78 @@
+# What others have made and TIE ships, builds with or pins, and who tells us of a hole in it.
+# scripts/ci/known-holes-others.py goes through this list for every change and each night (.github/workflows/holes.yml),
+# and says so when a thing that belongs here is missing. Fields, with a tab between them:
+#
+# part     its name, once. An image: the name in front of the tag, or the whole image:tag in `version`
+# version  the one that has been looked at. It must be the file's
+# where    the file that pins it
+# find     how the version stands there: a regular expression with one group. - : there is no one version
+# ask      osv ECOSYSTEM NAME [VERSION]   osv.dev
+#          crates                         osv.dev, for each crate of the lock file
+#          advisories OWNER/REPO          GitHub: each one published after `looked` is for a person to read
+#          nvidia-firmware                NVIDIA's bulletins, what they say about the firmware
+#          nvidia-driver                  NVIDIA's bulletins, all of the Linux driver
+#          nvidia-list                    whether our table of repaired drivers is NVIDIA's
+#          linux-firmware                 whether AMD's files there are still ours
+#          ubuntu SERIES                  security updates for the packages (said, no failure)
+#          curl                           curl's own list
+#          tag                            whether the image's tag has moved on (said, no failure)
+#          by-hand URL                    a person looks there, every 120 days at the latest, and writes the day down
+#          elsewhere PROGRAM              that program asks, in the same workflow
+#          no REASON                      nothing to ask
+# read     holes that have been read and don't concern us, by id (a file: its new sha256). Better than a later day in
+#          `looked`, because the newest release is asked about with them too. - : none
+# for      shipped, builds, tests, or user: what somebody brings who runs TIE
+# looked   the day of the last look
+#
+# gcc compiles HACL*'s C, without a library of its own: all seven of its holes that Debian lists are in libstdc++, C++'s.
+#
+# The actions of our workflows need no row: the program finds each `uses:` and asks osv.dev.
+#
+# registry:2 holds our own images for minutes on the runner's own address, with nothing set up in it: its holes are in the
+# cache for another registry, Redis, the ban on deleting and the login by token, and none of these is on.
+# AMD's levels for its processors' firmware are the user's: `tie verify` compares a report with AMD's bulletins as of the day in amd.go.
+# Read on 2026-12-30: 3049 to 3052, 3056, 3057 and 3060 of November 10, 2026.  They name firmware packages for the board's maker
+# and a Linux update, and no level that a report shows, so amd.go has nothing of them.  3064 is in amd.go (memory with error
+# correction); 3066 is about the graphics in EPYC 4004 and 4005 and their drivers, 7075 about Zen and Zen+: neither has SEV-SNP.
+part	version	where	find	ask	read	for	looked
+NVIDIA's GSP firmware	610.57.04	gpu/firmware.pins	^version (\S+)	nvidia-firmware	-	shipped	2026-12-30
+NVIDIA's GSP firmware (confidential, 595)	595.112.07	gpu/firmware-cc-595.pins	^version (\S+)	nvidia-firmware	-	shipped	2026-12-30
+NVIDIA's GSP firmware (confidential, 610)	610.57.04	gpu/firmware-cc-610.pins	^version (\S+)	nvidia-firmware	-	shipped	2026-12-30
+AMD's GPU firmware	af1629cc577b2c04e16fffe5b930ae9a6a0b0a83	gpu/firmware.pins	^amd-commit (\S+)	linux-firmware	-	shipped	2026-12-30
+NVIDIA's driver in the confidential GPU image	595.112.13	scripts/gpu/cc-image.lock	nvidia-firmware-595-server-([\d.]+)_	nvidia-driver	-	shipped	2026-12-30
+Ubuntu's packages in the confidential GPU image	-	scripts/gpu/cc-image.lock	-	ubuntu noble	-	shipped	2026-12-30
+NVIDIA's driver on the host	-	server/internal/nvdriver/repaired.go	-	nvidia-list	-	user	2026-12-30
+AMD's processor firmware on the host	2026, 12, 23	server/internal/attest/verify/amd.go	amdFixesAsOf = time.Date\((\d+, \d+, \d+),	by-hand https://www.amd.com/en/resources/product-security.html	-	user	2026-12-30
+Go	1.26.12	server/go.mod	^go (\S+)	elsewhere scripts/ci/known-holes.sh	-	shipped	2026-12-30
+Go's modules	-	server/go.sum	-	elsewhere scripts/ci/known-holes.sh	-	shipped	2026-12-30
+rustls and its crates	-	shared/tls/Cargo.lock	-	elsewhere scripts/ci/known-holes-tls.py	-	shipped	2026-12-30
+rustls and its crates (features)	-	shared/tls/crates.pins	-	elsewhere scripts/ci/known-holes-tls.py	-	shipped	2026-12-30
+HACL*	f557259007db9933442dde10aa995c1b00bd3446	shared/tls/sources.pins	^hacl (\S+)	elsewhere scripts/ci/known-holes-tls.py	-	shipped	2026-12-30
+the GPU session's crates	-	gpu/cc/session/Cargo.lock	-	crates	-	shipped	2026-12-30
+Rust (HTTPS)	1.99.1	shared/tls/sources.pins	^rust (\S+)	advisories rust-lang/rust	-	builds	2026-12-30
+Rust (GPU session)	1.99.1	gpu/cc/session/rust.pins	^rust (\S+)	advisories rust-lang/rust	-	builds	2026-12-30
+Cargo	1.99.1	shared/tls/sources.pins	^rust (\S+)	advisories rust-lang/cargo	-	builds	2026-12-30
+gcc (HTTPS)	15.2.0	shared/tls/sources.pins	^gcc (\S+)	by-hand https://security-tracker.debian.org/tracker/source-package/gcc-15	CVE-2026-95619 CVE-2026-102010 CVE-2026-114690 CVE-2026-114691 CVE-2026-115455 CVE-2026-115456 CVE-2026-125709	builds	2026-12-30
+the image that Go builds in	golang:1.26.12-bookworm	Dockerfile	^ARG GO_IMAGE=(\S+)	tag	-	builds	2026-12-30
+the image that the engines are built in	debian:bookworm-slim	Dockerfile	^ARG DEBIAN_IMAGE=(\S+)	tag	-	builds	2026-12-30
+the image that the raw tools are built in	debian:bookworm-slim	scripts/dist/raw-tools.Dockerfile	^ARG DEBIAN_IMAGE=(\S+)	tag	-	builds	2026-12-30
+the image that the confidential GPU image is built in	ubuntu:24.04	scripts/gpu/cc-image-tools.Dockerfile	^FROM (\S+)	tag	-	builds	2026-12-30
+BuildKit's Dockerfile frontend	docker/dockerfile:1	Dockerfile	^# syntax=(\S+)	advisories moby/buildkit	-	builds	2026-12-30
+the import image: Debian	debian:bookworm-slim	docker/import/Dockerfile	^ARG DEBIAN_IMAGE=(\S+)	elsewhere .github/workflows/holes.yml	-	shipped	2026-12-30
+the import image: the image that coldsnap is built in	rust:1-slim-bookworm	docker/import/Dockerfile	^ARG RUST_IMAGE=(\S+)	tag	-	builds	2026-12-30
+the import image: coldsnap's crates	-	docker/import/coldsnap.lock	-	elsewhere scripts/ci/known-holes-tls.py	-	shipped	2026-12-30
+the import image: coldsnap	0.12.0	docker/import/Dockerfile	^ARG COLDSNAP_VERSION=(\S+)	advisories awslabs/coldsnap	-	shipped	2026-12-30
+the import image: cosign	3.1.7	docker/import/Dockerfile	^ARG COSIGN_VERSION=(\S+)	advisories sigstore/cosign	-	shipped	2026-12-30
+the import image: the AWS CLI	2.43.2	docker/import/Dockerfile	^ARG AWSCLI_VERSION=(\S+)	advisories aws/aws-cli	-	shipped	2026-12-30
+curlimages/curl	8.24.0	deploy/helm/tie/values.yaml	image: curlimages/curl:([\d.]+)	curl	-	shipped	2026-12-30
+curl in the chart's test	8.24.0	.github/workflows/helm.yml	curlimages/curl:([\d.]+)	curl	-	tests	2026-12-30
+crane	v0.22.1	scripts/ci/crane.sh	^VERSION=(\S+)	osv Go github.com/google/go-containerregistry	-	builds	2026-12-30
+kind	v0.33.0	.github/workflows/helm.yml	\bkind=(v\S+)	osv Go sigs.k8s.io/kind	-	tests	2026-12-30
+Helm	v4.3.3	.github/workflows/helm.yml	\bhelm=(v\S+)	osv Go helm.sh/helm/v4	-	tests	2026-12-30
+kubectl	v1.37.3	.github/workflows/helm.yml	\bkubectl=(v\S+)	osv Go k8s.io/kubectl 0.37.3	-	tests	2026-12-30
+Docker's registry	registry:2	.github/workflows/signing.yml	(registry:2)@	osv Go github.com/distribution/distribution 2.8.3	GHSA-3p65-76g6-3w7r GO-2026-5094 GHSA-6pjf-3r9x-m592 GO-2026-5185 GHSA-f2g3-hh2r-cwgc GO-2026-4942 GO-2025-3460 GO-2026-6778	tests	2026-12-30
+ghcr.io/project-zot/zot-minimal-linux-amd64	v2.1.24	.github/workflows/signing.yml	zot-minimal-linux-amd64:(v[\d.]+)	osv Go zotregistry.dev/zot/v2	-	tests	2026-12-30
+tokenizers	0.23.3	.github/workflows/models.yml	tokenizers==([\d.]+)	osv PyPI tokenizers	-	tests	2026-12-30
+jinja2, the oldest that tie build takes	3.1.6	server/internal/imagebuild/known/render.py	jinja2 before ([\d.]+\d)	osv PyPI jinja2	-	user	2026-12-30
+govulncheck	v1.11.0	scripts/ci/known-holes.sh	^VERSION=(\S+)	osv Go golang.org/x/vuln	-	tests	2026-12-30
+QEMU, OVMF, nasm and the other packages of the runners	-	.github/workflows/baremetal.yml	-	no the runner's distribution updates them, and they only test; nothing that is published comes from them	-	tests	2026-12-30

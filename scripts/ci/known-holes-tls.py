@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""known-holes-tls.py [DIR] -- is a hole known in what the no-OS image's HTTPS is made of (shared/tls)?
+"""known-holes-tls.py [DIR] -- is a hole known in what the no-OS image's HTTPS is made of (shared/tls), or in what
+the import image carries (docker/import)?
 DIR: a checkout (default: this one).
 
   - rustls and every crate below it (Cargo.lock): published holes, from osv.dev, which has RustSec's and GitHub's
+  - the import image: coldsnap and its crates (coldsnap.lock), and cosign, the same
   - HACL*: published ones from GitHub; and, as few fixes there get an advisory, whether one of our files has changed
     since our commit. Then somebody reads the change, and either moves the pin or writes "newer SHA256 PATH" into
     sources.pins: this version of the file has been read, and has nothing that we need
@@ -46,17 +48,36 @@ if not os.path.isdir(tls):
     sys.exit(0)
 
 # the crates
-crates = re.findall(r'\[\[package\]\]\nname = "([^"]+)"\nversion = "([^"]+)"\nsource = ', open(os.path.join(tls, "Cargo.lock")).read())
+def locked(path):
+    return re.findall(r'\[\[package\]\]\nname = "([^"]+)"\nversion = "([^"]+)"\nsource = ', open(path).read())
+
+
+crates = locked(os.path.join(tls, "Cargo.lock"))
 if "rustls" not in dict(crates):
     sys.exit("known-holes-tls: Cargo.lock has no rustls: it can't be read any more")
+what = [("", "crates.io", n, v) for n, v in crates]
+# (an older checkout has no coldsnap.lock: then it's the crate's own, which nothing here can read)
+box = os.path.join(top, "docker", "import")
+if os.path.isfile(os.path.join(box, "coldsnap.lock")):
+    args = dict(re.findall(r"^ARG (\w+_VERSION)=(\S+)", open(os.path.join(box, "Dockerfile")).read(), re.M))
+    more = locked(os.path.join(box, "coldsnap.lock"))
+    if "rustls" not in dict(more):
+        sys.exit("known-holes-tls: coldsnap.lock has no rustls: it can't be read any more")
+    what += [("the import image: ", "crates.io", n, v) for n, v in more + [("coldsnap", args["COLDSNAP_VERSION"])]]
+    what.append(("the import image: ", "Go", "github.com/sigstore/cosign/v" + args["COSIGN_VERSION"].split(".")[0], args["COSIGN_VERSION"]))
 answers = json.loads(ask("https://api.osv.dev/v1/querybatch",
-                         {"queries": [{"package": {"ecosystem": "crates.io", "name": n}, "version": v} for n, v in crates]}))["results"]
-if len(answers) != len(crates):
-    sys.exit("known-holes-tls: osv.dev answered %d of %d" % (len(answers), len(crates)))
-for (n, v), a in zip(crates, answers):
+                         {"queries": [{"package": {"ecosystem": e, "name": n}, "version": v} for _, e, n, v in what]}))["results"]
+if len(answers) != len(what):
+    sys.exit("known-holes-tls: osv.dev answered %d of %d" % (len(answers), len(what)))
+for (where, _, n, v), a in zip(what, answers):
     for hole in a.get("vulns") or []:
-        found.append("%s %s: https://osv.dev/vulnerability/%s" % (n, v, hole["id"]))
-print("known-holes-tls: %d crates asked about" % len(crates))
+        text = json.loads(ask("https://api.osv.dev/v1/vulns/" + hole["id"]))
+        words = "%s%s %s: https://osv.dev/vulnerability/%s" % (where, n, v, hole["id"])
+        if all((x.get("database_specific") or {}).get("informational") == "unmaintained" for x in text.get("affected") or [{}]):
+            print("known-holes-tls: %s, no hole: nobody works on it any more" % words)
+        else:
+            found.append(words)
+print("known-holes-tls: %d crates and programs asked about" % len(what))
 have = dict(crates)["rustls"]
 line = have.rsplit(".", 1)[0] + "."
 newest = max((r["vers"] for r in map(json.loads, ask("https://index.crates.io/ru/st/rustls").splitlines())

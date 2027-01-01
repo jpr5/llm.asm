@@ -29,7 +29,7 @@
 # The VM gets what the image needs: the specialized image as it is, security
 # type Standard (the image is not signed for Secure Boot), accelerated
 # networking off (the image drives the synthetic NIC), the NVMe disk
-# controller on v6 and v7 sizes, and TIE_TOKEN=<random> as user data. The
+# controller on v6 and v7 sizes, and TIE_API_KEY=<random> as user data. The
 # port, 8443 (https), is open to MYIP only.
 # With HTTPS the token waits until the key of the connection is known to be the image's: from its evidence
 # with ATTEST=1, else from the VM's console.  NOOS_HTTPS=0: an image without HTTPS, on 8080, as before v0.9.0
@@ -90,7 +90,7 @@ TOKEN=$(openssl rand -hex 16)
 [ -z "${GITHUB_ACTIONS:-}" ] || echo "::add-mask::$TOKEN"
 TMPD=$(mktemp -d "${TMPDIR:-/tmp}/boot-azure.XXXXXX") LOG=$(mktemp "${TMPDIR:-/tmp}/console.XXXXXX")
 UD="$TMPD/userdata"
-printf 'TIE_TOKEN=%s\nTIE_ATTEST_OPEN=1\n' "$TOKEN" > "$UD"
+printf 'TIE_API_KEY=%s\nTIE_ATTEST_OPEN=1\n' "$TOKEN" > "$UD"
 # az vm create asks for an SSH key even for a specialized image, then leaves
 # it out of the VM (no OS profile): a throwaway key satisfies it
 ssh-keygen -q -t rsa -b 2048 -N '' -f "$TMPD/key"

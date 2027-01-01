@@ -36,10 +36,10 @@
 # (iam.allowedPolicyMemberDomains) makes that step fail. The image path is
 # written to IMG.gcp.txt for the release.
 #
-# Run again after a failure it goes on where it stopped: an image of this name
-# whose description has this raw image's sha256 is taken up; any other is
-# refused. The upload has a name of its own, is held to the archive's MD5 and to its
-# generation before the image gets that description, and is deleted when a step fails.
+# Run again after a failure it goes on where it stopped: the image that it has
+# made of this raw image is taken up, by its id (IDS, config.sh); any other
+# one of this name is refused. The upload has a name of its own, is held to the archive's MD5 and to its
+# generation before the image's id is written down, and is deleted when a step fails.
 . "$(dirname "$0")/config.sh"
 [ $# -eq 1 ] || die "usage: publish-gcp.sh [--dry-run] ROW"
 row "$1"
@@ -65,14 +65,16 @@ NAME=$(safe "$PROJECT-$ROW-v$VERSION-$RAW_ARCH$GPU_SUFFIX")
 STATE="$WORK/publish"
 TAR="$STATE/$NAME.tar.gz"
 # (a name of this run's own: two runs never share an object)
+TAB=$(printf '\t')
 OBJ="gs://$BUCKET/dist/$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')/$NAME.tar.gz"
 if [ -f "$IMG.sha256" ]; then ISHA=$(cut -d ' ' -f 1 < "$IMG.sha256"); else ISHA="<sha256 of $RAWNAME>"; fi
-HAVE=$(gcloud compute images describe "$NAME" --project "$GCP_PROJECT" --format='value(status,description)' 2>/dev/null) || HAVE=""
-case $HAVE in
-'') ;;
-READY*"raw image sha256 $ISHA") say "# image $NAME exists in $GCP_PROJECT, of this raw image: taken up" ;;
-*) die "image $NAME exists in $GCP_PROJECT already and is not READY or not of this raw image (sha256 $ISHA): $HAVE. Delete it first to publish it again" ;;
-esac
+HAVE=$(gcloud compute images describe "$NAME" --project "$GCP_PROJECT" --format='value(id,status)' 2>/dev/null) || HAVE=""
+IID=${HAVE%%"$TAB"*}
+if [ -n "$HAVE" ]; then
+	kept gcp "$GCP_PROJECT" "$NAME" "$IID" || [ -n "$DRY_RUN" ] || not_ours gcp "$GCP_PROJECT" "$NAME" "$IID"
+	[ "${HAVE#*"$TAB"}" = READY ] || die "image $NAME ($IID) in $GCP_PROJECT is ${HAVE#*"$TAB"}, not READY. Delete it first to publish it again"
+	say "# image $NAME exists in $GCP_PROJECT, of this raw image: $IID taken up"
+fi
 
 # newer_there: has the family an image of a newer release (its label version, v0-9-1)?
 newer_there() {
@@ -146,9 +148,9 @@ print(base64.b64encode(h.digest()).decode())' "$TAR")
 	GEN=${WAS%% *}
 fi
 
-# 3. image (rig: make_image of gcp/config.sh). It gets its description, by which another run would take it
-# up, and its family once the object is known to be the one uploaded
-g compute images create "$NAME" --source-uri "$OBJ" --architecture "$GCP_ARCH" \
+# 3. image (rig: make_image of gcp/config.sh). It gets its description and its family, and its id is written down, by
+# which another run would take it up, once the object is known to be the one uploaded
+cap IID gcloud compute images create "$NAME" --project "$GCP_PROJECT" --format='value(id)' --source-uri "$OBJ" --architecture "$GCP_ARCH" \
 	--guest-os-features "$GCP_FEATURES" --storage-location "$GCP_LOCATION" \
 	--description "$PROJECT $VERSION, not checked yet" \
 	--labels "project=$(safe "$PROJECT"),row=$(safe "$ROW"),version=$(safe "v$VERSION"),arch=$RAW_ARCH"
@@ -158,6 +160,10 @@ if [ -z "$DRY_RUN" ]; then
 fi
 retry gcloud compute images update "$NAME" ${FAMILY:+--family "$FAMILY"} \
 	--description "$PROJECT $VERSION, $R_MODEL $R_QUANT, no operating system$GPU_DESC, raw image sha256 $ISHA" --project "$GCP_PROJECT"
+if [ -z "$DRY_RUN" ]; then
+	case $IID in ''|*[!0-9]*) die "Google does not say which id $NAME has: $IID" ;; esac
+	keep gcp "$GCP_PROJECT" "$NAME" "$IID"
+fi
 g storage rm "$OBJ${GEN:+#$GEN}"
 trap - EXIT
 # (a newer release may have put its image there in the meantime: the family gives the image made last)
@@ -170,6 +176,10 @@ fi
 
 # 4. public
 if [ "$VISIBILITY" = public ]; then
+	if [ -z "$DRY_RUN" ]; then
+		NOW=$(gcloud compute images describe "$NAME" --project "$GCP_PROJECT" --format='value(id)') || die "Google does not say which image $NAME is: nobody else gets it"
+		[ "$NOW" = "$IID" ] || die "$NAME is another image by now ($NOW, and it was $IID): nobody else gets it"
+	fi
 	retry gcloud compute images add-iam-policy-binding "$NAME" --member=allAuthenticatedUsers --role=roles/compute.imageUser --project "$GCP_PROJECT"
 fi
 say "image projects/$GCP_PROJECT/global/images/$NAME, $IN ($VISIBILITY)"

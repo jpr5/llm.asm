@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""parts.py [--out FILE] [--layout DIR [--boot NAME=FILE ...]] REGISTRY/NAME:TAG ... -- what tie build puts a model beside.
+"""parts.py [--out FILE] [--layout DIR [--from FOLDER ...] [--boot NAME=FILE ...]] REGISTRY/NAME:TAG ... -- what tie build puts a model beside.
 
 Writes server/internal/imagebuild/parts.json, which is built into tie: the engine and the
 server of a release for each platform, each a layer of one of its published server images,
@@ -27,16 +27,28 @@ model's image is deleted. Only there are the boot files of the images without an
   --boot server-gpu=FILE     no boot file either: that container's server, where there is no published container to take it from
   --boot amd64:qwen3:attest=build/x86/bm/tls-asmllm/BOOTX64.EFI     for confidential VMs (and :qwen35:attest)
   --boot gpu-nvidia-ga10x:disk=build/gpu/bm/nvidia-ga10x-https/BOOTX64.EFI     a GPU's (and nvidia-ad10x, nvidia-gb20x)
+  --boot engine-amd64:qwen3=FILE, engine-amd64:qwen35=FILE, engine-arm64=FILE, server-amd64=FILE, server-arm64=FILE     programs that no published
+      image has: those without steering, and those with splitting
   --boot firmware-nvidia=build/gpu/firmware/VERSION     what those load into the GPU: NVIDIA's file, unmodified,
       with NVIDIA's licence and a README beside it, checked against gpu/firmware.pins
+
+A module is code that a program has or hasn't: steering (docs/STEERING.md; the published images have it) and splitting, one model on
+several machines (docs/MODELS.md; they don't, and only the CPU containers' programs can).  Others come by --boot or --from, built with
+STEERING=0, SPLITTING=1 or both.  What a file is the file itself says, and the list has "steering": true and "splitting": true for it.
+If one program is there without steering, or with splitting, all have to be, in every combination, or there is no list.
+
+  --from FOLDER     what scripts/dist/build-parts.sh made there: a --boot for each line of its parts.list.  With one of these every
+                    program that tie build can ask for has to be there, with every choice of modules, and NVIDIA's firmware
 
 parts.py --rows MATRIX REGISTRY/NAME VERSION [GPU_ROWS] prints the images to give it, for the release
 workflow's matrix of images.
 """
 import argparse
+import csv
 import gzip
 import importlib.util
 import io
+import itertools
 import json
 import os
 import re
@@ -44,6 +56,9 @@ import subprocess
 import sys
 import tarfile
 import urllib.error
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+from atomic_output import atomic_output  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
@@ -55,24 +70,44 @@ Refused = si.Refused
 OCI = "org.opencontainers.image."
 
 
-def program(reg, layer):
-    """The one program that is all there is in a layer: (name, sha256, sha256 of the layer unpacked), or None."""
-    b = gzip.decompress(reg.blob(layer))
-    with tarfile.open(fileobj=io.BytesIO(b)) as t:
-        l = t.getmembers()
-        if len(l) != 1 or not l[0].isfile() or l[0].name not in ("asm-llm", "server", "tie-gpu"):
-            return None
-        return l[0].name, si.sha256(t.extractfile(l[0]).read()), si.sha256(b)
+PROGRAMS = ("asm-llm", "server", "tie-gpu")
+# a program without a module answers so to whoever wants it; the parts that can have it, None: all.  Those that tie build has an option for
+with open(os.path.join(ROOT, "server", "internal", "modules", "modules.tsv")) as f:
+    MODULES = {m["name"]: (b"built without " + m["name"].encode(), None if m["parts"] == "all" else tuple(m["parts"].split(","))) for m in csv.DictReader(f, delimiter="\t") if m["option"] != "-"}
 
 
-def image(ref):
-    """(release, parts) of a server image."""
-    m = re.fullmatch(r"([^/]+)/([^:@]+):([^:/@]+)(?:@(sha256:[0-9a-f]{64}))?", ref)
-    if not m:
+def can(module, name):
+    return name != "firmware-nvidia" and (MODULES[module][1] is None or name in MODULES[module][1])
+
+
+def modules(name, b):
+    return {m: True for m, (without, _) in MODULES.items() if can(m, name) and without not in b}
+
+
+def key(x):
+    return (x["name"], x["platform"], x.get("arch", "")) + tuple(m in x for m in MODULES)
+
+
+def programs(reg, layers):
+    """({program: what is known of the part}, {name: bytes} of all other files), as the image shows them. A program that shares
+    its layer is none: tie build takes whole layers."""
+    parts, rest = {}, {}
+    for n, (layer, c, entries, flat) in si.files(reg, layers).items():
+        if n in PROGRAMS and entries == 1:
+            parts[n] = {"repository": reg.repository, "layer": layer["digest"], "diff_id": "sha256:" + si.sha256(flat), "size": layer["size"], "sha256": si.sha256(c), "says": c}
+        else:
+            rest[n] = c
+    return parts, rest
+
+
+def images(ref):
+    """(registry, [(platform, manifest)]): the images for Linux behind a name, each with the bytes that its digest says."""
+    m = re.fullmatch(r"([^/]+)/([^:@]+)(?::([^:/@]+))?(?:@(sha256:[0-9a-f]{64}))?", ref)
+    if not m or not (m[3] or m[4]):
         raise Refused("%s: want REGISTRY/NAME:TAG or REGISTRY/NAME:TAG@sha256:..." % ref)
     host, name, tag, digest = m.groups()
-    reg = si.Registry(host, name)
-    release, parts = None, []
+    reg, out = si.Registry(host, name), []
+    reg.repository = "%s/%s" % (host, name)
     top = reg.get("manifests/" + (digest or tag), si.TYPES)
     if digest and "sha256:" + si.sha256(top) != digest:
         raise Refused("%s: other bytes than its digest says" % ref)
@@ -80,30 +115,26 @@ def image(ref):
         p = x.get("platform", {})
         if p.get("os") != "linux":
             continue
-        platform = "linux/" + p["architecture"]
         b = reg.get("manifests/" + x["digest"], si.MANIFEST)
         if "sha256:" + si.sha256(b) != x["digest"]:
             raise Refused("%s: other bytes than its digest says" % x["digest"])
-        d = json.loads(b)
+        out.append(("linux/" + p["architecture"], json.loads(b)))
+    return reg, out
+
+
+def image(ref):
+    """(release, parts) of a server image."""
+    release, parts = None, []
+    reg, l = images(ref)
+    for platform, d in l:
         labels = json.loads(reg.blob(d["config"]))["config"]["Labels"]
         this = {k: labels[OCI + k] for k in ("version", "revision", "created")}
         if release not in (None, this):
             raise Refused("%s: its platforms are of two releases" % ref)
         release = this
         family = labels.get("io.github.jpr5.tie.gpu-family")
-        build, found = None, {}
-        for layer in d["layers"]:
-            if layer["size"] > si.LAYER_MAX:
-                continue
-            got = program(reg, layer)
-            if got:
-                found[got[0]] = {"repository": "%s/%s" % (host, name), "layer": layer["digest"], "diff_id": "sha256:" + got[2],
-                                 "size": layer["size"], "sha256": got[1]}
-            else:
-                with tarfile.open(fileobj=io.BytesIO(reg.blob(layer))) as t:
-                    for f in t:
-                        if f.name.lstrip("./") == "licenses/BUILD.JSON":
-                            build = json.load(t.extractfile(f))
+        found, rest = programs(reg, d["layers"])
+        build = json.loads(rest.get("licenses/BUILD.JSON", b"null"))
         if family and set(found) == {"tie-gpu", "server"}:      # a GPU container: its own server, and the GPU's program
             parts.append(dict({"name": "gpu-" + family, "platform": platform}, **found["tie-gpu"]))
             parts.append(dict({"name": "server-gpu", "platform": platform}, **found["server"]))
@@ -133,7 +164,7 @@ def made_here(name, data, magic, mode, repository, path, more=()):
             t.addfile(i, io.BytesIO(d))
     b = gzip.compress(flat.getvalue(), 9, mtime=0)
     return {"repository": repository, "layer": "sha256:" + si.sha256(b), "diff_id": "sha256:" + si.sha256(flat.getvalue()), "size": len(b),
-            "sha256": si.sha256(data)}, b
+            "sha256": si.sha256(data), "says": data}, b
 
 
 def firmware(folder, repository):
@@ -165,6 +196,16 @@ def boot(spec, repository):
         with open(gpu[2], "rb") as f:
             part, b = made_here("server" if gpu[1] == "server-gpu" else "tie-gpu", f.read(), b"\x7fELF", 0o755, repository, gpu[2])
         return [dict(part, name=gpu[1], platform="linux/amd64")], b
+    own = re.fullmatch(r"(engine-(?:amd64:(qwen3|qwen35)|arm64)|server-(?:amd64|arm64))=(.+)", spec)
+    if own:
+        name, machine = own[1].split(":")[0].split("-")
+        with open(own[3], "rb") as f:
+            data = f.read()
+        if data[18:20] != {"amd64": b"\x3e\0", "arm64": b"\xb7\0"}[machine]:
+            raise Refused("%s is no program for %s" % (own[3], machine))
+        part, b = made_here({"engine": "asm-llm"}.get(name, name), data, b"\x7fELF", 0o755, repository, own[3])
+        part.update(name=name, platform="linux/" + machine)
+        return [part] if name == "server" else [dict(part, arch=a) for a in (("qwen3", "qwen35") if machine == "arm64" else (own[2],))], b
     disk = re.fullmatch(r"gpu-(nvidia-(?:ga10x|ad10x|gb20x)):disk=(.+)", spec)
     if disk:
         with open(disk[2], "rb") as f:
@@ -176,7 +217,7 @@ def boot(spec, repository):
     m = re.fullmatch(r"(arm64|amd64:(qwen3|qwen35)(:attest)?)=(.+)", spec)
     if not m:
         raise Refused("--boot %s: want arm64=FILE, amd64:qwen3=FILE, amd64:qwen35=FILE, amd64:BUILD:attest=FILE, "
-                      "gpu-nvidia-linux=FILE, server-gpu=FILE, gpu-FAMILY:disk=FILE or firmware-nvidia=FOLDER" % spec)
+                      "gpu-nvidia-linux=FILE, server-gpu=FILE, gpu-FAMILY:disk=FILE, engine-amd64:BUILD=FILE, engine-arm64=FILE, server-MACHINE=FILE or firmware-nvidia=FOLDER" % spec)
     machine = m[1].split(":")[0]
     with open(m[4], "rb") as f:
         part, b = made_here({"arm64": "BOOTAA64.EFI", "amd64": "BOOTX64.EFI"}[machine], f.read(), b"MZ", 0o644, repository, m[4])
@@ -199,7 +240,7 @@ def layout(out, release, parts, made):
         names, layers = {}, []
         for x in parts:
             if x["platform"] == platform:
-                names.setdefault(x["layer"], (x, []))[1].append(" ".join(filter(None, (x["name"], x.get("arch")))))
+                names.setdefault(x["layer"], (x, []))[1].append(" ".join(filter(None, (x["name"], x.get("arch"), *("with " + m for m in MODULES if x.get(m))))))
         for digest, (x, what) in names.items():
             b = made.get(digest) or si.Registry(*x["repository"].split("/", 1)).blob({"digest": digest})
             layers.append(dict(put(b), mediaType="application/vnd.oci.image.layer.v1.tar+gzip", annotations={"io.github.jpr5.tie.parts": ", ".join(what)}))
@@ -216,6 +257,39 @@ def layout(out, release, parts, made):
         json.dump({"schemaVersion": 2, "mediaType": "application/vnd.oci.image.index.v1+json", "manifests": index}, f)
     with open(os.path.join(out, "oci-layout"), "w") as f:
         f.write('{"imageLayoutVersion":"1.0.0"}')
+
+
+def twins(parts):
+    """Every program in all combinations of the modules that some are there in, both ways, or in one way each"""
+    for n, m in enumerate(MODULES):
+        have = {}
+        for k, x in parts.items():
+            if can(m, k[0]):
+                have.setdefault(k[:3 + n] + k[4 + n:], set()).add(k[3 + n])
+        if len(set().union(*have.values())) < 2:
+            continue
+        for k, v in sorted(have.items()):
+            if len(v) == 1:
+                raise Refused("%s for %s: only the one %s %s is there" % (" ".join(filter(None, (k[0], k[2]))), k[1], "with" if True in v else "without", m))
+
+
+# what tie build can ask a release for (server/internal/imagebuild: Parts.find)
+ALL = ({("engine", "linux/" + m, a) for m in ("amd64", "arm64") for a in ("qwen3", "qwen35")} | {("server", "linux/" + m, "") for m in ("amd64", "arm64")} |
+       {("boot", "linux/" + m, a) for m in ("amd64", "arm64") for a in ("qwen3", "qwen35")} | {("boot-attest", "linux/amd64", a) for a in ("qwen3", "qwen35")} |
+       {(n, "linux/amd64", "") for n in ("server-gpu", "gpu-nvidia-linux", "boot-gpu-nvidia-ga10x", "boot-gpu-nvidia-ad10x", "boot-gpu-nvidia-gb20x")})
+
+
+def whole(parts):
+    """Every program of ALL with every choice of the modules that it can have, and the firmware"""
+    lack = []
+    for n, p, a in sorted(ALL):
+        for has in itertools.product(*((True, False) if can(m, n) else (False,) for m in MODULES)):
+            if (n, p, a) + has not in parts:
+                lack.append("%s for %s, %s" % (" ".join(filter(None, (n, a))), p, " and ".join(("with " if h else "without ") + m for m, h in zip(MODULES, has) if can(m, n))))
+    if not any(k[0] == "firmware-nvidia" for k in parts):
+        lack.append("firmware-nvidia")
+    if lack:
+        raise Refused("tie build would miss: " + "; ".join(lack))
 
 
 def rows(matrix, repo, version, gpu_rows=""):
@@ -248,6 +322,7 @@ def main():
     p.add_argument("--out", default=OUT)
     p.add_argument("--layout", metavar="DIR")
     p.add_argument("--boot", action="append", default=[], metavar="NAME=FILE")
+    p.add_argument("--from", action="append", default=[], metavar="FOLDER", dest="folders")
     p.add_argument("images", nargs="+", metavar="REF")
     a = p.parse_args()
     release, parts, made = None, {}, {}
@@ -258,26 +333,31 @@ def main():
                 raise Refused("%s is of another release than the images before it: %s, not %s" % (ref, this, release))
             release = this
             for x in l:
-                key = (x["name"], x["platform"], x.get("arch", ""))
-                if parts.setdefault(key, x)["sha256"] != x["sha256"]:
+                x.update(modules(x["name"], x.pop("says", b"")))
+                if parts.setdefault(key(x), x)["sha256"] != x["sha256"]:
                     raise Refused("%s has another %s for %s than an image before it" % (ref, x["name"], x["platform"]))
-        if a.boot and not a.layout:
+        if (a.boot or a.folders) and not a.layout:
             raise Refused("--boot needs --layout: no other image has a boot file as a layer")
+        for d in a.folders:
+            with open(os.path.join(d, "parts.list")) as f:
+                a.boot += ["%s=%s" % (n, os.path.join(d, file)) for n, file in (l.split() for l in f)]
         for spec in a.boot:
             l, b = boot(spec, a.images[0].split("@")[0].rsplit(":", 1)[0])
             for x in l:
                 made[x["layer"]] = b
-                parts[x["name"], x["platform"], x.get("arch", "")] = x
+                x.update(modules(x["name"], x.pop("says", b"")))
+                parts[key(x)] = x
+        twins(parts)
+        if a.folders:
+            whole(parts)
         if a.layout:
             layout(a.layout, release, [parts[k] for k in sorted(parts)], made)
     except (Refused, urllib.error.URLError, OSError, KeyError, ValueError, tarfile.TarError, subprocess.CalledProcessError) as e:
         sys.exit("parts.py: %s" % e)
-    for (name, platform, arch), x in sorted(parts.items()):
-        print("%s %s: %s, %.1f MB" % (" ".join(filter(None, (name, arch))), platform, x["layer"], x["size"] / 1e6))
-    with open(a.out + ".new", "w") as f:
-        json.dump(dict(release, parts=[parts[k] for k in sorted(parts)]), f, indent=1)
-        f.write("\n")
-    os.replace(a.out + ".new", a.out)
+    for (name, platform, arch, *_), x in sorted(parts.items()):
+        print("%s %s: %s, %.1f MB" % (" ".join(filter(None, (name, arch, *("with " + m for m in MODULES if m in x)))), platform, x["layer"], x["size"] / 1e6))
+    with atomic_output(a.out) as f:
+        f.write(json.dumps(dict(release, parts=[parts[k] for k in sorted(parts)]), indent=1).encode() + b"\n")
 
 
 if __name__ == "__main__":

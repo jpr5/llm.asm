@@ -61,9 +61,9 @@
 # byte for byte. Without a base, or when anything about it isn't right, the
 # whole image goes in as above.
 #
-# Run again after a failure it goes on where it stopped: an AMI of this name
-# whose description has this raw image's sha256 is taken up, in each region;
-# any other is refused, before the upload.
+# Run again after a failure it goes on where it stopped: the AMIs that it has
+# made of this raw image are taken up, by their ids (IDS, config.sh). Any
+# other one of this name is refused, in the home region before the upload.
 #
 # Public AMIs: an AMI with an encrypted snapshot cannot be public, and with
 # EBS encryption by default on in a region, import and copy make encrypted
@@ -111,7 +111,16 @@ fi
 [ -z "${AWS_PROFILE:-}" ] || export AWS_PROFILE
 export AWS_REGION AWS_DEFAULT_REGION="$AWS_REGION"
 [ -n "$SNAPSHOT_ID$AMI_ID" ] || need_var BUCKET "the S3 bucket the image is uploaded to"
+# where a GPU image has its model, for share-aws.py below: read while raw_image reads the image too, so a large one comes from the disk once
+REGIONS_OF="" READS=""
+if [ -z "$DRY_RUN$SNAPSHOT_ID$AMI_ID" ] && [ -n "${GPU_FAMILY:-}" ] && awk -F '\t' -v r="$ROW" -v g="$AWS_REGION" '$1 == r && $2 == g { f = 1 } END { exit !f }' "${BASES:-$DIST/bases.tsv}"; then
+	gpu_family; raw_arch
+	mkdir -p "$WORK/publish"
+	REGIONS_OF="$WORK/publish/regions"; rm -f "$REGIONS_OF"
+	python3 "$DIST/share-aws.py" regions "${IMG:-$RAW_DIR/$PROJECT-$ROW-v$VERSION-$RAW_ARCH$GPU_SUFFIX.img}" > "$REGIONS_OF" & READS=$!
+fi
 raw_image
+[ -z "$READS" ] || wait "$READS" || REGIONS_OF=""       # (then share-aws.py reads it itself, and says what is wrong)
 need_tool aws "the AWS CLI"
 AMI_NAME="$PROJECT-$ROW-v$VERSION-$RAW_ARCH$GPU_SUFFIX"
 # (a name of this run's own: two runs, or two images of one name, never share an object)
@@ -173,29 +182,27 @@ publish_gate
 # than the CLI waiter's 10 minutes)
 wait_ami() {
 	if [ -n "$DRY_RUN" ]; then say "+ poll: aws ec2 describe-images --region $1 --image-ids $2   # until State is available"; return 0; fi
-	_i=0
+	within 3600
 	while :; do
 		_st=$(aws ec2 describe-images --region "$1" --image-ids "$2" --query 'Images[0].State' --output text) || _st=unknown
 		case $_st in
 		available) return 0 ;;
 		failed|error|invalid|deregistered|disabled) die "$1: AMI $2 is $_st" ;;
 		esac
-		_i=$((_i + 1)); [ "$_i" -le 240 ] || die "$1: AMI $2 not available after 60 minutes (state $_st)"
-		sleep 15
+		again 15 || die "$1: AMI $2 not available after 60 minutes (state $_st)"
 	done
 }
 
-# have_ami REGION: HAVE, the account's AMI of this name there if it was made of
-# this raw image, empty if there is none; one of another image stops the script
+# have_ami REGION: HAVE, the account's AMI of this name there if this script has made it of this raw image; empty if there
+# is none. Any other one stops the script
 have_ami() {
 	HAVE=""
 	[ -z "$DRY_RUN" ] || return 0
-	_line=$(aws ec2 describe-images --region "$1" --owners self --include-deprecated --filters "Name=name,Values=$AMI_NAME" \
-	        --query 'Images[0].[ImageId,Description]' --output text) || die "$1: describe-images failed"
-	case $_line in
-	ami-*"raw image sha256 $ISHA"*) HAVE=$(printf '%s\n' "$_line" | awk '{print $1; exit}'); say "# $1: $AMI_NAME exists, of this raw image: $HAVE taken up" ;;
-	ami-*) die "$1: $AMI_NAME exists and is of another raw image than $ISHA: $_line. Deregister it first to publish it again" ;;
-	esac
+	HAVE=$(aws ec2 describe-images --region "$1" --owners self --include-deprecated --filters "Name=name,Values=$AMI_NAME" \
+	        --query 'Images[0].ImageId' --output text) || die "$1: describe-images failed"
+	case $HAVE in ami-*) ;; *) HAVE=""; return 0 ;; esac
+	kept aws "$1" "$AMI_NAME" "$HAVE" || not_ours aws "$1" "$AMI_NAME" "$HAVE"
+	say "# $1: $AMI_NAME exists, of this raw image: $HAVE taken up"
 }
 if [ -z "$AMI_ID" ]; then have_ami "$AWS_REGION"; AMI_ID=$HAVE; fi
 
@@ -246,10 +253,9 @@ if [ "$VISIBILITY" = public ]; then
 	else
 		for R in $BLOCKED; do
 			aws ec2 disable-image-block-public-access --region "$R" >/dev/null
-			_i=0
+			within 900
 			until [ "$(aws ec2 get-image-block-public-access-state --region "$R" --query ImageBlockPublicAccessState --output text)" = unblocked ]; do
-				_i=$((_i + 1)); [ "$_i" -le 60 ] || die "region $R: still not unblocked after 15 minutes"
-				sleep 15
+				again 15 || die "region $R: still not unblocked after 15 minutes"
 			done
 			say "$R: block public access for AMIs is now off"
 		done
@@ -261,7 +267,7 @@ if [ -z "$SNAPSHOT_ID$AMI_ID" ] && [ -n "${GPU_FAMILY:-}" ]; then
 	if [ -n "$DRY_RUN" ]; then
 		say "+ $(q python3 "$DIST/share-aws.py" child "$IMG" "$ROW" --region "$AWS_REGION" --name "$AMI_NAME")   # if bases.tsv has one; else:"
 	elif SNAPSHOT_ID=$(python3 "$DIST/share-aws.py" child "$IMG" "$ROW" --region "$AWS_REGION" --name "$AMI_NAME" \
-	                   --tag "tie:row=$ROW" --tag "tie:version=$VERSION" --tag "tie:sha256=$ISHA"); then
+	                   --tag "tie:row=$ROW" --tag "tie:version=$VERSION" --tag "tie:sha256=$ISHA" ${REGIONS_OF:+--regions "$REGIONS_OF"}); then
 		say "# $SNAPSHOT_ID: the image, on top of its model's base"
 	else
 		SNAPSHOT_ID=""
@@ -298,7 +304,7 @@ if [ -z "$SNAPSHOT_ID$AMI_ID" ]; then
 		say "+ poll: aws ec2 describe-import-snapshot-tasks --import-task-ids <TASK>   # until completed"
 		SNAPSHOT_ID="<SNAPSHOT_ID>"
 	else
-		i=0
+		within 3600
 		while :; do
 			ST=$(aws ec2 describe-import-snapshot-tasks --import-task-ids "$TASK" \
 			     --query 'ImportSnapshotTasks[0].SnapshotTaskDetail.[Status,SnapshotId]' --output text)
@@ -306,8 +312,7 @@ if [ -z "$SNAPSHOT_ID$AMI_ID" ]; then
 			completed*) SNAPSHOT_ID=$(printf '%s\n' "$ST" | awk '{print $2}'); break ;;
 			deleted*|deleting*) die "import task $TASK failed: $ST" ;;
 			esac
-			i=$((i + 1)); [ "$i" -le 240 ] || die "import task $TASK did not finish in 60 minutes"
-			sleep 15
+			again 15 || die "import task $TASK did not finish in 60 minutes"
 		done
 	fi
 	if [ -n "$DRY_RUN" ]; then say "+ $(q aws s3 rm "s3://$BUCKET/$KEY")   # once staged.py says the same again"
@@ -333,6 +338,7 @@ else
 		--architecture "$AWS_ARCH" --boot-mode uefi --ena-support --virtualization-type hvm --root-device-name /dev/xvda \
 		--block-device-mappings "DeviceName=/dev/xvda,Ebs={SnapshotId=$SNAPSHOT_ID,VolumeType=gp3,DeleteOnTermination=true}" \
 		"$@" --query ImageId --output text
+	keep aws "$AWS_REGION" "$AMI_NAME" "$AMI"
 	[ -n "$DRY_RUN" ] || { mkdir -p "$STATE"; printf '%s\t%s\t%s\n' "$AWS_REGION" "$AMI" "$SNAPSHOT_ID" >> "$STATE/aws.tsv"; }
 fi
 wait_ami "$AWS_REGION" "$AMI"
@@ -349,6 +355,7 @@ for R in $PUBLISH_REGIONS; do
 			cap RAMI aws ec2 copy-image --region "$R" --source-region "$AWS_REGION" --source-image-id "$AMI" \
 				--name "$AMI_NAME" --description "$DESC" \
 				--query ImageId --output text
+			keep aws "$R" "$AMI_NAME" "$RAMI"
 			[ -n "$DRY_RUN" ] || printf '%s\t%s\t%s\n' "$R" "$RAMI" "(snapshot of the copy)" >> "$STATE/aws.tsv"
 		fi
 		wait_ami "$R" "$RAMI"

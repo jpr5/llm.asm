@@ -8,7 +8,7 @@ a GPU: the container's engine linked against the tracing NVRM with TRACE_DATA=1 
   requests  what every launch of a request is given (its kernel, its grid, the block and the chunk's ids at that submit)
             is what a new engine gives it: after a request that was cancelled between two of its prompt's chunks or
             between two tokens, after a longer one, after several; fast and exact mode, and with drafts by Qwen4's
-            own layer.  (The engine takes one request at a time; the server has the others wait.)
+            own layer and by Qwen3.5's, this one on Blackwell too.  (The engine takes one request at a time; the server has the others wait.)
   owners    a prompt's start is kept for its owner (OWNER, gpu/bm/runtime/ops/prefix.inc): the same owner's next request
             leaves out what it began with too, and its DONE says how much.  Another one's, or nobody's, gets what a new
             engine gives it, launch by launch, and so does the owner's own after anybody else's: neither what runs nor
@@ -18,6 +18,7 @@ a GPU: the container's engine linked against the tracing NVRM with TRACE_DATA=1 
 """
 import argparse
 import os
+import re
 import struct
 import subprocess
 import sys
@@ -29,7 +30,12 @@ from longer import longer  # noqa: E402
 from worker_test import (T_CANCEL, T_DONE, T_ERROR, T_GENERATE, T_READY, T_SCORE, T_TOKEN, frame, generate_payload, score_payload,  # noqa: E402
                          seg_tokens)
 
-BLOCK, LANE, IDS = 16384, 0x800, 0x1000  # alloc_forms (gpu/bm/runtime/ops/prog.asm): the block, a draft's (DR_STATE1), the ids
+BLOCK, IDS = 16384, 0x1000              # alloc_forms (gpu/bm/runtime/ops/prog.asm): the block, the ids
+with open(os.path.join(ROOT, "gpu", "bm", "runtime", "ops", "draft.inc")) as _f:
+    LANE = int(re.search(r"^%define DR_STATE1\s+(\w+)", _f.read(), re.M).group(1), 0)     # the first drafted token's part of the block
+with open(os.path.join(ROOT, "gpu", "bm", "runtime", "ops", "ops.inc")) as _f:
+    _s = _f.read()
+LOOKS = int(re.search(r"^%define ST_LOOKS\s+(\d+)", _s, re.M)[1])
 
 
 class Engine:
@@ -47,7 +53,8 @@ class Engine:
     def read(self):
         h = self.p.stdout.read(8)
         if len(h) < 8:
-            return None, b""
+            self.err.seek(0)
+            sys.exit("the engine ended: %s" % self.err.read()[-600:].decode(errors="replace"))
         n, _, t, _ = struct.unpack("<IBBH", h)
         return t, self.p.stdout.read(n)
 
@@ -108,19 +115,22 @@ def block_of(b):
 
 
 def given(b, start, end, block):
-    """per submit from START to END: the block's fields, the ids of a chunk, and each launch's kernel and grid"""
+    """per submit from START to END: the block's fields, the ids of a chunk, each launch's kernel and grid, and whether one has an address
+    in the part of the block behind the first row's (1, LANE), or of the word that a look at a prompt's rows answers in (2, LOOKS)"""
     out, p = [], start
     while p < end:
         t = b[p:p + 1]
         if t == b"L":
             q = struct.unpack_from("<64I", b, p + 16)
             out[-1][1].append((q[48], q[49] & 0x1ffff, q[12], q[13] & 0xffff, q[14] & 0xffff))
+            c = struct.unpack_from("<96Q", b, p + 16 + 256)     # (an address in the part of the block that later rows of a pass have)
+            out[-1][2] |= any(block + LANE <= x < block + IDS for x in c) | 2 * (block + LOOKS in c)
             p += 16 + 1024
             continue
         x, y, _ = struct.unpack_from("<QQQ", b, p + 8)
         p += 32
         if t == b"S":
-            out.append([b"", []])
+            out.append([b"", [], 0])
             p += 4 * x
         elif t in b"DH":
             if t == b"H" and x == block:
@@ -135,13 +145,16 @@ def differ(new, got):
         return "no launch"
     if len(new) != len(got):
         return "%d submits, not %d" % (len(got), len(new))
-    for i, ((s0, l0), (s1, l1)) in enumerate(zip(new, got)):
+    for i, ((s0, l0, r0), (s1, l1, r1)) in enumerate(zip(new, got)):
         if l0 != l1:
             return "submit %d: other launches" % i
-        # (a new engine's zeros behind its ids, or in the draft's block until there is a draft, are what it hasn't
-        # written: an earlier request's are left there, and no launch reads them)
-        n = len(s0[IDS:].rstrip(b"\0"))
-        if s0[:LANE] != s1[:LANE] or s0[IDS:IDS + n] != s1[IDS:IDS + n] or any(s0[LANE:IDS]) and s0[LANE:IDS] != s1[LANE:IDS]:
+        # (what stands behind its ids, and in the block's part for later rows of a pass until a submit has one, is what it hasn't written: an
+        # earlier request's, or what a new engine tried itself with; no launch of the submit has an address there)
+        n = len(s0[IDS:].rstrip(b"\0")) + 3 & ~3            # (whole ids: the last one's upper bytes are often zeros)
+        # (and that word, where no launch looks: the last look's, 1, or -2 for one that was recorded and not run; no other number)
+        if not (r0 | r1) & 2 and {struct.unpack_from("<i", x, LOOKS)[0] for x in (s0, s1)} <= {0, 1, -2}:
+            s0, s1 = (x[:LOOKS] + bytes(4) + x[LOOKS + 4:] for x in (s0, s1))
+        if s0[:LANE] != s1[:LANE] or s0[IDS:IDS + n] != s1[IDS:IDS + n] or r0 != r1 or r0 & 1 and s0[LANE:IDS] != s1[LANE:IDS]:
             return "submit %d: another state block" % i
     return ""
 
@@ -157,8 +170,9 @@ def before_last(e, before):
         else:
             e.send(ask(ids, n, 0.0, *owner))
             if kind == "token":                 # .. after its first token
-                while e.read()[0] != T_TOKEN:
-                    pass
+                while (t := e.read()[0]) != T_TOKEN:
+                    if t in (T_DONE, T_ERROR):
+                        sys.exit("a request ended without a token: frame %d" % t)
                 e.send(frame(T_CANCEL))
         notes.append((kind, e.done()))
     return notes
@@ -176,7 +190,7 @@ def not_ended(notes):
 def on_card(prog, models):
     """--card"""
     bad = 0
-    base = {k: v for k, v in os.environ.items() if k not in ("TIE_DRAFT", "TIE_EXACT", "TIE_FAST")}
+    base = dict({k: v for k, v in os.environ.items() if k not in ("TIE_EXACT", "TIE_FAST")}, TIE_DRAFT="0")
     with tempfile.TemporaryDirectory() as td:
         for m in models:
             small = os.path.getsize(m) < 1 << 30            # (a made-up file with a short context)
@@ -213,7 +227,7 @@ def main():
     import gen_fam_gguf
     import test_draft
     bad = 0
-    base = {k: v for k, v in os.environ.items() if k not in ("TIE_DRAFT", "TIE_EXACT", "TIE_FAST")}
+    base = dict({k: v for k, v in os.environ.items() if k not in ("TIE_EXACT", "TIE_FAST")}, TIE_DRAFT="0")
 
     def check(what, why):
         nonlocal bad
@@ -227,6 +241,8 @@ def main():
             f.write(gen_fam_gguf.build(np.random.default_rng(7), arch="llama", heads=4, kv_heads=1))
         longer(ll, 2048)
         test_draft.save(q4)
+        q35 = os.path.join(td, "q35.gguf")
+        test_draft.save(q35, ("q35", "fast"))
 
         def run(prog, model, mode, ctx, env, before, last):
             """BEFORE's requests, then LAST; what LAST's launches were given, and the block"""
@@ -245,7 +261,8 @@ def main():
             one, long_ = bytes(31) + b"a", (list(range(3, 200)) * 8)[:1300]
             other, first = bytes(31) + b"b", b"a" + bytes(31)
             chat = long_[:1200] + [9, 8, 7]
-            for mode, most in (("--fast", 1024), ("--exact", 1152)):
+            most = 1152                                                                         # (1,200 are the same: whole steps of 128)
+            for mode in ("--fast", "--exact"):
                 def last(what, before, owner, want, ids=chat):
                     got = run(a.gpu, ll, mode, 2048, base, before, (ids, 3, 0.0, owner))
                     new = run(a.gpu, ll, mode, 2048, base, [], (ids, 3))
@@ -281,14 +298,18 @@ def main():
             if prog:
                 _, flags, _, _ = run(prog, ll, "--fast", 64, base, [], (list(range(5, 12)), 2))
                 check("%s: the block is %s memory" % (card, "the card's" if want == 16 else "the computer's"), "" if flags & 17 == want else "flags %d" % flags)
-        for name, model, ctx, env, modes in (("a Llama", ll, 2048, base, ("--fast", "--exact")), ("Qwen4", q4, 64, base, ("--fast", "--exact")),
-                                             ("Qwen4 with drafts", q4, 64, dict(base, TIE_DRAFT="1"), ("--fast", "--exact"))):
+        both, on = ("--fast", "--exact"), dict(base, TIE_DRAFT="1")
+        t35 = q35, 64, dict(on, TIE_FAST="t"), ("--fast",)                               # (no card has run a file of that shape)
+        for name, prog, model, ctx, env, modes in (("a Llama", a.gpu, ll, 2048, base, both), ("Qwen4", a.gpu, q4, 64, base, both), ("Qwen4 with drafts", a.gpu, q4, 64, on, both),
+                                                   ("Qwen3.5 with drafts", a.gpu, *t35), ("Qwen3.5 with drafts on a Blackwell card", a.blackwell, *t35)):
+            if not prog:
+                continue
             long_, n = (list(range(3, 200)) * 8)[:1300 if ctx > 64 else 40], 6
             last = ([7, 9, 11, 13, 15], n)
             for mode in modes:
-                new = run(a.gpu, model, mode, ctx, env, [], last)
+                new = run(prog, model, mode, ctx, env, [], last)
                 for what, before in ways(long_):
-                    got = run(a.gpu, model, mode, ctx, env, before, last)
+                    got = run(prog, model, mode, ctx, env, before, last)
                     why = differ(new[0], got[0]) or ("ends %s, not %s" % (got[2], new[2]) if got[2] != new[2] else "")
                     if not why and not_ended(got[3]):
                         why = "the request before was not ended: %s" % (got[3],)

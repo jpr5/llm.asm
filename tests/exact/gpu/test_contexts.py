@@ -64,11 +64,23 @@ def main():
             return r.returncode, re.findall(r"^tieops: (the prompt and|probe: op \d+: [a-z]+)", r.stderr.decode("utf-8", "replace"), re.M), \
                 os.path.getsize(out) if os.path.exists(out) else 0
         no = (1, ["the prompt and"], 0)
+        big = os.path.join(d, "big")
+        with open(big, "w") as f:
+            f.write("5 6 %d\n" % (2 ** 32 + 7))
+
+        def says(line, *cmd, **more):
+            """whether it ends with exit status 1 and that line: before anything is written past a table's end"""
+            r = subprocess.run([tieops, name, *cmd], env=dict(os.environ, TIE_MAX_SEQ="512", **more), capture_output=True, timeout=300)
+            return r.returncode, line in r.stderr.decode("utf-8", "replace")
         for what, got, want in (                                        # (40 ids)
                 ("ids that fit", run(41, "nullids", ids, "2")[:2], (0, [])), ("ids, one too long", run(40, "nullids", ids, "2"), no),
                 ("score that fits", run(40, "nullscore", ids, "40", "10", "10")[:2], (0, [])),
                 ("score, one too long", run(39, "nullscore", ids, "40", "10", "10"), no),
                 ("score, shorter sequences", run(39, "nullscore", ids, "20", "10", "10")[:2], (0, [])),
+                ("ids, a number of tokens that comes round", says("do not fit", "nullids", ids, str(2 ** 64 - 38)), (1, True)),
+                ("bench, the same", says("do not fit", "nullbench", "5", str(2 ** 64 - 3)), (1, True)),
+                ("an id that comes round", says("past the model's vocabulary", "nullids", big, "2"), (1, True)),
+                ("slots, more rows than a pass has", says("a pass has 16 rows", "nullslots", "0", "8", ids, TIE_GUESS="15x"), (1, True)),
                 ("probe, one too long", run(39, "nullprobe", ids, ops), no),
                 ("probe, fast: op 2 has no float32 output", run(40, "nullprobe", ids, ops),
                  (1, ["probe: op 2: not", "probe: op 9999: the"], 2 * 64 * 4))):

@@ -25,45 +25,45 @@ p_gm_few_r:
 p_gm_k32_r:
     call p_gm_k32
 ; p_gm_ran(rdi = OPA with K = dim, eax = the row's answer) -> eax: 1 when a card has run
-; the model in this mode, exact mode this kind of card (gm_ran: a model is told by its
+; the model in this mode, exact mode this kind of card (ran.inc: a model is told by its
 ; width), or a harness asks (TIE_EXACT=t, TIE_FAST=t). Else 0, and why in ops_why
 p_gm_ran:
     test eax,eax
     jz .r
     cmp dword [rel g_arch_buf+4],'a4'   ; "gemma4"; Muse Glimmer's own rows ask for its GPUs
     jne .r
+%ifdef SASS_SM120
+    call gm_reads
+    jz .types
+%endif
     test dword [rel ops_mode],PM_XTEST | PM_FTEST
     jnz .r
+    push rcx
     push rdx
     push rsi
 %ifdef SASS_SM120
     call gm_width
-    lea rsi,[rel gm_ran120]
-    mov edx,KIND_120
 %else
-    call kh_sm89
-    mov edx,eax                         ; 1: Ada
     mov eax,[rdi+OPA_K]
-    lea rsi,[rel gm_ran]
 %endif
-.l: cmp dword [rsi],0
+    mov esi,eax
+    call x_ran_width
+    test eax,eax
+    jnz .d
+%ifndef SASS_SM120
+    test dword [rel ops_mode],PM_EXACT  ; (before Blackwell fast mode asks for the model alone, not for the card)
+    jnz .no
+    lea rdx,[rel x_ran]
+.l: cmp byte [rdx],0
     je .no
-    cmp eax,[rsi]
-    jne .n
-%ifndef SASS_SM120                      ; (Blackwell: fast mode too asks for the card)
-    test dword [rel ops_mode],PM_EXACT
-    jz .yes
-%endif
-    cmp edx,[rsi+4]
-    jne .n
-    mov ecx,[rel ops_ctx+OC_SMS]
-    cmp ecx,[rsi+8]
+    cmp esi,[rdx+RAN_WIDTH]             ; (Gemma's rows alone have one)
     je .yes
-.n: add rsi,12
+    add rdx,RAN_ROW
     jmp .l
 .yes:
     mov eax,1
     jmp .d
+%endif
 .no:
     lea rax,[rel gm_fast_not]
     lea rsi,[rel x_not_ran]
@@ -73,29 +73,41 @@ p_gm_ran:
     xor eax,eax
 .d: pop rsi
     pop rdx
+    pop rcx
 .r: ret
+%ifdef SASS_SM120
+.types:
+    lea rax,[rel gm_types]
+    cmp dword [rel r8_glu_off],0
+    jne .say
+    lea rax,[rel gm_fast_not]
+.say:
+    mov [rel ops_why],rax
+    xor eax,eax
+    ret
+%endif
 
 section .data
-align 4
-; width, 1: Ada, SMs (A10G 80, L4 58, L40S 142)
-gm_ran:
-    dd 2816, 1, 58                      ; 26B-A4B
-    dd 2816, 0, 80
-    dd 2816, 1, 142
-    dd 5376, 1, 142                     ; 31B
-    dd 3840, 1, 58                      ; 12B
-    dd 3840, 0, 80
-    dd 3840, 1, 142
-    dd 0
-%ifdef SASS_SM120
-gm_ran120:                              ; ... Blackwell's (2); such a card also needs a row 'a4' in x_ran120
-    dd 2816, 2, 82                      ; 26B-A4B, an RTX PRO 4500
-    dd 0
-%endif
 gm_fast_not:    db "fast mode is switched off for this model: no card has run it yet (the CPU engines run it)", 10, 0
+%ifdef SASS_SM120
+gm_types:       db "fast mode has no kernels here for the types of this file's feed-forward matrices: ffn_gate and ffn_up have to be Q4_K, ffn_down Q4_K or Q6_K, or all of them Q8_0"
+                db " (exact mode, TIE_EXACT=1, has some for the others)", 10, 0
+%endif
 section .text
 
 %ifdef SASS_SM120
+; gm_reads() -> ZF set: a dense file in fast mode that doesn't take the 8-bit rows (r8_mode: its types, the card, confidential mode), and whose
+; feed-forward isn't all in Q8_0, which has rows of its own (dense_rows.inc): a
+; prompt's chunk has no other kernels in this build, so the model would start and each prompt fail.  Keeps the registers
+gm_reads:
+    test dword [rel ops_mode],PM_EXACT | PM_XTEST
+    jnz .r
+    test dword [rel ops_mode],PM_R8
+    jnz .r
+    cmp dword [rel r8_moe],0            ; (the mixture's chunks have kernels for 16-bit rows)
+    jne .r
+    cmp dword [rel r8_q80],0
+.r: ret
 gm_width:                               ; -> eax the model's width: its embedding's columns.  Keeps rdi
     push rdi
     lea rdi,[rel x_emb]
@@ -596,6 +608,58 @@ a_gm_attnf1:
     pop rbx
     ret
 
+; ... after a long prompt, a layer without a window: several CTAs share the positions, each for up to four heads
+; (gemma_long.inc), from GL_FROM positions on (under test: HL_TEST; heads_args.inc hl_from, pack_regime)
+%define GL_FROM     1024
+p_gl_512:
+    call p_gm_attf_512
+    test eax,eax
+    jz .r
+    xor eax,eax
+    call hl_card
+    jz .r
+    cmp dword [rdi+ATA_WINDOW],0
+    jne .r
+    cmp dword [rdi+ATA_NH],32           ; (the join's memory)
+    ja .r
+    mov r9d,GL_FROM
+    test dword [rel ops_mode],PM_FTEST
+    jz .from
+    mov r9d,HL_TEST
+.from:
+    mov [rel hl_from],r9d
+    cmp [rsi+OC_START],r9d
+    jae p_hl.mem
+.r: ret
+a_gl_512:
+    call a_x_attn
+    mov dword [rcx+18*4],(256 << 16) | X_QMD_VERSION
+    push rcx
+    push rdi
+    mov rdi,rsi
+    call gm_group
+    pop rdi
+    mov r8d,[rsi+ATA_NKV]
+    xor eax,eax                         ; log2 of the parts of a group
+.p: cmp ecx,4
+    jbe .q
+    shr ecx,1
+    add r8d,r8d
+    inc eax
+    jmp .p
+.q: mov [rdi+0x198],ecx
+    mov [rdi+0x19c],eax
+    pop rcx
+    push r8
+    mov r8d,2
+    call gm_mask
+    pop r8
+    mov [rdi+0x1b0],eax
+    mov eax,[rel hl_lane]
+    add rax,[rel hl_join]
+    mov [rdi+0x1a0],rax
+    jmp hl_share
+
 ; a chunk's rows: four query heads of a KV head a CTA at 128, two at 256 (fewer
 ; in a smaller group), one at 512; a warp a query head and 64 of its values; 32 tokens
 a_gm_attnf:
@@ -644,6 +708,86 @@ a_gm_attnf:
     or eax,X_QMD_VERSION
     mov [rcx+18*4],eax
     pop r12
+    pop rbx
+    ret
+
+; ... with a group's heads together, 16 rows a warp (gemma_wide.inc): more than 16 rows, on the GPUs that
+; ran them (runtime/ops/dense.inc dn_cards; Blackwell's: cards120.inc), elsewhere under test
+%ifndef SASS_SM120
+extern g_dn_wide
+%endif
+p_gw_256:
+    call p_gm_attf_256
+    jmp p_gw
+p_gw_512:
+    call p_gm_attf_512
+p_gw:
+    test eax,eax
+    jz .r
+    cmp dword [rdi+OPA_ROWS],17
+    jb .no
+%ifdef SASS_SM120
+    CARD CARD_WIDE
+%else
+    cmp dword [rel g_dn_wide],0
+%endif
+    jne .r
+    test dword [rel ops_mode],PM_FTEST
+    jnz .r
+.no:
+    xor eax,eax
+.r: ret
+a_gw:
+    call a_x_attn
+    call gm_ldq
+    sub [rdi+0x188],eax
+    mov eax,[rsi+ATA_WINDOW]
+    test eax,eax
+    jnz .w
+    mov eax,0x7fffffff
+.w: mov [rdi+0x1ac],eax
+    mov r8d,2
+    call gm_mask
+    mov [rdi+0x1b0],eax
+    mov eax,[rsi+OPA_ROWS]
+    mov [rdi+0x19c],eax
+    push rbx
+    mov r8d,[rdi+0x198]                 ; the group: 1, 2, 4, 8 or 16
+    xor r9d,r9d                         ; log2 of its CTAs
+.p: cmp r8d,4
+    jbe .q
+    shr r8d,1
+    inc r9d
+    jmp .p
+.q: mov [rdi+0x1a0],r8d
+    mov [rdi+0x1a8],r9d
+    mov ebx,4                           ; blocks of 16 rows: 4 / Q
+    shr r8d,1
+.b: test r8d,r8d
+    jz .g
+    shr ebx,1
+    shr r8d,1
+    jmp .b
+.g: mov [rdi+0x1a4],ebx
+    shl ebx,4
+    mov eax,[rsi+OPA_ROWS]
+    lea eax,[rax+rbx-1]
+    push rdx
+    xor edx,edx
+    div ebx
+    pop rdx
+    mov r8d,eax
+    push rcx
+    mov ecx,r9d
+    mov eax,[rsi+ATA_NKV]
+    shl eax,cl
+    pop rcx
+    GRID eax,r8w,1
+    mov eax,[rsi+ATA_HDIM]              ; a block of 128 threads, or 256
+    shr eax,1
+    shl eax,16
+    or eax,X_QMD_VERSION
+    mov [rcx+18*4],eax
     pop rbx
     ret
 
@@ -697,6 +841,8 @@ p_gm_mix2:
     ja p_gm_no
     cmp dword [rdi+OPA_IN2],NO_ACT
     je p_gm_no
+    cmp dword [rdi+OPA_A3+4],NO_ACT     ; (its kernel writes neither A4 nor A5)
+    jne p_gm_no
     jmp gm_yes
 p_gm_mix_120:
     mov ecx,113 * 32

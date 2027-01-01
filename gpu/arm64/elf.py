@@ -8,7 +8,9 @@ back from scripts/metal/macho.py, mechanical and line by line:
   SYM@PAGEOFF                       -> :lo12:SYM
   .section __TEXT,... / __DATA,__const  -> .section .rodata
   .section __DATA,__data            -> .data
+  .section __DATA,__bss             -> .bss
   .zerofill __DATA,__bss,S,N,A      -> S, N bytes of .bss on 2^A
+  .private_extern SYM               dropped (one program, no other sees its symbols)
 
 Nothing else changes.
 """
@@ -29,6 +31,8 @@ def convert(text):
             code = re.sub(r"(\\?\w+(?:\\\(\))?)@PAGE\b", r"\1", code)
             code = re.sub(r"\.section\s+(__TEXT,\w+|__DATA,__const)", ".section .rodata", code)
             code = re.sub(r"\.section\s+__DATA,__data", ".data", code)
+            code = re.sub(r"\.section\s+__DATA,__bss", ".bss", code)
+            code = re.sub(r"\.private_extern\s+\w+", "", code)
         out.append(code + sep + comment)
     return "\n".join(out)
 

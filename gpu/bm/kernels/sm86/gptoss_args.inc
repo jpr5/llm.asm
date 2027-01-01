@@ -310,10 +310,13 @@ p_go_ran:
     ret
 
 section .data
-go_not_ran:     db "gpt-oss has not run on this kind of GPU, so it does not start here (for a test: TIE_FAST=t, exact mode TIE_EXACT=t; the CPU engines run it)", 10, 0
+go_not_ran:     db "gpt-oss has not run on this kind of GPU, so it does not start here (the CPU engines run it)", 10, 0
 section .text
 
 p_go_route:
+    xor eax,eax
+    cmp qword [rdi+MOA_BIAS],0          ; (its kernels add one)
+    je .r
     call p_go_ran
     test eax,eax
     jnz p_go_route_any

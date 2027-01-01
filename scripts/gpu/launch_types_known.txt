@@ -1,0 +1,1 @@
+# What test_launch_types.py finds and nobody has repaired yet: packs | the failure (a regular expression) | why it isn't a wrong answer, and what it waits for

@@ -39,9 +39,11 @@ type snpState struct {
 
 // SNPReportData is the REPORT_DATA of a sev-snp report: SHA-256(nonce),
 // then the measurement value.
-func SNPReportData(nonce, value []byte) [64]byte {
-	var rd [64]byte
-	copy(rd[:32], QualifyingData(nonce))
+func SNPReportData(nonce, value []byte) [64]byte { return reportData(QualifyingData(nonce), value) }
+
+// reportData: signed is QualifyingData of the nonce, or WithGPU.
+func reportData(signed, value []byte) (rd [64]byte) {
+	copy(rd[:32], signed)
 	copy(rd[32:], value)
 	return rd
 }
@@ -90,11 +92,11 @@ func OpenSNP(guest SNPGuest, fetch SNPCerts, opt Options) (*Device, error) {
 	}
 	d.snp.vcek, d.snp.vlek = pemCert(chain.GetVcekCert()), pemCert(chain.GetVlekCert())
 	d.snp.chain = pemCert(chain.GetAskCert()) + pemCert(chain.GetArkCert())
-	return d, nil
+	return d, d.tryGPU()
 }
 
-func (d *Device) snpEvidence(nonce, build []byte) (*Evidence, error) {
-	raw, err := d.snp.guest(SNPReportData(nonce, d.value))
+func (d *Device) snpEvidence(nonce, signed, build []byte) (*Evidence, error) {
+	raw, err := d.snp.guest(reportData(signed, d.value))
 	if err != nil {
 		return nil, fmt.Errorf("SEV-SNP report: %v", err)
 	}

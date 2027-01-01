@@ -26,8 +26,8 @@ with open("%s/asked", "a") as f:
     f.write(" ".join(a) + "\\n")
 v = lambda k: [int(x) for x in a[a.index(k) + 1].split(",")]
 rows = [{"n_prompt": p, "n_gen": n, "n_depth": d, "n_ubatch": u, "avg_ts": 1.0, "build_number": 9000, "build_commit": "abcdef0123456789",
-         "backends": "CUDA", "samples_ts": [p / 2 + u / 10 + n / 4 - d / 1000 + k for k in (-3, 0, 90)], "model_filename": a[1]}
-        for p in v("-p") for n in v("-n") for u in v("-ub") for d in (v("-d") if "-d" in a else [0])]
+         "backends": "CUDA", "samples_ts": [p / 2 + u / 10 + n / 4 - d / 1000 + k - 7 * (f == 0) for k in (-3, 0, 90)], "model_filename": a[1], "flash_attn": f == 1}
+        for f in v("-fa") for p in v("-p") for n in v("-n") for u in v("-ub") for d in (v("-d") if "-d" in a else [0])]
 print("a word before it\\n" + json.dumps(rows))
 print("a warning", file=sys.stderr)
 """
@@ -60,17 +60,21 @@ DOCKER = """#!/usr/bin/env python3
 # a stand-in: one image, containers that outlive `docker run` when that is stopped
 import os, signal, subprocess, sys
 D, IMAGE, a = "%s", "vllm/vllm-openai@sha256:" + "ab" * 32, sys.argv[1:]
-box = lambda name: os.path.join(D, "box-" + name)
+box = lambda mark: os.path.join(D, "box-" + mark)
 if a[0] == "image":
     sys.exit("No such image" if a[-1] != IMAGE else print("arm64"))
 if a[0] == "rm":
-    if not os.path.exists(box(a[2])):
-        sys.exit("No such container")
-    os.killpg(int(open(box(a[2])).read()), signal.SIGKILL)
-    os.remove(box(a[2]))
+    open(os.path.join(D, "removed"), "a").write(" ".join(a) + "\\n")
+    for i in a[2:]:
+        if not i.startswith("id") or not os.path.exists(box(i[2:])):
+            sys.exit("No such container")
+        os.killpg(int(open(box(i[2:])).read()), signal.SIGKILL)
+        os.remove(box(i[2:]))
 elif a[0] == "ps":
-    name = a[-1].replace("name=^/?", "")[:-1]
-    print("0123" if os.path.exists(box(name)) else "", end="")
+    mark = a[-1].partition("label=tie-versus=")[2]
+    print("id" + mark if mark and os.path.exists(box(mark)) else "", end="")
+elif a[0] == "run" and os.environ.get("TAKEN"):
+    sys.exit(125)
 elif a[0] == "run":
     i = a.index(IMAGE)
     v = lambda k: [a[j + 1] for j in range(i) if a[j] == k]
@@ -84,9 +88,9 @@ elif a[0] == "run":
     assert not any(x.startswith("/versus") for x in cmd)
     env = dict([e.split("=", 1) for e in v("--env")], PATH=os.environ["PATH"], PYTHONPATH=D + "/py", HANG=os.environ.get("HANG", ""))
     p = subprocess.Popen(["timeout", a[i + 3], sys.executable] + cmd, env=env, start_new_session=True)
-    open(box(v("--name")[0]), "w").write(str(p.pid))
+    open(box(v("--label")[0].partition("tie-versus=")[2]), "w").write(str(p.pid))
     p.wait()
-    os.remove(box(v("--name")[0]))
+    os.remove(box(v("--label")[0].partition("tie-versus=")[2]))
     sys.exit(p.returncode)
 """
 
@@ -99,7 +103,6 @@ def engine_part(d):
     file = os.path.join(d, "Qwen3-4B-Q4_K_M.gguf")
     subprocess.run([sys.executable, os.path.join(ask.ROOT, "00-engine", "tools", "trace", "synth_gguf.py"), "qwen3-4b", file], check=True,
                    stdout=subprocess.DEVNULL)
-    last = next(a for a, n in e.kernel_names().items() if n == "k_x_argmax_p2")
     flat = struct.pack("<d", math.log(struct.unpack("<f", struct.pack("<f", 1 / 151936))[0]))
     zeros = [dict(q, lnp=hashlib.sha256(flat * q["n"]).hexdigest()) for q in questions]
     size = dict(model, bytes=os.path.getsize(file))
@@ -107,12 +110,7 @@ def engine_part(d):
     tokens = next(q["want"] for q in questions if q["name"] == "long") + one
 
     def gpu(tokens):
-        left = list(tokens)
-
-        def work(m, l):
-            if l["at"] == last:
-                m.wr(struct.unpack_from("<Q", l["const"], 0x168)[0] + 8, struct.pack("<I", left.pop(0)))
-        return e.Gpu(image, work)
+        return e.Gpu(image, e.giving(list(tokens)))
     keep = ask.recorded, ask.build, ask.checksum, ask.available
     ask.build, ask.checksum = lambda folder: program, lambda path: model["sha256"]
     ask.recorded, ask.available = lambda which=None: (size, zeros), lambda: 110.0
@@ -237,13 +235,18 @@ def main():
             "b9000 (abcdef012345), CUDA" in out and "\nllama.cpp b9000 " in out, row)
     with open(os.path.join(d, "asked")) as f:
         asked = f.read()
-    t.check("llama.cpp: every layer on the GPU, flash attention, five rounds", asked.count("-ngl 99 -fa 1 -r 5") == 2, asked)
+    t.check("llama.cpp: every layer on the GPU, with and without flash attention, five rounds", asked.count("-ngl 99 -fa 0,1 -r 5") == 2 and asked.count("-ub 512,2048") == 2, asked)
+    t.check("llama.cpp: which settings its numbers are from", "llama.cpp's fastest: read 512: -fa 1 -ub 2048; read 4096: -fa 1 -ub 2048; write 512: -fa 1 -ub 2048; write 4096: -fa 1 -ub 2048" in out, out)
     v = [float(x) for x in row.get("vLLM", [0] * 4)]
     t.check("vLLM: its speeds, 16 at once", 1e4 < v[0] < 512e3 and v[1] < 512e3 and 1e3 < v[2] < 2e4 and "16 requests at once" in out and
             "vLLM 0.30.0, PyTorch 2.9.0, awq, 4 bits weights" in out, (v, out))
     t.check("no path in the summary or the log", d not in out + log, [l for l in (out + log).splitlines() if d in l])
     rc, out, log, left = t.job("", [], versus, ["model.gguf"], 0)
     t.check("TIE alone: the others are said to be left out", rc == 0 and out.count("left out") == 2, out)
+    asks, versus.look.apart, naps = versus.look.apart, lambda part: {"programs": [0, "Unknown Error"]}, versus.time.sleep
+    versus.time.sleep = lambda s: None
+    t.check("nobody can say whether the GPU is free: not started", versus.alone() is False)
+    versus.look.apart, versus.time.sleep = asks, naps
     bad = os.path.join(d, "bad")
     with open(bad, "w") as f:
         f.write("#!/bin/sh\necho no such option >&2\nexit 3\n")
@@ -270,6 +273,10 @@ def main():
     boxes = lambda: [f for f in os.listdir(d) if f.startswith("box-")]
     rc, out, log, left = t.job("", [], versus, ["model.gguf"] + image, 0)
     t.check("vLLM in a container: measured, and it is gone", rc == 0 and "vLLM 0.30.0" in out and "its container is gone" in out and not boxes() and d not in out + log, out + log)
+    os.environ["TAKEN"] = "1"
+    rc, out, log, left = t.job("", [], versus, ["model.gguf"] + image, 0)
+    del os.environ["TAKEN"]
+    t.check("docker made no container: none is removed", rc == 1 and "status 125" in out and not os.path.exists(os.path.join(d, "removed")), out + log)
     os.environ["HANG"] = "1"
     keep_limit, versus.LIMITS["vLLM"], t0 = versus.LIMITS["vLLM"], 62, time.time()
     rc, out, log, left = t.job("", [], versus, ["model.gguf"] + image, 0)

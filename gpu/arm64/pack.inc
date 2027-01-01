@@ -1,8 +1,8 @@
 // pack.inc -- what the pack's functions share (pack.s, fast.s): x0 the constant bank, x1 the call,
 // x2 the context, x3 the descriptor.
-        .equ    ATF_NOT_PLAIN, ATF_BIAS | ATF_QGATE | ATF_GATE | ATF_PAIRS
 
         .equ    Q35_STATE, 64
+        .equ    XGE_WARPS, 16                   // warps a core holds of a kernel with 90 to 118 registers (xge_warps)
 // a launch that asks for more registers than a core has: the card would stop with Xid 13 (enc.s, ops_qmd)
 .macro  FITS    regs, threads
   .if ((\regs + 9) & ~7) * (\threads) > 65536
@@ -23,8 +23,8 @@
 .endm
 .macro  GRID    x, y, z
         str     \x, [x3, #GRID_X]
-        strh    \y, [x3, #GRID_Y]
-        strh    \z, [x3, #GRID_Z]
+        str     \y, [x3, #GRID_Y]
+        str     \z, [x3, #GRID_Z]
 .endm
 .macro  OA      off, slot                       // an activation from the call: IN, IN2, OUT, A3 ..
         CQ      \off, OPA_\slot\()_VA

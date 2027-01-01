@@ -188,7 +188,7 @@ k_x_cstate_ssm:
     XDW
     S_F2F_F64_F32       R22, R19, XDS
     XDW
-    S_DADD              R64, R20, R22, XDS                     ; v
+    S_DADD              R64, R20, R22, XDF                     ; v
     XDW
     XD_SOFTPLUS
     S_F2F_F32_F64       R24, R64, XDS                          ; d
@@ -198,7 +198,7 @@ k_x_cstate_ssm:
     XDW
     S_F2F_F64_F32       R22, R18, XDS
     XDW
-    S_DMUL              R64, R20, R22, XDS                     ; a
+    S_DMUL              R64, R20, R22, XDF                     ; a
     XDW
     XD_EXP
     S_F2F_F32_F64       R25, R72, XDS                          ; dA

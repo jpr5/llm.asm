@@ -56,6 +56,7 @@ global g_gm_lmq4
 global g_mu_on
 global g_gm_ready
 global g_gm_s
+global gm_outs
 global g_gm_kva
 global g_gm_ne
 global g_gm_nk
@@ -521,11 +522,28 @@ gm_moe:
     mov     rcx, [rax + 8]
     mov     r8, [rax + 16]
     call    quantize_x_q8_0_to
+%if SPLIT
+    mov     rcx, [rel g_gm_nf]          ; (--split: this machine's rows of [gate F | up F], then the others')
+    add     rcx, rcx
+    call    go_blocks
+    lea     rsi, [rax*8]
+    mov     [rel gmj_gub], rsi          ; 4 rows a block
+    imul    rsi, [rel g_gm_nk]
+%else
     mov     rsi, [rel g_gm_nk]
     imul    rsi, [rel g_gm_nf]
     shr     rsi, 1                      ; k * 2F / 4 row blocks
+%endif
     lea     rdi, [rel gm_gu_range]
     call    tp_run
+%if SPLIT
+    mov     rdi, [rel gm_hall]
+    mov     rsi, [rel g_gm_nf]
+    add     rsi, rsi
+    lea     rdx, [rsi*4]
+    mov     rcx, [rel g_gm_nk]
+    call    sp_gather_at
+%endif
     ; h_j = gelu(gate_j) * up_j, quantized into record j + 1 (the down type)
     xor     ebp, ebp
 .h:
@@ -551,10 +569,23 @@ gm_moe:
     inc     rbp
     jmp     .h
 .h_done:
+%if SPLIT
+    mov     rcx, [rbx + CTX_DIM]
+    call    go_blocks
+    lea     rsi, [rax*2]
+%else
     mov     rsi, [rbx + CTX_DIM]
     shr     rsi, 4                      ; output row blocks of 16
+%endif
     lea     rdi, [rel gm_dn_range]
     call    tp_run
+%if SPLIT
+    mov     rdi, [rel gm_mo]
+    mov     rsi, [rbx + CTX_DIM]
+    xor     edx, edx
+    mov     ecx, 1
+    call    sp_gather_at
+%endif
     pop     rbp
     pop     r15
     pop     r14
@@ -621,8 +652,12 @@ gm_gu_range:
     sub     rsp, 8
     mov     rbx, rdi
     mov     r12, rsi
+%if SPLIT
+    mov     rbp, [rel gmj_gub]
+%else
     mov     rbp, [rel g_gm_nf]
     shr     rbp, 1                      ; blocks per expert
+%endif
 .lp:
     cmp     rbx, r12
     jae     .done
@@ -641,6 +676,11 @@ gm_gu_range:
     shl     rax, 3
     add     rax, [rel gm_hall]
     lea     r8, [rdx*4]
+%if SPLIT
+    mov     r9, [rel go_b0]
+    shl     r9, 5                       ; (32 rows each)
+    add     r8, r9
+%endif
     lea     r9, [r8 + 4]
     mov     rdx, rax
     lea     rax, [rel g_ctx]
@@ -670,6 +710,11 @@ gm_dn_range:
     sub     rsp, 8
     mov     rbx, rdi
     mov     r12, rsi
+%if SPLIT
+    mov     rax, [rel go_b0]            ; (this machine's blocks of 32)
+    lea     rbx, [rbx + rax*2]
+    lea     r12, [r12 + rax*2]
+%endif
     lea     rax, [rel g_ctx]
     mov     r14, [rax + CTX_DIM]
 .lp:
@@ -1110,6 +1155,12 @@ gm_setup2:
     add     rax, rcx
     shl     rax, GM_CB_SHIFT - 2
     lea     r13, [r13 + rax + 16]
+%if SPLIT
+    mov     rax, [rel g_gm_nf]          ; (--split: gate | up of each pair)
+    imul    rax, [rel g_gm_nk]
+    shl     rax, GM_CB_SHIFT + 1
+    add     r13, rax
+%endif
 %endif
 .sz:
     lea     rdi, [r12 + r13]
@@ -1265,6 +1316,13 @@ gm_setup2:
     shl     rcx, GM_CB_SHIFT
     add     rax, rcx
     mov     [rel gmx_sh], rax
+%if SPLIT
+    mov     rcx, [rel gmx_shb]
+    imul    rcx, [rel g_gm_nk]
+    shl     rcx, GM_CB_SHIFT
+    add     rax, rcx
+    mov     [rel gmx_hf], rax
+%endif
 %endif
     ; the router's input scale 1 / sqrtf(dim)
     vcvtsi2ss xmm0, xmm0, dword [rbx + CTX_DIM]
@@ -1374,6 +1432,36 @@ gm_tab_fill:
 ; g_ctx's fields the layers change are saved in gm_save and put back.
 ; ----------------------------------------------------------------------------
 %define GM_NSAVE 14
+; A row of gemma_chunk's and gptoss_chunk's: %1 = its position; its KV block table (gemma_chunk: that of the layer's kind). A prompt
+; chunk's rows are one sequence from pos0 (%3) on, g_ctx's; transformer_decode_batch's have one each (gm_rpos, gm_rkv; gm_rtab)
+%macro GM_RPOS 3
+    mov     %1, [rel gm_rpos]
+    test    %1, %1
+    jz      %%one
+    mov     %1, [%1 + %2*8]
+    jmp     %%ok
+%%one:
+    mov     %1, %3
+    add     %1, %2
+%%ok:
+%endmacro
+; GM_LOGITS label: on to label where somebody reads this chunk's logits: the last row's (compute_logits, [rsp + 8]) or, with rows that are
+; sequences of their own, each one's (gm_rpos).  Clobbers rax
+%macro GM_LOGITS 1
+    mov     rax, [rsp + 8]
+    or      rax, [rel gm_rpos]
+    jnz     %1
+%endmacro
+%macro GM_RKV 2-3 gm_rkv
+    cmp     qword [rel gm_rpos], 0
+    je      %%one
+    mov     %1, [rel %3]
+    mov     %1, [%1 + %2*8]
+    jmp     %%ok
+%%one:
+    mov     %1, [rel g_ctx + CTX_KV_TABLE]
+%%ok:
+%endmacro
 %macro GM_SAVE 0
     mov     rax, [rbx + CTX_HEAD_DIM]
     mov     [rel gm_save + 0], rax
@@ -1643,6 +1731,9 @@ gemma_forward:
     mov     rcx, [rbx + CTX_DIM]
     vmovss  xmm0, [rel gm_epsp]
     call    rmsnorm_avx2
+%if STEER_ON
+    TF_STEER STEER_ATT, CTX_BUF_XB
+%endif
     mov     rdi, [rbx + CTX_BUF_X]
     mov     rsi, [rbx + CTX_BUF_XB]
     mov     rdx, [rbx + CTX_DIM]
@@ -1715,6 +1806,9 @@ gemma_forward:
     mov     rcx, [rbx + CTX_DIM]
     vmovss  xmm0, [rel gm_epsp]
     call    rmsnorm_avx2
+%if STEER_ON
+    TF_STEER STEER_FFN, CTX_BUF_XB
+%endif
     mov     rdi, [rbx + CTX_BUF_X]
     mov     rsi, [rbx + CTX_BUF_XB]
     mov     rdx, [rbx + CTX_DIM]
@@ -1740,6 +1834,9 @@ gemma_forward:
     mov     rcx, [rbx + CTX_DIM]
     call    gm_scale
 .no_os:
+%if STEER_ON
+    TF_STEER STEER_OUT, CTX_BUF_X
+%endif
     inc     qword [rsp + 16]
     jmp     .layer
 
@@ -1765,17 +1862,18 @@ gemma_forward:
     call    sys_write_all
     mov     edi, 1
     call    sys_exit_group              ; (every thread: the pool's too)
+    ud2
 
 ; ----------------------------------------------------------------------------
 ; gm_prep(rdi layer entry, rsi pos, rdx layer, rcx the row's q (k and v
-; after it), r8 its RoPE cos, r9 sin): one row's work between the q | k | v
+; after it), r8 its RoPE cos, r9 sin, r10 its KV block table): one row's work between the q | k | v
 ; matmul and attention, with g_ctx set to the layer's shape: v (the raw k
 ; rows where the layer has none), per-head RMSNorm of q, k, v, RoPE of q and
 ; k, K and V into the cache at pos. Reads no per-row field of g_ctx, so a
 ; prompt chunk runs it on the pool, a row each (gm_phase GMP_RP). Frame as
 ; gemma_forward's for the slots the body reads: [rsp] pos, +16 layer, +24
 ; entry, +32 head_dim, +40 KV heads, +56 KV rows, +64 layer offset in a KV
-; block; +80 q, +88 k, +96 v, +104 cos, +112 sin.
+; block; +80 q, +88 k, +96 v, +104 cos, +112 sin, +120 the table.
 ; ----------------------------------------------------------------------------
 gm_prep:
     push    rbx
@@ -1792,6 +1890,7 @@ gm_prep:
     mov     [rsp + 80], rcx
     mov     [rsp + 104], r8
     mov     [rsp + 112], r9
+    mov     [rsp + 120], r10
     mov     rax, [rbx + CTX_Q_DIM]
     lea     rcx, [rcx + rax*4]
     mov     [rsp + 88], rcx
@@ -1887,7 +1986,7 @@ gm_prep:
     mov     rcx, [rsp]
     mov     rdx, rcx
     shr     rdx, KV_BLOCK_SHIFT
-    mov     rdi, [rbx + CTX_KV_TABLE]
+    mov     rdi, [rsp + 120]
     mov     rdi, [rdi + rdx*8]
     add     rdi, rax
     and     ecx, KV_BLOCK_MASK
@@ -1960,6 +2059,7 @@ gm_row:
     mov     rcx, [rax + CTX_BUF_Q]
     mov     r8, [rax + CTX_BUF_COS]
     mov     r9, [rax + CTX_BUF_SIN]
+    mov     r10, [rax + CTX_KV_TABLE]
     call    gm_prep
     pop     rdx
     pop     rsi
@@ -2041,8 +2141,44 @@ gm_logits:
     mov     rcx, [rbx + CTX_DIM]
     vmovss  xmm0, [rbx + CTX_RMS_EPS]
     call    rmsnorm_avx2
+%if GMM_ON
+    mov     rax, [rbx + CTX_BUF_X]      ; (for gemma_mtp.inc)
+    mov     [rel mtp_out], rax
+%endif
     cmp     r12, 2
     je      .ret
+    call    gm_lm_set
+    mov     rdi, [rbx + CTX_LMHEAD_PTR]
+    mov     rsi, [rbx + CTX_BUF_X]
+    mov     rdx, [rbx + CTX_BUF_LOGITS]
+    mov     rcx, [rbx + CTX_VOCAB_SIZE]
+    mov     r8, [rbx + CTX_DIM]
+    call    tp_matmul_q8_0
+    mov     rdi, [rbx + CTX_BUF_LOGITS]
+    call    gm_lm_end
+.ret:
+    add     rsp, 8
+    pop     r12
+    pop     rbx
+    ret
+
+; gm_lm_end(rdi a row of logits): what comes after the LM head. rbx = g_ctx
+gm_lm_end:
+    push    rdi
+    call    arch_logits                 ; Muse Glimmer: times logit_scale
+    pop     rdi
+    cmp     dword [rel g_gm_softcap], 0
+    je      .ret
+    mov     rsi, [rbx + CTX_VOCAB_SIZE]
+    sub     rsp, 8
+    call    gm_softcap
+    add     rsp, 8
+.ret:
+    ret
+
+; gm_lm_set: the LM head's weight type. rbx = g_ctx
+gm_lm_set:
+    sub     rsp, 8
 %if Q4_ON
     mov     edi, [rel g_gm_lmq4]        ; the LM head: Q8_0 or Q4_K rows
 %if Q6_ON
@@ -2057,23 +2193,7 @@ gm_logits:
 %endif
     call    matmul_set_wq4
 %endif
-    mov     rdi, [rbx + CTX_LMHEAD_PTR]
-    mov     rsi, [rbx + CTX_BUF_X]
-    mov     rdx, [rbx + CTX_BUF_LOGITS]
-    mov     rcx, [rbx + CTX_VOCAB_SIZE]
-    mov     r8, [rbx + CTX_DIM]
-    call    tp_matmul_q8_0
-    mov     rdi, [rbx + CTX_BUF_LOGITS]
-    call    arch_logits                 ; Muse Glimmer: times logit_scale
-    cmp     dword [rel g_gm_softcap], 0
-    je      .ret
-    mov     rdi, [rbx + CTX_BUF_LOGITS]
-    mov     rsi, [rbx + CTX_VOCAB_SIZE]
-    call    gm_softcap
-.ret:
     add     rsp, 8
-    pop     r12
-    pop     rbx
     ret
 
 %if Q4_ON
@@ -2249,6 +2369,57 @@ gm_dq4k_row:
     ret
 
 %if PREFILL_BATCHED
+; gm_rows_tab(rdi unused; [rsp + 8 + 72] = the chunk's rows): gm_tab_fill for each row's cache (gm_rkv): gm_rgp[r] = its global
+; layers' block table, GM_RMAX of them in one mapping. rbx = g_ctx
+gm_rows_tab:
+    mov     rdi, [rel gm_rgp]
+    test    rdi, rdi
+    jnz     .there
+    mov     rdi, [rbx + CTX_KV_MAX_BLOCKS]
+    imul    rdi, rdi, GM_RMAX * 8
+    sub     rsp, 8
+    call    sys_mmap_anon
+    add     rsp, 8
+    test    rax, rax
+    js      gemma_forward.oom
+    mov     rcx, [rbx + CTX_KV_MAX_BLOCKS]
+    lea     rdx, [rel gm_rgp]
+    xor     esi, esi
+.ptr:
+    mov     [rdx + rsi*8], rax
+    lea     rax, [rax + rcx*8]
+    inc     esi
+    cmp     esi, GM_RMAX
+    jb      .ptr
+.there:
+    mov     r8, [rel g_gm_hdg]
+    mov     ecx, KV_BLOCK_SHIFT + 2
+    sub     ecx, [rel g_kv_f16]
+    shl     r8, cl                      ; bytes of a block inside a strip
+    xor     esi, esi                    ; row
+.row:
+    mov     rdx, [rel gm_rkv]
+    mov     rdx, [rdx + rsi*8]
+    mov     rdx, [rdx]                  ; its mapping
+    lea     r9, [rel gm_rg0]
+    cmp     rdx, [r9 + rsi*8]
+    je      .next
+    mov     [r9 + rsi*8], rdx
+    lea     r9, [rel gm_rgp]
+    mov     r9, [r9 + rsi*8]
+    xor     ecx, ecx
+.fill:
+    mov     [r9 + rcx*8], rdx
+    add     rdx, r8
+    inc     rcx
+    cmp     rcx, [rbx + CTX_KV_MAX_BLOCKS]
+    jb      .fill
+.next:
+    inc     rsi
+    cmp     rsi, [rsp + 8 + 72]
+    jb      .row
+    ret
+
 ; ----------------------------------------------------------------------------
 ; void gemma_chunk(uint32 *tokens rdi, uint64 n rsi, uint64 pos0 rdx,
 ;                  int compute_logits rcx): n (2 .. GM_CB) prompt tokens at
@@ -2257,6 +2428,8 @@ gm_dq4k_row:
 ; gemma_forward's order with its routines, so every row gets the bytes it
 ; gets one token at a time. Logits (compute_logits) of the last row only;
 ; its hidden state is left in CTX_BUF_X as gemma_forward leaves it.
+; From transformer_decode_batch (gm_rpos) the rows are tokens of n sequences,
+; and every row's logits go to gm_rlog.
 ; Frame: [rsp] pos0, +8 compute_logits, +16 layer, +24 its entry, +32
 ; head_dim, +40 KV heads, +48 q rows, +56 KV rows, +64 layer offset in a KV
 ; block, +72 n, +80 tokens, +88 row b, +96 q|k|v row bytes, +104 rope row bytes
@@ -2281,6 +2454,11 @@ gemma_chunk:
     jnz     gemma_forward.oom
 .ready:
     call    gm_tab_fill
+    cmp     qword [rel gm_rpos], 0
+    je      .one_seq
+    call    gm_rows_tab
+    jmp     .kf_no                      ; (written tokens: decode's kernels)
+.one_seq:
 %if Q8V_QUANT
     ; --fast / --fast-prompt with Q4_K matrices: the chunk's rows through
     ; q4kf (llama.cpp's q8_K inputs; AMX where the CPU has it) but the one
@@ -2289,6 +2467,8 @@ gemma_chunk:
     je      .kf_no
     cmp     dword [rel g_q4kf_off], 0
     jne     .kf_no
+    cmp     qword [rsp + 8], 3
+    je      .kf_no
     mov     rcx, [rbx + CTX_N_LAYERS]
     mov     rax, [rel g_gm_lt]
 .kf_lt:
@@ -2351,8 +2531,8 @@ gemma_chunk:
     mov     r12, [rsp + 88]
     imul    r12, [rsp + 104]
     add     r12, [rel gmc_rope]
-    mov     r13, [rsp]
-    add     r13, [rsp + 88]             ; its position
+    mov     rcx, [rsp + 88]
+    GM_RPOS r13, rcx, [rsp]             ; its position
     mov     rcx, [rel gm_save + 8*GMS_HD]
     shr     rcx, 1
     mov     rdi, r12
@@ -2397,12 +2577,16 @@ gemma_chunk:
     mov     rax, [rsp + 16]
     cmp     rax, [rbx + CTX_N_LAYERS]
     jae     .layers_done
+    cmp     qword [rel gm_rpos], 0
+    jne     .all
     cmp     rax, [rel g_gm_s]           ; layers from S on write no KV: only the row
     jne     .all                        ; whose logits are taken goes on, or none
     cmp     qword [rsp + 72], 1
     je      .all
     cmp     qword [rsp + 8], 0
     je      .layers_done
+    cmp     qword [rsp + 8], 3
+    je      .all
     call    .last_row
 .all:
     mov     rax, [rsp + 16]
@@ -2414,12 +2598,16 @@ gemma_chunk:
     jz      .global
     mov     rax, [rel gm_save + 8*GMS_HD]
     mov     rcx, [rel gm_save + 8*GMS_KV]
+    mov     rdx, [rel gm_rkv]           ; (the rows' tables, where they are sequences of their own)
+    mov     [rel gm_rtab], rdx
     mov     rdx, [rel gm_save + 8*GMS_TAB]
     mov     rsi, [rel gm_save + 8*GMS_HB]
     jmp     .shape
 .global:
     mov     rax, [rel g_gm_hdg]
     mov     rcx, [rel g_gm_kvg]
+    lea     rdx, [rel gm_rgp]
+    mov     [rel gm_rtab], rdx
     mov     rdx, [rel gm_tab]
     mov     rsi, [rel gm_save + 8*GMS_HB] ; as gemma_forward
     imul    rsi, rax
@@ -2475,8 +2663,8 @@ gemma_chunk:
     add     rax, [rsp + 48]
 .m_qk:
 %if Q4_ON
-    movzx   edi, byte [r12 + GM_WT + 0]  ; Q8_0 or Q4_K rows
-    call    matmul_set_wq4
+    xor     edi, edi
+    call    .setwt
 %endif
     mov     rdi, [r12 + GM_WQ]
     mov     rcx, [rbx + CTX_DIM]
@@ -2506,10 +2694,25 @@ gemma_chunk:
     xor     esi, esi
     mov     edi, GMP_RP
     call    .run
+    GM_LOGITS .att                      ; else nobody reads what the last layer that writes K and V does after them
+    mov     rax, [rsp + 16]
+    inc     rax
+    cmp     rax, [rel g_gm_s]
+    je      .layers_done
+    cmp     rax, [rbx + CTX_N_LAYERS]
+    je      .layers_done
+.att:
     ; attention. The first rows whose attention is one chunk from position
     ; 0 (positions below ATT_CHUNK and, on a sliding layer, the window): one
     ; pool job over their (row, head) items (gm_attr_job), each the item
     ; ga_attend runs for that row; the rest per row (gm_attn), a job each
+%if SSE2 == 0 && AVX1 == 0
+%ifndef BARE_METAL
+    call    .heads                      ; with AVX-512 all rows by whole key heads
+    test    eax, eax
+    jnz     .row_end
+%endif
+%endif
     mov     eax, ATT_CHUNK
     mov     r12, [rsp + 24]
     test    qword [r12 + GM_FL], GMF_SWA
@@ -2519,6 +2722,8 @@ gemma_chunk:
     cmovb   rax, rcx
 .ar_lim:
     mov     qword [rsp + 88], 0
+    cmp     qword [rel gm_rpos], 0
+    jne     .row_chk
     sub     rax, [rsp]
     jbe     .row_chk
     cmp     rax, [rsp + 72]
@@ -2573,9 +2778,11 @@ gemma_chunk:
     shl     rax, 2
     add     rax, [rel gmc_att]
     mov     [rbx + CTX_BUF_ATT_OUT], rax
+    mov     rcx, [rsp + 88]
+    GM_RKV  rax, rcx, gm_rtab
+    mov     [rbx + CTX_KV_TABLE], rax
     mov     rdi, [rsp + 24]
-    mov     rsi, [rsp]
-    add     rsi, [rsp + 88]
+    GM_RPOS rsi, rcx, [rsp]
     mov     rdx, [rsp + 16]
     call    gm_attn
     inc     qword [rsp + 88]
@@ -2606,6 +2813,9 @@ gemma_chunk:
     mov     [rel gmp_w1], rax
     mov     rax, [r12 + GM_FN]
     mov     [rel gmp_w2], rax
+%if STEER_ON
+    STEER_SET [rsp + 16], STEER_ATT, g_steer_in
+%endif
     mov     edi, GMP_PN
     mov     rsi, [rbx + CTX_DIM]
     call    .run
@@ -2630,8 +2840,8 @@ gemma_chunk:
     call    .run
     mov     r12, [rsp + 24]
 %if Q4_ON
-    movzx   edi, byte [r12 + GM_WT + 3]  ; Q8_0 or Q4_K rows
-    call    matmul_set_wq4
+    mov     edi, 3
+    call    .setwt
 %endif
     mov     rdi, [r12 + GM_WD]
     mov     rcx, [rel gmp_hid]
@@ -2675,6 +2885,10 @@ gemma_chunk:
     mov     [rel gmp_w1], rax
     mov     rax, [r12 + GM_OS]
     mov     [rel gmp_w2], rax
+%if STEER_ON
+    STEER_SET [rsp + 16], STEER_FFN, g_steer_in
+    STEER_SET [rsp + 16], STEER_OUT, g_steer_out
+%endif
     cmp     qword [rel g_gm_ple], 0
     jne     .ple_l
     mov     edi, GMP_PS
@@ -2716,6 +2930,9 @@ gemma_chunk:
     mov     r12, [rsp + 24]
     mov     rax, [r12 + GM_PN]
     mov     [rel gmp_w1], rax
+%if STEER_ON
+    mov     qword [rel g_steer_in], 0   ; (the per-layer embedding isn't the FFN's)
+%endif
     mov     edi, GMP_PL
     xor     esi, esi
     call    .run
@@ -2996,6 +3213,44 @@ gemma_chunk:
 
 .layers_done:
     GM_RESTORE
+    cmp     qword [rel gm_rpos], 0      ; every row's logits
+    je      .last
+    mov     rax, [rbx + CTX_FINAL_NORM_PTR]
+    mov     [rel gmp_w1], rax
+    mov     edi, GMP_NQ
+    mov     rsi, [rbx + CTX_DIM]
+    call    .run
+%if GMM_ON
+    mov     rax, [rel gmc_xb]           ; the rows' outputs, normed, stay there (for gemma_mtp.inc)
+    mov     rdx, [rbx + CTX_DIM]
+    lea     rcx, [rel gm_outs]
+    mov     rdi, [rsp + 72]
+.outs:
+    mov     [rcx], rax
+    lea     rax, [rax + rdx * 4]
+    add     rcx, 8
+    dec     rdi
+    jnz     .outs
+%endif
+    call    gm_lm_set
+    mov     rdi, [rbx + CTX_LMHEAD_PTR]
+    mov     rcx, [rbx + CTX_DIM]
+    mov     r8, [rel gm_rlog]
+    mov     rax, [rbx + CTX_VOCAB_SIZE]
+    lea     r9, [rax*4]
+    call    .mm
+    mov     qword [rsp + 88], 0
+.lm_row:
+    mov     rdi, [rbx + CTX_VOCAB_SIZE]
+    imul    rdi, [rsp + 88]
+    shl     rdi, 2
+    add     rdi, [rel gm_rlog]
+    call    gm_lm_end
+    inc     qword [rsp + 88]
+    mov     rax, [rsp + 88]
+    cmp     rax, [rsp + 72]
+    jb      .lm_row
+.last:
     mov     rsi, [rsp + 72]             ; the last row's x into CTX_BUF_X
     dec     rsi
     imul    rsi, [rbx + CTX_DIM]
@@ -3022,6 +3277,77 @@ gemma_chunk:
     test    rax, rax
     jnz     gm_logits
     ret
+
+%if Q4_ON
+; .setwt(edi = GM_WT byte 0 or 3, r12 = the layer's entry): the matrix's type; written tokens (gm_rpos) take --fast-native's copy where
+; there is one, as gemma_forward does. Keeps rax. Frame 8 deeper.
+.setwt:
+    push    rax
+    mov     rsi, [rsp + 16 + 16]
+    cmp     qword [rel gm_rpos], 0
+    jne     .copy
+    movzx   edi, byte [r12 + GM_WT + rdi]
+    call    matmul_set_wq4
+    pop     rax
+    ret
+.copy:
+    call    gm_setwt
+    pop     rax
+    ret
+%endif
+
+%if SSE2 == 0 && AVX1 == 0
+%ifndef BARE_METAL
+; .heads -> eax: 1: the rows' attention is done, by whole key heads (att_heads.inc; AVX-512); 0: it's still to do.
+; gm_attn's cells and scale, so its bytes.  r12 = the layer's entry.  Frame 8 deeper.
+.heads:
+    xor     eax, eax
+    cmp     qword [rel gm_rpos], 0      ; (sequences of their own: each has another cache)
+    jne     .hd_ret
+    cmp     dword [rel g_q8vnni], 0
+    je      .hd_ret
+    call    gah_ok
+    test    eax, eax
+    jz      .hd_ret
+    mov     r12, [rsp + 24 + 8]
+    mov     rcx, [rsp + 72 + 8]
+    mov     [rel gah_job + GAHJ_N], rcx
+    lea     rdx, [rel gah_last]
+    mov     rax, [rsp + 8]
+.hd_pos:
+    mov     [rdx], rax
+    add     rdx, 8
+    inc     rax
+    dec     rcx
+    jnz     .hd_pos
+    mov     [rel gah_job + GAHJ_CELLS], rcx
+    test    qword [r12 + GM_FL], GMF_SWA
+    cmovnz  rcx, [rel g_gm_win]
+    mov     [rel gah_job + GAHJ_WIN], rcx
+    mov     rax, [r12 + GM_KVL]
+    imul    rax, [rbx + CTX_KV_LAYER_BYTES]
+    mov     [rel gah_job + GAHJ_STRIP], rax
+    mov     rax, [rbx + CTX_N_HEADS]
+    xor     edx, edx
+    div     qword [rbx + CTX_N_KV_HEADS]
+    mov     [rel gah_job + GAHJ_SC + 4], eax
+    mov     eax, [rel gm_attsc]
+    mov     [rel gah_job + GAHJ_SC], eax
+    mov     rax, [rel gmc_qkv]
+    mov     [rel gah_job + GAHJ_Q], rax
+    mov     rax, [rsp + 96 + 8]
+    mov     [rel gah_job + GAHJ_QS], rax
+    mov     rax, [rel gmc_att]
+    mov     [rel gah_job + GAHJ_OUT], rax
+    mov     rax, [rbx + CTX_N_HEADS]
+    imul    rax, [rel g_gm_hdg]
+    shl     rax, 2
+    mov     [rel gah_job + GAHJ_OS], rax
+    jmp     gah_run
+.hd_ret:
+    ret
+%endif
+%endif
 
 ; .run(edi op, rsi K quantized): gm_phase op on every row, across the pool
 ; (gm_job; BB_RUN_Q's grouping of rows where the quantized tables want it).
@@ -3079,16 +3405,6 @@ gemma_chunk:
     lea     rcx, [rel q4g_rows]
     cmp     %1, GM_WTG
     cmovne  rax, rcx
-%endmacro
-; %1 = bytes of a row of %1 weights of type %2 (32-bit); clobbers rax
-%macro GMX_RB 2
-    mov     rax, %1
-    shr     rax, 4
-    cmp     %2, GM_WTG
-    je      %%q8
-    shr     %1, 1
-%%q8:
-    add     %1, rax
 %endmacro
 
 gmx_xq:
@@ -3166,16 +3482,54 @@ gmx_run:
     inc     r10
     cmp     r10, r13
     jb      .l
+%if SPLIT
+    imul    r13, [rel g_gm_nk]          ; pairs
+    cmp     qword [rel sp_n], 0
+    je      .whole
+    mov     rcx, [rel g_gm_nf]          ; --split: this machine's rows of [gate F | up F] and the others', then each
+    add     rcx, rcx                    ; pair's h
+    call    go_blocks
+    mov     rsi, rax
+    imul    rsi, [rel gmx_na]
+    lea     rdi, [rel gmx_j_gu]
+    call    tp_run
+    mov     rdi, [rel gmx_hf]
+    mov     rsi, [rel g_gm_nf]
+    add     rsi, rsi
+    lea     rdx, [rsi*4]
+    mov     rcx, r13
+    call    sp_gather_at
+    lea     rdi, [rel gmx_j_h]
+    mov     rsi, r13
+    call    tp_run
+    jmp     .down
+.whole:
+    mov     qword [rel go_b0], 0
+%endif
     lea     rdi, [rel gmx_j_gu]
     mov     rsi, [rel g_gm_nf]
     shr     rsi, 5
     imul    rsi, [rel gmx_na]
     call    tp_run
-    lea     rdi, [rel gmx_j_dn]
+%if SPLIT
+.down:
+    mov     rcx, [rbx + CTX_DIM]
+    call    go_blocks
+    mov     rsi, rax
+%else
     mov     rsi, [rbx + CTX_DIM]
     shr     rsi, 5
+%endif
+    lea     rdi, [rel gmx_j_dn]
     imul    rsi, [rel gmx_na]
     call    tp_run
+%if SPLIT
+    mov     rdi, [rel gmc_mys]
+    mov     rsi, [rbx + CTX_DIM]
+    lea     rdx, [rsi*4]
+    mov     rcx, r13
+    call    sp_gather_at
+%endif
     pop     r14
     pop     r13
     pop     r12
@@ -3213,6 +3567,9 @@ gmx_run:
     mov     rax, r12
     xor     edx, edx
     div     qword [rel gmx_na]
+%if SPLIT
+    add     rax, [rel go_b0]
+%endif
     mov     [rsp + GMX_B], rax
     lea     rcx, [rel gmx_act]
     mov     eax, [rcx + rdx*4]
@@ -3241,7 +3598,8 @@ gmx_j_gu:
     GMX_ITEM
     mov     rcx, [rbx + CTX_DIM]        ; the expert's rows: [gate F | up F]
     movzx   edx, byte [rbp + GM_WT + 6]
-    GMX_RB  rcx, edx
+    ROW_RS  rax, rcx, rdx
+    mov     rcx, rax
     imul    rcx, [rel g_gm_nf]
     add     rcx, rcx
     imul    rcx, [rsp + GMX_E]
@@ -3256,6 +3614,17 @@ gmx_j_gu:
     shl     r10, 7
     neg     r10
     lea     r10, [rsp + r10 + GMX_BUF]
+    mov     r11d, 256
+%if SPLIT
+    cmp     qword [rel sp_n], 0
+    je      .o
+    mov     r11, [rel g_gm_nf]          ; (32 rows of [gate F | up F], into the pair's of gmx_hf)
+    shl     r11, 3
+    mov     r10, [rsp + GMX_P0]
+    imul    r10, r11
+    add     r10, [rel gmx_hf]
+.o:
+%endif
     xor     ecx, ecx
 .i:
     mov     eax, [r8 + rcx*4]
@@ -3266,7 +3635,7 @@ gmx_j_gu:
     shl     rdx, 4
     mov     [rsp + rdx], rax
     mov     [rsp + rdx + 8], r10
-    add     r10, 256
+    add     r10, r11
     inc     ecx
     cmp     rcx, r15
     jb      .i
@@ -3281,6 +3650,10 @@ gmx_j_gu:
     lea     r9, [r8 + 32]
     mov     r14, rax
     call    rax
+%if SPLIT
+    cmp     qword [rel sp_n], 0
+    jne     .hd
+%endif
     mov     r8, [rel g_gm_nf]           ; up: F rows on, 32 floats on
     lea     rax, [r8*4 - 128]
     xor     ecx, ecx
@@ -3347,6 +3720,7 @@ gmx_j_gu:
     inc     r14
     cmp     r14, [rsp + GMX_N]
     jb      .h
+.hd:
     mov     rax, [rsp + GMX_N]
     add     rax, [rsp + GMX_P0]
     mov     [rsp + GMX_P0], rax
@@ -3357,6 +3731,45 @@ gmx_j_gu:
 .done:
     GMX_OUT
 
+%if SPLIT
+; gmx_j_h(i0, i1): h = gelu(gate) * up of pairs [i0, i1), quantized into their slots
+gmx_j_h:
+    push    rbx
+    push    r12
+    push    r13
+    mov     rbx, rdi
+    mov     r12, rsi
+.lp:
+    cmp     rbx, r12
+    jae     .done
+    mov     rdx, [rel g_gm_nf]
+    lea     r13, [rdx*8]
+    imul    r13, rbx
+    add     r13, [rel gmx_hf]
+    mov     rdi, r13
+    lea     rsi, [rdi + rdx*4]
+    call    gm_gelu_mul
+    mov     rdi, r13
+    mov     rsi, [rel g_gm_nf]
+    mov     rdx, rbx
+    imul    rdx, [rel gmx_shb]
+    add     rdx, [rel gmx_sh]
+    lea     rcx, [rel q40_slot]
+    lea     rax, [rel q4g_slot]
+    mov     r8, [rel gmx_ent]
+    cmp     byte [r8 + GM_WT + 7], GM_WTG
+    cmove   rax, rcx
+    call    rax
+    inc     rbx
+    jmp     .lp
+.done:
+    pop     r13
+    pop     r12
+    pop     rbx
+    ret
+extern sp_n
+%endif
+
 gmx_j_dn:
     GMX_IN
 .lp:
@@ -3365,7 +3778,8 @@ gmx_j_dn:
     GMX_ITEM
     mov     rcx, [rel g_gm_nf]
     movzx   edx, byte [rbp + GM_WT + 7]
-    GMX_RB  rcx, edx
+    ROW_RS  rax, rcx, rdx
+    mov     rcx, rax
     imul    rcx, [rbx + CTX_DIM]
     imul    rcx, [rsp + GMX_E]
     add     rcx, [rbp + GM_EDN]
@@ -3507,6 +3921,7 @@ gm_job:
 ;   GMP_NQ  xb = rmsnorm(x, w1), quantized
 ;   GMP_AO  the attention row (Muse Glimmer: times its gate) quantized
 ;   GMP_PN  xb = rmsnorm(xb, w1); x += xb; xb = rmsnorm(x, w2), quantized
+;           (--steer: xb by g_steer_in before its sum; x by g_steer_out after GMP_PS)
 ;   GMP_GE  gate = gelu(gate) * up, quantized
 ;   GMP_PS  xb = rmsnorm(xb, w1); x += xb; x *= *w2
 ;   GMP_RP  gm_prep of the row (gmp_ent)
@@ -3549,6 +3964,9 @@ gm_phase:
     mov     rcx, [rbx + CTX_DIM]
     vmovss  xmm0, [rel gm_epsp]
     call    rmsnorm_avx2
+%if STEER_ON
+    ROW_STEER g_steer_in, r12, r14
+%endif
     mov     rdi, r13
     mov     rsi, r14
     mov     rdx, [rbx + CTX_DIM]
@@ -3575,18 +3993,21 @@ gm_phase:
     jmp     .quant
 .ps:
     cmp     qword [rel g_mu_on], 0
-    jne     .ret
+    jne     .os
     mov     rdi, r13
     mov     rcx, [rbx + CTX_DIM]
     mov     rax, [rel gmp_w2]
     mov     eax, [rax]
     call    gm_scale
+.os:
+%if STEER_ON
+    ROW_STEER g_steer_out, r12, r13
+%endif
     jmp     .ret
 .rp:
     mov     rdi, [rel gmp_ent]
     mov     rdx, [rel gmp_ent + 8]
-    mov     rsi, [rel gmp_ent + 16]
-    add     rsi, r12
+    GM_RPOS rsi, r12, [rel gmp_ent + 16]
     mov     rcx, [rel gmp_ent + 32]
     imul    rcx, r12
     add     rcx, [rel gmc_qkv]
@@ -3597,6 +4018,7 @@ gm_phase:
     mov     r9, [rbx + CTX_HEAD_DIM]
     shr     r9, 1
     lea     r9, [r8 + r9*4]
+    GM_RKV  r10, r12, gm_rtab
     call    gm_prep
     jmp     .ret
 .ao:
@@ -3828,6 +4250,14 @@ gm_cos:         resq 1
 gm_sin:         resq 1
 gm_tab:         resq 1
 gm_tab0:        resq 1                  ; the mapping gm_tab was filled for
+gm_rpos:        resq 1                  ; transformer_decode_batch: each row's position, 0: the rows are one sequence's
+gm_rkv:         resq 1                  ;   its KV block table
+gm_outs:        resq GM_RMAX            ;   and, after the pass, where each row's output is, normed
+gm_rlog:        resq 1                  ;   the rows of logits
+gm_rtab:        resq 1                  ;   its table for the layer's kind (gemma_chunk): gm_rkv, or
+GM_RMAX         equ 16                  ;   (main.asm WS_MAX)
+gm_rgp:         resq GM_RMAX            ;   gm_rgp, for the global layers, and
+gm_rg0:         resq GM_RMAX            ;   what each was filled for, as gm_tab0
 gm_pin:         resq 1                  ; E2B / E4B (gm_setup2): the layers' inputs (layers * ple, per row)
 gm_ptmp:        resq 1                  ;   a row of per_layer_token_embd (per row)
 gm_plw:         resq 1                  ;   per_layer_proj_norm / sqrtf(2)
@@ -3860,6 +4290,10 @@ gmx_ent:        resq 1                  ; gmx_run: the layer entry, experts with
 gmx_na:         resq 1                  ;   the rows' xe, of the pairs' h, bytes of a slot
 gmx_sx:         resq 1
 gmx_sh:         resq 1
+%if SPLIT
+gmx_hf:         resq 1                  ;   --split: gate | up of each pair (2F floats)
+gmj_gub:        resq 1                  ;   and this machine's blocks of 4 rows of them (gm_gu_range)
+%endif
 gmx_sxb:        resq 1
 gmx_shb:        resq 1
 gmx_act:        resd 512

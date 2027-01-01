@@ -7,6 +7,9 @@ of tests/exact/gpu/test_xrows.py, and
   totals  k_x_mv_q6k's block totals past 2^22 (scales of 127, codes of one
           sign, activations of one sign), where Volta's short int -> float
           conversion is no longer exact
+  tail    the last row, the most likely token and a copy
+  attn    attention, both forms, RoPE, SwiGLU, embeddings and the rows' conversions, as tests/exact/gpu/test_xattn.py has them
+  finite  k_x_fin, which looks at a prompt's rows in both modes (tests/exact/gpu/audit_exact.py's cases)
 
 Needs a C compiler, python3 with numpy."""
 import os
@@ -20,6 +23,8 @@ import numpy as np  # noqa: E402
 
 import xtest  # noqa: E402  (it puts scripts/gpu/xemu on the path)
 import elfimg  # noqa: E402
+import audit_exact  # noqa: E402
+import test_xattn as XA  # noqa: E402
 import test_xrows as X  # noqa: E402
 import xemu  # noqa: E402
 import xlayout as XL  # noqa: E402
@@ -48,12 +53,29 @@ def t_totals(rng):
 class Values(xemu.Kernels):
     """Without xemu's audit: its latencies are Ampere's (Volta's: check_sm70.sh). The rows' 6 KB of shared memory."""
     def launch(self, *a, **kw):
-        return super().launch(*a, **dict(kw, audit=False, shmem=0x1800))
+        return super().launch(*a, **dict(kw, audit=False, shmem=self.shmem or kw.get("shmem", 0x400)))
+    shmem = 0x1800                      # (None: as the case has it)
+
+
+def t_finite(rng):
+    return audit_exact.k_x_fin(X.K)
+
+
+def t_tail(rng):
+    xtest.kernels = lambda *a: X.K
+    return X.t_tail(rng) & audit_exact.k_x_copy(X.K)
+
+
+def t_attn(rng):
+    XA.K = Values(*elfimg.load(sys.argv[1]))
+    XA.K.shmem = None
+    return all([t(rng) for t in (XA.t_attn, XA.t_embed_q4k, XA.t_rope, XA.t_swiglu, XA.t_embed)]) & XA.t_cv(rng, ("q6k", "q4k"))
 
 
 def main():
     X.K = Values(*elfimg.load(sys.argv[1]))
-    groups = {"quant": X.t_quant, "norm": X.t_norm, "gemv": X.t_gemv, "gemm": X.t_gemm, "totals": t_totals}
+    groups = {"quant": X.t_quant, "norm": X.t_norm, "gemv": X.t_gemv, "gemm": X.t_gemm, "totals": t_totals, "finite": t_finite, "tail": t_tail,
+              "attn": t_attn}
     ok = True
     for name in sys.argv[2:] or groups:
         ok &= bool(groups[name](np.random.default_rng(70)))

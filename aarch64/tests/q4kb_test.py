@@ -3,9 +3,10 @@
 reference of the same arithmetic (kt_q4kb driver, i8mm needed: qemu -cpu max;
 kt_q4kp / kt_q4kq with --sdot: q4kp_range / q4kq_range, no i8mm needed).
 
-Per vector: one scale per 256 values (xs = max|x| * fl(1/127), codes =
-round-half-even(x * fl(127 / max|x|)) in [-127, 127]), S_j = the codes' sum
-per 32. Per row and super-block: ACC = sum_j sc_j * T_j, MIN = sum_j m_j * S_j
+Per vector: one scale per 256 values (max = max|x|, xs = fl(max * fl(1/127)) /
+8), r of 1 .. 8 eighths of it for each 32 of them (1 + how many i of 1 .. 7 have
+8 * their max > i * max): codes = round-half-even(x * fl(fl(127 / max) * fl(8 /
+r))) in [-127, 127] times r, S_j = the codes' sum per 32. Per row and super-block: ACC = sum_j sc_j * T_j, MIN = sum_j m_j * S_j
 (T_j = unsigned codes x activation codes), then F = fma(F, float(ACC),
 fl(d * xs)) and F = fma(F, -float(MIN), fl(dmin * xs)), rounded once each.
 
@@ -40,10 +41,12 @@ def quant(x):
     for s in range(0, len(x), 256):
         blk = x[s:s + 256]
         m = F32(np.max(np.abs(blk)))
-        xs.append(F32(m * inv127))
+        xs.append(F32(F32(m * inv127) / F32(8)))
         idv = F32(F32(127.0) / m) if m > 0 else F32(0)
-        c = np.rint((blk * idv).astype(F32)).astype(np.int64)
-        c = np.clip(c, -127, 127)
+        c = np.zeros(256, np.int64)             # in steps
+        for j in range(0, 256, 32):
+            b = blk[j:j + 32]; mj = np.max(np.abs(b)); r = 1 + sum(bool(F32(mj * F32(8)) > F32(m * F32(i))) for i in range(1, 8))
+            c[j:j + 32] = np.clip(np.rint((b * F32(idv * F32(F32(8) / F32(r)))).astype(F32)), -127, 127).astype(np.int64) * r
         codes.append(c)
         sums.extend(int(c[j:j + 32].sum()) for j in range(0, 256, 32))
     return np.concatenate(codes), xs, sums
@@ -107,13 +110,13 @@ def main():
         if " i8mm" not in feats:
             print("SKIP q4kb_test: this CPU has no i8mm"); return
     rng = random.Random(5)
-    cases = [(256, 4, 1), (512, 13, 2), (512, 7, 3), (768, 9, 5), (512, 16, 8), (256, 5, 7), (1024, 6, 4), (256, 3, 31)]
+    cases = [(256, 4, 1), (512, 13, 2), (512, 7, 3), (768, 9, 5), (512, 16, 8), (256, 5, 7), (1024, 6, 4), (256, 3, 31), (4096, 5, 12), (2304, 9, 128)]
     fails = 0
     for K, M, B in cases:
         rows, meta = [], []
         for _ in range(M):
             b, mt = make_row(K, rng); rows.append(b); meta.append(mt)
-        X = [np.array([rng.gauss(0, 1) * (3 if i % 97 == 0 else 1) for i in range(K)], F32) for _ in range(B)]
+        X = [np.array([rng.gauss(0, 1) * (3 if i % 97 == 0 else 1) for i in range(K)], F32) * np.repeat(np.array([rng.choice((1, 1, .6, .3, .1, .01)) for _ in range(K // 32)], F32), 32) for _ in range(B)]
         if B > 2:
             X[1][:256] = 0                      # a super-block of zeros: xs 0
         blob = struct.pack("<QQQ", K, M, B) + b"".join(rows) + b"".join(x.tobytes() for x in X)

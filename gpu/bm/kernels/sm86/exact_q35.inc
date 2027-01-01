@@ -594,20 +594,20 @@ k_x_cstate35:
 %macro XD_EXP 0
     XDRANGE
     XDC                 R70, XD_LOG2E_LO, XD_LOG2E_HI
-    S_DMUL              R72, R64, R70, XDS
+    S_DMUL              R72, R64, R70, XDF
     XDW
     S_FRND_F64          R74, R72, XDS                          ; k
     XDW
     XDC                 R70, 0, XD_MAGIC_HI
-    S_DADD              R76, R74, R70, XDS                     ; k in the low word
+    S_DADD              R76, R74, R70, XDF                     ; k in the low word
     XDW
     S_MOV_R             R78, R74, CTRL_ALU(6)
     S_LOP3_I            R79, R75, 0x80000000, LOP3_XOR, CTRL_ALU(6)
     XDC                 R70, XD_LN2HI_LO, XD_LN2HI_HI
-    S_DFMA              R66, R78, R70, R64, XDS
+    S_DFMA              R66, R78, R70, R64, XDF
     XDW
     XDC                 R70, 0, 0
-    S_DFMA              R66, R78, R70, R66, XDS
+    S_DFMA              R66, R78, R70, R66, XDF
     XDW
     XDC                 R68, XD_E10_LO, XD_E10_HI
     XDHORNER            XD_E9_LO, XD_E9_HI
@@ -623,7 +623,7 @@ k_x_cstate35:
     S_IADD3_I           R71, R76, 1023, RZ, CTRL_ALU(6)
     S_IMAD_I            R71, R71, 0x100000, RZ, CTRL_ALU(6)
     S_MOV_I             R70, 0, CTRL_ALU(6)
-    S_DMUL              R72, R68, R70, XDS
+    S_DMUL              R72, R68, R70, XDF
     XDW
 %endmacro
 ; XD_RCP y, d: y = 1 / d correctly rounded for d in [1, 4): a binary32
@@ -640,9 +640,9 @@ k_x_cstate35:
     S_MOV_R             R54, (%2), CTRL_ALU(6)
     S_LOP3_I            R55, (%2 + 1), 0x80000000, LOP3_XOR, CTRL_ALU(6)       ; -d
     %rep 3
-    S_DFMA              R56, R54, %1, R52, XDS                 ; 1 - d y
+    S_DFMA              R56, R54, %1, R52, XDF                 ; 1 - d y
     XDW
-    S_DFMA              %1, %1, R56, %1, XDS                   ; y + y e
+    S_DFMA              %1, %1, R56, %1, XDF                   ; y + y e
     XDW
     %endrep
 %endmacro
@@ -653,7 +653,7 @@ k_x_cstate35:
     XDW
     XD_EXP
     XDC                 R70, 0, XD_ONE_HI
-    S_DADD              R82, R72, R70, XDS                     ; d = exp(-b) + 1 >= 1
+    S_DADD              R82, R72, R70, XDF                     ; d = exp(-b) + 1 >= 1
     XDW
     S_SHF_R_U32_I       R84, R83, 20, CTRL_ALU(6)
     S_IADD3_I           R84, R84, -1023, RZ, CTRL_ALU(1)       ; its exponent E
@@ -671,7 +671,7 @@ k_x_cstate35:
 %endmacro
 %macro XDLOGC 2
     XDC                 R70, %1, %2
-    S_DFMA              R68, R68, R66, R70, XDS
+    S_DFMA              R68, R68, R66, R70, XDF
     XDW
 %endmacro
 ; XD_SOFTPLUS: R64 = R64 > 20 ? R64 : log(exp(R64) + 1); XD_EXP's and XD_RCP's
@@ -681,7 +681,7 @@ k_x_cstate35:
     S_MOV_R             R81, R65, CTRL_ALU(6)
     XD_EXP
     XDC                 R70, 0, XD_ONE_HI
-    S_DADD              R82, R72, R70, XDS                     ; exp(sp) + 1
+    S_DADD              R82, R72, R70, XDF                     ; exp(sp) + 1
     XDW
     ; log: x = m 2^e, m in [sqrt2 / 2, sqrt2)
     S_SHF_R_U32_I       R84, R83, 20, CTRL_ALU(6)
@@ -702,19 +702,19 @@ k_x_cstate35:
     S_IMAD_I            R88, R88, 0x100000, RZ, CTRL_ALU(6)
     S_ISUB_R            R83, R83, R88, CTRL_ALU(6)             ; m / 2
     XDC                 R70, 0, 0xbff00000
-    S_DADD              R90, R82, R70, XDS                     ; m - 1
+    S_DADD              R90, R82, R70, XDF                     ; m - 1
     XDW
     XDC                 R70, 0, XD_ONE_HI
-    S_DADD              R92, R82, R70, XDS                     ; m + 1
+    S_DADD              R92, R82, R70, XDF                     ; m + 1
     XDW
     XD_RCP              R94, R92
-    S_DMUL              R96, R90, R94, XDS                     ; u = (m - 1) / (m + 1):
+    S_DMUL              R96, R90, R94, XDF                     ; u = (m - 1) / (m + 1):
     XDW
-    S_DFMA              R56, R54, R96, R90, XDS                ;   the quotient, its exact
+    S_DFMA              R56, R54, R96, R90, XDF                ;   the quotient, its exact
     XDW
-    S_DFMA              R96, R56, R94, R96, XDS                ;   residual, rounded once
+    S_DFMA              R96, R56, R94, R96, XDF                ;   residual, rounded once
     XDW
-    S_DMUL              R66, R96, R96, XDS                     ; u2
+    S_DMUL              R66, R96, R96, XDF                     ; u2
     XDW
     XDC                 R68, 0x13b13b14, 0x3fb3b13b            ; 1 / 13
     XDLOGC              0x745d1746, 0x3fb745d1                 ; 1 / 11
@@ -723,15 +723,15 @@ k_x_cstate35:
     XDLOGC              0x9999999a, 0x3fc99999                 ; 1 / 5
     XDLOGC              0x55555555, 0x3fd55555                 ; 1 / 3
     XDLOGC              0, XD_ONE_HI
-    S_DMUL              R68, R68, R96, XDS
+    S_DMUL              R68, R68, R96, XDF
     XDW
-    S_DADD              R68, R68, R68, XDS
+    S_DADD              R68, R68, R68, XDF
     XDW
     S_I2F_S32           R84, R84, CTRL_ALU(6)
     S_F2F_F64_F32       R66, R84, XDS                          ; double(e)
     XDW
     XDC                 R70, XD_LN2_LO, XD_LN2_HI
-    S_DFMA              R64, R66, R70, R68, XDS
+    S_DFMA              R64, R66, R70, R68, XDF
     XDW
     ; sp > 20 keeps sp
     S_ISETP_S32_I       CMP_GT, P0, R81, 0x40340000, CTRL_YLD(13)
@@ -764,24 +764,22 @@ k_x_cstate35:
     S_IMAD_I            R14, R1, 32, R0, CTRL_ALU(6)           ; n = b H + h
     S_ISETP_U32_R       CMP_GE, P0, R14, R12, CTRL_YLD(13)
     S_EXIT              PRED_P0, CTRL_ALU(5)
-    %if %1                              ; (H a power of two)
-    S_IADD3_I           R13, R13, -1, RZ, CTRL_ALU(6)
-    S_LOP3_R            R15, R14, R13, LOP3_AND, CTRL_ALU(6)   ; h
+    S_MOV_C0            R16, (0x188 + 0x10 * %1), CTRL_ALU(1)
+    S_SHL_I             R17, R14, 1, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_R   R16, R17, R16, RZ, CTRL_ALU(6)         ; R17 = 2 n R16 >> 32 = b
+    S_IMAD_R            R15, R17, R13, RZ, CTRL_ALU(6)         ; b H
+    %if %1
+    S_IADD3_R           R13, R15, R14, RZ, CTRL_ALU(1)         ; 2 b H + h
+    S_ISUB_R            R15, R14, R15, CTRL_ALU(6)             ; h
     S_MOV_C0            R26, 0x188, CTRL_ALU(1)
     S_MOV_C0            R27, 0x18c, CTRL_ALU(1)
     S_MOV_C0            R28, 0x190, CTRL_ALU(1)
-    S_MOV_C0            R29, 0x194, CTRL_ALU(1)
-    S_ISUB_R            R13, R14, R15, CTRL_ALU(6)             ; b H
-    S_IADD3_R           R13, R13, R14, RZ, CTRL_ALU(6)         ; 2 b H + h
+    S_MOV_C0            R29, 0x194, CTRL_ALU(6)
     S_IMAD_WIDE_U32_I   R26, R14, 4, R26, CTRL_ALU(1)
     S_IMAD_WIDE_U32_I   R28, R14, 4, R28, CTRL_ALU(1)
     S_IMAD_WIDE_U32_I   R4, R13, 4, R4, CTRL_ALU(1)
     S_IMAD_WIDE_U32_I   R6, R13, 4, R6, CTRL_ALU(1)
     %else
-    S_MOV_C0            R16, 0x188, CTRL_ALU(1)
-    S_SHL_I             R17, R14, 1, CTRL_ALU(6)
-    S_IMAD_WIDE_U32_R   R16, R17, R16, RZ, CTRL_ALU(6)         ; R17 = 2 n R16 >> 32 = b
-    S_IMAD_R            R15, R17, R13, RZ, CTRL_ALU(6)
     S_ISUB_R            R15, R14, R15, CTRL_ALU(6)             ; h
     S_IMAD_WIDE_U32_I   R4, R14, 4, R4, CTRL_ALU(1)
     S_IMAD_WIDE_U32_I   R6, R14, 4, R6, CTRL_ALU(1)
@@ -797,12 +795,12 @@ k_x_cstate35:
     XDW
     S_F2F_F64_F32       R22, R19, XDS
     XDW
-    S_DADD              R64, R20, R22, XDS                     ; sp
+    S_DADD              R64, R20, R22, XDF                     ; sp
     XDW
     XD_SOFTPLUS
     S_F2F_F64_F32       R22, R18, XDS
     XDW
-    S_DMUL              R64, R64, R22, XDS                     ; g
+    S_DMUL              R64, R64, R22, XDF                     ; g
     XDW
     XD_EXP
     S_F2F_F32_F64       R24, R72, XDS                          ; dec

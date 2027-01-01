@@ -42,6 +42,8 @@ P_NH p_nh_attq, p_mu_attq
 P_NH p_nh_att1, p_mu_att1
 P_NH p_nh_att, p_mu_att
 P_NH p_nh_attf, p_mu_wide_f
+P_NH p_nh_ml_few, p_ml_few
+P_NH p_nh_ml_glu, p_ml_glu
 a_f16p:                                 ; k_f16p (gpu/arm64/f16p.asm): a CTA a row
     mov rax,[rdx+OC_F16P]
     mov [rdi+0x160],rax
@@ -58,6 +60,12 @@ p_mu_wide_f:
     jnz p_mu_attf
     ret
 
+; p_x_mm_odd_g: rows that upstream's Q6_K GEMM hasn't in tiles of 128
+p_x_mm_odd_g:
+    xor eax,eax
+    test dword [rdi+OPA_M],127
+    jnz p_x_mm_g
+    ret
 ; Gemma 4's (gemma120_rows.inc)
 %macro P_GM 1                           ; p_g: the predicate p for that model
 %1_g:
@@ -68,6 +76,9 @@ p_mu_wide_f:
 %endmacro
 P_GM p_gm_route_1
 P_GM p_gm_route_c
+P_GM p_gm_route
+P_GM p_x_mm
+P_GM p_k256
 P_GM p_ml_few
 P_GM p_ml_glu
 P_GM p_gr_few

@@ -16,6 +16,12 @@
 ; ============================================================================
 %define ST_TIE_READY    120             ; family.asm EFI table: (rcx = tie_hal)
 
+%ifdef ST_TIE_CC                        ; the calls that the family adapter gets (family.asm HAL_ENTRIES)
+%define TIE_HALS        11
+%else
+%define TIE_HALS        6
+%endif
+
 %include "drivers/nvidia_gb20x/gb20x_eh.inc"
 %ifdef ST_TIE_CC                        ; a card in confidential mode: the calls go through other channels
 %include "gb20x_cc_work.inc"
@@ -52,6 +58,9 @@ bm_engine_run:
     call tie_sms
     lea rdi,[tie_hal]                   ; (addresses: the image is loaded anywhere)
 %macro TIE_HAL 1-*
+%if %0 != TIE_HALS
+%error "TIE_HALS: so many calls has the table"
+%endif
 %assign %%i 0
 %rep %0
     lea rax,[%1]
@@ -141,9 +150,14 @@ tie_sms:
 %endmacro
 ; (bytes, flags): flags & 2 coherent system memory, else VRAM
 tie_alloc:
+    mov rax,rdi                         ; more than a card has: rounded up it would wrap (w_alloc has the same)
+    shr rax,40
+    jnz .no
     and esi,2
     shr esi,1                           ; nvrm.asm's SYSMEM
     TIE_CALL eh_alloc
+.no:xor eax,eax
+    ret
 tie_flag:                               ; -> eax = 1 when no wait ran out
     xor eax,eax
     cmp dword [eh_fault],0
@@ -183,5 +197,5 @@ tie_k_nl: db 13,10,0
 EH_BSS
 alignb 8
 tie_n_sms: resq 1
-tie_hal: resq 8
+tie_hal: resq TIE_HALS
 %endmacro

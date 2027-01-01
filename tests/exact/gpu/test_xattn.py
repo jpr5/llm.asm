@@ -293,7 +293,8 @@ def t_attnb(rng, new=False):
         inc += '%%assign xb_nv %d\nXATTNB k_x_attn_b%s\nXATTNB k_x_attn_bk%s, 0, 1\n' % (HD // 32, SFX, SFX)
     for shc, nkv, B, start, maxseq, g in [(64, 1, 8, 0, 64, 4), (64, 2, 3, 28, 64, 4), (64, 1, 10, 57, 80, 4),
                                           (64, 1, 8, 508, 516, 4), (64, 1, 8, 1020, 1100, 4),
-                                          (1, 1, 2, 1700, 1800, 4), (64, 1, 9, 27, 64, 8), (64, 2, 2, 511, 520, 8), (64, 2, 3, 30, 64, 16)]:
+                                          (1, 1, 2, 1700, 1800, 4), (64, 1, 9, 27, 64, 8), (64, 2, 2, 511, 520, 8), (64, 2, 3, 30, 64, 16),
+                                          (64, 1, 3, 1, 32, 4), (64, 1, 5, 2, 32, 4), (64, 1, 1, 4, 32, 4), (64, 1, 2, 5, 32, 8)]:
         if g != 4 and HD != 128:                         # (groups of 8 and 16: heads of 128 alone)
             continue
         if new:
@@ -306,6 +307,8 @@ def t_attnb(rng, new=False):
         vc = rng.standard_normal((nkv, maxseq, HD)).astype(np.float32)
         if start == 57:
             kc[0, 40, 3], vc[0, 9, 5] = np.nan, -0.0         # a NaN score: e = +0
+        if xtest.other():
+            continue
         mem = xemu.Memory()
         O = mem.zeros(B * nh * HD * 4, 0xA5)
         p = (xemu.Params().q(0x160, O).q(0x168, mem.put(x)).q(0x170, mem.put(kc)).q(0x178, mem.put(vc))
@@ -347,7 +350,8 @@ def t_attno(rng):
     scale = np.float32(L.ref_att_scale(HD))
     k = kern()
     for g, nkv, B, start, maxseq in [(1, 1, 32, 0, 64), (1, 2, 7, 28, 64), (3, 1, 35, 57, 100), (1, 1, 9, 508, 520), (2, 1, 5, 509, 520),
-                                     (1, 1, 6, 1021, 1100), (7, 1, 2, 61, 64), (1, 1, 33, 0, 40), (5, 2, 1, 1700, 1800), (1, 1, 4, 30, 34), (1, 1, 3, 1534, 1537)]:
+                                     (1, 1, 6, 1021, 1100), (7, 1, 2, 61, 64), (1, 1, 33, 0, 40), (5, 2, 1, 1700, 1800), (1, 1, 4, 30, 34), (1, 1, 3, 1534, 1537)] + [
+                                     (g, 1, 1 + g % 5, 1 + g % 4, 16) for g in range(1, 9)]:
         nh = g * nkv
         qkvd = (nh + 2 * nkv) * HD
         x = rng.standard_normal((B, qkvd)).astype(np.float32)
@@ -356,6 +360,8 @@ def t_attno(rng):
         if start == 57:
             kc[0, 40, 3], vc[0, 9, 5] = np.nan, -0.0         # a NaN score: e = +0
             kc[0, 70, 3], kc[0, 95, 1] = np.nan, np.nan      # after some of the tokens
+        if xtest.other():
+            continue
         mem = xemu.Memory()
         O = mem.zeros(B * nh * HD * 4, 0xA5)
         p = (xemu.Params().q(0x160, O).q(0x168, mem.put(x)).q(0x170, mem.put(kc)).q(0x178, mem.put(vc))
@@ -398,6 +404,8 @@ def t_attnbw(rng):
         vc = rng.standard_normal((nkv, maxseq, HD)).astype(np.float32)
         if start == 57:
             kc[0, 59, 3], vc[0, 60, 5] = np.nan, -0.0
+        if xtest.other():
+            continue
         mem = xemu.Memory()
         O = mem.zeros(B * nh * HD * 4, 0xA5)
         p = (xemu.Params().q(0x160, O).q(0x168, mem.put(x)).q(0x170, mem.put(kc)).q(0x178, mem.put(vc))
@@ -433,7 +441,7 @@ def t_attnc(rng):
     k, L, ok = kern(), xtest.ref(), True
     scale = np.float32(L.ref_att_scale(HD))
     for nkv, start, maxseq, g in [(2, 0, 1024, 4), (1, 40, 512, 4), (1, 99, 512, 4), (1, 511, 1024, 4),
-                                  (1, 1236, 2048, 4), (2, 40, 512, 8), (1, 1100, 1536, 8), (2, 530, 1024, 16)]:
+                                  (1, 1236, 2048, 4), (2, 40, 512, 8), (1, 1100, 1536, 8), (2, 530, 1024, 16), (1, 1, 512, 4), (1, 2, 512, 4), (1, 1027, 1536, 4), (1, 5, 512, 8), (1, 16500, 16896, 4)] + [(1, s, 512, 4) for s in range(3, 32)]:
         if g != 4 and HD != 128:
             continue
         nh = g * nkv                                     # (8, 16: two, four CTAs of 4 a KV head)
@@ -467,7 +475,7 @@ def t_attnd(rng):
     for g, nkv, start, maxseq in [(1, 3, 40, 512), (1, 2, 1236, 2048), (2, 2, 99, 512), (3, 2, 511, 1024), (5, 2, 700, 1024), (6, 1, 40, 512), (7, 2, 513, 1024),
                                   (8, 1, 1100, 1536), (4, 2, 40, 512),
                                   (4, 1, 0, 512), (4, 1, 7, 512), (4, 1, 13, 512), (4, 1, 31, 512), (4, 1, 63, 512), (4, 2, 64, 512), (2, 1, 95, 512), (4, 1, 127, 512),
-                                  (1, 1, 255, 512), (4, 1, 480, 512), (4, 1, 500, 512), (4, 1, 607, 1024), (4, 1, 1023, 1024)]:
+                                  (1, 1, 255, 512), (4, 1, 480, 512), (4, 1, 500, 512), (4, 1, 607, 1024), (4, 1, 1023, 1024), (1, 1, 1, 512), (2, 1, 2, 512), (3, 1, 3, 512), (5, 1, 5, 512), (8, 1, 6, 512), (2, 1, 16500, 16896)] + [(1, 1, s, 512) for s in range(32, 64)]:
         nh, CH, n, cpk = g * nkv, maxseq // 512, start + 1, 1 + (g > 4)
         qkvd, nx = (nh + 2 * nkv) * HD, nkv * cpk
         x = rng.standard_normal((1, qkvd)).astype(np.float32)
@@ -499,7 +507,7 @@ def t_attncw(rng):
     for i, (g, nkv, start, maxseq, win) in enumerate([
             (4, 2, 0, 1024, 0), (8, 1, 40, 512, 8), (4, 1, 63, 64, 40), (8, 2, 300, 512, 128), (4, 1, 700, 1024, 128),
             (4, 1, 511, 512, 0), (8, 1, 560, 1024, 128), (4, 1, 639, 1024, 128), (4, 1, 1236, 2048, 0), (8, 1, 1500, 1536, 1000),
-            (4, 1, 90, 512, 1)]):
+            (4, 1, 90, 512, 1), (4, 1, 16500, 16896, 0)]):
         nh, CH, n = g * nkv, (maxseq + 511) // 512, start + 1
         lo = max(n - win, 0) if win else 0
         sinks = (rng.standard_normal(nh) * 3).astype(np.float32) if i % 3 else None
@@ -667,10 +675,12 @@ def t_swiglu(rng):
     return ok
 
 
-def t_cv(rng):
+def t_cv(rng, types=("q6k", "q4k", "q5k")):
     k = kern()
     ok = True
     for typ, M, Kd in [("q6k", 5, 512), ("q6k", 3, 2560), ("q4k", 6, 512), ("q4k", 2, 2560), ("q5k", 6, 512), ("q5k", 2, 3072)]:
+        if typ not in types:
+            continue
         if typ == "q6k":
             g = xlayout.q6k_gguf(rng, M, Kd)
             g.reshape(M, Kd // 256, 210)[0, 0, 192:208] = 0
@@ -720,6 +730,7 @@ for _n in ("rope_v", "attn", "attnb", "attnc", "attno", "attnd"):      # the sam
 GROUPS["attnw_h64"] = at_width(64, t_attnw)
 GROUPS["attnbw_h64"] = at_width(64, t_attnbw)
 GROUPS["attncw_h64"] = at_width(64, t_attncw)
+SHARES = {n + w: 5 for n in ("attnb", "attnbw", "attno") for w in ("", "_h64")}      # (xtest.other)
 
 
 def main():

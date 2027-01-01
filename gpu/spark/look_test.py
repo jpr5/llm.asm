@@ -118,6 +118,11 @@ def main():
                  "every class we open: yes; memory shared: yes, coherent: yes", "10.7 GiB, enough", "complete, "):
         check("says: " + want, want in out)
     check("status 0", rc == 0)
+    for name, ml, n in (("nobody", {"programs": [0, ""]}, 0), ("two programs, in NVML's ordinary way", {"programs": [2, "Insufficient Size"]}, 2), ("the library is missing", {"error": "libnvidia-ml.so.1 is not there"}, None),
+                        ("no answer in time", {"error": "no answer in 20 seconds"}, None), ("it doesn't start", {"init": "Driver Not Loaded"}, None), ("the call fails", {"programs": [0, "Unknown Error"]}, None),
+                        ("an answer without it", {}, None)):
+        got = look.computing(ml)
+        check("who computes on the GPU: " + name, got[0] == n and bool(got[1]) == (n is None), str(got))
     for name, text in (("the summary", out), ("the log", log)):
         left = [p for p in PRIVATE if p.lower() in text.lower()]
         check("nothing private in " + name, not left, str(left))

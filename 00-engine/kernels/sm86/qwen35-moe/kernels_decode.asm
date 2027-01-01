@@ -2038,24 +2038,18 @@ KERNEL k_gemv_f32_4w
 %macro RMS_QUANT4 2
     ; Eight lanes cover one Q8_1 block. Pack four rounded signed bytes per lane.
     S_FMAX_ABS_R R24, RZ, %1, CTRL_ALU(1)
-    S_FMAX_ABS_R R25, RZ, (%1+1), CTRL_ALU(1)
-    S_FADD_R R26, %1, (%1+1), CTRL_ALU(1)
-    S_FADD_R R27, (%1+2), (%1+3), CTRL_ALU(4)
+    S_FMAX_ABS_R R25, RZ, (%1+1), CTRL_ALU(5)
     S_FMAX_ABS_R R24, R24, (%1+2), CTRL_ALU(1)
-    S_FMAX_ABS_R R25, R25, (%1+3), CTRL_ALU(4)
-    S_FADD_R R26, R26, R27, CTRL_ALU(1)
+    S_FMAX_ABS_R R25, R25, (%1+3), CTRL_ALU(6)
     S_FMAX_R R24, R24, R25, CTRL_ALU(6)
     %assign _d 4
     %rep 3
-        S_SHFL_BFLY R30, R24, _d, CTRL_WR(0, 1)
-        S_SHFL_BFLY R31, R26, _d, CTRL_WR(1, 4)
-        S_FMAX_R R24, R24, R30, CTRL_WAIT(1, 1)
-        S_FADD_R R26, R26, R31, CTRL_WAIT(2, 6)
+        S_SHFL_BFLY R30, R24, _d, CTRL_WR(0, 4)
+        S_FMAX_R R24, R24, R30, CTRL_WAIT(1, 6)
         %assign _d (_d>>1)
     %endrep
     S_MUFU MUFU_RCP, R25, R24, CTRL_WR(2, 1)
     S_FMUL_I R28, R24, F32_INV_127, CTRL_ALU(1)
-    S_FMUL_I R29, R26, 0x3e000000, CTRL_ALU(1)
     S_FSETP_R CMP_GT, P0, R24, RZ, CTRL_YLD(13)
     S_FMUL_I R25, R25, F32_127, CTRL_WAIT(4, 6)
     S_FSEL_R R25, R25, RZ, P0, CTRL_ALU(6)
@@ -2065,10 +2059,15 @@ KERNEL k_gemv_f32_4w
         S_FFMA_R (32+_j), (%1+_j), R25, R30, CTRL_ALU(2+4*(_j==3))
         %assign _j _j+1
     %endrep
+    ; (each is 0x4b400000 + its code: twice -2 x that)
+    S_IADD3_R R26, R32, R33, R34, CTRL_ALU(6)
+    S_IADD3_I R26, R26, 0x69800000, R35, CTRL_ALU(6)
+    S_IADD3_I R26, R26, 0x69800000, RZ, CTRL_ALU(1)
     S_PRMT_I R32, R32, 0x0040, R33, CTRL_ALU(4)
     S_PRMT_I R34, R34, 0x0040, R35, CTRL_ALU(6)
     S_PRMT_I R32, R32, 0x5410, R34, CTRL_ALU(6)
-    S_STG_E R40, %2, R32, CTRL_RD(5, 1)
+    S_STG_E R40, %2, R32, CTRL_RD(5, 2)
+    Q8_CODE_SUM R26, R31, R28, R29, 4
     S_STG_E_64 R42, ((%2)/4), R28, CTRL_RD(5, 2), PRED_P1
     S_NOP CTRL_WAIT(32, 1)
 %endmacro
@@ -2324,29 +2323,27 @@ KERNEL k_swiglu_q8_1_vec
     S_FMUL_R            R18, R17, R18, CTRL_WAIT(4, 6)
     S_FMUL_R            R14, R14, R18, CTRL_WAIT(1, 6)
     S_STG_E             R24, 0, R14, CTRL_RD(3, 2)
-    ; then k_quant_q8_1_vec: warp amax (R16) and sum (R17) of the 32 values
-    S_FMAX_ABS_R        R16, RZ, R14, CTRL_ALU(1)
-    S_MOV_R             R17, R14, CTRL_ALU(4)
+    ; then k_quant_q8_1_vec: warp amax (R16) of the 32 values
+    S_FMAX_ABS_R        R16, RZ, R14, CTRL_ALU(6)
     %assign _d 16
     %rep 5
-        S_SHFL_BFLY     R18, R16, _d, CTRL_WR(0, 1)
-        S_SHFL_BFLY     R19, R17, _d, CTRL_WR(1, 4)
-        S_FMAX_R        R16, R16, R18, CTRL_WAIT(1, 1)
-        S_FADD_R        R17, R17, R19, CTRL_WAIT(2, 6)
+        S_SHFL_BFLY     R18, R16, _d, CTRL_WR(0, 4)
+        S_FMAX_R        R16, R16, R18, CTRL_WAIT(1, 6)
         %assign _d (_d >> 1)
     %endrep
     S_FMUL_I            R12, R16, F32_INV_127, CTRL_ALU(1)
-    S_FMUL_I            R13, R17, 0x3e000000, CTRL_ALU(1)   ; 1/8
     S_MUFU              MUFU_RCP, R20, R16, CTRL_WR(2, 1)
-    S_FSETP_R           CMP_GT, P2, R16, RZ, CTRL_ALU(4)
-    S_STG_E_64          R6, 0, R12, CTRL_ALU(1), PRED_P1    ; {d_x, s_x8}
+    S_FSETP_R           CMP_GT, P2, R16, RZ, CTRL_ALU(7)
     S_FMUL_I            R20, R20, F32_127, CTRL_WAIT(4, 6)
     S_FSEL_R            R20, R20, RZ, P2, CTRL_ALU(6)
     S_FMUL_R            R14, R14, R20, CTRL_WAIT(8, 6)      ; (the f32 store read R14)
     S_F2I_S32_RN        R14, R14, CTRL_WR(0, 4)
     S_IMIN_S32_I        R14, R14, 127, CTRL_WAIT(1, 6)
     S_IMAX_S32_I        R14, R14, -127, CTRL_ALU(6)
-    S_STG_E_U8          R4, 0, R14, CTRL_ALU(6)
+    S_STG_E_U8          R4, 0, R14, CTRL_RD(5, 2)
+    S_MOV_R             R17, R14, CTRL_ALU(6)
+    Q8_CODE_SUM         R17, R19, R12, R13, 16
+    S_STG_E_64          R6, 0, R12, CTRL_ALU(1), PRED_P1    ; {d_x, s_x8}
     FINISH
 %endif
 

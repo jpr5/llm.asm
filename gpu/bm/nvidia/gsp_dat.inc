@@ -55,6 +55,10 @@ ga10x_preload:
     mov rax,[rsp+40]
     test rax,rax
     jz .bad_close
+    mov rcx,r12
+    sub rcx,r14
+    cmp rax,rcx                         ; (more than there is left)
+    ja .bad_close
     add r14,rax
     jmp .rd
 .read:

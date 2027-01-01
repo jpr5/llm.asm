@@ -4,19 +4,32 @@
 // ============================================================================
         .include "spark.inc"
         .equ    SYS_lseek, 62
+        .equ    SYS_ppoll, 73
         .equ    SYS_munmap, 215
+        .equ    SYS_madvise, 233
+        .equ    AHEAD_LEAST, 1 << 20            // file_ahead: a smaller piece isn't worth a look
+        .equ    AHEAD_STEP, 1 << 17
         .equ    SYS_clock_gettime, 113
 
+        .bss
+        .balign 8
+g_errno:        .skip   8
+
         .text
-        .globl  _open, _close, _lseek, _write, _exit, _mmap, _munmap, _memcpy, _bzero, _time, _clock_gettime_nsec_np
+        .globl  _open, _close, _lseek, _read, _write, _poll, _exit, _mmap, _munmap, _memcpy, _bzero, _time, _clock_gettime_nsec_np, ___error
 // x8 = the call -> x0, or -1
 1:      stp     x29, x30, [sp, #-16]!
         bl      sys_call
         ldp     x29, x30, [sp], #16
         cmn     x0, #4095
         b.lo    2f
+        neg     x0, x0
+        stg     w0, g_errno
         mov     x0, #-1
 2:      ret
+___error:                                       // -> x0: where the last call's errno is
+        la      x0, g_errno
+        ret
 _open:                                          // (read only: O_RDONLY is 0 on both)
         mov     w2, w1
         mov     x1, x0
@@ -29,7 +42,15 @@ _close:
         b       1b
 _lseek: mov     x8, #SYS_lseek
         b       1b
+_read:  mov     x8, #SYS_read
+        b       1b
 _write: mov     x8, #SYS_write
+        b       1b
+_poll:                                          // (x0 = pollfds, w1 = how many, w2 = ms: 0 alone, worker.s asks and goes on)
+        la      x2, no_time
+        mov     x3, #0
+        mov     x4, #0
+        mov     x8, #SYS_ppoll
         b       1b
 _exit:  mov     x8, #SYS_exit_group
         b       1b
@@ -43,6 +64,38 @@ _mmap:                                          // MAP_ANON is 0x1000 there and 
 3:      sxtw    x4, w4
         mov     x8, #SYS_mmap
         b       1b
+// file_ahead(x0 = a mapped file's bytes, x1 = how many): if they lie on a disk (the one in the middle took more than 20 us), all of them are asked for, side by side, 128 KiB at a
+// time (of more the kernel reads no more than the disk's read-ahead); read as they are needed they come one such piece after the other
+        .globl  file_ahead
+file_ahead:
+        cmp     x1, #AHEAD_LEAST
+        b.lo    8f
+        add     x10, x0, x1
+        add     x13, x0, x1, lsr #1
+        mrs     x11, cntvct_el0
+        ldrb    w12, [x13]
+        mrs     x12, cntvct_el0                 // (behind a page's fault, whatever else goes out of order)
+        sub     x12, x12, x11
+        mrs     x11, cntfrq_el0
+        mov     x13, #50000                     // 1,000,000 / 20
+        mul     x12, x12, x13
+        cmp     x12, x11
+        b.lo    8f
+        stp     x29, x30, [sp, #-32]!
+        stp     x19, x20, [sp, #16]
+        and     x19, x0, #~0xffff
+        mov     x20, x10
+9:      mov     x0, x19
+        mov     x1, #AHEAD_STEP
+        mov     x2, #3                          // MADV_WILLNEED: advice, its answer doesn't matter
+        mov     x8, #SYS_madvise
+        bl      sys_call
+        add     x19, x19, #AHEAD_STEP
+        cmp     x19, x20
+        b.lo    9b
+        ldp     x19, x20, [sp, #16]
+        ldp     x29, x30, [sp], #32
+8:      ret
 _bzero: cbz     x1, 5f
 4:      strb    wzr, [x0], #1
         subs    x1, x1, #1
@@ -81,4 +134,7 @@ _clock_gettime_nsec_np:                         // (its clock 8 stops while the 
         madd    x0, x0, x2, x1
 11:     ldp     x29, x30, [sp], #32
         ret
+        .section .rodata
+        .balign 8
+no_time: .quad  0, 0
         .section .note.GNU-stack, "", %progbits

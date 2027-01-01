@@ -37,7 +37,7 @@
 ; the first when the family says that the GPU is a Volta or a Blackwell
 ; (GF_PACK). The build of upstream's Qwen3.5 engine here has kernels for
 ; neither, so it does not stand in there. The Blackwell image (BLACKWELL) has
-; the op runtime with the sm120 pack as its first blob, and no other either.
+; the op runtime with the sm120 pack as its first blob, and no other either (NO_BLOB2).
 ; For AMD's V710 (bm.sh amd-v710: NO_BLOB2, FAMILY_CHECK, HOST_LOGITS) there is
 ; the op runtime alone, with the gfx11 pack; the family says before the GPU is
 ; touched which files and modes it takes; and the logits come back into host
@@ -62,7 +62,7 @@
 ; word is not 0.)
 ;
 ; Requests run one at a time (one slot): the platform's API queues the others
-; (queue= in LLM.CFG) and starts each when the slot is free.  The container's worker can
+; (queue_size= in LLM.CFG) and starts each when the slot is free.  The container's worker can
 ; ask for more (many.inc).
 ;
 ; An embedding model (Qwen3-Embedding) answers POINT alone: its program ends
@@ -71,13 +71,17 @@
 ; Not yet: hidden vectors of a model that is not an embedding model.
 ;
 ; Exact mode (docs/EXACT.md: the CPU engines' bytes; docs/GPU-OPS.md, "Exact
-; mode"): --exact in engine=, or TIE_EXACT=1 in the user data
+; mode"): --exact in engine_args=, or TIE_EXACT=1 in the user data
 ; (g_exact_ask: main.asm built with ENGINE_LATE). The op runtime then
 ; records with the pack's exact rows only. A model whose program has an op
 ; without one does not start: an exact request never gets fast bytes.
 ; ============================================================================
 %include "bm.inc"
+%define WF_LOGPROBS     8               ; a GENERATE's flags (shared/wproto.inc)
+%define WF_BIAS         16
+%define WF_GRAMMAR      32
 %include "family.inc"
+%include "model_gate.inc"
 %include "front.inc"
 
 %ifndef GPU_FAMILY
@@ -135,17 +139,16 @@ extern cc_arm, cc_turn                  ; and under Linux a token's short way
 %define QE_OS_RUN       216
 %define QE_PLE_BASE     224
 %define QE_PLE_SIZE     232
-%define QE_MAX_SEQ      240             ; u64, the op runtime's: a context to size (0: its own); bit 62: CTX_LEN's or ctx='s, as far as it fits
+%define QE_MAX_SEQ      240             ; u64, the op runtime's: a context to size (0: its own); bit 62: TIE_CTX_LEN's or ctx_len='s, as far as it fits
 %define QE_HOST_ALLOC   248             ; the op runtime's: (rdi = bytes) -> zeroed host
                                         ; memory or 0, every register but rax kept
-%define QE_SIZE         256
+%define QE_HOST_AHEAD   256             ; ... the platform's plat_ahead (shared/host_ahead.inc); without an operating system nothing
+%define QE_HOST_COPIES  264             ; u64, the op runtime's, 1: the computer has memory for copies of a running state; 0 without an operating system, whose pool is small
+%define QE_CARD         272             ; u64, the op runtime's: which card this is (GF_CARD)
+%define QE_GATED        280             ; u64, the op runtime's: what the gate found in the model's file, and behind it in the table's (model_gate.inc GT_*; GT_RECS 0: none)
+%define QE_SIZE         288
 ; upstream's hal/llm_ops.inc
-%define LO_RESET        0
-%define LO_ENCODE       8
-%define LO_PIECE        16
-%define LO_PREFILL      24
-%define LO_HEAD         32
-%define LO_STEP         40
+%include "model_ops.inc"
 %define LI_NAME         0
 %define LI_CTX_MAX      24
 %define LI_SIZE         128
@@ -171,6 +174,10 @@ extern cc_arm, cc_turn                  ; and under Linux a token's short way
 %define BT_SLOTS        104             ; ... ops_slots (many.inc); 0: none
 %define BT_KEEP         112             ; the op runtime's ops_keep (runtime/ops/prefix.inc); 0: it has none
 %define BT_KEEP_MB      120             ; its ops_keep_mb, how much exact mode may keep on the card; 0: it has none
+%define BT_LOST         128             ; a u32, the op runtime's ops_lost: the GPU has work whose end was not seen; 0: it has none
+%define BT_PICK         136             ; its ops_pick_n, the ids that the GPU chooses among; 0: it has none
+%define BT_STEER        144             ; its ops_steer: a steering plan or a list and its bytes, and a u32 1: engine_steer (docs/STEERING.md)
+%define BT_STEER_SET    152             ; its ops_steer_set
 %define BH_NRELOC       32
 %define BH_BASE         40
 %define BH_SIZE         64
@@ -180,29 +187,39 @@ extern cc_arm, cc_turn                  ; and under Linux a token's short way
 %define MAX_GEN         8192
 %define PM_EXACT        2               ; ops_mode (gpu/bm/runtime/ops/ops.inc)
 %define PM_FAST         1
+%define PM_XTEST        4
 %define PM_FTEST        8
-%define CTX_CFG_MOST    (1 << 30)       ; ctx= in LLM.CFG: a larger number counts as this one
+%define CTX_CFG_MOST    (1 << 30)       ; ctx_len= in LLM.CFG: a larger number counts as this one
 %define DEF_CHUNK       0               ; whole prompts (the model engine takes 512 a call)
 
 extern GPU_FAMILY
 extern plat_alloc, plat_alloc_low, plat_stack_alloc, plat_clock_ns, pt_set
 extern kputs, kputc, kputu, kputx
-extern all_finite, softmax_avx2, argmax_f32, log_f64
+extern result_ok, softmax_avx2, argmax_f32, log_f64
+%ifdef FRONT                            ; (scripts/gpu/bm.sh with a MODEL: the build that reads that file, alone)
+extern FRONT
+%else
 extern fe_base, fe_q35
+%endif
+extern plat_ahead:weak                  ; Linux: gpu/vfio/plat.asm
+extern tools_render:weak, rule_program:weak, rule_template:weak ; the no-OS image's code for tools (tools_code); under Linux
+                                        ; the server renders
 %ifdef FAMILY_CHECK
 extern family_check                     ; (rdi = GGUF, whole; esi = exact) -> rax 0 | why not
 %endif
 
 section .text
 global engine_load, engine_init, engine_info, engine_generate
-global engine_slots, engine_start, engine_cancel, engine_step, engine_beats
-global engine_frame, engine_front, engine_keeps, engine_file_ctx
-global g_exact_ask, g_ple, g_ctx, g_full
-global many_open, many_cancel, many_prompt, many_full, many_step, g_slots_ask, g_ctx_ask, g_ms
+global engine_slots, engine_fell, engine_start, engine_prove, engine_cancel, engine_prompt, engine_step, engine_beats, engine_open
+global engine_lost, engine_frame, engine_front, engine_keeps, engine_files, engine_steer, engine_file_ctx
+global g_exact_ask, g_ple, g_ctx, g_frame_max, g_req_ask
+global many_open, many_cancel, many_prompt, many_step, g_slots_ask, g_chat_form, g_ctx_ask, g_ms
 global g_lhost                          ; (gpu/bm/null: a test's logits)
 
 %include "frames.inc"
 %include "many.inc"
+%include "prove.inc"
+%include "request.inc"
 
 ; engine_load(rdi = env) -> LOAD_WHOLE, or negative: the family reads its
 ; firmware while the firmware's services exist
@@ -259,7 +276,7 @@ engine_init:
     mov rax,[rbx+ENV_PLE_LEN]
     mov [rel g_ple+8],rax
 .one_file:
-    ; ctx= of LLM.CFG: a context for as many tokens, as far as they fit, as the container's CTX_LEN (its worker
+    ; ctx_len= of LLM.CFG: a context for as many tokens, as far as they fit, as the container's TIE_CTX_LEN (its worker
     ; sets g_ctx_ask itself and has no ENV_CTX). None, 0 or no number: the engine's own choice
     mov rax,[rbx+ENV_CTX]
     test rax,rax
@@ -271,7 +288,7 @@ engine_init:
     bts rax,62
     mov [rel g_ctx_ask],rax
 .own_ctx:
-    ; engine= words: chunk=N, the most prompt tokens one prefill call takes
+    ; engine_args= words: chunk=N, the most prompt tokens one prefill call takes
     ; (0: the whole prompt, the default; the model engines chunk it at 512
     ; themselves). The k_rmsnorm_256 race that made long calls wrong is
     ; fixed (2e212dc), and the prompt's projections run as the kernel pack's
@@ -280,7 +297,7 @@ engine_init:
     mov qword [rel g_chunk],DEF_CHUNK
     mov rdi,[rbx+ENV_OPTIONS]
     call parse_options
-    ; the user data's word (1: exact, 2: fast) wins over engine='s
+    ; the user data's word (1: exact, 2: fast) wins over engine_args='s
     mov eax,[rel g_exact_ask]
     test eax,eax
     jz .mode
@@ -304,25 +321,22 @@ engine_init:
     call kputs
     cmp qword [rel g_gguf],0
     je .no_model
+    ; all that the headers say, before anything of them is used (shared/model_gate.asm): the model's, and that of a Qwen4 model's table
+    lea rbx,[rel g_gated]
+    mov rdi,[rel g_gguf]
+    mov rsi,[rel g_gguf_len]
+    call .gate
+    mov rdi,[rel g_ple]
+    test rdi,rdi
+    jz .files_ok
+    add rbx,GT_BYTES
+    mov rsi,[rel g_ple+8]
+    call .gate
+.files_ok:
     ; the tokenizer and the chat template, before the GPU is touched
     call front_init
     test rax,rax
     jnz .ret                            ; (said)
-    lea rbx,[rel s_cut]
-    mov rdi,[rel g_gguf]
-    mov rsi,[rel g_gguf_len]
-    call gguf_whole
-    test rax,rax
-    jnz .refuse
-    lea rbx,[rel s_cut_ple]
-    mov rdi,[rel g_ple]
-    test rdi,rdi
-    jz .files_ok
-    mov rsi,[rel g_ple+8]
-    call gguf_whole
-    test rax,rax
-    jnz .refuse
-.files_ok:
     mov rdi,[rel g_gguf]
     call embed_fits
     mov rbx,rax
@@ -361,10 +375,15 @@ engine_init:
     mov [rel g_pack],al
     cmp al,PACK_SM86
     je .pack
+%ifdef NO_SM70                          ; an engine for one model, which no Volta GPU can run (scripts/gpu/bm.sh)
+    cmp al,PACK_SM70
+    je .no_other
+%else
     lea r12,[rel blob70]
     lea rbx,[rel bt_ops70]
     cmp al,PACK_SM70
     je .pack
+%endif
     lea r12,[rel blob120]
     lea rbx,[rel bt_ops120]
 %ifdef BLOB90_FILE                      ; (without it the family starts no such GPU)
@@ -400,10 +419,17 @@ engine_init:
     mov rax,[rbx+BT_MODE]
     cmp byte [rel g_exact],0
     je .fast
+%ifdef TEST_ROWS                        ; (the null family's test build: always, in either mode)
+    mov dword [r13+rax],PM_EXACT | PM_XTEST
+    jmp .probe
+%else
     mov dword [r13+rax],PM_EXACT
+%endif
 .fast:
+%ifndef TEST_ROWS
     cmp dword [rel g_exact_ask],3       ; a test of fast rows that no card has run
     jne .probe
+%endif
     mov dword [r13+rax],PM_FAST | PM_FTEST
 .probe:
     lea rax,[rel GPU_FAMILY]            ; the probe asks which GPU it is, too (prog.asm, q36_ran)
@@ -417,24 +443,46 @@ engine_init:
     mov rcx,[rbx+BT_PLE_SIZE]
     mov [r13+rcx],rax
     mov rcx,[rbx+BT_DRAFT]              ; tokens drafted with the model's own layer
-    test rcx,rcx
-    jz .no_draft
     mov eax,[rel g_draft_ask]
-    mov [r13+rcx],eax
-.no_draft:
+    test rcx,rcx                        ; (only who asked is told that there is none here)
+    jnz .drafts
+    and eax,1
+.drafts:
+    lea rdi,[rel s_no_draft]
+    call opt_set
     mov rcx,[rbx+BT_KEEP_MB]            ; how much exact mode may keep on the card
-    test rcx,rcx
-    jz .no_keep
     mov eax,[rel g_keep_ask]
+    lea rdi,[rel s_no_keep]
+    call opt_set
+    mov rcx,[rbx+BT_PICK]               ; the GPU chooses among the ids that pick_token chooses among
+    test rcx,rcx
+    jz .no_pick
+    mov rax,[rel g_fe]
+    mov rax,[rax+FE_DATA]
+    mov eax,[rax+FI_LIMIT]
     mov [r13+rcx],eax
-.no_keep:
+.no_pick:
     mov rcx,[rbx+BT_SLOTS]              ; several requests in one pass (many.inc)
     test rcx,rcx
     jz .no_slots
     mov rcx,[r13+rcx+MS_N]
     mov eax,[rel g_slots_ask]
     mov [rcx],eax
+    mov rcx,[rbx+BT_SLOTS]              ; whether it guesses from the text (--guess): then the copies of a running state are for that, too
+    mov rcx,[r13+rcx+MS_WANT]
+    extern gs_mode
+    xor eax,eax
+    cmp dword [rel gs_mode],0
+    setg al
+    mov [rcx],eax
 .no_slots:
+    mov rcx,[rbx+BT_STEER]              ; what the model is steered with, or 0
+    mov rax,[rel g_steer]
+    mov [r13+rcx],rax
+    mov rax,[rel g_steer+8]
+    mov [r13+rcx+8],rax
+    mov eax,[rel g_steer_choice]
+    mov [r13+rcx+16],eax
 %ifdef BLOB_FAM_SEND
     lea rax,[rel cc_send]
     mov [r13+BLOB_FAM_SEND],rax
@@ -459,17 +507,19 @@ engine_init:
     je .no_arch
     cmp byte [rel g_exact],0            ; upstream's engine has no exact mode
     jne .no_exact
+    cmp qword [rel g_steer],0           ; nor steering
+    jne .no_steer
     ; none: upstream's Qwen3.5 engine in the same memory, from zero (for a
     ; Qwen3.5 file; it reads no other)
-%ifndef BLOB2_FILE
+%ifdef BLACKWELL                        ; (upstream's engine has the sm86 kernels alone)
+    lea rbx,[rel s_no_blackwell]
+    jmp .refuse
+%elifndef BLOB2_FILE
     jmp .no_program
 %else
 %ifdef BLOB70_FILE
     cmp byte [rel g_pack],PACK_SM86
     jne .no_other
-%elifdef BLACKWELL                      ; (that engine's kernels here are the sm86 ones)
-    lea rbx,[rel s_no_blackwell]
-    jmp .refuse
 %endif
     lea rax,[rel fe_q35]
     cmp rax,[rel g_fe]
@@ -530,7 +580,7 @@ engine_init:
     mov [rcx+rdx],eax
 .info:
     lea rdi,[rel g_info]
-    mov rax,[rel g_ops+56]              ; get_info
+    mov rax,[rel g_ops+LO_INFO]
     call call_es
     ; its context, and never more than the file's own, as on a CPU (the graph programs keep to that by themselves,
     ; upstream's Qwen3.5 engine doesn't)
@@ -547,7 +597,14 @@ engine_init:
     call ctx_cfg
     ; the prompt's ids (a frame's at most: one a byte), one group's of a SCORE
     ; or POINT, a CHAT segment's text, a frame of the API's
-    mov edi,FRAME_MAX * 4 + 4096
+    mov rdi,[rel g_ctx]                 ; how large a frame may be, and the front end's room for one
+    mov rsi,[rel g_req_ask]
+    mov rax,[rel g_fe]
+    call [rax+FE_ROOM]
+    test rax,rax
+    jz .no_mem
+    mov [rel g_frame_max],rax
+    lea rdi,[rax*4+4096]
     call plat_alloc
     test rax,rax
     jz .no_mem
@@ -558,12 +615,14 @@ engine_init:
     test rax,rax
     jz .no_mem
     mov [rel g_run],rax
-    mov edi,FRAME_MAX + 4096
+    mov rdi,[rel g_frame_max]
+    add rdi,4096
     call plat_alloc
     test rax,rax
     jz .no_mem
     mov [rel g_text],rax
-    mov edi,FRAME_MAX + 4096
+    mov rdi,[rel g_frame_max]
+    add rdi,4096
     call plat_alloc
     test rax,rax
     jz .no_mem
@@ -662,6 +721,9 @@ engine_init:
 .no_exact:
     lea rbx,[rel s_no_exact]
     jmp .refuse
+.no_steer:
+    lea rbx,[rel s_no_steer]
+    jmp .refuse
 %ifdef BLOB70_FILE
 .no_other:
     lea rbx,[rel s_no_volta]
@@ -683,7 +745,47 @@ engine_init:
     jmp .refuse
 .no_program:
     lea rbx,[rel s_no_program]
+    jmp .refuse
+.gate:                                  ; rdi, rsi = a file in memory, rbx: what is found goes there: goes on, or the model is refused
+    push rdi
+    push rsi
+    sub rsp,8
+    mov edi,GATE_ROOM
+    call plat_alloc
+    add rsp,8
+    pop rsi
+    pop rdi
+    mov rcx,rax
+    mov [rbx+GT_RECS],rax
+    test rax,rax
+    jz .gate_full
+%ifdef FRONT
+    lea rax,[rel FRONT]
+%else
+    lea rax,[rel fe_base]
+%endif
+    xor edx,edx
+    sub rsp,8
+    call [rax+FE_GATE]
+    add rsp,8
+    test rax,rax
+    jnz .gate_no
+    mov [rbx+GT_COUNT],rdx
+    mov [rbx+GT_DATA],rcx
+    ret
+.gate_full:
+    pop rcx
+    jmp .no_mem
+.gate_no:
+    pop rcx
+    mov rdi,rax                         ; (the line of every engine)
+    call kputs
+    mov rax,-2
+    jmp .ret
 .refuse:
+    call file_why                       ; what the file is goes before what was missing in it
+    test rax,rax
+    jnz .ret
     lea rdi,[rel s_refuse]
     call kputs
     mov rdi,rbx
@@ -704,7 +806,7 @@ engine_init:
     pop rbx
     ret
 
-; ctx_cfg: ctx= of LLM.CFG, held to g_ctx, the context that there is: never more than was asked for (the op runtime
+; ctx_cfg: ctx_len= of LLM.CFG, held to g_ctx, the context that there is: never more than was asked for (the op runtime
 ; makes whole steps of 512), and a line when it is less, as the container's worker does with -c
 ctx_cfg:
     push rbx
@@ -738,9 +840,34 @@ ctx_cfg:
 ; the CPU engine's default build reads the file, or its Qwen3.5 build does
 front_init:
     push rbx
+%ifdef FRONT
+    lea rbx,[rel FRONT]
+    mov rdi,[rel g_gguf]
+    mov rsi,[rel g_gguf_len]
+    mov rdx,[rel tools_code+16]
+    mov rcx,[rel g_chat_form]
+    call [rbx+FE_INIT]
+    test rax,rax
+    jz .ok
+    push rdx
+    mov rbx,rax
+    test edx,edx
+    jnz .own
+    call file_why
+    test rax,rax
+    jnz .said
+.own:
+    lea rdi,[rel s_no_front]
+    call kputs
+    mov rdi,rbx
+    call put_line
+    lea rdi,[rel s_nl]
+%else
     lea rbx,[rel fe_base]
     mov rdi,[rel g_gguf]
     mov rsi,[rel g_gguf_len]
+    mov rdx,[rel tools_code+16]
+    mov rcx,[rel g_chat_form]
     call [rbx+FE_INIT]
     test rax,rax
     jz .ok
@@ -749,6 +876,8 @@ front_init:
     lea rbx,[rel fe_q35]
     mov rdi,[rel g_gguf]
     mov rsi,[rel g_gguf_len]
+    mov rdx,[rel tools_code+16]
+    mov rcx,[rel g_chat_form]
     call [rbx+FE_INIT]
     pop rdi
     pop rcx
@@ -758,6 +887,14 @@ front_init:
     or rcx,rdx                          ; memory ran out: not the file's fault
     push rcx
     push rdi
+    test rcx,rcx
+    jnz .own
+    call file_why
+    test rax,rax
+    jz .own
+    pop rdi
+    jmp .said
+.own:
     lea rdi,[rel s_no_front]
     call kputs
     pop rdi
@@ -767,16 +904,54 @@ front_init:
     mov rdi,rbx
     call put_line
     lea rdi,[rel s_no_front3]
+%endif
     call kputs
     pop rcx
     cmp rcx,1                           ; 0: -2, 1: -1
     sbb rax,rax
     dec rax
     jmp .r
+.said:                                  ; (rax: file_why's -2)
+    pop rcx
+    jmp .r
 .ok:
     mov [rel g_fe],rbx
     xor eax,eax
 .r: pop rbx
+    ret
+
+; file_why() -> rax -2: the file is none that any engine runs, and what it is has been said, in the CPU engines' words
+; (shared/gguf_what.inc); 0: nothing said
+file_why:
+    push rbx
+    xor ebx,ebx
+%ifdef FRONT
+    lea rax,[rel FRONT]
+    call .ask
+%else
+    lea rax,[rel fe_q35]                ; (each build has its own families: another's is no unknown one)
+    call .ask
+    jz .r
+    lea rax,[rel fe_base]
+    call .ask
+%endif
+    jz .r
+    mov rbx,rax
+    lea rdi,[rel s_refuse]
+    call kputs
+    mov rdi,rbx
+    call put_line
+    lea rdi,[rel s_nl]
+    call kputs
+    mov rbx,-2
+.r: mov rax,rbx
+    pop rbx
+    ret
+.ask:
+    mov rdi,[rel g_gguf]
+    mov rsi,[rel g_gguf_len]
+    call [rax+FE_WHY]
+    test rax,rax
     ret
 
 ; put_line(rdi = NUL-terminated): it without its "error: " and its line end
@@ -795,13 +970,22 @@ put_line:
 .r: pop rbx
     ret
 
-%include "gguf_whole.inc"
 %include "embed_fits.inc"
 
 ; engine_front() -> rax: the front end's table (the worker's READY)
 engine_front:
     mov rax,[rel g_fe]
     ret
+
+; engine_gate: gate_memory (shared/model_gate.asm) of the front end, for whoever looks at a file before engine_init (gpu/vfio/cpuparts.asm)
+global engine_gate
+engine_gate:
+%ifdef FRONT
+    lea rax,[rel FRONT]
+%else
+    lea rax,[rel fe_base]
+%endif
+    jmp [rax+FE_GATE]
 
 ; fill_env: upstream's bm_env from the family table and this file's hooks
 fill_env:
@@ -831,12 +1015,18 @@ fill_env:
     mov [rdi+QE_EMIT],rax
     mov [rdi+QE_EMIT_SER],rax
     mov qword [rdi+QE_TIMER_PORT],0
+    mov qword [rdi+QE_HOST_COPIES],0
     lea rax,[rel g_hud]
     mov [rdi+QE_HUD_METRICS],rax
     push rdi
     call [rsi+GF_VRAM_FREE]
     pop rdi
     mov [rdi+QE_VRAM_FREE],rax
+    lea rsi,[rel GPU_FAMILY]            ; (the call before may have taken it)
+    push rdi
+    call [rsi+GF_CARD]
+    pop rdi
+    mov [rdi+QE_CARD],rax
     lea rax,[rel hook_poll]
     mov [rdi+QE_NET_POLL],rax
     mov [rdi+QE_NET_POLL_RX],rax
@@ -846,10 +1036,18 @@ fill_env:
     mov [rdi+QE_PLE_BASE],rax
     mov rax,[rel g_ple+8]
     mov [rdi+QE_PLE_SIZE],rax
+    lea rax,[rel g_gated]
+    mov [rdi+QE_GATED],rax
     mov rax,[rel g_ctx_ask]
     mov [rdi+QE_MAX_SEQ],rax
     lea rax,[rel hook_host_alloc]
     mov [rdi+QE_HOST_ALLOC],rax
+    mov rax,[rel ahead_code]
+    test rax,rax
+    jz .r                               ; (the no-op)
+    mov [rdi+QE_HOST_AHEAD],rax
+    mov qword [rdi+QE_HOST_COPIES],1
+.r:
     ret
 
 ; the hooks keep every register (the blob's callers expect upstream's)
@@ -957,7 +1155,7 @@ call_es:
     pop rbp
     ret
 
-; parse_options(rdi = engine= string or 0): "chunk=N" sets g_chunk, --exact
+; parse_options(rdi = engine_args= string or 0): "chunk=N" sets g_chunk, --exact
 ; (--exact-q6, its earlier name) and --fast* the mode, the last one counting,
 ; as the CPU engines take them
 parse_options:
@@ -1007,6 +1205,21 @@ parse_options:
 .skip:
     inc rdi
     jmp .w
+.r: ret
+
+; opt_set(rcx = where the blob at r13 has a setting, 0: nowhere; eax = its value, 0: not asked for; rdi = what is said to whoever
+; asked for it in vain)
+opt_set:
+    test rcx,rcx
+    jz .none
+    mov [r13+rcx],eax
+    ret
+.none:
+    test eax,eax
+    jz .r
+    sub rsp,8
+    call kputs
+    add rsp,8
 .r: ret
 
 ; load_blob(r12 = blob header, r13 = load address, zeroed, rbx = its BT_*
@@ -1069,9 +1282,12 @@ engine_info:
 .n: mov [rdi+EI_NAME],rax
     mov rax,[rel g_ctx]
     mov [rdi+EI_CTX],rax
-    ; the largest max_tokens: the CPU engines' (MAX_GEN_TOKENS), also where the
-    ; context is shorter: the answer ends when that is full (gen_begin)
-    mov qword [rdi+EI_MAX_TOKENS],MAX_GEN
+    ; the largest max_tokens: the CPU engines' (the context, or MAX_GEN where that
+    ; is more: the answer ends when the context is full, gen_begin)
+    mov ecx,MAX_GEN
+    cmp rax,rcx
+    cmovb rax,rcx
+    mov [rdi+EI_MAX_TOKENS],rax
     mov qword [rdi+EI_THREADS],1
     mov qword [rdi+EI_SLOTS],1
     mov rcx,[rel g_fe]
@@ -1079,6 +1295,10 @@ engine_info:
     mov eax,[rcx+FI_VOCAB]
     mov [rdi+EI_VOCAB],rax
     mov eax,[rcx+FI_KIND]
+    cmp dword [rcx+FI_V3],0             ; (-1, as the CPU engines' images: no reranker's prompt)
+    je .kind
+    mov rax,-1
+.kind:
     mov [rdi+EI_TMPL],rax
     mov eax,[rcx+FI_THINK]
     mov [rdi+EI_THINK],rax
@@ -1109,8 +1329,57 @@ engine_beats:
     mov rax,[rel g_chunks]
     ret
 
+; engine_lost() -> eax = 0, or LOST_GPU: the GPU was given work whose end nobody saw (a wait or a copy ran out of time; the op
+; runtime's ops_lost).  It may still run, and write into the card's memory.  From then on the runtime gives it nothing
+; more and every request ends with GEN_FAILED; the host ends this engine: another one starts with the card's memory anew.
+; Or LOST_WRONG: a result was no number, and a prompt that is known to be sound gave none either (prove.inc): from then on
+; no request starts.  The host asks between two steps; gpu_gone() is the first question alone, for within one
+engine_lost:
+    sub rsp,8
+    call gpu_gone
+    test eax,eax
+    jnz .r
+    cmp byte [rel g_wrong],0
+    jne .wrong
+    xor edi,edi
+    call engine_prove
+    test eax,eax
+    jz .r
+    mov byte [rel g_wrong],1
+.wrong:
+    mov eax,LOST_WRONG
+.r: add rsp,8
+    ret
+
+gpu_gone:
+    movzx eax,byte [rel g_gone]
+    mov rcx,[rel g_bt]
+    test rcx,rcx
+    jz .r
+    mov rcx,[rcx+BT_LOST]
+    test rcx,rcx
+    jz .r
+    add rcx,[rel g_blob]
+    or eax,[rcx]
+.r: neg eax
+    sbb eax,eax
+    and eax,LOST_GPU
+    ret
+
+; engine_open: engine/asmllm.asm's, by the front end
+engine_open:
+    mov rax,[rel g_fe]
+    jmp [rax+FE_OPEN]
+
 engine_cancel:
     mov byte [rel g_cancel],1
+    ret
+
+; engine_prompt(): the request that has started ends once its prompt is read (max_tokens 0; many.inc many_prompt), or
+; with what went wrong there
+engine_prompt:
+    mov qword [rel g_max],0
+    mov byte [rel g_full],0
     ret
 
 ; ---------------------------------------------------------------------------
@@ -1124,9 +1393,22 @@ engine_start:
     push r12
     push r13
     mov rbx,rdi
+    mov eax,GEN_FAILED
+    cmp byte [rel g_wrong],0
+    jne .back
     mov eax,START_AGAIN
     cmp qword [rel g_req],0
-    jne .r
+    jne .back
+    call rq_new
+    mov rax,[rel g_steer_of]            ; what steers it, or nothing: every request that starts sets its own
+    test rax,rax
+    jz .steered
+    call rax
+    lea rcx,[rel s_bad_frame]
+    test eax,eax
+    mov eax,GEN_BAD_REQUEST
+    jnz .why
+.steered:
     cmp dword [rbx+GR_KIND],0
     jne .frame
     lea rcx,[rel s_embed_only]
@@ -1139,28 +1421,95 @@ engine_start:
     mov rdx,[rel g_ids]
     mov r8,[rbx+GR_FLAGS]
     and r8d,GRF_THINK
-    cmp dword [rbx+GR_GKIND],0          ; structured output: where a reply is messages, the
-    je .ask                             ; answer's is open
+    mov eax,[rbx+GR_GKIND]              ; structured output: where a reply is messages, the
+    dec eax                             ; answer's is open
+    cmp eax,1
+    ja .ask
     or r8d,FCF_ANSWER
 .ask:
+    cmp dword [rbx+GR_GKIND],3          ; with tools: the functions, whose rules write the prompt
+    jne .fe
+    or r8d,FCF_TOOLS
+    mov rdi,[rbx+GR_SCHEMA]
+    mov rsi,[rel tools_code]
+.fe:
     mov r9d,[rbx+GR_DAY]
+    mov [rel rq_ids],rcx                ; (its room, until they are counted)
     mov rax,[rel g_fe]
     call [rax+FE_CHAT]
     test rax,rax
     js .not
     mov [rel g_n],rax
+    mov [rel rq_ids],rax
     mov rcx,[rel g_fe]
     mov rcx,[rcx+FE_DATA]
     mov ecx,[rcx+FI_DAY]                ; (for the receipt)
     mov [rbx+GR_DAY],ecx
-    lea rdi,[rel g_rec]                 ; its grammar; no bias, no log-probabilities
-    mov esi,[rbx+GR_GKIND]
-    xor ecx,ecx
-    cmp esi,2
-    cmove ecx,[rbx+GR_SCHEMA_LEN]
-    mov rdx,[rbx+GR_SCHEMA]
+    mov r8,[rel g_frame]                ; its log-probabilities, bias and grammar, as a GENERATE frame has them
+    xor edx,edx
+    xor eax,eax
+    mov ecx,[rbx+GR_LP]
+    test ecx,ecx
+    jz .no_lp
+    or edx,WF_LOGPROBS
+    lea eax,[rcx-1]
+.no_lp:
+    mov [r8+28],eax
+    lea rdi,[r8+32]
+    mov ecx,[rbx+GR_NBIAS]
+    test ecx,ecx
+    jz .no_bias
+    or edx,WF_BIAS
+    mov [rdi],ecx
+    add rdi,4
+    mov rsi,[rbx+GR_BIAS]
+    rep movsq
+.no_bias:
+    mov rax,rdi
+    sub rax,r8
+    mov [rel rq_frame],rax
+    mov eax,[rbx+GR_GKIND]
+    test eax,eax
+    jz .no_grammar
+    or edx,WF_GRAMMAR
+    mov rsi,[rbx+GR_SCHEMA]
+    cmp eax,2
+    jb .glen
+    mov ecx,[rbx+GR_SCHEMA_LEN]
+    je .glen
+    push rdi
+    push rdx
+    push r8
+    sub rsp,8
+    call [rel tools_code+8]             ; (of the prompt just written)
+    mov rsi,rax
+    mov rcx,rdx
+    add rsp,8
+    pop r8
+    pop rdx
+    pop rdi
+    test rcx,rcx
+    jz .too_long
+    mov eax,3
+.glen:
+    lea r9,[rdi+rcx+8]                  ; (a schema's text as well: asmllm.asm looks there too)
+    sub r9,r8
+    cmp r9,[rel g_frame_max]
+    ja .too_long
+    mov [rdi],eax
+    mov [rdi+4],ecx
+    add rdi,8
+    rep movsb
+.no_grammar:
+    mov [r8],edx
+    mov rsi,r8
+    mov rdx,rdi
+    sub rdx,r8
+    mov [rel rq_frame],rdx
+    mov ecx,32
+    lea rdi,[rel g_rec]
     mov rax,[rel g_fe]
-    mov rax,[rax+FE_GRAMMAR]
+    mov rax,[rax+FE_FIELDS]
     call call_es
     test eax,eax
     jnz .schema
@@ -1174,11 +1523,15 @@ engine_start:
     test rdx,rdx
     jz .why
     lea rdi,[rel g_errmsg]
+    mov ecx,255
+    cmp dword [rbx+GR_GKIND],3          ; (a function's names the function)
+    je .from
     lea rsi,[rel s_rf_prefix]
     mov ecx,17
     rep movsb
-    mov rsi,rdx
     mov ecx,255-17
+.from:
+    mov rsi,rdx
 .msg:
     lodsb
     stosb
@@ -1191,6 +1544,9 @@ engine_start:
     lea rcx,[rel g_errmsg]
     mov eax,GEN_BAD_SCHEMA
     jmp .why
+.too_long:
+    mov eax,GEN_TOO_LONG
+    jmp .r
 .not:
     cmp rax,-1
     mov eax,GEN_TOO_LONG
@@ -1199,14 +1555,22 @@ engine_start:
     mov eax,GEN_BAD_REQUEST
 .why:
     mov [rbx+GR_ERRMSG],rcx
-.r: pop r13
+.r: test eax,eax                        ; refused: nothing of it stays
+    jz .back
+    mov r12d,eax
+    call rq_end
+    mov eax,r12d
+.back:
+    pop r13
     pop r12
     pop rbx
     ret
 .frame:
     mov rdi,[rbx+GR_CTX]
     mov rsi,[rel g_frame]
-    lea rdx,[rsi+FRAME_MAX]
+    mov rdx,[rel g_frame_max]
+    mov [rel rq_frame],rdx              ; (all of it, until it is counted)
+    add rdx,rsi
     call [rbx+GR_BUILD]
     mov rdx,rax
     mov eax,GEN_TOO_LONG
@@ -1215,8 +1579,9 @@ engine_start:
     mov rdi,rbx
     mov rsi,[rel g_frame]
     sub rdx,rsi
+    mov [rel rq_frame],rdx
     mov ecx,[rbx+GR_KIND]
-    call engine_frame
+    call frame_read
     test eax,eax
     jz .r
     cmp eax,PWE_LONG
@@ -1379,6 +1744,9 @@ engine_step:
     je .not_finite
     cmp r13d,TOK_FAILED
     je .failed
+    mov r12d,GS_LENGTH
+    cmp qword [rel g_max],0             ; (engine_prompt)
+    je .finish
     mov r12d,GS_STOP
     mov rax,[rel g_fe]
     mov rcx,[rax+FE_DATA]
@@ -1406,12 +1774,16 @@ engine_step:
     mov edi,r13d                        ; the token's bytes to the client
     call [rax+FE_PIECE]
     mov rsi,rax
+    push rax
+    push rdx
     cmp byte [rel g_filter],0           ; a conversation's (engine_start): what its template
     je .send                            ; shows of the reply, as the Go server
     mov ecx,r13d
     mov rax,[rel g_fe]
     call [rax+FE_REPLY]
 .send:
+    pop r9                              ; and as the model wrote them
+    pop r8
     mov rdi,[rbx+GR_CTX]
     mov ecx,r13d                        ; (and its id)
     call [rbx+GR_EMIT]
@@ -1459,6 +1831,7 @@ engine_step:
     mov r12d,GS_CANCELLED
     call .end
     mov dword [rbx+GR_STATUS],GEN_NOT_FINITE
+    call engine_odd
     jmp .idle
 .failed:
     mov r12d,GS_CANCELLED
@@ -1476,6 +1849,12 @@ engine_step:
     ret
 .end:
     mov [rbx+GR_STOP],r12
+    cmp r12d,GS_LENGTH
+    jne .not_full
+    cmp byte [rel g_full],0
+    je .not_full
+    mov dword [rbx+GR_WSTOP],PWS_CTX_FULL   ; its length was the context's
+.not_full:
     mov rax,[rel g_ngen]
     mov [rbx+GR_NGEN],rax
     mov rax,[rel g_decode_ns]
@@ -1483,7 +1862,7 @@ engine_step:
     mov dword [rbx+GR_STATUS],GEN_OK
     mov dword [rbx+GR_DONE],1
     mov qword [rel g_req],0
-    ret
+    jmp rq_end
 .frame:
     pop r13
     pop r12
@@ -1499,13 +1878,15 @@ cache_reset:
 ; prompt_start(rdi = request, rsi = its prompt's ids, rdx = how many) -> rax = the tokens of it that are
 ; in the cache already: its owner's last one began with them (GR_CACHED says so).
 ; A request without an owner, or with another one than the last: 0, an empty
-; cache, and the work of a first request
+; cache, and the work of a first request. Without an owner GR_CACHED stays as it
+; was: an image's API has -1 there, and says nothing of it
 prompt_start:
     push rbx
+%if KEPT
     mov rbx,rdi
-    mov dword [rbx+GR_CACHED],0
     test qword [rbx+GR_FLAGS],GRF_OWNER
     jz .empty
+    mov dword [rbx+GR_CACHED],0
     mov rax,[rel g_bt]
     mov rax,[rax+BT_KEEP]
     test rax,rax
@@ -1514,29 +1895,96 @@ prompt_start:
     mov byte [rel g_lost],0
     mov rdi,rsi
     mov rsi,rdx
+    or ecx,-1                           ; the token that ends a message, for a prompt_cache_key's owner in exact mode
+    test qword [rbx+GR_FLAGS],GRF_KEYED
+    jz .whose
+    cmp byte [rel g_exact],0
+    je .whose
+    mov rdx,[rel g_fe]
+    mov rdx,[rdx+FE_DATA]
+    mov ecx,[rdx+FI_EOM]
+.whose:
     lea rdx,[rbx+GR_OWNER]
     call call_es
     mov [rbx+GR_CACHED],eax
     pop rbx
     ret
+%endif
 .empty:
-    call cache_reset
+    mov esi,edx
+    call text_reset
     xor eax,eax
     pop rbx
     ret
 
-; engine_keeps() -> eax 1: a prompt's start is kept for its owner (GR_OWNER)
+; text_reset(esi = tokens): an empty cache, for a text of so many (its rotary factors can hang on that: runtime/ops/longrope.inc)
+text_reset:
+    mov rax,[rel g_bt]
+    mov rax,[rax+BT_KEEP]
+    test rax,rax
+    jz cache_reset
+    add rax,[rel g_blob]
+    mov byte [rel g_lost],0
+    xor edi,edi
+    xor edx,edx                         ; nobody's: as cache_reset
+    or ecx,-1                           ; no token ends a message: there are no ids to look for one in
+    jmp call_es
+
+; engine_files() -> eax: which of the files beside the model this run uses, EF_*.  What the op runtime found out stands in the switches that
+; engine_init set (draft.inc dr_ask, prog.asm gguf_index_ple); upstream's engine says nothing of a table
+engine_files:
+    mov rcx,[rel g_bt]
+    mov rdx,[rel g_blob]
+    xor eax,eax
+    mov r8,[rcx+BT_DRAFT]
+    test r8,r8
+    jz .table
+    test dword [rdx+r8],DRAFTS_ON
+    jz .table
+    mov eax,EF_DRAFTS
+.table:
+    cmp qword [rcx+BT_MODE],0
+    je .r
+    cmp qword [rel g_ple],0
+    je .r
+    mov r8,[rcx+BT_PLE]
+    mov r9d,EF_TABLE
+    mov r10d,EF_NO_TABLE
+    cmp qword [rdx+r8],0
+    cmove r9d,r10d
+    or eax,r9d
+.r: ret
+
+; engine_keeps() -> eax 1: a prompt's start is kept for its owner (GR_OWNER); edx 1: and a prompt_cache_key's goes on from any
+; token (GRF_KEYED): in exact mode, where that changes no byte
 engine_keeps:
+%if KEPT
     mov rcx,[rel g_bt]
     xor eax,eax
     cmp qword [rcx+BT_KEEP],0
     setne al
+    movzx edx,byte [rel g_exact]
+    and edx,eax
+%else
+    xor eax,eax                         ; (an engine without that module)
+    xor edx,edx
+%endif
     ret
+
+; engine_steer(edi = slot, -1: the one at hand, esi = file of the list, 0: none, rdx = strengths, ecx = how many) -> eax 0, or
+; not: refused (runtime/ops/steer.inc ops_steer_set).  For the request that starts next there
+engine_steer:
+    mov rax,[rel g_bt]
+    mov rax,[rax+BT_STEER_SET]
+    add rax,[rel g_blob]
+    jmp call_es
 
 ; graph_failed() -> ZF clear when a graph could not be made or run, or the
 ; logits not be read, since cache_reset: whatever stands where the token and
 ; the logits go is no result (upstream's engine does not say it of its graphs)
 graph_failed:
+    cmp byte [rel g_gone],0
+    jne .r
     cmp byte [rel g_lost],0
     jne .r
     mov rax,[rel g_bt]
@@ -1570,10 +2018,32 @@ send_told:
 ; last position, copied out of VRAM, and the CPU engine's pick_token over them,
 ; with the request's temperature, top-p, generator, bias and grammar; -1 when a
 ; logit is not finite, as the kernels' argmax says it (docs/EXACT.md);
-; TOK_FAILED
+; TOK_FAILED.  The GPU's own -1 stays one: the request has read a damaged weight (finite.inc), which its logits needn't show
 choose:
+    cmp eax,-1
+    je .r1
     cmp dword [rdi+FR_HOST],0
     jne .host
+    test eax,eax                        ; the GPU's own 0: also what an argmax says of logits that are all the same (result_ok)
+    jz .zero
+.r1:ret
+.zero:
+    cmp qword [rel g_lhost],0           ; (no way to look at them)
+    je .r1
+    sub rsp,8
+    call fetch_logits
+    call graph_failed
+    mov eax,TOK_FAILED
+    jnz .z
+    mov rdi,[rel g_lhost]
+    mov rcx,[rel g_fe]
+    mov rcx,[rcx+FE_DATA]
+    mov edx,[rcx+FI_LIMIT]
+    call logits_ok
+    mov eax,0
+    jnz .z
+    dec eax
+.z: add rsp,8
     ret
 .host:
     push rbx
@@ -1589,14 +2059,14 @@ choose:
 .r: pop rbx
     ret
 
-; logits_ok(rdi = f32s, edx = count) -> ZF set when one is infinite or a NaN;
+; logits_ok(rdi = f32s, edx = count) -> ZF set when no answer can be made of them (result_ok): one is infinite or a NaN, or all are the same;
 ; keeps rdi, rsi, rdx
 logits_ok:
     push rdi
     push rsi
     push rdx
     mov esi,edx
-    call all_finite
+    call result_ok
     pop rdx
     pop rsi
     pop rdi
@@ -1626,19 +2096,21 @@ s_nl:           db 10, 0
 s_blob:         db "gpu engine: model engine blob at ", 0
 s_ready:        db "gpu engine: ready: ", 0
 s_ctx:          db ", context ", 0
-s_ctx_cfg:      db "gpu engine: ctx=", 0
+s_ctx_cfg:      db "gpu engine: ctx_len=", 0
 s_ctx_is:       db ": the context is ", 0
 s_ctx_file:     db ", the model file's own", 10, 0
 s_ctx_less:     db ", the most that the engine has for this model file here", 10, 0
-s_no_model:     db "gpu engine: no model file (model= in LLM.CFG)", 10, 0
+s_no_model:     db "gpu engine: no model file (model_path= in LLM.CFG)", 10, 0
 s_bad_blob:     db "gpu engine: the model engine blob is missing or damaged", 10, 0
 s_no_low:       db "gpu engine: no memory below 2 GiB for the model engine", 10, 0
 s_mode_fast:    db ", fast mode", 10, 0
 s_mode_exact:   db ", exact mode (the CPU engines' bytes)", 10, 0
 s_refuse:       db "gpu engine: not starting: ", 0
-s_cut:          db "the model file is cut short: its header names tensors past its end (copy or download it again)", 10, 0
-s_cut_ple:      db "the PLE table's file is cut short: its header names tensors past its end (copy or download it again)", 10, 0
 s_no_exact:     db "exact mode was asked for (--exact, or TIE_EXACT=1), and the GPU has none for this model", 10, 0
+s_no_draft:     db "gpu engine: TIE_DRAFT=1 does nothing here: this GPU's engine writes one token at a time", 10, 0
+s_no_keep:      db "gpu engine: TIE_KEEP_MB does nothing here: this GPU's engine keeps no converted weights", 10, 0
+s_mg_none:      db "gpu engine: --guess does nothing here: this GPU or model writes without guessing ahead, or serves one request at a time (--slots)", 10, 0
+s_no_steer:     db "--steer: the GPU engine doesn't steer this kind of model (the CPU engines may)", 10, 0
 s_no_ops:       db "gpu engine: the model engine stopped before it was ready (see above)", 10, 0
 s_no_mem:       db "gpu engine: out of memory", 10, 0
 s_fw_bad:       db "the GPU's firmware could not be read (GSP.DAT)", 0
@@ -1668,8 +2140,10 @@ align 16
 blob2:          incbin BLOB2_FILE
 %endif
 %ifdef BLOB70_FILE
+%ifndef NO_SM70
 align 16
 blob70:         incbin BLOB70_FILE
+%endif
 align 16
 blob120:        incbin BLOB120_FILE
 %endif
@@ -1680,11 +2154,13 @@ blob90:         incbin BLOB90_FILE
 align 8
 %macro BT_OPS 1                         ; (BT_* order)
     dq %1_TEXT_END, %1_LOGITS, %1_VOCAB, %1_TEMP, %1_SMS
-    dq %1_PROBE, %1_MODE, %1_DUMP, %1_IMEND, %1_PLE, %1_PLE_SIZE, %1_FAILED, %1_DRAFT, %1_SLOTS, %1_KEEP, %1_KEEP_MB
+    dq %1_PROBE, %1_MODE, %1_DUMP, %1_IMEND, %1_PLE, %1_PLE_SIZE, %1_FAILED, %1_DRAFT, %1_SLOTS, %1_KEEP, %1_KEEP_MB, %1_LOST, %1_PICK, %1_STEER, %1_STEER_SET
 %endmacro
 bt_ops:         BT_OPS BLOB
 %ifdef BLOB70_FILE
+%ifndef NO_SM70
 bt_ops70:       BT_OPS BLOB70
+%endif
 bt_ops120:      BT_OPS BLOB120
 %endif
 %ifdef BLOB90_FILE
@@ -1692,30 +2168,42 @@ bt_ops90:       BT_OPS BLOB90
 %endif
 %ifdef BLOB2_FILE
 bt_q35:         dq BLOB2_TEXT_END, BLOB2_LOGITS, BLOB2_VOCAB, BLOB2_TEMP, BLOB2_SMS
-                dq 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+                dq 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
 %endif
 
+section .data
+align 8
+tools_code:     dq tools_render, rule_program, rule_template
+ahead_code:     dq plat_ahead
+
+section .data                           ; what is called through lies in front of every buffer
+align 16
+g_env:          times QE_SIZE db 0
+g_ops:          times LO_SIZE db 0
+g_es_top:       dq 0
+g_fe:           dq 0                    ; the front end's table (front.inc)
+g_steer_of:     dq 0                    ; an image without an operating system: its steer_of(rbx = request) -> eax 0, or refused (platform/main.asm)
+g_req:          dq 0
+g_blob:         dq 0                    ; the loaded blob: its entry and its tables of functions are found by it,
+g_bt:           dq 0                    ; and by its offsets (BT_*)
 section .bss
-alignb 16
-g_env:          resb QE_SIZE
+alignb 8
 g_errmsg:       resb 256                ; a refused schema's message
-g_ops:          resq 8
 g_info:         resb LI_SIZE
 g_hud:          resb 128
 g_gguf:         resq 1
 g_gguf_len:     resq 1
 g_file_name:    resq 1
-g_blob:         resq 1
-g_es_top:       resq 1
 g_ctx:          resq 1
 g_ids:          resq 1
-g_n:            resq 1
-g_fe:           resq 1                  ; the front end's table (front.inc)
+g_frame_max:    resq 1                  ; bytes of the largest frame (FE_ROOM)
+g_req_ask:      resq 1                  ; --max-request, or 0
+global g_steer, g_steer_choice, g_steer_of
+g_steer_choice: resd 1                  ; 1: a list may be there: the host calls engine_steer for every request
+alignb 8
+g_steer:        resq 2                  ; a steering plan in host memory and its bytes (the container's worker: --steer), or 0
+g_gated:        resb 2 * GT_BYTES       ; what the gate found: the model's, the table's
 g_ple:          resq 2                  ; a second GGUF in host memory and its bytes (Qwen4), or 0
-g_req:          resq 1
-g_ngen:         resq 1
-g_max:          resq 1                  ; the request's tokens at most
-g_decode_ns:    resq 1
 g_chunk:        resq 1
 g_chunks:       resq 1                  ; hook_poll calls (engine_beats)
 g_vocab:        resq 1
@@ -1725,21 +2213,18 @@ alignb 16
 g_rec:          resb FR_SIZE            ; the running request's record: how its tokens are chosen
 alignb 8
 g_lost:         resq 1                  ; 1: the logits did not come out of VRAM (fetch_logits)
-g_bt:           resq 1                  ; the loaded blob's offsets (BT_*)
+g_gone:         resq 1                  ; 1: a copy out of VRAM did not end in time, once (engine_lost): stays
 g_blob_mem:     resq 1                  ; the model engine's allocation
-g_tok:          resd 1
-g_filter:       resb 1                  ; the reply goes through FE_REPLY
 g_exact:        resb 1                  ; exact mode
 alignb 4
 g_exact_ask:    resd 1                  ; the host's word on the mode: 1 exact, 2 fast, 3 fast with the rows
                                         ; that no card has run (TIE_FAST=t), 0 none
 global g_draft_ask, g_keep_ask
-g_draft_ask:    resd 1                  ; 1: the host asked for drafting (TIE_DRAFT=1)
+g_draft_ask:    resd 1                  ; 1: the host asked for drafting (TIE_DRAFT=1), 2: nobody said, so where it pays
 g_keep_ask:     resd 1                  ; the host's TIE_KEEP_MB, + 1; 0: it has none
-g_ctx_ask:      resq 1                  ; the context that the host asked for, with bit 62 (the container's worker: -c; the no-OS image: ctx=); 0: none
-g_ctx_cfg:      resq 1                  ; ctx= of LLM.CFG (the no-OS image), 0: none
+g_ctx_ask:      resq 1                  ; the context that the host asked for, with bit 62 (the container's worker: -c; the no-OS image: ctx_len=); 0: none
+g_ctx_cfg:      resq 1                  ; ctx_len= of LLM.CFG (the no-OS image), 0: none
+g_chat_form:    resq 1                  ; --chat-form, 0: none (shared/gguf.asm gg_form)
 g_slots_ask:    resd 1                  ; the requests at a time that it asked for (many.inc)
-g_cancel:       resb 1
-g_full:         resb 1                  ; g_max is the context's end, not max_tokens
 g_pack:         resb 1                  ; the kernel pack the GPU takes (PACK_*)
 g_on_es:        resb 1

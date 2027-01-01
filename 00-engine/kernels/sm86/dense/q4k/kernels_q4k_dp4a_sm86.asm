@@ -8,8 +8,12 @@
 ; Q8_1 decode activation layout (reuses GMOD_VA_PX_Q8 & GMOD_VA_PX_SC, 0 extra VRAM):
 ;   xq_va  [K]    s8 : per-32-element quantized activations (1 byte/elem -> fits L1!)
 ;   xds_va [K/32] {f32 d_x, f32 s_x8} : 8 bytes per 32-element block, where
-;                      d_x  = FP16(max(|x|) / 127.0f), widened to FP32
-;                      s_x8 = FP16(sum of 32 input values) * 0.125f
+;                      d_x  = max(|x|) / 127.0f
+;                      s_x8 = d_x * (sum of the 32 codes) * 0.125f
+; A Q4_K product is d * sum(codes * weights) - min * s, two terms that nearly
+; cancel: with the sum of the input values in s, from before the rounding, they
+; are about two different rows, and the product is off twice as far as the
+; codes' own rounding takes it.
 ;
 ; Kernels exported:
 ;   1. k_quant_q8_1_vec          - Vectorized FP32 -> Q8_1 quantizer (1 warp / 32 el)
@@ -74,28 +78,19 @@ k_quant_q8_1_vec:
     S_SHF_R_U32_I       R15, R11, 5, CTRL_ALU(6)            ; blk = idx >> 5
     S_IMAD_WIDE_U32_I   R6, R15, 8, R6, CTRL_ALU(4)         ; &xds[blk]
 
-    ; Compute warp amax (R16) & warp sum (R17) across 32 lanes
-    S_FMAX_ABS_R        R16, RZ, R14, CTRL_WAIT(1, 1)
-    S_MOV_R             R17, R14, CTRL_ALU(4)
+    ; Compute warp amax (R16) across 32 lanes
+    S_FMAX_ABS_R        R16, RZ, R14, CTRL_WAIT(1, 6)
     %assign _d 16
     %rep 5
-        S_SHFL_BFLY     R18, R16, _d, CTRL_WR(0, 1)
-        S_SHFL_BFLY     R19, R17, _d, CTRL_WR(1, 4)
-        S_FMAX_R        R16, R16, R18, CTRL_WAIT(1, 1)
-        S_FADD_R        R17, R17, R19, CTRL_WAIT(2, 6)
+        S_SHFL_BFLY     R18, R16, _d, CTRL_WR(0, 4)
+        S_FMAX_R        R16, R16, R18, CTRL_WAIT(1, 6)
         %assign _d (_d >> 1)
     %endrep
 
-    ; d_x (R12) = amax / 127, s_x8 (R13) = sum * 0.125f, inv_d (R20) = (amax>0) ? 127/amax : 0
-    ; Match the Q8_1 half-precision scale and unquantized sum.
-    S_FMUL_I            R12, R16, F32_INV_127, CTRL_ALU(6)
-    S_F32_TO_F16_PACK   R11, R17, R12, CTRL_ALU(6)
-    S_F16_TO_F32_H0     R12, R11, CTRL_ALU(1)
-    S_F16_TO_F32_H1     R13, R11, CTRL_ALU(6)
-    S_FMUL_I            R13, R13, F32_EIGHTH, CTRL_ALU(6)
+    ; d_x (R12) = amax / 127, inv_d (R20) = (amax>0) ? 127/amax : 0
+    S_FMUL_I            R12, R16, F32_INV_127, CTRL_ALU(1)
     S_MUFU              MUFU_RCP, R20, R16, CTRL_WR(2, 1)
-    S_FSETP_R           CMP_GT, P2, R16, RZ, CTRL_ALU(4)
-    S_STG_E_64          R6, 0, R12, CTRL_ALU(1), PRED_P1    ; store {d_x, s_x8}
+    S_FSETP_R           CMP_GT, P2, R16, RZ, CTRL_ALU(7)
     S_FMUL_I            R20, R20, F32_127, CTRL_WAIT(4, 6)
     S_FSEL_R            R20, R20, RZ, P2, CTRL_ALU(6)
 
@@ -103,7 +98,10 @@ k_quant_q8_1_vec:
     S_F2I_S32_RN        R14, R14, CTRL_WR(0, 4)
     S_IMIN_S32_I        R14, R14, 127, CTRL_WAIT(1, 6)
     S_IMAX_S32_I        R14, R14, -127, CTRL_ALU(6)
-    S_STG_E_U8          R4, 0, R14, CTRL_ALU(6)
+    S_STG_E_U8          R4, 0, R14, CTRL_RD(5, 2)
+    S_MOV_R             R17, R14, CTRL_ALU(6)
+    Q8_CODE_SUM         R17, R19, R12, R13, 16
+    S_STG_E_64          R6, 0, R12, CTRL_ALU(1), PRED_P1    ; store {d_x, s_x8}
     S_EXIT              PRED_PT, CTRL_ALU(5)
     S_END_KERNEL
     S_Q4K_PAD_256
@@ -205,26 +203,17 @@ k_rmsnorm_q8_1:
     S_FMUL_R            R14, R14, R15, CTRL_WAIT(2, 6)      ; v = x * rrms * w
     S_STG_E             R30, 0, R14, CTRL_RD(RB120(5), 1)   ; write FP32 out_xb[off]
 
-    S_FMAX_ABS_R        R16, RZ, R14, CTRL_ALU(1)
-    S_MOV_R             R17, R14, CTRL_ALU(4)
+    S_FMAX_ABS_R        R16, RZ, R14, CTRL_ALU(6)
     %assign _d 16
     %rep 5
-        S_SHFL_BFLY     R24, R16, _d, CTRL_WR(0, 1)
-        S_SHFL_BFLY     R25, R17, _d, CTRL_WR(1, 4)
-        S_FMAX_R        R16, R16, R24, CTRL_WAIT(1, 1)
-        S_FADD_R        R17, R17, R25, CTRL_WAIT(2, 6)
+        S_SHFL_BFLY     R24, R16, _d, CTRL_WR(0, 4)
+        S_FMAX_R        R16, R16, R24, CTRL_WAIT(1, 6)
         %assign _d (_d >> 1)
     %endrep
 
-    ; Match the Q8_1 half-precision scale and unquantized sum.
-    S_FMUL_I            R12, R16, F32_INV_127, CTRL_ALU(6)
-    S_F32_TO_F16_PACK   R11, R17, R12, CTRL_ALU(6)
-    S_F16_TO_F32_H0     R12, R11, CTRL_ALU(1)
-    S_F16_TO_F32_H1     R13, R11, CTRL_ALU(6)
-    S_FMUL_I            R13, R13, F32_EIGHTH, CTRL_ALU(6)
+    S_FMUL_I            R12, R16, F32_INV_127, CTRL_ALU(1)
     S_MUFU              MUFU_RCP, R25, R16, CTRL_WR(2, 1)
-    S_FSETP_R           CMP_GT, P2, R16, RZ, CTRL_ALU(4)
-    S_STG_E_64          R34, 0, R12, CTRL_RD(5, 1), PRED_P5 ; store {d_x, s_x8}
+    S_FSETP_R           CMP_GT, P2, R16, RZ, CTRL_ALU(7)
     S_FMUL_I            R25, R25, F32_127, CTRL_WAIT(4, 6)
     S_FSEL_R            R25, R25, RZ, P2, CTRL_ALU(6)
 
@@ -233,6 +222,9 @@ k_rmsnorm_q8_1:
     S_IMIN_S32_I        R14, R14, 127, CTRL_WAIT(1, 6)
     S_IMAX_S32_I        R14, R14, -127, CTRL_ALU(6)
     S_STG_E_U8          R32, 0, R14, CTRL_RD(5, 2)
+    S_MOV_R             R17, R14, CTRL_ALU(6)
+    Q8_CODE_SUM         R17, R24, R12, R13, 16
+    S_STG_E_64          R34, 0, R12, CTRL_RD(5, 1), PRED_P5 ; store {d_x, s_x8}
 
 .rnq8_done:
     S_EXIT              PRED_PT, CTRL_ALU(5)
@@ -315,38 +307,18 @@ k_rmsnorm_q8_1_pack:
     S_STG_E_128 R2, 0, R32, CTRL_RD(2,2)
     S_FMAX_ABS_R R28, R28, R33, CTRL_ALU(1)
     S_FMAX_ABS_R R31, R31, R35, CTRL_ALU(5)
-    S_FMAX_R R28, R28, R31, CTRL_ALU(1)
-    S_MOV_R R36, R32, CTRL_ALU(1)
-    S_MOV_R R37, R33, CTRL_ALU(1)
-    S_MOV_R R38, R34, CTRL_ALU(1)
-    S_MOV_R R39, R35, CTRL_ALU(2)
+    S_FMAX_R R28, R28, R31, CTRL_ALU(6)
     %assign _d 4
     %rep 3
-        S_SHFL_BFLY R24, R36, _d, CTRL_WR(0,2)
-        S_SHFL_BFLY R25, R37, _d, CTRL_WR(3,2)
-        S_SHFL_BFLY R26, R38, _d, CTRL_WR(4,2)
-        S_SHFL_BFLY R27, R39, _d, CTRL_WR(5,2)
-        S_FADD_R R36, R36, R24, CTRL_WAIT(1,1)
-        S_SHFL_BFLY R31, R28, _d, CTRL_WR(0,2)
-        S_FADD_R R37, R37, R25, CTRL_WAIT(8,1)
-        S_FADD_R R38, R38, R26, CTRL_WAIT(16,1)
-        S_FADD_R R39, R39, R27, CTRL_WAIT(32,1)
-        S_FMAX_R R28, R28, R31, CTRL_WAIT(1,5)
+        S_SHFL_BFLY R31, R28, _d, CTRL_WR(0,4)
+        S_FMAX_R R28, R28, R31, CTRL_WAIT(1,6)
         %assign _d (_d >> 1)
     %endrep
-    S_FADD_R R36, R36, R38, CTRL_ALU(1)
-    S_FADD_R R37, R37, R39, CTRL_ALU(1)
     S_MUFU MUFU_RCP, R20, R28, CTRL_WR(0,2)
-    S_FMUL_I R30, R28, F32_INV_127, CTRL_ALU(1)
-    S_FSETP_R CMP_GT, P2, R28, RZ, CTRL_ALU(1)
-    S_FADD_R R36, R36, R37, CTRL_ALU(5)
-    S_F32_TO_F16_PACK R31, R36, R30, CTRL_ALU(6)
-    S_F16_TO_F32_H0 R24, R31, CTRL_ALU(1)
-    S_F16_TO_F32_H1 R25, R31, CTRL_ALU(1)
-    S_FMUL_I R20, R20, F32_127, CTRL_WAIT(1,5)
-    S_FMUL_I R25, R25, F32_EIGHTH, CTRL_ALU(1)
+    S_FMUL_I R24, R28, F32_INV_127, CTRL_ALU(1)
+    S_FSETP_R CMP_GT, P2, R28, RZ, CTRL_ALU(7)
+    S_FMUL_I R20, R20, F32_127, CTRL_WAIT(1,6)
     S_FSEL_R R20, R20, RZ, P2, CTRL_ALU(5)
-    S_STG_E_64 R18, 0, R24, CTRL_RD(5,2), PRED_P4
 
     S_FMUL_R R32, R32, R20, CTRL_WAIT(4,1)
     S_FMUL_R R33, R33, R20, CTRL_ALU(1)
@@ -363,11 +335,15 @@ k_rmsnorm_q8_1_pack:
     S_IMAX_S32_I R32, R32, -127, CTRL_ALU(1)
     S_IMAX_S32_I R33, R33, -127, CTRL_ALU(1)
     S_IMAX_S32_I R34, R34, -127, CTRL_ALU(1)
-    S_IMAX_S32_I R35, R35, -127, CTRL_ALU(3)
+    S_IMAX_S32_I R35, R35, -127, CTRL_ALU(6)
+    S_IADD3_R R36, R32, R33, R34, CTRL_ALU(6)
+    S_IADD3_R R36, R36, R35, RZ, CTRL_ALU(1)
     S_PRMT_I R32, R32, 0x4440, R33, CTRL_ALU(2)
     S_PRMT_I R34, R34, 0x4440, R35, CTRL_ALU(5)
     S_PRMT_I R32, R32, 0x5410, R34, CTRL_ALU(5)
     S_STG_E R16, 0, R32, CTRL_RD(5,2)
+    Q8_CODE_SUM R36, R37, R24, R25, 4
+    S_STG_E_64 R18, 0, R24, CTRL_RD(5,2), PRED_P4
     S_EXIT PRED_PT, CTRL_ALU(5)
     S_END_KERNEL
     S_Q4K_PAD_256
@@ -879,31 +855,26 @@ k_matvec_swiglu_q4_k_q8_1:
     S_SHF_R_U32_I       R15, R16, 5, CTRL_ALU(6)            ; blk
     S_IMAD_WIDE_U32_I   R12, R15, 8, R12, CTRL_ALU(4)       ; &xds[blk]
     ; From here on k_quant_q8_1_vec's sequence.
-    S_FMAX_ABS_R        R16, RZ, R14, CTRL_WAIT(1, 1)
-    S_MOV_R             R17, R14, CTRL_ALU(4)
+    S_FMAX_ABS_R        R16, RZ, R14, CTRL_WAIT(1, 6)
     %assign _d 16
     %rep 5
-        S_SHFL_BFLY     R18, R16, _d, CTRL_WR(0, 1)
-        S_SHFL_BFLY     R19, R17, _d, CTRL_WR(1, 4)
-        S_FMAX_R        R16, R16, R18, CTRL_WAIT(1, 1)
-        S_FADD_R        R17, R17, R19, CTRL_WAIT(2, 6)
+        S_SHFL_BFLY     R18, R16, _d, CTRL_WR(0, 4)
+        S_FMAX_R        R16, R16, R18, CTRL_WAIT(1, 6)
         %assign _d (_d >> 1)
     %endrep
-    S_FMUL_I            R50, R16, F32_INV_127, CTRL_ALU(6)
-    S_F32_TO_F16_PACK   R49, R17, R50, CTRL_ALU(6)
-    S_F16_TO_F32_H0     R50, R49, CTRL_ALU(1)
-    S_F16_TO_F32_H1     R51, R49, CTRL_ALU(6)
-    S_FMUL_I            R51, R51, F32_EIGHTH, CTRL_ALU(6)
+    S_FMUL_I            R50, R16, F32_INV_127, CTRL_ALU(1)
     S_MUFU              MUFU_RCP, R20, R16, CTRL_WR(2, 1)
-    S_FSETP_R           CMP_GT, P2, R16, RZ, CTRL_ALU(4)
-    S_STG_E_64          R12, 0, R50, CTRL_ALU(1), PRED_P0   ; {d_x, s_x8}
+    S_FSETP_R           CMP_GT, P2, R16, RZ, CTRL_ALU(7)
     S_FMUL_I            R20, R20, F32_127, CTRL_WAIT(4, 6)
     S_FSEL_R            R20, R20, RZ, P2, CTRL_ALU(6)
     S_FMUL_R            R14, R14, R20, CTRL_ALU(6)
     S_F2I_S32_RN        R14, R14, CTRL_WR(0, 4)
     S_IMIN_S32_I        R14, R14, 127, CTRL_WAIT(1, 6)
     S_IMAX_S32_I        R14, R14, -127, CTRL_ALU(6)
-    S_STG_E_U8          R10, 0, R14, CTRL_ALU(6)
+    S_STG_E_U8          R10, 0, R14, CTRL_RD(5, 2)
+    S_MOV_R             R17, R14, CTRL_ALU(6)
+    Q8_CODE_SUM         R17, R19, R50, R51, 16
+    S_STG_E_64          R12, 0, R50, CTRL_ALU(1), PRED_P0   ; {d_x, s_x8}
     S_EXIT              PRED_PT, CTRL_ALU(5)
 %endif
     S_END_KERNEL

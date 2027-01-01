@@ -82,8 +82,8 @@ pack_table:
 ; a whole activation row to another buffer (OPA_AUX = 1: tieops' logits dump)
 BROW OP_LAST_ROW, WT_NONE, LA, ANY, 0, FMT_F32, FMT_F32, PC_ANY, p_x_dump, 0, k_x_copy, 16, 0x400, 256, 1, a_x_copy, 0, 0, 0
 ; ---- decode, B = 1 (bake_decode_matvec and its neighbours) ----
-ROW OP_EMBED,  WT_Q4_K, LP, ONE, FAM_QWEN3, 0, FMT_F32, PC_ANY, 0, 0, k_embed_q4_k, 32, 0x400, 256, 1, a_embed, 0, 0, 0
-ROW OP_EMBED,  WT_Q6_K, LP, ONE, FAM_QWEN3, 0, FMT_F32, PC_ANY, 0, 0, k_embed_q6_k, 40, 0x400, 256, 1, a_embed, 0, 0, 0
+ROW OP_EMBED,  WT_Q4_K, LP, ONE, FAM_QWEN3, 0, FMT_F32, PC_ANY, p_k256d, 0, k_embed_q4_k, 32, 0x400, 256, 1, a_embed, 0, 0, 0
+ROW OP_EMBED,  WT_Q6_K, LP, ONE, FAM_QWEN3, 0, FMT_F32, PC_ANY, p_k256d, 0, k_embed_q6_k, 40, 0x400, 256, 1, a_embed, 0, 0, 0
 ROW OP_NORM,   WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, 0, 0, k_rmsnorm, 40, 0x400, 256, 1, a_norm, 0, 0, 0
 ROW OP_NORM,   WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32|FMT_Q8_1, PC_ANY, 0, 0, k_rmsnorm_q8_1, 40, 0x400, 1024, 1, a_norm_q81, 0, 0, 0
 ROW OP_QUANT,  WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_Q8_1, PC_ANY, 0, 0, k_quant_q8_1_vec, 32, 0x400, 256, 1, a_quant_q81, 0, 0, 0
@@ -104,18 +104,20 @@ ROW OP_ROPE_KV, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_attn_pa
 ROW OP_SWIGLU, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_in_place, 0, k_swiglu_vec, 24, 0x400, 256, 1, a_swiglu, 0, 0, 0
 ROW OP_ARGMAX, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, 0, PC_ANY, 0, 0, k_x_argmax_p1, 32, 0x400, 256, 2, a_argmax, 0, 0, 0
 ; ---- a prefill chunk, B > 1 (gpu_prefill_batch) ----
-ROW OP_EMBED,  WT_Q4_K, LP, MANY, FAM_QWEN3, 0, FMT_F32, PC_ANY, 0, 0, k_embed_batch_q4_k, 32, 0x400, 256, 1, a_embed_b, s_gy_b, 0, 0
-ROW OP_EMBED,  WT_Q6_K, LP, MANY, FAM_QWEN3, 0, FMT_F32, PC_ANY, 0, 0, k_embed_batch_q6_k, 40, 0x400, 256, 1, a_embed_b, s_gy_b, 0, 0
+ROW OP_EMBED,  WT_Q4_K, LP, MANY, FAM_QWEN3, 0, FMT_F32, PC_ANY, p_k256d, 0, k_embed_batch_q4_k, 32, 0x400, 256, 1, a_embed_b, s_gy_b, 0, 0
+ROW OP_EMBED,  WT_Q6_K, LP, MANY, FAM_QWEN3, 0, FMT_F32, PC_ANY, p_k256d, 0, k_embed_batch_q6_k, 40, 0x400, 256, 1, a_embed_b, s_gy_b, 0, 0
 ROW OP_NORM,   WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F16P, PC_ANY, 0, 0, k_rmsnorm_batch_outf16, 64, 0x400, 256, 1, a_norm_f16p, s_gx_b, 0, 0
-ROW OP_MATMUL, WT_Q4_K, LP, MANY, FAM_QWEN3, FMT_F16P, FMT_F32, PC_ANY, 0, 0, k_gemm_q4_k_hmma_sm86, 128, 0x4000, 128, 1, a_gemm_hmma, s_gemm_q4k, 0, 0
-ROW OP_MATMUL, WT_Q6_K, LP, MANY, FAM_QWEN3, FMT_F16P, FMT_F32, PC_ANY, 0, 0, k_gemm_q6_k_hmma_sm86, 128, 0x4000, 128, 1, a_gemm_hmma, s_gemm_q6k, 0, 0
+ROW OP_MATMUL, WT_Q4_K, LP, MANY, FAM_QWEN3, FMT_F16P, FMT_F32, PC_ANY, p_k256_m64, 0, k_gemm_q4_k_hmma_sm86, 128, 0x4000, 128, 1, a_gemm_hmma, s_gemm_q4k, 0, 0
+ROW OP_MATMUL, WT_Q6_K, LP, MANY, FAM_QWEN3, FMT_F16P, FMT_F32, PC_ANY, p_k256_m64, 0, k_gemm_q6_k_hmma_sm86, 128, 0x4000, 128, 1, a_gemm_hmma, s_gemm_q6k, 0, 0
 ROW OP_ROPE_KV, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_rope_plain, 0, k_qk_norm_rope_kv_batch_f16, 48, 0x400, 32, 1, a_rope_b, s_gy_b, 0, 0
-ROW OP_ATTENTION, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F16P, PC_ANY, 0, 0, k_causal_gqa_batch_f16_outf16, 64, 0x4000, 256, 1, a_attn_b_f16p, s_attn_f16p, 0, 0
+ROW OP_ATTENTION, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F16P, PC_ANY, p_head_128, 0, k_causal_gqa_batch_f16_outf16, 64, 0x4000, 256, 1, a_attn_b_f16p, s_attn_f16p, 0, 0
 ROW OP_SWIGLU, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F16P, PC_ANY, 0, 0, k_swiglu_batch_outf16, 32, 0x400, 256, 1, a_swiglu_b, s_gy_b, 0, 0
 ; the last row of a chunk (the head reads one row)
 ROW OP_LAST_ROW, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, 0, 0, k_copy_last_x, 24, 0x400, 256, 1, a_last_row, 0, 0, 0
 %define X_NO_KEEP                       ; (k_x_attn_bk*: not for a V100)
 %include "exact_rows.inc"
+; a chunk's rows at the last layer (runtime/ops/finite.inc)
+BROW OP_FINITE, WT_NONE, LA, ANY, 0, FMT_F32, 0, PC_ANY, p_x_fin, 0, k_x_fin, 16, 0x400, 256, 1, a_x_fin, 0, 0, 0
 pack_table_end:
 
 ; ---------------------------------------------------------------------------
@@ -148,7 +150,7 @@ gpu_sm_count:   dd 80
 ; the ops whose producer the runtime holds until its consumer says which
 ; form it reads (a norm that can also write Q8_1, a chunk's attention or
 ; SwiGLU that writes the GEMM's input form)
-pack_hold_ops:  dd (1 << OP_NORM) | (1 << OP_ATTENTION) | (1 << OP_SWIGLU) | (1 << OP_FFN_GLU)
+pack_hold_ops:  dq (1 << OP_NORM) | (1 << OP_ATTENTION) | (1 << OP_SWIGLU) | (1 << OP_FFN_GLU)
 
 section .text
 
@@ -563,6 +565,7 @@ a_last_row:
     mov [rdi+0x170],rax
     mov eax,[rsi+OPA_K]
     mov [rdi+0x178],eax
+    add eax,255
     shr eax,8
     GRID eax,1,1
     ret
@@ -889,12 +892,10 @@ p_attn_pair:
 .r: ret
 
 p_rope_plain:
+    test dword [rdi+ATA_FLAGS],ATF_NOT_PLAIN
+    jz p_head_128
     xor eax,eax
-    cmp dword [rdi+ATA_HDIM],128
-    jne .r
-    test dword [rdi+ATA_FLAGS],ATF_BIAS | ATF_PAIRS | ATF_QGATE | ATF_GATE
-    setz al
-.r: ret
+    ret
 
 ; k_swiglu_vec writes its gate in place
 p_in_place:
@@ -1052,5 +1053,6 @@ pack_derive:
 %define X_NO_Q8X
 %define X_NO_Q35
 %define X_QMD_VERSION 0x22                ; QMD v02_02 (encoders/qmd3.asm QMD_V02)
+%include "shape_args.inc"
 %include "exact_args.inc"
 %include "exact_code.inc"

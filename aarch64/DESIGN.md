@@ -48,7 +48,7 @@ and low 64 bits of v8-v15):
     aarch64/transformer.s   <- shared/transformer.asm
     aarch64/main.s          <- 01-qwen3-inference/main.asm
     aarch64/pretok.s        <- shared/pretok.asm (pre-tokenizer)
-    aarch64/unicode.inc     <- shared/unicode.inc (generated class tables, pretok.s)
+    shared/unicode.inc      generated class tables, for both architectures (pretok.s)
     aarch64/test_math.s     <- 01-qwen3-inference/test_math.asm
     aarch64/loader.s        streaming model loader (.asmbin, GGUF through gguf.s)
     aarch64/gguf.s          GGUF container for the loader
@@ -299,8 +299,8 @@ never x18). Callers (`transformer_forward`, `main.s`) rely on nothing else.
   32: 0.28 tok/s). It now drops to short spins and `sched_yield` when the
   pool has as many threads as available CPUs, or after repeated yields.
   Keep high `-t` cases short anyway.
-- `-n` is clamped to MAX_GEN_TOKENS (8192, the capacity of CTX_BUF_GEN), as
-  upstream's x86 main since 9c13f6b (unsigned compare, at parse time).
+- `-n` is at most the larger of the context and 8192 (the capacity of
+  CTX_BUF_GEN: `g_prompt_cap` tokens, once the context is known), on both.
 
 ### End-to-end comparison (`aarch64/tests/e2e.py`)
 
@@ -419,9 +419,9 @@ The default work split (`A64_POOL=1`, the x86 pool's design of
 `[ceil(t*U/N), ceil((t+1)*U/N))` of a job's U units, llama.cpp's static
 slice, kept in a word on a 128-byte line of its own (`tp_rng[t]`:
 `G<<32 | next`, then `G<<32 | end` and the chunk). It takes the range in
-`A64_NCH` chunks (4) by `casal` on that word, which no other thread touches
+chunks of half of what is left, an `A64_NCH`-th of it (16) at least, by `casal` on that word, which no other thread touches
 while the owner keeps up, then what is left of the ranges of the next
-`A64_STEAL_WIN - 1` threads (7): one look at a range's word (and, with
+`A64_STEAL_WIN - 1` threads (7, and 15 above 32 threads): one look at a range's word (and, with
 `ldar`, its end word, stored last) skips a range already used up. It
 reports the rows it ran in its done slot (`stlr rows<<32 | G`); the job is
 done when the rows reported for G add up to M, so a thread that has not
@@ -694,7 +694,7 @@ uses head_dim in {32, 64, 96, 128}.
 at run time, see below; set: that fixed budget in us), `A64_SPIN_US_FIT` (500),
 `A64_SPIN_US_OVER` (50), `A64_STATIC_PARTITION` (0), `A64_MM_CHUNK_MIN` (16),
 `A64_CHUNKS_PER_THREAD` (4), `A64_ATTN_CHUNK` (1), `A64_POOL` (1: ranges per
-thread), `A64_NCH` (4), `A64_STEAL_WIN` (8), `A64_MM_UNIT_SHIFT` (2),
+thread), `A64_NCH` (16), `A64_STEAL_WIN` (8, 16 above 32 threads), `A64_MM_UNIT_SHIFT` (2),
 `A64_SPIN_ISB` (0), `A64_TP_PROF` (0). `make ... NAME=value` for
 the main build (a stamp file rebuilds `threads.o` when the set changes); the
 `build/a64/tiny/` binaries use `A64_SPIN_LIMIT=$(A64_TINY_SPIN)` (2), which
@@ -814,7 +814,7 @@ with another process busy in the cgroup (BENCHMARKS.md, "Under a CPU
 quota").
 
 Upstream's rule (66c4ed5) was min(32, max(1, A - 1)) everywhere, A = the
-affinity CPU count. Measured with `scripts/load/ctxbench.sh` (BENCHMARKS.md,
+affinity CPU count. Measured with `ctxbench.sh` (removed since; `scripts/bench/best.py` measures this now) (BENCHMARKS.md,
 "Default thread count"): every CPU is faster on a 4- and a 16-vCPU Graviton
 (decode and prompt) and on a 16-vCPU Zen 4 without SMT (prompt +4 to 10%);
 on a Sapphire Rapids c7i.4xlarge (8 cores, 16 hardware threads) 15 threads
@@ -825,7 +825,7 @@ first beat both 16 and 8; after the x86 pool change (543b328) 16 beat 15 in
 `docker run --cpus=4` gives 4 threads. `-t N` (N > 0) is clamped
 to [1, 64] with signed compares on both, and `threads=` prints the pool
 size. Usage line (both): `-t <threads>  Thread count (default: auto)`. The
-server passes the same count explicitly when `THREADS` is 0. Measured
+server passes the same count explicitly when `TIE_THREADS` is 0. Measured
 before the merge, with the earlier rule (all usable CPUs):
 `docker run --cpus=4` of the amd64 eval image ran 32 threads at 0.28 tok/s
 before any automatic count existed on x86; the arm64 image picked 4 threads
@@ -1584,7 +1584,7 @@ Header (128 bytes, as v2) with `version = 3`, a non-zero `layer_stride` and:
 |---|---|
 | flags bit 2 (4) `FP16_SCALES` | must be set in a v3 file |
 | flags bit 3 (8) `Q4_LAYERS` | per-layer projections listed in the mask are Q4 |
-| flags bit 4 (16) `Q4_EMBED` | the tied embedding / LM head is Q4_0 (always Q4_0, also in a Q4_K file) |
+| flags bit 4 (16) `HDR_FLAG_Q4_EMBED` | the tied embedding / LM head is Q4_0 (always Q4_0, also in a Q4_K file) |
 | flags bit 5 (32) `Q4K` | the Q4 projections use the Q4_K layout, else Q4_0 |
 | u32 at offset 112 | mask, bit i = projection i of (q, k, v, o, gate, up, down) is Q4; 0 means all seven |
 
@@ -1841,37 +1841,32 @@ T6 changes speed and memory, never output.
 
 With `--fast` or `--fast-prompt` (and no `--no-q4k-batch`), the tokens of a
 prompt chunk meet Q4_K matrices with one activation scale per 256 values
-(llama.cpp's q8_K shape), as the x86 engine's q4kf does:
-`q4kb_quant` writes each token's codes, its scale per super-block and its
-code sums per 32 next to the plain inputs, and per (row, token) and
-super-block
+(llama.cpp's q8_K shape) of which every 32 values have 1 to 8 eighths, by the
+largest of them, as the x86 engine's q4kf does: a few large values then don't
+cost the other blocks their precision.  `q4kb_quant` writes, next to the plain
+inputs, each token's codes and per super-block its step xs, each block's r
+(a code counts r steps, 1 to 8) and the code sums times r, and per
+(row, token) and super-block
 
     F = fma(F,  float(sum_j sc_j * T_j), fl(d * xs))
     F = fma(F, -float(sum_j m_j * S_j),  fl(dmin * xs))
 
 with T_j the sub-block's unsigned codes times the activation codes and S_j
-the sum of its activation codes. The integer sums are exact, so every kernel
-gives the same bytes whatever its loop order, tile or thread count. Four
-kernels run it, chosen by what the CPU and the weight layout allow:
+the sum of its activation codes, both times r. The integer sums are
+exact, so every kernel gives the same bytes whatever its loop order, tile or
+thread count. `q4kb.inc` has one loop for all: 2 super-blocks of up to 32 rows
+are taken apart once for the whole chunk (a byte for each code, the scales
+widened), then multiplied by 8 vectors at a time, whose codes stay in the L1
+cache meanwhile. What the CPU and the weight layout allow picks one of four
+ways in, which differ in how rows are taken apart and in the instruction:
 
-- `q4kb_range`: `smmla` on the q4il copy (i8mm: Graviton3 and later). A
-  group's scales are widened once for all its vector pairs (sc and m as
-  32-bit lanes, d and dmin in `smmla`'s lane order; 576 B per super-block on
-  the stack).
+- `q4kb_range`: `smmla` on the q4il copy (i8mm: Graviton3 and later);
 - `q4kpm_range`: `smmla` on the file layout (i8mm, no copy: `--fast-prompt`,
-  and `--q4-kernel q4r1`): q4kb's tile,
-  the four rows' headers decoded once per super-block and their codes
-  gathered 8 bytes at a time.
-- `q4kq_range`: `sdot` on the q4il copy (no i8mm: Neoverse N1 / Graviton2).
-  From 4 vectors on, `q4kq8_range` (`q4kq8.inc`) instead: the 4 rows in
-  the lanes (q4il's `sdot` by element), a 16-byte load of `q4kb_px` holding
-  8 columns of both vectors of a pair (`.4b[0..1]` for t0, `.4b[2..3]` for
-  t1), so 4 pairs share every code vector load and nibble split. The min sums
-  of a super-block are made before its codes and kept on the stack; the float
-  steps are `q4kq_range`'s.
+  and `--q4-kernel q4r1`);
+- `q4kq_range`: `sdot` on the q4il copy (no i8mm: Neoverse N1 / Graviton2);
 - `q4kp_range`: `sdot` on the file layout (no i8mm, no copy).
 
-So the prompt bytes of a Q4_K file depend only on the mode, not on the CPU,
+So the prompt bytes of a Q4_K file depend only on the mode, not on the ARM CPU,
 the Q4 kernel or `--fast` against `--fast-prompt`. The prompt's last token,
 whose logits are taken, is fed one token at a time with the mode's 1-token
 kernels (`--fast`: Q4-A5; `--fast-prompt`: Q4-A5 too, the mode switches after
@@ -2107,8 +2102,7 @@ of the 4 rows per group and super-block (256 B) go to a table on the stack,
 and the passes read them in place of the per-sub-block decode (in `q4cm` also
 xs_j by `ld1r`), and the G chains run in pairs (one walk of the table for
 G_c and G_c+1). The float operations of each chain are the same, in the same
-order, so the bytes are too. `q4kq8` keeps such a table per tile as well
-(sc_j and m_j widened, d and dmin as floats: 288 B per group and super-block). A
+order, so the bytes are too. A
 table of up to 256 KB keeps tiles at 16 groups up to K = 16384 and at 8 or
 more up to `MODEL_MAX_K`; worker stacks are 320 KB for it (bare metal: a
 512 KB main stack). The last batch of a chunk repeats its first token in the
@@ -2122,9 +2116,15 @@ tokens of one sequence occupy the slots, every slot's KV pointers are set to
 the sequence's own cache, and slot s takes position `pos + s`. The QK phase
 writes all the chunk's K and V before the attention job reads any, and
 token s reads positions up to its own only, so the causal result is the
-one-token-at-a-time result. `tfb_nolm` skips the final norm and the LM head:
-the prompt's last token always goes through `transformer_forward` for its
-logits. `tfb_prefill_init(128)` runs at startup (not with `--batch`, not with
+one-token-at-a-time result. With `tfb_nolm` a chunk ends where the last layer
+has stored its K and V (or its running state, `TB_KV`): its attention, its
+feed-forward, the final norm and the LM head would be read by nobody. Gemma 4's
+and gpt-oss' chunks end there too:
+a prompt's last token goes through `transformer_forward` for its
+logits, or is the last of a chunk (`tfb_prefill_last`): then the last layer goes
+on with that token alone (`tb_last`), and so do the final norm and the LM head.
+That is so where a chunk's arithmetic is a single token's (`tfb_last_ok`): in
+exact mode, and in fast mode for models without Q4_K matrices. `tfb_prefill_init(128)` runs at startup (not with `--batch`, not with
 the chunks off: [USAGE.md](../docs/USAGE.md#prompts-in-chunks-batched-decode)). Slots 1 to 15 get a KV cache, because a worker's
 `--slots` may own them; it stays unmapped pages until then, so it costs
 address space, not memory (the bare-metal image assembles this file with
@@ -2205,7 +2205,7 @@ units x `ga_nchunk` items on the pool; an item is (head unit, chunk).
   t1 = min(t0 + 511, pos)), runs `softmax_ml_avx2` on that slice as an array
   of its own, and accumulates V over t0..t1 from zero. It writes head_dim
   floats, the slice's max m_c and the sum l_c that the softmax divides by
-  into its own (head, chunk) slot after the scores in `ATT_SCR`.
+  into its own (head, chunk) slot after the scores in `CTX_BUF_ATT_SCR`.
 - Each head has a count of chunks still to finish, set to the chunk count
   by `ga_attend` (in the 64 bytes after the head's chunk 0 slot). When an
   item has written its slot, it takes one from the count of each of its heads
@@ -2225,47 +2225,61 @@ Batched attention (`TFB_MODE_ATTN`, `tfb_prefill`, `tfb_step`): each sequence
 has its own pos. `ga_nchunk` is the most chunks of any sequence in the job;
 `gqa_attn_range` decides the chunks of each item from that sequence's pos and
 skips items past them. Each sequence with more than one chunk has its own
-counts and is merged from its own arena's `ATT_SCR` and `ATT_OUT`, so a
+counts and is merged from its own arena's `CTX_BUF_ATT_SCR` and `ATT_OUT`, so a
 batched sequence gets the bits of the same sequence run alone. `ga_nchunk` = 0 (direct `gqa_attn_range` or
 `tp_gqa_attn` calls, as in `tests/tp_stress.s`) means no chunks.
 
-Memory: `ATT_SCR` grows by n_heads x (max_seq / 512 + 1) x (head_bytes + 64)
+Memory: `CTX_BUF_ATT_SCR` grows by n_heads x (max_seq / 512 + 1) x (head_bytes + 64)
 bytes per arena (Qwen3-0.6B at -c 4096: 9 x 16 x 576 = 82,944 bytes). Only
 the slots of chunks in use are touched.
 
 ### Prompt-chunk attention in groups of tokens
 
-In a prompt chunk (`tfb_prefill`: one KV cache, consecutive positions)
-`ga_attend` sets `ga_blk` and the items go to `ga_block_range`, as in the
-x86 engine's `ga_block`: an item is (pair of query heads, or one head when
-the GQA ratio is odd; chunk c of 512 positions; group of `GB_ROWS` = 8
-tokens). For each token of the group whose position reaches c, the item
-does what that token's (unit, c) item of `gqa_attn_range` does, but walks
-the positions once for the whole group: it computes every token's scores
-against a cached K row while the row is in L1, and reads V in blocks of 32
-rows, each token's output accumulators stored to its output between blocks
-and loaded back (a float32 store and load are exact). Per score, softmax and
-output element the operations and their order are unchanged, so the output
-bytes are the same; counts and merges are per token, as above. K and V are
-read from L2 or memory once per 8 tokens instead of once per token.
+`gablock.inc`. The tokens of a prompt chunk are consecutive positions of one
+sequence, and their K and V rows are in the cache before attention starts.
+`ga_chunk` takes them from a table (`ga_rows`: position, q rows, output rows,
+room for the results of chunks), filled by `ga_attend_tfb` (`tfb_prefill`,
+`tfb_verify`: the drafts of guess-ahead are such tokens too) or by
+`ga_attend_rows` (`gemma_chunk`, `gptoss_chunk`, with a sliding window and
+attention sinks), and runs `ga_block_range` on the pool (`ga_blk` set).
+Qwen4's tokens attend lists of cells (`ga_attend_lists` in `qwen4.inc`): a
+position is then a place in the token's list, an item has one token with up to
+8 heads, and `.Lgb_pick` copies a block's rows together before they go by.
 
-With head_dim up to 256, both steps of an item are register-blocked like a
-GEMM micro-kernel. The item's queries (8 tokens, times 2 with pairs of
-heads) are taken in quads, and each quad's q is transposed once
-(`gb_scores_tiled`: element e of the 4 queries in one vector). A pass of the
-scores step computes 4 queries against 2 cached K rows: per step of 4
-elements it loads the quad's 4 transposed vectors and one vector of each K
-row, and does 8 `fmla` by element, 0.75 loads per `fmla` instead of 1.5
-(pairs) or 2 (one head). Lane block b, element m of this kernel is lane
-4b + m of the 8 accumulators of `dot_f32_avx2` and of the pair path: each
-accumulates the same products from +0 in the same order, and the additions
-that reduce them, the NaN mapping and the scale are the same operations lane
-by lane, so every score has the same bits. The output step (`gb_v_tiled`)
-packs the quad's 4 probabilities per position into one vector and, over the
-positions all 4 queries reach in a block of 32, accumulates 16 columns of
-the 4 outputs per pass (one V load per 4 queries); the positions only some
-queries reach follow one query at a time, before the next block. Each output
-element is still the fused multiply-adds of p_t * v_t from +0, t ascending.
+An item is (head unit; chunk c of 512 positions; group of `GB_ROWS` = 8
+tokens). A head unit is 4, 2 or 1 query heads that read the same K and V, by
+the GQA ratio. The item does what the (head, c) items of `gqa_attn_range` do
+for each of its tokens that attend positions of c, but walks the positions
+once for all of its queries, up to 32. Per score, softmax and output element
+the operations and their order are unchanged, so the output bytes are the same;
+counts and merges are per token and head, as above.
+
+- The positions go by in blocks of up to 32 rows (16 KB as float32). A block's
+  rows are widened to float32 once for all queries (exact), K's rows by fours,
+  turned so that element e of 4 rows is one vector (`gb_kt`).
+- `gb_sc4` computes the scores of a quad of queries, 4 rows and 2 queries at a
+  time, two of the 8 accumulator vectors of `dot_f32_avx2` side by side: 16
+  accumulators, 12 loads for 16 `fmla` by element. A register has element m of
+  accumulator vector b of one query for 4 rows; each accumulates the same
+  products from +0 in the same order, and the additions that reduce them, the
+  NaN mapping and the scale are the same operations lane by lane.
+- The scores of the chunk stay in the item's frame, and `softmax_ml_avx2` runs
+  over each query's own positions there.
+- `gb_v4` packs the quad's 4 probabilities per position into one vector and,
+  over the positions that all 4 queries attend, accumulates 16 columns of the 4
+  outputs per pass; the positions that only some attend (the last ones, and the
+  first ones of a sliding window) go by one query at a time, in order
+  (`gb_v1`). The accumulators are stored to the outputs between blocks (a
+  float32 store and load are exact).
+
+With more than one chunk, a token's results wait in its own arena's `CTX_BUF_ATT_SCR`
+(`ga_attend_tfb`) or in `ga_slb` (`ga_slots_alloc`), which `ga_attend_rows`'
+tokens share: when the room ends, `ga_chunk` runs fewer tokens at a time, at
+least one group. Heads wider than 1,024 go token by token through `ga_attend`.
+
+Measured alone, one core of a Neoverse V2 does 4 `fmla` a cycle, by element or
+not. With all cores busy the CPU holds itself back to about 3, and loads and
+stores count too, so the kernels are judged with all cores running.
 
 ### 8-bit KV cache (`--kv q8`)
 
@@ -2290,7 +2304,7 @@ scales is exact in float32, so t_b is rounded once. The score is
 NaN for ARM's. One routine per engine does this for a range of positions of
 one query head (`q8_scores` here, `q8_scores_avx2` on x86, which walks the
 paged cache's block table, four rows a pass); the one-head path, the pair
-path and the prompt chunks (`gb_scores_tiled`, `GA_BLOCK`) all call it, so
+path and the prompt chunks (`ga_block_range`, `GA_BLOCK`) all call it, so
 their scores are the same bytes. On x86 CPUs with AVX-512 F, BW, VL and VNNI
 (`q8z_detect`), a prompt chunk's scores go to `q8_scores_zq` instead: up to
 16 query heads (a group's rows, and both heads of a pair) as the lanes, the
@@ -2879,7 +2893,7 @@ Files: `aarch64/moe.inc` (included by `transformer.s`), `aarch64/gguf.s`
 - Keys under `qwen35moe.`: the Qwen3.5 ones without `feed_forward_length`,
   plus `expert_count`, `expert_used_count`, `expert_feed_forward_length`,
   `expert_shared_feed_forward_length`. Refused outside 1..256 experts, 1..16
-  per token, an expert width that is a multiple of 256 up to 2048 (one line).
+  per token, an expert width that is a multiple of 32 up to 2048 (one line).
 - DeltaNet key heads `ssm.group_count` (16), value heads
   `ssm.time_step_rank` (32). llama.cpp's converter stores the value heads
   tiled (`[k0 .. k15 | k0 .. k15]`): value head `j` reads key head `j % 16`,
@@ -3281,8 +3295,8 @@ for Gemma 4) and no speculative steps (the worker's SPEC answers
 not a multiple of 32 channels (C = inner + 2 G N; every real file has
 one). Not in the AVX1 build (no FMA): there these files are not known.
 
-Verified: `make test-granite-cross` (x86-64 host, the ARM builds under
-qemu): the generated files give the same logits and tokens on the x86
+Verified (x86-64 host, the ARM builds under
+qemu; since then `make test-exact-models`, each on its own): the generated files give the same logits and tokens on the x86
 engine and the ARM exact and run-time builds; IBM's 350m, 1b, micro Q8_0
 and micro Q4_K_M: the same last-position logits, text and logits of every
 prompt position on x86-64 (m7i, AVX-512 / AMX; m7a, AVX-512) and arm64 (c8g, c7g, and
@@ -3489,7 +3503,7 @@ All integers little-endian. Every frame is an 8-byte header plus payload:
 
 | off | type | field |
 |---|---|---|
-| 0 | u32 | payload length (bytes after the header): at most 1,048,576 for a frame the engine reads, 65,536 for one it sends |
+| 0 | u32 | payload length (bytes after the header): at most `req_room` (shared/limits.inc: 1,048,576 up to a context of 65,536 tokens) for a frame the engine reads, 65,536 for one it sends |
 | 4 | u8 | protocol version, 1 |
 | 5 | u8 | frame type |
 | 6 | u16 | reserved, 0 |
@@ -3503,7 +3517,7 @@ Engine -> front end: `0x81` READY, `0x82` TOKEN, `0x83` DONE, `0x84` ERROR,
 **READY** (sent once after the model is loaded and the pool started;
 36 bytes): u32 protocol version, vocab size, context length (`max_seq`
 after `-c`), max prompt tokens (the larger of 8192 and the context length),
-max generated tokens (8192), EOS id 1,
+max generated tokens (the same number), EOS id 1,
 EOS id 2, threads (the pool size as printed in `threads=`; since the merge
 of upstream 47808f6 both engines store `tp_init`'s result in `opt_threads`,
 before it this was the raw `-t` value), threads in the pool.
@@ -3539,12 +3553,12 @@ a front end's optional feature word after it) never coincide.
 
 | off | type | field |
 |---|---|---|
-| 0 | u32 | flags: bit 0 RESET (new conversation: KV position 0), bit 1 THINK (for CHAT segments), bit 2 SEED (reseed the sampler), bit 3 LOGPROBS, bit 4 BIAS, bit 5 GRAMMAR, bit 6 PROMPT, bit 7 OWNER (NVIDIA container only); other bits must be 0 |
-| 4 | u32 | max_tokens, 0..8192 |
+| 0 | u32 | flags: bit 0 RESET (new conversation: KV position 0), bit 1 THINK (for CHAT segments), bit 2 SEED (reseed the sampler), bit 3 LOGPROBS, bit 4 BIAS, bit 5 GRAMMAR, bit 6 PROMPT, bit 7 OWNER (an engine whose READY has feature bit 1), bit 8 KEYED (with OWNER; feature bit 5), bit 9 STEER (feature bit 3), bit 10 SHARE (with OWNER; feature bit 4); other bits must be 0 |
+| 4 | u32 | max_tokens, 0 .. READY's most |
 | 8 | f32 | temperature, 0..100 (0 = greedy) |
 | 12 | f32 | top_p, (0, 1] |
 | 16 | u64 | seed (used with SEED; 0 is treated as 1, like `--seed`) |
-| 24 | u32 | n_segments, 1..4096 |
+| 24 | u32 | n_segments, 1 or more: 8 bytes each at least |
 | 28 | u32 | with LOGPROBS: top_n, 0..20; otherwise 0 |
 
 With BIAS a block follows the last segment: u32 n (1..1024), then n times
@@ -3579,6 +3593,11 @@ by one (`<parameter=NAME>`, the value, `</parameter>`; Qwen3.5 to Qwen4) and a
 text as it is, without quotes; the engine tells the front end the JSON object
 that they are. Flag 4 beside it: the same in Muse Glimmer's tags
 (`<atem:parameter name="NAME">`), for all the schemas of a program or none.
+Flag 16 beside flag 2: DeepSeek V4.1's tags, in which each value says whether it
+is a text (`string="true"`) or JSON (`string="false"`). The token `｜DSML｜` stands
+in every tag. In the states between calls it is a control token, which the
+program has to name; among the arguments the matcher takes it as the byte 0xFF,
+as below.
 Flag 8, alone but for strict, is Gemma 4's way: `NAME:VALUE,NAME:VALUE}` after a
 `{` that ends the program's text, objects inside alike, names without quotes and
 in order, no white space, and a text as it is between two tokens `<|"|>`. The
@@ -3598,6 +3617,12 @@ which every other byte 0xFF stands for that token; what lies between two of them
 is encoded as a TEXT of its own. It is how Gemma 4's `<|"|>`, which stands
 around every text of a function, takes no segments of its own. (ERROR 6: no byte
 0xFF; 7: there is no such token.) Segments are concatenated into the prompt.
+In a GENERATE one NAMED with n = 0 ends the prompt: the segments behind it are
+an outline of what the answer may be, for guess-ahead alone (`gs_show`; ERROR 6:
+a second one, or one in another frame). They count for nothing else, not in
+DONE and not in PROMPT frames, and change no answer. The token of the byte 0x7F
+in it stands for a value: the guesser leaves that place to the model. An outline that doesn't
+fit behind the prompt, or has more than 4,096 tokens, is left out.
 
 Validation, in order; a failure answers with ERROR and the worker keeps
 serving: fixed part present, flags, max_tokens, temperature, top_p (NaN is
@@ -3615,8 +3640,11 @@ A valid request runs through the CLI's own `run_tokens` with `opt_chat = 1`,
 so without RESET the KV cache continues from the previous request exactly as
 in the `--chat` REPL, including the REPL's automatic reset when
 `pos + n_prompt + 64 >= max_seq` (reported in DONE flags) and the closing
-`<|im_end|>\n` it feeds after each reply. The sampler state persists between
-requests unless SEED is set (as in the REPL).
+`<|im_end|>\n` it feeds after each reply. SEED sets the sampler's generator.
+Without it a request that goes on with a conversation draws on from where that
+was, as the REPL does; one that begins a conversation (RESET, position 0, an
+owner, or a slot) draws from the engine's own seed, `--seed` or 42, whatever
+came before it.
 
 **PROMPT** (type `0x89`; with the PROMPT flag, after the request has passed its checks and
 before anything else is sent for it): the prompt as the model reads it, u32
@@ -3632,6 +3660,51 @@ other bytes, the slot starts empty, as after RESET alone, and nothing says that
 something was there. The server makes the 32 bytes (`server/keep.go`); the engine only
 compares them. The answer's bytes are the same with and without
 ([docs/GPU-OPS.md](../docs/GPU-OPS.md#a-prompt-that-begins-like-the-last-one)).
+
+**STEER** (an engine whose READY has feature bit 3; others answer ERROR 5; GENERATE, SCORE, POINT and SPEC): the request
+picks one of the steering files that the engine was started with. The block is off the payload's end, in front of the owner's 32 bytes if
+there are any: an f32 strength for each direction of the file's plan, in the plan's order, then u32 how many, then u32 the file, counted
+from 1. Without the flag the request isn't steered. ERROR 5: a file that isn't there, another number of strengths than
+the plan has, a NaN or an infinity. A strength of 0 leaves that direction out, so the bytes are those of an unsteered request.
+`--steer` takes such a list only with `--worker` ([`shared/steer_rules.inc`](../shared/steer_rules.inc) has its layout); with a single plan every request is steered by it
+and STEER is refused. A slot keeps the table and the records that its request picked, the vectors are shared, and in a
+step for several slots each row has its own ([`docs/STEERING.md`](../docs/STEERING.md)). Test: `make test-steer-choice`.
+
+The CPU engines (`kp_*` in `aarch64/main.s` and `01-qwen3-inference/main.asm`) know it when they are started
+with `--slots`, one slot included. A model whose tokens leave more behind than rows of the KV cache
+(`state_bytes` isn't 0: Qwen3.5, Qwen4, the Mamba-2 hybrids and Inkling 2) goes on from copies of its state, below.
+
+- A record a slot: the owner, the prompt's token ids, and how many of them are in the slot's cache. The rows stay
+  when the request ends (without an owner they go, as before). The next request compares owner and ids,
+  and its reading starts at the last multiple of 128 tokens before the first one that differs.
+- With KEYED the owner is a client's `prompt_cache_key`, and there are more places to go on from (`kp_mark`). Behind the last multiple of 128 that both prompts have, the ends of
+  their messages are gone through: one that is 32 tokens (`KP_APART`) or more behind the last place is one, too. And if all of the last prompt was read, the end of its last message (`KP_END`),
+  however near, if the new prompt has all up to there. `kp_fit` moves a place by up to three tokens, or to the multiple before, where in fast mode a token would be read by itself. `cached_tokens` tells such places alone,
+  so who guesses at a prompt of a key that he knows has to get 32 tokens right at once, or all of its messages.
+  For a state copies are taken at the last message's end, in the place of the last but one before the prompt's own, and at `kp_mark`'s place, where the two prompts part.
+  After such a start the pieces end at multiples of 128 again (`kp_slice`).
+- What ends a message is a token of the template, which no client's text becomes: the one that ends an answer (`eos1`), but for gpt-oss (`<|end|>`) and Inkling 2 (`<|end_message|>`), whose messages end with another one (`kp_eom`).
+  Mistral's and DeepSeek R1's templates have none behind a question, so there an answer's end is one, and a question isn't told apart.
+- Kept are tokens that were read as a prompt, not generated ones: exact mode generates with the Q6_K rows of a
+  Q4_K_M file and reads prompts with the Q8_0 rows made of them, so the rows in the cache would be others, and in fast mode a token read alone gives other bits than in a chunk. Nor the prompt's
+  last token: the next request needs its logits.
+- Why a multiple of 128: in fast mode a Q4_K chunk doesn't give the bytes of one pass a token, so its chunks have to be those of
+  a prompt read whole. Exact mode could go on from any token, but then whoever has the server's token could find out
+  somebody else's prompt one token after the other; so they have to guess 128 at once.
+- With another owner, with none, and before a SCORE, POINT or SPEC, which write over the cache, the pages are given back (`madvise`).
+- A request cancelled in its prompt leaves what was read of it. One whose logits weren't finite leaves nothing.
+- With one slot nothing is fed after an answer with an owner (without one the turn's end is, for a chat that goes on without RESET).
+- Tests: `aarch64/tests/keep_test.py` (`make test-keep-a64`, `test-keep-x86`).
+
+A recurrent state is one block for all positions, not a row for each, so there is nothing to cut. `keep_state.inc` (here and in `shared/`; Macs
+use this one) keeps copies of it, which `state_copy` makes while a prompt with an owner is read, and a request goes on from the last
+one before the place where the two prompts part. The KV rows of the full-attention layers are used as they are.
+
+- Four at most (`KC_MAX`), at multiples of 128 tokens, but for a key's: the last two before the prompt's end, the last one before the place where
+  it parted from the prompt before, and the last one in its first message (up to the first `kp_eom`). One that isn't wanted any more
+  makes room, the one nearest to the start first.
+- The copies behind the place where two prompts part are dropped; with another owner all are, and their memory is unmapped.
+- These models run one sequence, so there is one set. `-c auto` counts it (`g_mem_copies`); without memory for it nothing is copied and prompts are read whole.
 
 **NOTES** (type `0x8B`; for a grammar of kind 3, before the first token, and
 only if there is something to say): text, a line each, `tool N: schema/<path>:
@@ -3659,11 +3732,11 @@ the bias and before the temperature, over the ids the engine can generate
 ln p(t) = (logit[t] - max logit) + ln p(argmax): the float32 softmax of the
 sampler (`softmax_avx2`) gives p(argmax), `log_f64` its logarithm, the rest
 is two float64 additions, so the exact A64 build and the x86 build send the
-same bytes (`make test-score-cross`).
+same bytes (`make test-exact-models`, the cases `ask-*`).
 
 **SCORE** asks for log-probabilities of given continuations instead of
 generated text. Payload: u32 flags (only THINK, for CHAT segments), u32
-n_segments (1..4096), u64 0, then segments. Two more kinds, both with n = 0
+n_segments (1 or more), u64 0, then segments. Two more kinds, both with n = 0
 and no data, structure the list:
 
     prefix segments                      shared by every group (may be empty)
@@ -3714,7 +3787,7 @@ reason 4 and DONE flag bit 1; a SCORE never continues a conversation.
 stream after the last layer and the final RMSNorm (what the LM head would
 read), at marked tokens. It is what a decision head outside the engine
 needs (`server/systemone.go`: Kev's pointer head). Payload as SCORE: u32
-flags (only THINK, for CHAT segments), u32 n_segments (1..4096), u64 0,
+flags (only THINK, for CHAT segments), u32 n_segments (1 or more), u64 0,
 then segments. The
 structure uses GROUP and a third marker kind, 6 MARK (n = 0, no data):
 
@@ -3754,7 +3827,7 @@ before it), then dim float32. A POINT ends with DONE: stop reason 7,
 prefill time = the prefix, decode time = everything after it, KV position 0;
 the KV cache is left empty, as after a SCORE. CANCEL ends it with stop
 reason 4 and DONE flag bit 1. The exact A64 build and the x86 build send the
-same bytes (`make test-point-cross`).
+same bytes (`make test-exact-models`, the cases `ask-*`).
 
 **DONE** (40 bytes, ends every request that started generating):
 
@@ -3787,6 +3860,15 @@ and 11 are fatal: the worker sends ERROR and exits with status 5 (after a
 bad length or version it cannot find the next frame boundary). All others
 reject one request.
 
+After ERROR 15 (a result that isn't finite) the worker reads a known prompt of
+129 tokens before the next frame, at most once a minute: an ordinary GENERATE of
+its own in the slot whose request has just ended, of which nobody is sent a
+frame (`aarch64/prove.inc`, `shared/prove.inc`, the numbers in
+`shared/prove_rules.inc`). If it ends in ERROR 15 too, the worker says so on
+stderr and exits with status 6. With `TIE_PROVE=1` in its environment it reads
+the known prompt before READY, and exits with status 78 if it is wrong: whoever
+starts the worker again after a 6 sets it, and gives up at a 78.
+
 ### Cancellation and end of input
 
 Between tokens (after each TOKEN frame) and before each prefill token the
@@ -3811,10 +3893,9 @@ case it says how many it has. Without the flag nothing changes.
 
 - READY gets one more u32 at the end (40 bytes, or 80 for a v3 model): the
   slots. An engine without slots (the x86 AVX1 and Qwen3.5 builds, a Q4
-  model) reports 1. With more than one slot the ARM
-  engine adds a feature word (44 or 84 bytes): bit 0 set, SCORE and POINT
-  run in a slot beside the others (below); other bits 0. The x86 engine
-  sends no feature word. The NVIDIA container's engine sends both u32, also without
+  model) reports 1. A feature word follows where it isn't 0 (44, 72 or 84 bytes):
+  bit 0, with more than one slot, SCORE and POINT
+  run in a slot beside the others (below); bit 1, the engine knows OWNER; bit 2, it takes no draft model; bit 4, SHARE; bit 5, KEYED (on GPUs in exact mode alone); bits 8 to 11 and 12 to 15, what it read of `--mtp`'s and `--ple`'s file (`shared/file_rules.inc`; with one of them READY has both u32 also without `--slots`). The NVIDIA container's engine sends both u32, also without
   `--slots`, with bit 1: it knows OWNER.
 - The header's reserved field carries the slot, 0..N-1, both ways: a
   GENERATE, CANCEL, SCORE or POINT names its slot, and every frame the
@@ -3951,6 +4032,19 @@ cache and the sampler.
 
 ### Implementation notes
 
+**One request, one record.** What a request sets lies in one record
+(`shared/request_rules.inc`, the list for both CPUs; `rq_rec` in `main.s`).
+`rq_new` clears it before a frame is read, the reader fills it and writes
+`rq_whole` last, `rq_take` gives it to whoever answers the request and refuses
+one that isn't whole, and `rq_end` clears it where the worker comes back to
+its loop. Every end of a request leads there: answered, refused, cancelled,
+failed. Its text and its tokens go with it, also the guesser's copy. With
+`--slots` a request goes on in its slot's own record, which `rq_slot_end`
+clears at the slot's one end. A new variable that a request sets belongs into
+the list; `tests/security/rules/request_record.py` finds one that isn't
+there. `make guarded` builds engines that write a pattern there in place of
+zeros, so that a reader of something left over is seen.
+
 - `main.s` only: `worker_main` (frame loop, validation, prompt assembly with
   `tok_encode_bpe` / `tok_build_chat_prompt`), `w_read_exact`, `w_send_tx`,
   `w_send_error`, `w_emit_token`, `w_poll_cancel`. Static buffers in `.bss`
@@ -4030,11 +4124,11 @@ CHAT; no markers).
 | off | type | field |
 |---|---|---|
 | 0 | u32 | flags: bit 0 RESET, bit 1 THINK (as GENERATE), bit 2 PROMPT, bit 3 DRAFT; other bits 0 |
-| 4 | u32 | max_tokens, 0..8192 (DRAFT: tokens to propose, 1..16) |
+| 4 | u32 | max_tokens, 0 .. READY's most (DRAFT: tokens to propose, 1..16; a number outside is taken as the nearest) |
 | 8 | u32 | keep (DRAFT without PROMPT): the KV position to go back to, at most the current one |
 | 12 | f32 | p_min (DRAFT), 0..1; 0: off |
 | 16 | u64 | 0 |
-| 24 | u32 | n_segments, 1..4096 |
+| 24 | u32 | n_segments, 1 or more: 8 bytes each at least |
 | 28 | u32 | 0 |
 
 - PROMPT (needs RESET): the tokens are a prompt, read through `run_tokens`
@@ -4062,18 +4156,33 @@ otherwise the DONE stop reason), u32 tokens emitted by this step (DRAFT:
 tokens listed), u32 drafts accepted (a target PROMPT step: how many drafts
 one pass can check, 0 when it would read them one token at a time, or for
 Qwen4, which has more state than the ring keeps, `state.inc`), u32 KV
-position, u32 pending token, u32 tokens generated in the sequence, then the
+position, u32 pending token, u32 tokens generated in the sequence (DRAFT: 0), then the
 listed ids (DRAFT). Errors as for GENERATE (5 for the fixed part, a target
 step without a running sequence, keep past the position or a DeltaNet
-state the ring no longer holds; 12 when the ring cannot be mapped).
+state the ring no longer holds; 12 when the ring cannot be mapped). A target's
+sequence runs until a step says that it's over or refuses, or another request
+begins: a GENERATE, a SCORE, a POINT or a DRAFT ends it, and so does every
+request that is refused. The same holds for a draft's: a DRAFT without PROMPT
+goes on behind a draft's step alone (5 behind anything else).
 
 A round of the front end: target PROMPT (the first token); draft PROMPT
 with the same segments plus the pending token, k tokens; then per round the
 target checks the draft's tokens, and the draft goes back to
 min(its position, the target's) and reads the target's tokens from there
-up to the pending one before proposing again. With `DRAFT_ADAPT` the
+up to the pending one before proposing again. With `TIE_DRAFT_ADAPT` the
 server picks k per round by measured time per emitted token (0 included: no
 draft step); the number of drafts never changes the output, only the time.
+
+**What a sequence keeps** from one step to the next is one record
+(`shared/kept_rules.inc`, the list for both CPUs; `ks_rec`): what runs (a
+target or a draft), the KV position behind its last step, the target's
+pending token, its limit and its count. `spec_begin` clears it at a PROMPT,
+and a step that came through opens it (`spec_opens`, `spec_on` last). Every
+next frame takes `spec_on` out of it, so only the very next one can go on:
+a target's step behind a target, a DRAFT behind a draft's own PROMPT; any
+other is an ERROR (5). `rq_end` clears the record unless the request left it
+open (`spec_ends`). `tests/security/rules/kept_record.py` lists who writes to
+it and to a kept prompt's record.
 
 ### Verify pass (`tfb_verify`)
 
@@ -4095,7 +4204,8 @@ Going back in the KV cache costs nothing for attention layers (rows are
 indexed by position); DeltaNet layers keep a recurrent state and conv
 history (`CTX_DN_ZERO_BYTES`), which a rejected draft has already changed.
 A ring of 17 copies (`spec_ring`, mapped at the first PROMPT step) holds
-the state after position p in slot p % 17 (`spec_ringpos`). During a verify
+the state after position p in slot p % 17 (`spec_ringpos`: p + 1, 0 for
+none; it is part of the sequence's record and goes with it). During a verify
 pass the chunk's DeltaNet code copies, per token but the last, each head's
 state after the token (`deltanet_heads_range`, 64 KiB per head, on the
 pool) and the layer's conv history (`transformer_forward_batch`, main
@@ -4104,6 +4214,10 @@ after the last kept token is copied back (`spec_restore`). A draft saves
 the state after every token it feeds (`spec_save`) and goes back the same
 way. Qwen3.6-35B-A3B: 63 MB a copy (30 DeltaNet layers x 32 heads x 64 KiB
 plus conv history).
+
+Guess-ahead (`guess_rows.inc`) goes another way, `dn_replay.inc`: its pass writes
+only the first token's update into the states, and the next pass brings in those
+of the guesses that were right.
 
 ### x86 engine
 
@@ -4127,6 +4241,21 @@ vocabulary (none kept) and a p_min; on ARM also the Qwen3.5 fixtures
 (state ring). `server/spec_test.go`: the server with a draft writes the
 target's text and usage, greedy, for k = 1, 4, 15 and a p_min, and sends
 sampling requests to the target.
+
+## Guess-ahead (`aarch64/guess.s`, `shared/guess.asm`)
+
+[docs/USAGE.md](../docs/USAGE.md#guess-ahead) says what it does.  It has three parts:
+
+- **The guesser and the count** (`guess.s`, `guess.asm`; the numbers for both in `shared/guess_rules.inc`): token ids and times go in, guesses come out.  It knows no model and no engine.  `tests/guess/ref.py` is its reference, and both are held against it call by call.
+  - The place to copy from: a table by the last two tokens, with a chain to the places before.  Of the newest 8 places the one with the longest match is taken; without any, the newest place of the last token alone.  Past the end of the text the guess goes round, so a loop is guessed as far as wanted.
+  - The count: for each length of match (six classes) the request's own share of right guesses.  From the share come the tokens to expect of k guesses, from the times of passes by their rows what they take.  The k with the most tokens for the time wins, if it is better than none by 1/8.
+  - Whether they run: only while guesses pay in this text.  Guesses that aren't run are still compared with the tokens that come, and what their pass would have won or lost is added up as if it had run.  The sum (`GS_WORTH`) starts at 0 and fades, so a text has to show that it repeats before the first guess runs, and has to go on showing it.
+  - What a pass takes depends on the length of the texts: each row reads its own keys and values, while the matrices are read once for all rows.  So a pass's time is kept with what a plain one took then, and the difference to a plain one now is added for each row.
+  - The model's own guessing layer (`gs_layer`) makes a guess at a time and gives the probability of its first choice with it.  That is what the layer thinks: some are far too sure of themselves.  So a request has a share of right guesses for each of twelve classes of that probability (`GS_LQ`), and each guess counts there as soon as the text has the token of its place, whether a pass checked it or not.  The product of the shares along the chain gives the tokens to expect, and the k with the most of them for the time of the pass and of all guesses made is checked.  Another guess is made only if it, or one behind it, may still raise that.  Where the layer brings no more tokens for the time than none (`GS_LRATE`), it rests, each time twice as long.
+  - A plain pass is measured again every 64 passes and when a request starts.  What a row more takes is known by its measurement, and before that from constants (`GR_C1` on), those of a chip on which it takes much.  A pass may cost each request in it no more, all guesses wrong, than the request has left: the time won so far, half a pass, a 256th of its time, and an eighth of `GS_WORTH`.  What doesn't run for that is looked at on paper like the rest.  (Without that a request whose first guesses were wrong never got any again: it had nothing left to lose, and nothing showed that they had begun to pay.)
+- **The rows** (`guess_rows.inc`): `run_tokens` and `ws_step` get the guesses as rows of their pass, behind the requests' own, at most 16 in all.  Each row has the bytes of `transformer_forward` for its token (the batched decode's and the verify pass's property), so a row's scores are used as they are when its token is the one
+  that was taken.  Each row's scores are picked from once, in order, so the sampler's draws, the grammar and LOGPROBS are those of plain decoding.
+- **What stays behind a wrong guess**: keys and values at positions that are written again before they are read.  A model with any other state (`state_bytes`) gets no guesses.
 
 ## Streaming loader (`aarch64/loader.s`)
 
@@ -4482,8 +4611,8 @@ forward pass is the llama one above (no `rope_freqs`, untied
   either side changed since it was pushed, and the new symbol's two
   neighbour pairs are pushed. That is llama.cpp's priority queue: the
   highest score first, the leftmost pair among equal scores. A symbol that
-  is no token goes out as its bytes' BYTE tokens. At most `SPM_MAX_IN`
-  (32 KiB) of text per call, in O(n log n).
+  is no token goes out as its bytes' BYTE tokens. There is room for
+  a whole request (`tok_room_at`), in O(n log n).
 - Where a piece starts. llama.cpp splits the special tokens off the
   rendered template first and puts a space in front of every piece of
   text. So: `--raw` is BOS (`add_bos_token`) and the text with the prefix;
@@ -4571,10 +4700,13 @@ following llama.cpp's `phi3` graph:
 - `gg_parse`: dimension keys under `phi3.` (keys 75..83, aliases of 1..9),
   and `phi3.rope.dimension_count`, `phi3.rope.scaling.attn_factor`,
   `phi3.rope.scaling.original_context_length` (keys 72..74, optional; with `phi3.rope.scaling.type`, key 71, past the 64 bits of `GG_HAVE`, so they set none: none of them is required);
-  `phi3.rope.scaling.type` other than `none` is refused. The context is
-  capped at `original_context_length` (4096 for Phi-4-mini), below which
-  llama.cpp uses LongRoPE's short factors; the engine never exceeds it, so
-  the long factors are never read. `phi3.attention.sliding_window` is
+  `phi3.rope.scaling.type` other than `none` is refused. A file with both
+  of LongRoPE's sets of factors has its whole context, and a text's length
+  says which of the two it has (`longrope.inc`; x86: `shared/longrope.inc`):
+  every pass asks there first, which keeps, beside each cache, the kind it
+  was filled with and the ids of its first 4096 tokens, and reads them
+  again when the text grows past that. A file without the long factors is
+  capped at `original_context_length`. `phi3.attention.sliding_window` is
   ignored, as llama.cpp ignores it for phi3.
 - `gg_plan` (programs `phi3_qkv`, `phi3_gu`): `attn_qkv` holds q | k | v rows and `ffn_up`
   gate | up rows (2 x feed_forward_length), which are the engine's fused
@@ -5037,7 +5169,7 @@ case turns upper ("helloWorld": "hello", "World") and an all-capital run
 keeps the lower-case letters after it ("HELLOworld").
 
 Classes: ASCII by comparison, the rest by binary search in
-`aarch64/unicode.inc` (677 ranges of `\p{L}`, 144 of `\p{N}`, 10 of
+`shared/unicode.inc` (677 ranges of `\p{L}`, 144 of `\p{N}`, 10 of
 `\s`, 321 of `\p{M}`; for gpt-4o 654 of `[\p{Lu}\p{Lt}]` and 662 of
 `\p{Ll}`), generated by `scripts/gen_unicode_tables.py` from the reference
 library's own regex engine (its Unicode tables are newer than Python's
@@ -5113,7 +5245,7 @@ User documentation, the engine interface and the test results are in
   receive into a 260 KiB buffer, FIN or Content-Length ends it, chunked
   answers joined); `net.s` hands it ARP replies for its next hop and the
   segments from the service's address to its port, ahead of `tcp.s`. The
-  token found replaces `g_cfg`'s `token=` pointer; no token on a cloud
+  token found replaces `g_cfg`'s `api_key=` pointer; no token on a cloud
   points it at an empty string, which `http.s` already treats as refusing
   every `/v1/` request.
 - `engine/linux_abi.s`: the engine objects run as a guest with SPSel = 0; `svc` traps to the platform, which serves the sixteen

@@ -121,8 +121,8 @@ def model(name, path, other=()):
         with open(path, "wb") as f:
             f.write(blob)
         return len(blob)
-    if name == "gemma4":                        # Gemma 4 26B-A4B in the types of Unsloth's UD-Q4_K_M
-        blob = fam.build_gemma_ud(np.random.default_rng(134))
+    if name in ("gemma4", "gemma4-q4"):         # Gemma 4 26B-A4B in the types of Unsloth's UD-Q4_K_M; -q4: in a Q4_K_M file's
+        blob = fam.build_gemma_ud(np.random.default_rng(134)) if name == "gemma4" else fam.build_gemma_q4km(np.random.default_rng(135))
         with open(path, "wb") as f:
             f.write(blob)
         return len(blob)
@@ -149,7 +149,8 @@ def model(name, path, other=()):
         shape = {"qwen3-long": (256, 256, 1, 4, 1, 128)}.get(name, (512, 1280, 2, 4, 1, 128))
         blob, _ = g.build(Coarse(3), tpl, shape=shape, mtypes=types)
     else:
-        blob = fam.build_q35(Coarse(3))
+        # (-q8: every matrix in Q8_0, the embedding too)
+        blob = fam.build_q35(Coarse(3), width=1024 if name == "qwen35-1024" else 0, q8=name == "qwen35-q8")
     g.MAKE.update(keep[0])
     g.q6k_tensor, g.kv = keep[1], kv
     with open(path, "wb") as f:
@@ -213,7 +214,7 @@ def traced(engine, model_file, work, ids, steps, max_seq=4096, new=False, fast=F
     with open(os.path.join(d, "ids"), "w") as f:
         f.write(",".join(map(str, ids)))
     p = subprocess.run([engine, model_file, "ids", "ids", str(steps)], cwd=d, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                       env=dict(os.environ, **{"TIE_PLE": model_file + ".ple"} if os.path.exists(model_file + ".ple") else {}, TIE_EXACT="0" if fast else "t" if new else "1", TIE_MAX_SEQ=str(max_seq), **{"TIE_FAST": "t"} if fast and new else {}))
+                       env=dict(os.environ, **{"TIE_PLE_PATH": model_file + ".ple"} if os.path.exists(model_file + ".ple") else {}, TIE_EXACT="0" if fast else "t" if new else "1", TIE_MAX_SEQ=str(max_seq), **{"TIE_FAST": "t"} if fast and new else {}))
     if p.returncode:
         raise SystemExit("tape.py: %s: %s" % (engine, p.stdout.decode()[-600:]))
     t = Trace(engine, os.path.join(d, "trace.bin"))
@@ -393,7 +394,7 @@ class Tape:
 
 def check():
     """Every kernel on the tapes is, byte for byte, in the pack as it is now, and whole"""
-    import model as spark                       # tests/model.py
+    import spark_model as spark                 # tests/spark_model.py
     d = tempfile.mkdtemp()
     atexit.register(shutil.rmtree, d, True)
     o = os.path.join(d, "ops_pack.o")

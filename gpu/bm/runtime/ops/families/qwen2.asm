@@ -9,6 +9,7 @@
 ; dense engine's numerics), with the bias rows.
 ; ============================================================================
 %include "opg.inc"
+%include "families/steered.inc"
 
 family qwen2 1
 arch qwen2
@@ -81,11 +82,12 @@ graph forward
     ; flags: FP16 KV (fast), the biases
     rope_kv in=qkv out=qkv qnorm=in_norm[L] knorm=in_norm[L] bq=bq[L] bk=bk[L] bv=bv[L] kcache=kc vcache=vc cos=rp sin=rp nh=nh nkv=nkv hdim=hd kvstride=MAXSEQ*hd*kvb scale=scale eps=eps flags=6
     attention in=qkv out=att qnorm=in_norm[L] knorm=in_norm[L] kcache=kc vcache=vc cos=rp sin=rp nh=nh nkv=nkv hdim=hd kvstride=MAXSEQ*hd*kvb scale=scale eps=eps flags=2 k=qd
-    matmul w=wo[L] in=att out=x add=1 m=dim k=qd
+    into_x 3, xn, matmul w=wo[L] in=att m=dim k=qd
     norm in=x out=xn weight=ffn_norm[L] eps=eps k=dim m=dim
     matmul w=wgate[L] w1=wup[L] in=xn out=gu k=dim
     swiglu in=gu in2=up out=gu m=ff k=ff ldy=2*ff
-    matmul w=wdown[L] in=gu out=x add=1 m=dim k=ff
+    into_x 2, xn, matmul w=wdown[L] in=gu m=dim k=ff
+    after_layer
   end
 end
 

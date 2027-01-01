@@ -337,6 +337,9 @@ mem_new:
         add     x9, x9, #0x1ff, lsl #12
         add     x9, x9, #0xfff
         and     x9, x9, #~0x1fffff
+        .ifdef  VA_GAP                          // (for a test: nothing lies behind a buffer, so a launch that goes past its end shows)
+        add     x9, x9, #0x200, lsl #12
+        .endif
         stg     x9, g_va
 mem_at:
         enter

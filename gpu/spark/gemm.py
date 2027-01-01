@@ -282,6 +282,8 @@ def right(kind, m, k, tokens, facts, results, rnd):
             return []
         both, whole = array.array("f", results[0][1]), len(results) == 3
         q, s = (array.array("b", results[1][1]), array.array("f", results[2][1])) if whole else ((), (0.0,))
+        if not math.isfinite(sum(both)) or not math.isfinite(sum(s)):       # (max() below loses a NaN)
+            return [("today's two, Q4_K and SwiGLU", math.inf, None)] + [("the new one", math.inf, None)] * whole
         worst = off = 0.0
         large = max(map(abs, s)) * 127
         for r in rows:
@@ -373,7 +375,7 @@ def one(folder, kind, m, k, tokens, runs, go, rnd):
             if not gs:
                 return status
             say("  what ended before that:")
-        elif len(gs) != sum(g[3] for g in p.graphs) or any(len(b) != n for (_, b), (_, n) in zip(results, out)):
+        elif len(gs) != sum(g[3] for g in p.graphs) or [len(b) for _, b in results] != [n for _, n in out]:
             say("  the profile or the results are not whole")
             return 5
     finally:

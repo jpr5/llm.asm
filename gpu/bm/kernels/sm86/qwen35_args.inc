@@ -154,7 +154,7 @@ f35_new:
     je .r                               ; (ZF)
     cmp eax,[rcx]
     jne .n
-    mov edx,[rel ops_ctx+OC_SMS]
+    mov edx,[rel g_card]
     cmp edx,[rcx+4]
     jne .n
     or edx,1
@@ -487,6 +487,11 @@ p_glu_kq:
 .r: ret
 
 p_delta_hk:                             ; the kernels take key head h & (hk - 1)
+    cmp dword [rdi+OPA_ROWS],1
+    jbe .any
+    cmp dword [rdi+OPA_A3+12],NO_ACT    ; (a chunk of rows with A6 is Qwen4's, [beta | alpha]: p_delta_q4)
+    jne p_delta_no
+.any:
     mov ecx,[rdi+DTA_NQK]
     xor eax,eax
     test ecx,ecx
@@ -499,6 +504,9 @@ p_delta_pfh:                            ; k_delta128_prefill: B >= 16
     xor eax,eax
     cmp dword [rdi+OPA_ROWS],16
     jae p_delta_hk
+    ret
+p_delta_no:
+    xor eax,eax
     ret
 p_delta_pf:                             ; and the gates' kernel: hv a power of 2
     mov ecx,[rdi+DTA_NV]
@@ -527,10 +535,12 @@ p_f32mv:
 
 ; the gated attention's rows (Qwen3.5: q and its gate interleaved, the output
 ; times sigmoid(gate)); Qwen3's take other rows (moe_args.inc)
-p_qgate:
-    xor eax,eax
-    test dword [rdi+ATA_FLAGS],ATF_QGATE
-    setnz al
+p_qgate:                                ; (its kernel norms q and k whatever the flags say)
+    mov eax,[rdi+ATA_FLAGS]
+    not eax
+    test eax,ATF_QGATE | ATF_QKNORM
+    setz al
+    movzx eax,al
     ret
 p_gated:                                ; and whole groups of query heads (q_attn_common), and every
     call q4_lists                       ; cell: past Qwen4's dense positions its lists' row alone
@@ -638,47 +648,6 @@ p_stripes:
 %define IMMA_Q  OC_Q8X
 %define IMMA_SC OC_Q8X_SC
 %define KQ_SS   OC_Q8X_SS
-
-; k_q8_planar (prepare_imma_weights): W = the copy, W1 = the file's rows; in
-; place (W = W1): into the scratch (W2), then k_copy16 over the file's rows
-q_planar:
-    A64 0x00, [rsi+OPA_W]
-    A64 0x08, [rsi+OPA_W1]
-    A32 0x10, [rsi+OPA_K]
-    A32 0x14, [rsi+OPA_WSTRIDE]
-    mov eax,[rsi+OPA_K]
-    shr eax,8
-    mov edx,[rsi+OPA_M]
-    QGRID eax, edx, 1
-    mov rax,[rsi+OPA_W]
-    cmp rax,[rsi+OPA_W1]
-    jne .r
-    push rbx
-    mov rbx,rsi
-    A64 0x00, [rbx+OPA_W2]
-    lea rsi,[rel k_copy16]
-    mov edx,24
-    mov ecx,0x400
-    mov r8d,256
-    mov r9d,9
-    mov r10d,4096
-    call q_new
-    test rax,rax
-    jz .p
-    lea rdi,[rax+256]
-    A64 0x00, [rbx+OPA_W2]
-    A64 0x08, [rbx+OPA_W]
-    mov ecx,[rbx+OPA_M]
-    imul ecx,[rbx+OPA_WSTRIDE]
-    shr ecx,4
-    mov [rdi+QA(0x10)],ecx
-    add ecx,255
-    shr ecx,8
-    mov [rax+12*4],ecx
-    mov dword [rax+13*4],1
-    mov dword [rax+14*4],1
-.p: pop rbx
-.r: ret
 
 ; emit_decode_quant
 q_quant1:
@@ -1990,8 +1959,8 @@ q35_tail_batch:
 
 ; pack_forms: the one-row Q8_1 form and the GGUF-block GEMMs' FMT_Q8XS
 q35_forms:
-%ifdef SASS_SM120
-    call x_lists                        ; (Q6_K experts: moe120_rows.inc)
+%ifndef X_NO_Q8X
+    call x_lists                        ; (Blackwell: Q6_K experts, moe120_rows.inc; every pack: Q8_0 ones, p_xmg8)
     test eax,eax
     mov eax,FMT_Q8_1 | FMT_Q8XS | FMT_Q8E
     jnz .r
@@ -1999,9 +1968,9 @@ q35_forms:
     mov eax,FMT_Q8_1 | FMT_Q8XS
 .r: ret
 
-; pack_derive: every 2-D Q8_0 layer matrix with K <= 8192 (Qwen4's hyper-
-; connection rows; upstream's limit is 4096), K % 256 == 0, and Qwen4's
-; output_hc_* ones, as planar rows (upstream qwen35's prepare_imma_weights:
+; pack_derive: every 2-D Q8_0 layer matrix with K <= 32768 (Qwen3.8-27B's
+; ffn_down has 17,408; upstream's limit is 4096), K % 256 == 0, the head and
+; Qwen4's output_hc_* ones, as planar rows (upstream qwen35's prepare_imma_weights:
 ; k_q8_planar), in place of the file's (the same bytes a row: ecx 1), where
 ; upstream keeps both
 q35_derive:
@@ -2009,7 +1978,7 @@ q35_derive:
     cmp dword [rdi+TR_TYPE],WT_Q8_0
     jne .r
     mov rcx,[rdi+TR_NE0]
-    cmp rcx,8192
+    cmp rcx,32768                       ; (Qwen3.8-27B's ffn_down has 17,408)
     ja .r
     test ecx,255
     jnz .r
@@ -2019,6 +1988,9 @@ q35_derive:
     cmp dword [rcx],'blk.'
     je .mat
     mov rdx,'output_h'
+    cmp [rcx],rdx
+    je .mat
+    mov rdx,'output.w'
     cmp [rcx],rdx
     jne .r
 .mat:

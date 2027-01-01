@@ -1,0 +1,68 @@
+# What the kernels of the GPU packs read of a model's weights: scripts/gpu/test_launch_types.py holds every launch against it.
+# A kernel's name (a regular expression for all of it, without q35_ and ma_; the first line that fits counts), the packs (* all), the forms
+# it reads, and after > those that it writes at load.  Written from the kernels, not from what an engine starts.  A kernel without a line is a failure.
+# Forms: Q8 rows of int8, then their scales as fp16; Q4, Q6 the pack's own rows of Q4_K and Q6_K; X.file the file's blocks; Q50 Q5_0 rows in five bits.
+# ?: the rows may also be some that another kernel made of the file's a moment before.  -: no weights at all.
+# --- rows made at load, or for a few launches
+k_x_cv_q4k	*	Q4>Q8
+k_x_cv_q4kg	*	Q4_K.file>Q4
+k_x_cv_q5kg?	*	Q5_K.file>Q8
+k_x_cv_q5r	*	Q8>Q50
+k_x_cv_q6k	*	Q6>Q8
+k_x_cv_q6kg	*	Q6_K.file>Q8
+k_x_cv_bf16	*	BF16>Q8
+k_x_cvf_q5kg	*	Q5_K.file
+k_x_cvf_q6kg	*	Q6_K.file
+k_x_cv[fg]_iq4xs	*	IQ4_XS.file
+k_x_ip_q80	*	Q8_0.file>Q8
+k_copy16	*	->Q8
+k_q8_planar	*	Q8_0.file>Q8
+# --- products, embeddings and experts: the name says it
+k_\w*(iq4_?xs|iq4_si)\w*	*	IQ4_XS.file
+k_\w*iq4nl\w*	*	IQ4_NL.file
+k_\w*mxs?(_ge)?	*	MXFP4 F32
+k_\w*_nv	*	NVFP4
+k_\w*q40	*	Q4_0
+k_\w*q50	*	Q50
+k_\w*q51	*	Q5_1
+k_\w*(kq4g|q4kg|_q4g|q4ka|q4ke|q4kp)\w*	*	Q4_K.file
+k_\w*(kq5g|q5kg|_q5g|q5a)\w*	*	Q5_K.file
+k_\w*(kq6g|q6kg)\w*	*	Q6_K.file
+q35_k_\w*(q4_?k)\w*	*	Q4_K.file
+q35_k_\w*(q5_?k)\w*	*	Q5_K.file
+(q35|ma)_k_\w*(q6_?k)\w*	*	Q6_K.file
+k_\w*(kq4_|q4_?k)\w*	*	Q4
+k_\w*(kq6_|kq6r_|q6_?k)\w*	*	Q6
+k_x_embed_q4f	*	Q4
+k_x_(ge|gs|gw|gl)_q80[aeh]?	*	Q8?
+k_embed_q8_fast	*	Q8_0.file
+k_x_dot_q8[fg]	*	Q8_0.file
+k_embed(_batch|_dequant)	*	Q8
+k_\w*(q8_0|q80|k80|q8_planar|q8_dp4a)\w*	*	Q8
+k_moe_gate_up_dp4a(_a)?	*	Q4_K.file
+# --- weights that are floats: norms, small matrices, routers, biases, convolutions
+k_(x_)?dot_f32\w*	*	F32
+k_(gemm|gemv)_f32\w*	*	F32
+k_router_gemv2048	*	F32
+k_x_(go_|nm_)?rdots\w*	*	F32
+k_x_ple_(conv|hist)|k_ple_conv_add	*	F16
+k_x_ple_gate|k_ple_gate_bcast	*	-
+k_x_i(q|pool)	*	F32
+k_x_i(score|sel)	*	-
+k_x_norm_mul	*	-
+k_\w*(norm|rope)\w*	*	F32
+k_(x_|fx_)?q4_(delta_gates|lgates|gnorm_sig)|k_fx_q4_lgates	*	F32
+k_delta_gates\w*|k_delta128_fast|k_x_gate(35|4)	*	F32
+k_x_gate_(add|fma)1?|k_gate_add	*	F32
+k_x_c(onv|state)\w*|k_conv4\w*	*	F32
+k_x_ssm_(dt|scan|scanp)	*	F32
+k_x_(add_bias|go_act|gm_pin|moe_sum_r|moe_sumb|nm_route)|k_fx_sum	*	F32
+k_(h_attn_(1|1b|1bw|w)|x_attn_bwk?_h64)	*	F32
+k_h_quant_q8	*	F32?
+k_x_(attn_ic|ink_\w+)	*	F32?
+# --- AMD's (which makes Q8_0 rows with it, too)
+k_embed	gfx	Q8 Q4 Q6>Q8
+# --- no weights
+k_\w*(attn|att128|att256|atk|flash256|causal_gqa)\w*	*	-
+k_\w*(argmax|swiglu|geglu|quant|copy|fixup|last|bucket|tiles|scatter_add|moe_sums?|sgate|act2?|hc_\w+|route|router_topk\w*|softcap|scale|xst|fill|sums_batch|rt_rows)\w*	*	-
+k_\w*(moe_rt_split|iscore|isel|delta\w*|ssm_mul|f16p|addto|pgate|relu2|slots|steer|fin)	*	-

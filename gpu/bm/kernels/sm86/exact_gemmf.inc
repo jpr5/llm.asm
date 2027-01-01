@@ -333,7 +333,7 @@
     XGL_E 4, S_IADD3_I  (128 + _ew), (128 + _ew), 0x60606060, RZ, CTRL_ALU((1 + 5 * (_ew / 3)))     ; less 32: no carry
     XGL_E 4, S_LOP3_I   (128 + _ew), (128 + _ew), 0x80808080, LOP3_XOR, CTRL_ALU((1 + 5 * (_ew / 3)))        ; between bytes
     XGL_E 4, S_LOP3_R   (132 + _ew), (128 + _ew), 39, LOP3_AND, CTRL_ALU(1)    ; the second sixteen's
-    XGL_E 4, S_LOP3_R   (128 + _ew), (128 + _ew), 38, LOP3_AND, CTRL_ALU((1 + 5 * (_ew / 3)))
+    XGL_E 4, S_LOP3_R   (128 + _ew), (128 + _ew), 38, LOP3_AND, CTRL_ALU(PAD120((1 + 5 * (_ew / 3)), (_ew / 3)))
     XGL_E (XGF_N >> 1), S_IMMA_16832_S8 (136 + 32 / XGF_N * _ew), (128 + 4 * (_ew * 4 / XGF_N)), (_cb + 2 * (_ew & (XGF_N >> 3))), 255, CTRL_ALU(2)
     XGL_E XGF_N, S_FMUL_R (152 + _ew), (120 + ((_ew >> 1) & 1)), (_xb + 2 * (_ew >> 2) + (_ew & 1)), CTRL_ALU(1)
     XGF_PAD
@@ -375,9 +375,9 @@
     S_NOP               CTRL_WAIT((1 << ((%2) & 1)), 1)
     %if (%2) & 1
     XGL_E 4, S_SHF_R_U32_I (128 + _ew), (_wr + _ew), 4, CTRL_ALU((1 + 5 * (_ew / 3)))
-    XGL_E 4, S_LOP3_I   (128 + _ew), (128 + _ew), 0x0f0f0f0f, LOP3_AND, CTRL_ALU((1 + 5 * (_ew / 3)))
+    XGL_E 4, S_LOP3_I   (128 + _ew), (128 + _ew), 0x0f0f0f0f, LOP3_AND, CTRL_ALU(PAD120((1 + 5 * (_ew / 3)), (_ew / 3)))
     %else
-    XGL_E 4, S_LOP3_I   (128 + _ew), (_wr + _ew), 0x0f0f0f0f, LOP3_AND, CTRL_ALU((1 + 5 * (_ew / 3)))
+    XGL_E 4, S_LOP3_I   (128 + _ew), (_wr + _ew), 0x0f0f0f0f, LOP3_AND, CTRL_ALU(PAD120((1 + 5 * (_ew / 3)), (_ew / 3)))
     %endif
     XGL_E (XGF_N >> 2), S_IMMA_16832_S8 (136 + 4 * _ew), 128, (_cb + 2 * _ew), R4, CTRL_ALU(2)
     ; output e of tokens' tile n: row g + 8 (e >> 1), token 2 t + (e & 1) + 8 n
@@ -745,11 +745,11 @@ align 256
     S_END_KERNEL
 %endmacro
 
-%ifndef SASS_SM120                      ; (no row of that build takes them yet)
+%ifndef SASS_SM120                      ; (Blackwell: what slots120_rows.inc takes)
 XGF k_x_gf_q4k, 0, 8
-XGF k_x_gf_q6k, 1, 8
 XGF k_x_gf_q80, 2, 8
+%endif
+XGF k_x_gf_q6k, 1, 8
 XGF k_x_gf8_q4k, 0, 4
 XGF k_x_gf8_q6k, 1, 4
 XGF k_x_gf8_q80, 2, 4
-%endif

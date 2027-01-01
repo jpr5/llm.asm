@@ -7,7 +7,6 @@ extern t_has_type
 extern k_embed_dequant, k_embed_batch, k_matvec_q8_0, k_matvec_q8_0_4w
 extern k_gemm_imma_q8_0, k_gemm_imma_64x128_q8_0, k_gemm_imma_16x16_sk4_q8_0
 
-%define ATF_NOT_PLAIN   (ATF_BIAS | ATF_PAIRS | ATF_QGATE | ATF_GATE)
 
 ; the fused decode attention with the biases: a_attn's bank, then the q, k,
 ; v bias VAs where the dense engine puts them (gpu_model.asm BIAS_POINTERS
@@ -48,17 +47,25 @@ p_attn_pair_bias:
     jne p_dense_no
     jmp p_attn_pair_any
 
-; a chunk's RoPE with the biases and nothing else
+; a chunk's RoPE with the biases and nothing else: its kernel reads q's, k's and v's as one vector
 p_rope_bias:
     mov ecx,[rdi+ATA_FLAGS]
     and ecx,ATF_NOT_PLAIN
     cmp ecx,ATF_BIAS
     jne p_dense_no
-p_head_128:
-    xor eax,eax
-    cmp dword [rdi+ATA_HDIM],128
-    sete al
-    ret
+    mov ecx,[rdi+ATA_NH]
+    imul ecx,[rdi+ATA_HDIM]
+    shl rcx,2
+    add rcx,[rdi+ATA_BIAS]
+    cmp rcx,[rdi+ATA_BIAS+8]
+    jne p_dense_no
+    mov eax,[rdi+ATA_NKV]
+    imul eax,[rdi+ATA_HDIM]
+    shl rax,2
+    add rcx,rax
+    cmp rcx,[rdi+ATA_BIAS+16]
+    jne p_dense_no
+    jmp p_head_128
 
 ; the plain dense rows' RoPE (ops_pack.asm): none of these flags. The dense
 ; engine's RoPE and attention kernels are written for heads of 128; heads of
@@ -128,6 +135,125 @@ a_x_scale:
     mov r8d,[rsi+OPA_ROWS]
     GRID eax,r8w,1
     ret
+
+%if STEERING
+; the models that each GPU has steered (ran.inc): general.architecture, whole names of 15 letters at most; the kind of card, its SMs; the width where only
+; that size of it has run, 0: any; the mode, 0: both.  x_steers(rdi = the call) -> ZF clear: this is one, or rows under test were asked for.  Keeps the registers
+section .data
+align 8
+%macro STEER_ROW 5
+    db %5
+    times ((-($ - x_steer_ran) - 16) % 32 + 32) % 32 db 0
+    dd %1, %2, %3, %4
+%endmacro
+x_steer_ran:
+%ifdef SASS_SM120
+    RAN_STEER120 STEER_ROW
+%else
+    RAN_STEER STEER_ROW
+%endif
+    dq 0
+section .text
+x_steers:
+    test dword [rel ops_mode],PM_XTEST | PM_FTEST
+    jnz .r
+    push rax
+    push rcx
+    push rdx
+    push r8
+    push r9
+    push r10
+    push r11
+%ifdef SASS_SM120
+    mov eax,2
+    cmp qword [rel g_fam_send],0        ; (none in confidential mode)
+    jne .no
+%else
+    call kh_sm89
+%endif
+    lea rcx,[rel x_steer_ran]
+    mov r8d,[rel ops_ctx+OC_SMS]        ; (what may start: cards.inc)
+.l: mov rdx,[rcx]
+    test rdx,rdx
+    jz .no
+    cmp rdx,[rel g_arch_buf]
+    jne .n
+    mov rdx,[rcx+8]
+    cmp rdx,[rel g_arch_buf+8]
+    jne .n
+    cmp eax,[rcx+16]
+    jne .n
+    cmp r8d,[rcx+20]
+    jne .n
+    mov edx,[rcx+28]
+    test edx,edx
+    jz .any
+    mov r9d,1                           ; exact mode, 2: fast
+    test dword [rel ops_mode],PM_EXACT
+    jnz .mode
+    inc r9d
+.mode:
+    cmp edx,r9d
+    jne .n
+.any:
+    mov edx,[rcx+24]
+    test edx,edx
+    jz .yes
+    cmp edx,[rdi+OPA_K]
+    je .yes
+.n: add rcx,32
+    jmp .l
+.no:
+    xor r8d,r8d
+.yes:
+    test r8d,r8d
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rdx
+    pop rcx
+    pop rax
+.r: ret
+; k_x_steer: rows of whole blocks of 32, K apart, and 1 to 32 directions
+p_x_steer:
+    call x_steers
+    mov eax,0
+    jz .r
+    mov ecx,[rdi+OPA_K]
+    test ecx,ecx
+    jz .r
+    test ecx,31
+    jnz .r
+    mov ecx,[rdi+STA_COPIES]            ; one stream, or four copies of it
+    test ecx,ecx
+    setz al
+    cmp ecx,4
+    sete cl
+    or al,cl
+.r: ret
+a_x_steer:
+    mov rax,[rsi+OPA_IN_VA]
+    mov [rdi+0x160],rax
+    mov rax,[rsi+STA_SETS]
+    mov [rdi+0x168],rax
+    mov rax,[rsi+STA_ROWS]
+    mov [rdi+0x170],rax
+    mov rax,[rsi+STA_SCALE]
+    mov [rdi+0x178],rax
+    mov rax,[rsi+OPA_OUT_VA]
+    mov [rdi+0x180],rax
+    mov eax,[rsi+OPA_K]
+    mov [rdi+0x188],eax
+    mov r8d,[rsi+OPA_ADD]
+    shl r8d,3
+    mov eax,[rsi+STA_COPIES]            ; (4: 16)
+    lea r8d,[r8+rax*4]
+    mov [rdi+0x18c],r8d
+    mov r8d,[rsi+OPA_ROWS]
+    GRID r8d,1,1
+    ret
+%endif
 
 ; ---------------------------------------------------------------------------
 ; Q5_K matrices (Phi-4-mini's q|k|v): the pack's rows are the GGUF blocks
@@ -265,18 +391,14 @@ a_mv80_c:
 
 ; the prompt GEMMs on the FMT_Q8 rows (.p_gemm_q8's tile choice): 16 x 16
 ; split-K 4 for B <= 32, or M <= 1024 and B <= 192; 64 x 128 for B > 64
-; with (M / 64)(B_pad / 128) >= 40 tiles; 64 x 64 otherwise. They write rows
-; of M: no row for a wider LDY
-g80_m:                                  ; -> ZF: rows of M
-    mov ecx,[rdi+OPA_LDY]
-    test ecx,ecx
-    jz .r
-    cmp ecx,[rdi+OPA_M]
-.r: ret
+; with (M / 64)(B_pad / 128) >= 40 tiles; 64 x 64 otherwise. Their M is the
+; step from a row of the output to the next and nothing else (the grid has the
+; rows of W): LDY, for q beside k and v, or gate beside up, of other types.
+; K: one that the FMT_Q8 rows' makers take (p_w256)
 p_g80_16:
     xor eax,eax
-    call g80_m
-    jnz .r
+    cmp dword [rdi+OPA_K],256
+    jb .r
     test dword [rdi+OPA_M],15
     jnz .r
     test dword [rdi+OPA_K],127
@@ -292,8 +414,8 @@ p_g80_16:
 .r: ret
 p_g80_128:
     xor eax,eax
-    call g80_m
-    jnz .r
+    cmp dword [rdi+OPA_K],256
+    jb .r
     test dword [rdi+OPA_M],63
     jnz .r
     test dword [rdi+OPA_K],31
@@ -314,8 +436,8 @@ p_g80_128:
 .r: ret
 p_g80_64:
     xor eax,eax
-    call g80_m
-    jnz .r
+    cmp dword [rdi+OPA_K],256
+    jb .r
     test dword [rdi+OPA_M],63
     jnz .r
     test dword [rdi+OPA_K],31
@@ -363,7 +485,11 @@ a_g80_c:
     mov [rdi+0x178],rax
     mov rax,[rdx+OC_STATE]
     mov [rdi+0x180],rax
+    mov eax,[rsi+OPA_LDY]
+    test eax,eax
+    jnz .ld
     mov eax,[rsi+OPA_M]
+.ld:
     mov [rdi+0x188],eax
     mov eax,[rsi+OPA_K]
     mov [rdi+0x18c],eax

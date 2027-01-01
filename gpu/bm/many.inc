@@ -9,7 +9,6 @@
 ;                 each request that writes, and beside them a piece of the prompt that came first.  A longer rest of that
 ;                 prompt is read alone, up to MS_TURN ids, and the others write in the pass after it
 ;   many_prompt   its request ends once its prompt is read
-;   many_full     a request that ended for its length did so because the context was full
 ;
 ; A request ends as engine_step's does: GR_DONE, GR_STATUS, GR_STOP and the rest in its GR_*.  Its callbacks are GR_EMIT and
 ; GR_RESULT; nothing polls: the host looks for frames between two passes.  SCORE and POINT run alone, through
@@ -27,7 +26,9 @@
 %define MS_STEP         72
 %define MS_SHOW         80
 %define MS_PIECE        88
-%define MS_TURN         96
+%define MS_TURN         96              ; (and MS_BACK, MS_GUESSES, MS_DRAFT, MS_GUESS: many_guess.inc)
+%define MS_FELL         120             ; u32: requests at a time that have kernels, where the memory was divided for more
+%define MS_WANT         144             ; u32: 1: this host guesses from the text
 
 %define MANY_MAX        16
 %define MANY_PIECE      64              ; a prompt's ids in a pass beside requests that write
@@ -51,7 +52,9 @@
 %define ML_LPN          100             ; u32 bytes of ML_LP: the log-probabilities of ML_TOK, 0: none asked for
 %define ML_LP           104             ; as FE_LOGPROBS made them while its logits were on the host
 %define ML_UNSENT       112             ; u32 1: ML_TOK has not gone out (a request that waits while a prompt is read alone keeps it)
-%define ML_SIZE         120
+%define ML_OVER         116             ; u32 1: its request is over: rq_slot_end clears the record when the pass is
+%define ML_NALL         120             ; the ids that its request can have written to ML_IDS (rq_count)
+%define ML_SIZE         128
 %define ML_LP_MAX       8192            ; (20 of 16 + 255 bytes and 24)
 %define ML_FREE         0
 %define ML_READS        1
@@ -81,7 +84,8 @@ many_init:
     mov r12d,eax
     lea rbx,[rel g_many]
 .slot:
-    mov edi,FRAME_MAX * 4 + 4096
+    mov rdi,[rel g_frame_max]
+    lea rdi,[rdi*4+4096]
     call plat_alloc
     test rax,rax
     jz .no
@@ -104,6 +108,7 @@ many_init:
     dec r12d
     jnz .slot
 .ok:
+    call mg_init
     xor eax,eax
     jmp .r
 .no:
@@ -113,6 +118,17 @@ many_init:
     pop r12
     pop rbx
     ret
+
+; engine_fell() -> eax = the requests at a time to start with once more: the model has no kernels for as many as its memory was divided for, and with
+; fewer each has a longer context.  0: it's right as it is
+engine_fell:
+    xor eax,eax
+    mov rcx,[rel g_ms]
+    test rcx,rcx
+    jz .r
+    mov rcx,[rcx+MS_FELL]
+    mov eax,[rcx]
+.r: ret
 
 ; ml_of(edi = slot) -> rax = its record; keeps the rest
 ml_of:
@@ -140,9 +156,10 @@ many_open:
     mov r14,rax
     mov eax,PWE_BUSY
     cmp dword [r14+ML_STATE],ML_FREE
-    jne .r
+    jne .back
     cmp qword [rel g_req],0             ; (a SCORE that runs alone)
-    jne .r
+    jne .back
+    call rq_new
     lea rcx,[rel s_embed_only]
     cmp byte [rel g_embed],0
     jne .why
@@ -159,6 +176,15 @@ many_open:
     mov r8d,1
     call seg_parse
     mov [rel g_ids],r15
+    push rax
+    push rax
+    call rq_count                       ; they are the slot's
+    mov [r14+ML_NALL],rcx
+    xor eax,eax
+    mov [rel rq_ids],rax
+    mov [rel rq_more],rax
+    pop rax
+    pop rax
     test eax,eax
     jnz .r
     mov rdi,[r14+ML_REC]                ; its bias and its grammar
@@ -235,8 +261,18 @@ many_open:
     mov [r14+ML_CAME],rax
     mov [r14+ML_REQ],rbx
     mov dword [r14+ML_STATE],ML_READS
+    call mg_open
     xor eax,eax
-.r: pop r15
+.r: mov r15d,eax                        ; the slot has what it needs of the record, or nothing of the request stays
+    call rq_end
+    test r15d,r15d
+    jz .taken
+    mov rbx,r14
+    call rq_slot_end
+.taken:
+    mov eax,r15d
+.back:
+    pop r15
     pop r14
     pop r13
     pop r12
@@ -260,12 +296,6 @@ many_prompt:
     mov dword [rax+ML_FULL],0
     ret
 
-; many_full(edi = slot) -> eax 1: its answer's length was the context's
-many_full:
-    call ml_of
-    mov eax,[rax+ML_FULL]
-    ret
-
 ; ml_end(rbx = slot's record, r12d = GS_*, ecx = GEN_*): its request is over
 ml_end:
     mov rdx,[rbx+ML_REQ]
@@ -277,8 +307,15 @@ ml_end:
     mov rax,[rbx+ML_DECODE]
     mov [rdx+GR_DECODE_NS],rax
     mov dword [rdx+GR_DONE],1
+    cmp r12d,GS_LENGTH
+    jne .not_full
+    cmp dword [rbx+ML_FULL],0
+    je .not_full
+    mov dword [rdx+GR_WSTOP],PWS_CTX_FULL   ; its length was the context's
+.not_full:
     mov dword [rbx+ML_STATE],ML_FREE
     mov qword [rbx+ML_REQ],0
+    mov dword [rbx+ML_OVER],1           ; (many_step: the pass at hand still counts its guesses)
     ret
 
 ; ml_send(rbx = a slot that writes): the token it chose to its client, as engine_step sends one; or its end
@@ -290,7 +327,7 @@ ml_send:
     mov r12d,GS_CANCELLED
     mov ecx,GEN_NOT_FINITE
     cmp r13d,-1
-    je .end
+    je .odd
     mov ecx,GEN_FAILED
     cmp r13d,TOK_FAILED
     je .end
@@ -324,10 +361,12 @@ ml_send:
     mov edi,r13d
     call [rax+FE_PIECE]
     mov rsi,rax
-    mov r8,[rbx+ML_REQ]
-    mov rdi,[r8+GR_CTX]
+    mov r8,rax                          ; (and as the model wrote them: the same, no template's filter here)
+    mov r9,rdx
+    mov r10,[rbx+ML_REQ]
+    mov rdi,[r10+GR_CTX]
     mov ecx,r13d
-    call [r8+GR_EMIT]
+    call [r10+GR_EMIT]
     mov r12d,GS_CANCELLED
     test rax,rax
     jnz .ok_end
@@ -344,6 +383,9 @@ ml_send:
     pop r13
     pop r12
     ret
+.odd:
+    call engine_odd                     ; (prove.inc; keeps ecx)
+    jmp .end
 
 ; ml_choose(rbx = a slot's record, edi = its row in the pass, eax = the GPU's own choice): ML_TOK
 ml_choose:
@@ -354,7 +396,10 @@ ml_choose:
     mov r13d,eax
     mov rdi,[rbx+ML_REC]
     cmp dword [rdi+FR_HOST],0
-    je .has
+    jne .look
+    test r13d,r13d                      ; (choose looks at the logits behind the GPU's own 0)
+    jnz .has
+.look:
     mov edi,r12d                        ; its logits
     mov rax,[rel g_ms]
     mov rax,[rax+MS_SHOW]
@@ -403,7 +448,7 @@ many_step:
     push r13
     push r14
     push r15
-    sub rsp,56                          ; [rsp] writers, +4 the piece's ids, +8 its slot's record, +16 clock, +24 busy
+    sub rsp,56                          ; [rsp] writers, +4 the piece's ids, +8 its slot's record, +16 clock, +24 busy, +28 rows
     ; ---- what was chosen goes out; who ends
     xor ebp,ebp
 .out:
@@ -534,10 +579,16 @@ many_step:
     mov rdx,[r15+MS_PC_SLOT]
     mov [rdx],r13d
 .run:
+    mov edi,[rsp]                       ; and what is guessed behind the writers' tokens (many_guess.inc)
+    xor esi,esi
+    cmp [rsp+4],esi
+    setne sil
+    call mg_add
+    mov [rsp+28],eax                    ; rows
     call plat_clock_ns
     mov [rsp+16],rax
     mov byte [rel g_lost],0
-    mov edi,[rsp]
+    mov edi,[rsp+28]
     mov rax,[r15+MS_STEP]
     call call_es
     mov r12d,eax                        ; -1: nobody in it has a token
@@ -550,7 +601,7 @@ many_step:
 .tok:
     cmp ebp,[rsp]
     jae .toks
-    mov rdx,[r15+MS_ROW]
+    lea rdx,[rel mg_who]
     mov edi,[rdx+rbp*4]
     call ml_of
     mov rbx,rax
@@ -560,10 +611,12 @@ many_step:
     mov dword [rbx+ML_UNSENT],1
     test r12d,r12d
     jnz .tok_n
-    mov edi,ebp
+    lea rcx,[rel mg_first]
+    mov edi,[rcx+rbp*4]
     mov rdx,[r15+MS_OUT]
-    mov eax,[rdx+rbp*4]
+    mov eax,[rdx+rdi*4]
     call ml_choose
+    call mg_more
 .tok_n:
     inc ebp
     jmp .tok
@@ -598,7 +651,21 @@ many_step:
     jmp .r
 .idle:
     xor eax,eax
-.r: add rsp,56
+.r: mov [rsp+24],eax
+    xor ebp,ebp                         ; whose request is over: the one end of a slot
+.over:
+    mov edi,ebp
+    call ml_of
+    mov rbx,rax
+    cmp dword [rbx+ML_OVER],0
+    je .over_n
+    call rq_slot_end
+.over_n:
+    inc ebp
+    cmp ebp,[rel g_nslots]
+    jb .over
+    mov eax,[rsp+24]
+    add rsp,56
     pop r15
     pop r14
     pop r13
@@ -608,12 +675,13 @@ many_step:
     ret
 
 section .data
-align 4
+align 8
+g_ms:           dq 0                    ; the runtime's ops_slots, functions among them
 g_nslots:       dd 1
 g_turn:         dd 0                    ; 1: the last pass was a prompt's alone, while others wait to write
 section .bss
 alignb 8
-g_ms:           resq 1                  ; the runtime's ops_slots
 g_came:         resq 1
 g_many:         resb ML_SIZE * MANY_MAX
 section .text
+%include "many_guess.inc"

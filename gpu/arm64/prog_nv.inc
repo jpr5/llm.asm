@@ -6,10 +6,12 @@
 // The x86-64 form: gpu/bm/runtime/ops/prog.asm.
 //
 //   nv_setup(x0 = program, w1 = the context asked for)
-//   nv_prefill(x0 = ids, w1 = how many) -> w0 = the token chosen after them
-//   nv_step(w0 = token)                 -> w0 = the next one
+//   nv_prefill(x0 = ids, w1 = how many) -> w0 = the token chosen after them, -1: none (out_token)
+//   nv_step(w0 = token)                 -> w0 = the next one, or -1
 //   nv_logits() -> x0 = the last scores, w1 = how many
 //   nv_reset()                             a new conversation
+//   nv_at(w0 = position)                   the next pass starts there (0: a new conversation)
+//   nv_clear()                             nothing of what a pass left is read again
 //   nv_floor(w0 = launches)                a graph of that many that do next to nothing
 // What can't be done ends the program with a message (die, die2).
 // ============================================================================
@@ -42,11 +44,11 @@
         .equ    EXT_RX, 4                       // the extensions (prog.asm): u32 x 3 a RoPE table: rot, freqs, factor
         .equ    EXT_TX, 8                       // u32 x 4 a tensor: its rows' order (4: padded), hd, rot, rows
         .equ    EXT_REQ, 12                     // what the file has to fulfil
+        .equ    EXT_CACHE, 20                   // a context's bytes in a layer
         .equ    NT_SIZE, 64
         .equ    STATE_BYTES, 16384
         .equ    S_IDS, 0x1000                   // the state block: the prompt's ids
         .equ    G_REC, 64                       // a graph's record (enc.s)
-        .equ    CHUNK, 512
 
 .macro  SETG    reg, sym                        // (x17 is lost)
         adrp    x17, \sym
@@ -55,6 +57,10 @@
 .macro  GETW    reg, sym
         adrp    x17, \sym
         ldr     \reg, [x17, :lo12:\sym]
+.endm
+.macro  CHUNKS  to, reg                         // reg, for each token of the longest chunk (x9 is lost)
+        GETW    w9, ops_ctx + OC_MAX_CHUNK
+        mul     \to, \reg, x9
 .endm
 .macro  FRAME   bytes=0                         // x19-x28, and BYTES at sp
         stp     x29, x30, [sp, #-96]!
@@ -90,16 +96,32 @@
         .text
 // mem_need(x0 = bytes) -> x0 = address
 mem_need:
+        LDRG    x9, g_count
+        cbnz    x9, 2f
         stp     x29, x30, [sp, #-16]!
         bl      mem_new
         cbz     x0, 1f
         ldp     x29, x30, [sp], #16
         ret
 mem_need2:
+        LDRG    x9, g_count
+        cbnz    x9, 2f
         stp     x29, x30, [sp, #-16]!
         bl      mem_both
         cbz     x0, 1f
         ldp     x29, x30, [sp], #16
+        ret
+2:      mov     x9, #0xffff                     // (ctx_room) in whole pages, as nvrm.s asks for it; the address is nobody's
+        mov     x10, #0x1fffff
+        lsr     x11, x0, #21
+        cmp     x11, #0
+        csel    x9, x9, x10, eq
+        add     x0, x0, x9
+        bic     x0, x0, x9
+        LDRG    x9, g_counted
+        add     x9, x9, x0
+        SETG    x9, g_counted
+        mov     x0, #0x200000
         ret
 1:      b       stopped                         // (gpu/spark/start.s: where, the driver's status, the queue)
 
@@ -144,7 +166,18 @@ wsel:
         ldr     w10, [x10, #OPA_OP]
         cmp     w10, #OP_EMBED
         b.eq    9f
-1:      ldr     w10, [x12, #NT_LAY2]
+1:      LDRG    x10, g_draft                    // the guessing layer, by exact mode's kernels in fast mode too: the output matrix's
+        cbz     x10, 12f                        // rows as they have them (mine_rows)
+        ldr     w10, [x12, #NT_LAY2]
+        cmp     w10, #LAY_Q4ROWS
+        b.ne    2f
+        mov     x0, x9
+        ldr     w2, [x12, #NT_STRIDE2]
+        mov     w3, #LAY_Q4ROWS
+        cmp     w1, #WT_Q6_K                    // (the dense pack's, whatever they are called here)
+        csel    w3, wzr, w3, eq
+        b       9f
+12:     ldr     w10, [x12, #NT_LAY2]
         cmp     w10, #LAY_Q5ROWS                // a Nemotron's Q5_0 rows in five bits: one token's alone
         b.ne    11f
         cmp     w14, #1
@@ -266,6 +299,11 @@ do_op:
         ldr     x4, [x1, x25, lsl #3]
         madd    x4, x3, x2, x4
         str     x4, [x20, x23]
+        LDRG    x9, dr_noting                   // (a pass over several tokens: draft_nv.inc)
+        cbz     x9, 9f
+        mov     w0, w25
+        mov     x1, x4
+        bl      dr_note
         b       9f
 8:      and     w0, w25, #0x7fffffff            // a RoPE table: cos, or (the top bit) sin
         LADR    x1, g_rocs
@@ -309,18 +347,39 @@ do_op:
         SETG    x0, g_logits
         ldr     w0, [x20, #OPA_M]
         SETG    x0, g_nlogits
+        LDRG    x10, g_pick                     // a row that is no token's isn't a choice, whatever its score (main.s, pickable)
+        cbz     x10, 23f
+        cmp     x0, x10
+        csel    x0, x0, x10, ls
+        str     w0, [x20, #OPA_M]
 23:     mov     w0, #0
-        ldr     w9, [x20, #OPA_OP]              // (lanes order the launches of a card's engine; here they are in one line)
+        ldr     w9, [x20, #OPA_OP]
         cmp     w9, #OP_LANE
-        b.eq    25f
+        b.eq    24f
         mov     x0, x20
         bl      ops_record
+        b       25f
+24:     ldr     w0, [x20, #OPA_M]
+        bl      ops_lane
 25:     cbz     w0, 26f
         mov     x0, #1
         SETG    x0, g_bad                       // the graph can't run
 26:     UNFRAME
-30:     LADR    x0, s_notensor
-        LADR    x1, s_empty
+30:     LDRG    x9, g_prog                      // its name in this layer
+        ldr     w10, [x9, #PH_TR]
+        add     x10, x9, x10
+        add     x10, x10, w25, uxtw #3
+        ldr     w10, [x10]
+        ldr     w11, [x9, #PH_TE]
+        add     x11, x9, x11
+        mov     w12, #12
+        umaddl  x11, w10, w12, x11
+        ldr     w0, [x11]
+        bl      prog_str
+        LDRG    x1, g_L
+        bl      fmt_name
+        LADR    x0, s_notensor
+        LADR    x1, g_namebuf
         bl      die2
 31:     LADR    x0, s_nostate
         bl      die
@@ -466,7 +525,9 @@ acts_mode:
         bl      ops_act_set
         add     x22, x22, #1
         b       1b
-2:      lsl     w0, w20, #1                     // the views go with the old ones
+2:      LDRG    x9, dr_on                       // the views go with the old ones
+        add     w0, w20, w9                     // (dr_copy's two stay)
+        lsl     w0, w0, #1
         bl      ops_acts_keep
         SETG    xzr, g_nviews
 8:      mov     w0, #0
@@ -511,6 +572,44 @@ src_stride:
         mul     x0, x11, x10
         ret     x15
 
+// type_ok(w0 = a tensor's declaration, w1 = a type) -> x0 = 1: the program lists it there.  Leaf
+type_ok:
+        LDRG    x9, g_prog
+        ldr     w10, [x9, #PH_TMASK]
+        add     x10, x9, x10
+        ldr     w10, [x10, w0, uxtw #2]
+        mov     x0, #1
+        cbz     w10, 1f
+        cmp     w1, #WT_MXFP4                   // (in the masks' bit 31)
+        mov     w11, #31
+        csel    w11, w11, w1, eq
+        ccmp    w1, #31, #0, ne
+        lsr     w10, w10, w11
+        and     x0, x10, #1
+        csel    x0, xzr, x0, hs
+1:      ret
+
+// takes(x0 = tensor, w1 = its declaration) -> x0 = 1: the program lists its type there; or it is the guessing layer's, in BF16 where the
+// program takes F32: dr_floats makes those rows
+takes:
+        FRAME
+        mov     x19, x0
+        mov     w20, w1
+        mov     w0, w1
+        ldr     w1, [x19, #TR_TYPE]
+        bl      type_ok
+        cbnz    x0, 9f
+        ldr     w9, [x19, #TR_TYPE]
+        cmp     w9, #WT_BF16
+        b.ne    9f
+        mov     x0, x19
+        bl      of_drafts
+        cbz     w0, 9f
+        mov     w0, w20
+        mov     w1, #WT_F32
+        bl      type_ok
+9:      UNFRAME
+
 // place(x0 = tensor, w1 = its declaration) -> w0: its place among the weights
 place:
         FRAME
@@ -520,20 +619,12 @@ place:
         mov     x21, x1
         ldr     w9, [x21, #NT_STRIDE]
         cbnz    w9, 8f                          // placed already
-        LDRG    x9, g_prog                      // a type the program lists
-        ldr     w10, [x9, #PH_TMASK]
-        add     x10, x9, x10
-        ldr     w10, [x10, w20, uxtw #2]
+        mov     x0, x19
+        mov     w1, w20
+        bl      takes
+        cbz     w0, 9f
         ldr     w0, [x19, #TR_TYPE]
-        cbz     w10, 1f
-        cmp     w0, #WT_MXFP4                   // (in the masks' bit 31)
-        mov     w11, #31
-        csel    w11, w11, w0, eq
-        ccmp    w0, #31, #0, ne
-        b.hs    9f
-        lsr     w10, w10, w11
-        tbz     w10, #0, 9f
-1:      cmp     w0, #WT_IQ4_NL                  // Qwen4's table: it stays in its file's mapping
+        cmp     w0, #WT_IQ4_NL                  // Qwen4's table: it stays in its file's mapping
         b.eq    6f
         LDRG    x11, g_prog
         ldr     w11, [x11, #PH_LAY]
@@ -712,6 +803,8 @@ place_all:
         cbz     w9, 3f                          // follow and are a layer's
         LADR    x9, g_m
         ldr     x27, [x9, #M_NL]
+        LDRG    x9, dr_on                       // (and the layer for guesses)
+        add     x27, x27, x9
 2:      cmp     x24, x20
         b.hs    3f
         madd    x9, x24, x28, x21
@@ -799,6 +892,11 @@ groups:
         ldr     x20, [x9, #M_NT]
 1:      cbz     x20, 9f
         mov     x0, x19
+        LDRG    x9, g_gemma
+        cbz     x9, 11f
+        bl      gemma_group
+        b       8f
+11:
         LADR    x1, n_q
         mov     x2, #13
         bl      named
@@ -817,7 +915,7 @@ groups:
         mov     x3, #1
         mov     x4, #0
         bl      sister
-        cbz     x0, 8f
+        cbz     x0, 8f                          // (only Gemma 4 has layers without v: gemma_group)
         mov     x22, x0
         ldr     w9, [x19, #TR_TYPE]
         ldr     w10, [x21, #TR_TYPE]
@@ -857,6 +955,98 @@ groups:
         sub     x20, x20, #1
         b       1b
 9:      UNFRAME
+// gemma_group(x0 = tensor): Gemma 4's rows of the same table (gpu/bm/runtime/ops/prog.asm, mark_gemma): q, k and v as the file
+// has them where all are Q4_K; v in Q6_K beside Q4_K q and k in a sliding-window layer alone (heads of key_length_swa); no
+// Q6_K attn_output, ffn_gate or ffn_up.  A layer without a v of its own has q and k
+gemma_group:
+        FRAME
+        mov     x19, x0
+        LADR    x1, n_out
+        mov     x2, #18
+        bl      named
+        cbnz    x0, 6f
+        mov     x0, x19
+        LADR    x1, n_up0
+        mov     x2, #13
+        bl      named
+        cbnz    x0, 6f
+        mov     x0, x19
+        LADR    x1, n_gate
+        mov     x2, #15
+        bl      named
+        cbz     x0, 1f
+        mov     x0, x19
+        mov     x1, #11                         // "gate.weight" -> "up.weight"
+        LADR    x2, n_up
+        mov     x3, #9
+        mov     x4, #1
+        bl      sister
+        cbz     x0, 9f
+        mov     x21, x0
+        mov     x22, #0
+        ldr     w9, [x19, #TR_TYPE]
+        ldr     w10, [x21, #TR_TYPE]
+        cmp     w9, w10
+        b.eq    6f
+        b       5f
+1:      mov     x0, x19
+        LADR    x1, n_q
+        mov     x2, #13
+        bl      named
+        cbz     x0, 9f
+        mov     x0, x19
+        mov     x1, #8
+        LADR    x2, n_k1
+        mov     x3, #1
+        mov     x4, #0
+        bl      sister
+        cbz     x0, 9f
+        mov     x21, x0
+        mov     x0, x19
+        mov     x1, #8
+        LADR    x2, n_v1
+        mov     x3, #1
+        mov     x4, #0
+        bl      sister
+        mov     x22, x0                         // v, or 0
+        ldr     w9, [x19, #TR_TYPE]
+        ldr     w10, [x21, #TR_TYPE]
+        cmp     w9, w10
+        b.ne    5f
+        cmp     w9, #WT_Q6_K                    // all Q6_K: read as Q8_0 rows
+        b.eq    5f
+        cbz     x22, 9f
+        ldr     w11, [x22, #TR_TYPE]
+        cmp     w9, w11
+        b.eq    9f
+        cmp     w9, #WT_Q4_K
+        ccmp    w11, #WT_Q6_K, #0, eq
+        b.ne    5f
+        LADR    x0, s_hswa                      // beside a Q6_K v: a sliding-window layer
+        bl      gguf_meta_at
+        mov     x23, x0
+        LADR    x0, s_nhead
+        bl      gguf_meta_at
+        orr     x9, x0, x23                     // (numbers of 32 bits, whatever type the file has them in)
+        lsr     x9, x9, #32
+        cbnz    x9, 5f
+        mul     x9, x0, x23
+        ldr     x10, [x19, #TR_NE1]
+        cmp     x9, x10
+        b.eq    9f
+5:      mov     x0, x21
+        bl      only2
+        cbz     x22, 7f
+        mov     x0, x22
+        bl      only2
+        b       7f
+6:      ldr     w9, [x19, #TR_TYPE]
+        cmp     w9, #WT_Q6_K
+        b.ne    9f
+7:      mov     x0, x19
+        bl      only2
+9:      UNFRAME
+
 only2:  mov     x15, x30
         bl      nt_of
         mov     w9, #1
@@ -898,8 +1088,11 @@ alt_rows:
         UNFRAME
 4:      LDRG    x9, g_round                     // fast mode: the others as the file has them
         cbnz    x9, 8f
+5:      mov     x0, x19                         // the guessing layer's: exact mode's rows in both modes
+        bl      of_drafts
+        mov     w9, w0
         mov     x0, x19
-5:
+        cbnz    w9, 1f
         LDRG    x9, g_round
         cbz     x9, 1f
         GETW    w9, ops_ctx + OC_FAM            // fast mode reads the file's own; Qwen3.5: a layer's Q8_0 rows
@@ -925,12 +1118,10 @@ alt_rows:
         b.hi    8f
         tst     x9, #255
         b.ne    8f
-        LDRG    x9, g_moe                       // with experts: exact mode's rows (gen.py, MOE), but for alpha and beta
-        cbz     x9, 11f
-        ldr     x9, [x19, #TR_NE1]
+        ldr     x9, [x19, #TR_NE1]              // exact mode's rows (gen.py, MOE), but for alpha and beta
         cmp     x9, #64
         b.hi    12f
-11:     ldp     x9, x10, [x19]
+        ldp     x9, x10, [x19]
         cmp     x10, #10
         b.lo    8f
         ldr     w9, [x9]
@@ -971,15 +1162,15 @@ alt_rows:
         ldr     x9, [x19, #TR_NE0]
         tst     x9, #255
         b.ne    8f
-        LDRG    x10, g_moe                      // a file with experts: theirs are read as the file has them, and
-        cbz     x10, 3f                         // Q8_0 matrices become the same rows in place
+        LDRG    x10, g_moe                      // a file with experts: theirs are read as the file has them
+        cbz     x10, 31f
         ldp     x10, x11, [x19]
         add     x10, x10, x11
         ldur    w10, [x10, #-12]                // ("_exps.weight"; no name of the family's is shorter)
         ldr     w11, =0x7078655f
         cmp     w10, w11
         b.eq    8f
-        ldr     w10, [x19, #TR_TYPE]
+31:     ldr     w10, [x19, #TR_TYPE]            // Q8_0 matrices become the same rows in place
         cmp     w10, #WT_Q8_0
         b.ne    3f
         cmp     x9, #8192
@@ -1161,78 +1352,6 @@ load:
         b       1b
 8:      UNFRAME
 
-// rope_turns() -> w0 = 0: the program's table has a rotation of no dims (rot=0)
-rope_turns:
-        stp     x29, x30, [sp, #-16]!
-        LDRG    x9, g_prog
-        ldr     w10, [x9, #PH_EXT]
-        cbz     w10, 8f
-        add     x10, x9, x10
-        ldr     w11, [x10]
-        cmp     w11, #2
-        b.lo    8f
-        ldr     w10, [x10, #EXT_RX]
-        cbz     w10, 8f
-        LDRG    x11, g_ro
-        mov     w12, #12
-        madd    w10, w11, w12, w10
-        ldr     w0, [x9, w10, uxtw]
-        cmn     w0, #1
-        b.eq    8f
-        bl      eval
-        b       9f
-8:      mov     w0, #1
-9:      ldp     x29, x30, [sp], #16
-        ret
-
-// rope_divs(x0 = binary64 inverse frequencies, x1 = dims): each over its divisor, where the table names a tensor of them
-rope_divs:
-        stp     x29, x30, [sp, #-32]!
-        stp     x0, x1, [sp, #16]
-        LDRG    x9, g_prog
-        ldr     w10, [x9, #PH_EXT]
-        cbz     w10, 9f
-        add     x10, x9, x10
-        ldr     w11, [x10]
-        cmp     w11, #2
-        b.lo    9f
-        ldr     w10, [x10, #EXT_RX]
-        cbz     w10, 9f
-        LDRG    x11, g_ro
-        mov     w12, #12
-        madd    w10, w11, w12, w10
-        add     x10, x9, x10
-        ldr     w0, [x10, #4]
-        cmn     w0, #1
-        b.eq    9f
-        SETG    xzr, g_L
-        bl      tref_rec
-        cbz     x0, 9f                          // (an optional tensor that the file lacks)
-        ldr     w9, [x0, #TR_TYPE]
-        cbnz    w9, 8f                          // f32, one a frequency
-        ldr     x9, [x0, #TR_NE0]
-        ldr     x10, [sp, #24]
-        cmp     x9, x10, lsr #1
-        b.lo    8f
-        lsr     x10, x10, #1
-        LADR    x9, g_m
-        ldr     x9, [x9, #M_FILE]
-        ldr     x11, [x0, #TR_OFF]
-        add     x9, x9, x11
-        ldr     x0, [sp, #16]
-1:      cbz     x10, 9f
-        ldr     s1, [x9], #4
-        fcvt    d1, s1
-        ldr     d0, [x0]
-        fdiv    d0, d0, d1
-        str     d0, [x0], #8
-        sub     x10, x10, #1
-        b       1b
-9:      ldp     x29, x30, [sp], #32
-        ret
-8:      LADR    x0, s_limits
-        bl      die
-
 // mine_rows(): fast mode, a Qwen3.5 file: its matrices once more in the dense pack's rows, for Qwen3's kernels
 // (gen.py, MINE).  Q6_K ones for everything but an embedding, made here from the file; Q4_K ones for a prompt
 // alone, which derive makes: a written token reads the file's blocks, four fifths of the bytes
@@ -1261,6 +1380,9 @@ mine_rows:
         mov     x21, x1
         ldr     w9, [x21, #NT_STRIDE]           // (one that the program names)
         cbz     w9, 6f
+        mov     x0, x19                         // (not the guessing layer's: derive)
+        bl      of_drafts
+        cbnz    w0, 6f
         ldp     x9, x10, [x19]                  // (experts stay as the file has them)
         add     x9, x9, x10
         ldur    w9, [x9, #-12]
@@ -1394,6 +1516,9 @@ glu8_ok:
         ldr     x20, [x9, #M_NT]
         mov     x21, #1
 1:      cbz     x20, 9f
+        mov     x0, x19                         // (a layer for guesses has no say in what the model's own take)
+        bl      of_drafts
+        cbnz    w0, 2f
         mov     x0, x19
         LADR    x1, n_gate
         mov     x2, #15
@@ -1463,10 +1588,16 @@ derive:
         b.ne    12f
         mov     x21, x9
         b       11f
-12:     ldr     w9, [x19, #TR_TYPE]
+12:     mov     x0, x19                         // (the guessing layer's have room of their own: fast mode reads no other)
+        bl      of_drafts
+        mov     w9, #1
+        cbnz    w0, 15f
+        ldr     w9, [x19, #TR_TYPE]
         cmp     w9, #WT_BF16
         b.ne    14f
-        ldr     x9, [x19, #TR_NE1]
+        b       16f
+15:     SETG    x9, g_place
+16:     ldr     x9, [x19, #TR_NE1]
         mul     x9, x22, x9
         ALLOC   x9
         add     x26, x0, #1
@@ -1527,7 +1658,14 @@ derive:
         b.ne    32f
         ldr     x24, [x22, #NT_VA]
 32:     str     x24, [x22, #NT_VA2]
-        LDRG    x9, g_mine                      // (mine_rows has made the Q6_K ones)
+        LDRG    x26, ops_mode                   // (the guessing layer's by exact mode's kernels)
+        mov     x0, x19
+        bl      of_drafts
+        cbz     w0, 33f
+        mov     x9, #PM_EXACT
+        SETG    x9, ops_mode
+        b       31f
+33:     LDRG    x9, g_mine                      // (mine_rows has made the Q6_K ones)
         cbz     x9, 31f
         ldr     w9, [x19, #TR_TYPE]
         cmp     w9, #WT_Q6_K
@@ -1556,6 +1694,7 @@ derive:
         mov     w9, #1
         str     w9, [x0, #OPA_ROWS]
         bl      ops_record
+        SETG    x26, ops_mode
         cbnz    w0, 9f
 4:      add     x19, x19, #48
         sub     x20, x20, #1
@@ -1600,6 +1739,11 @@ keep_rows:
         ldr     w9, [x1, #NT_STRIDE]            // (0: not the program's)
         ldr     x1, [x1, #NT_VA]
         cbz     w9, 3f
+        mov     x21, x1
+        bl      of_drafts                       // (the guessing layer reads a token at a time: the file's rows)
+        cbnz    w0, 3f
+        mov     x0, x19
+        mov     x1, x21
         ldr     w2, [x19, #TR_TYPE]
         bl      keep_want
 3:      add     x19, x19, #48
@@ -1608,9 +1752,10 @@ keep_rows:
 2:      bl      keep_make
 9:      UNFRAME
 
-// buffers(): activations, states, RoPE tables, the scratch forms
+// buffers(): activations, states, RoPE tables, the scratch forms; with g_count nothing but how many bytes they are (ctx_room)
 buffers:
         FRAME
+        SETG    xzr, g_big
         LDRG    x19, g_prog
         bl      ops_reset_acts
         LADR    x20, g_acts2                    // {a chunk's rows, one row} of each activation
@@ -1634,7 +1779,7 @@ buffers:
         ALLOC2  x24                             // (one of them is the scores, which nv_logits' caller reads)
         mov     x25, x0
         cbz     w23, 31f                        // kind 0: one buffer for both
-        lsl     x24, x24, #9                    // CHUNK rows
+        CHUNKS  x24, x24
         ALLOC   x24
 31:     LDRG    x9, g_big                       // the largest: derive's scratch
         cmp     x24, x9
@@ -1663,6 +1808,13 @@ buffers:
         add     x22, x22, #1
         b       51b
 52:     SETG    xzr, g_mode
+        LDRG    x9, dr_on
+        cbz     x9, 53f
+        mov     x0, #0                          // (dr_copy's)
+        bl      ops_act
+        mov     x0, #0
+        bl      ops_act
+53:
         // states: a slot for each layer that has one
         mov     x21, #0
 6:      ldr     w9, [x19, #PH_NST]
@@ -1677,6 +1829,8 @@ buffers:
         mov     x25, #0                         // so many bytes so far, over 256
 61:     LADR    x9, g_m
         ldr     x9, [x9, #M_NL]
+        LDRG    x10, dr_on                      // (and the layer for guesses)
+        add     x9, x9, x10
         cmp     x24, x9
         b.hs    64f
         mov     w26, #-1
@@ -1702,7 +1856,10 @@ buffers:
         str     x23, [x9, x21, lsl #3]
         mul     x24, x23, x25
         cbz     x24, 65f
+        mov     x0, x21                         // (what the guessing layer keeps goes with its request: dr_end)
+        bl      dr_state
         ldr     w9, [x22, #8]
+        orr     w9, w9, w0
         cbz     w9, 641f
         ALLOC2  x24                             // nv_reset sets it to zeros
         b       642f
@@ -1739,7 +1896,9 @@ buffers:
         fmov    s0, w23
         LADR    x0, g_xinv
         bl      init_rope_freqs
-        ALLOC2  #(CHUNK * 1024)                 // (set_state)
+        mov     x24, #1024                      // (set_state)
+        CHUNKS  x24, x24
+        ALLOC2  x24
         SETG    x0, g_angles
         SETG    x0, ops_ctx + OC_ROPE
         LADR    x9, g_rocs
@@ -1749,6 +1908,7 @@ buffers:
         ldr     x9, [x9, #M_CTX]
         mul     x24, x9, x0                     // values in both halves
         lsl     x25, x24, #2
+        add     x25, x25, x0, lsl #1            // a row behind them: k_h_attn_l reads the one after its position, too, and leaves it
         ALLOC   x25
         SETG    x0, prog_xcs
         add     x1, x0, x24, lsl #1
@@ -1756,6 +1916,8 @@ buffers:
         LDRG    x10, g_ro
         add     x9, x9, x10, lsl #4
         stp     x0, x1, [x9]
+        LDRG    x9, g_count
+        cbnz    x9, 701f
         mov     x22, x0
         bl      rope_turns
         cbz     w0, 702f
@@ -1778,40 +1940,58 @@ buffers:
         b.eq    71f
         bl      eval
         mov     x28, x0
-71:     LADR    x20, ops_ctx
+71:     LDRG    x9, dr_on                       // (the guessing layer reads rows of twice the stream's length)
+        cbz     x9, 711f
+        ldr     w9, [x19, #PH_AC]
+        ldr     w0, [x19, x9]
+        bl      eval
+        cmp     x28, x0, lsl #1
+        b.hs    711f
+        lsl     x28, x0, #1
+711:    SETG    x28, g_drmax
+        LADR    x20, ops_ctx
         LDRG    x9, g_oss                       // (gpt-oss's fast mode reads exact mode's form, too)
         cbnz    x9, 73f
         LDRG    x9, g_round
         cbz     x9, 73f
-        lsl     x21, x28, #9                    // fast mode's: int8 rows, their scales, a chunk's f16 rows
+        CHUNKS  x21, x28                        // fast mode's: int8 rows, their scales, a chunk's f16 rows
         ALLOC   x21
         str     x0, [x20, #OC_Q81]
         str     x0, [x20, #OC_Q8X]              // (Qwen3.5's names for the first two)
-        lsl     x21, x28, #6
+        CHUNKS  x21, x28
+        lsr     x21, x21, #3
         ALLOC   x21
         str     x0, [x20, #OC_Q81_DS]
         str     x0, [x20, #OC_Q8X_SC]
-        lsl     x21, x28, #10
+        CHUNKS  x21, x28
+        lsl     x21, x21, #1
         ALLOC   x21
         str     x0, [x20, #OC_F16P]
         LDRG    x9, g_next                      // Qwen3.5's delta rule 32 tokens at a time (fast.s, delta_wy)
         cbz     x9, 75f
+        LDRG    x9, g_moe                       // (not its mixtures': on a DGX Spark a token at a time is faster there)
+        cbnz    x9, 75f
         GETW    w9, ops_ctx + OC_FAM
         cmp     w9, #FAM_QWEN35
         b.ne    75f
-        ldr     x21, =WY_ROOM
+        GETW    w9, ops_ctx + OC_MAX_CHUNK
+        ldr     x21, =WY_ROOM                   // (for 512 tokens)
+        lsr     x9, x9, #9
+        mul     x21, x21, x9
         ALLOC   x21
         SETG    x0, g_wy
 75:     LDRG    x9, g_int8
         cbz     x9, 77f
         mov     x22, #0                         // twice: int8 rows, a scale and what a GEMM reads beside them
-74:     lsl     x21, x28, #9
+74:     CHUNKS  x21, x28
         ALLOC   x21
         mov     x23, x0
-        lsl     x21, x28, #6
+        CHUNKS  x21, x28
+        lsr     x21, x21, #3
         ALLOC   x21
         mov     x24, x0
-        lsl     x21, x28, #7
+        CHUNKS  x21, x28
+        lsr     x21, x21, #2
         ALLOC   x21
         add     x9, x20, #OC_Q8B
         LADR    x10, g_q8c
@@ -1827,11 +2007,16 @@ buffers:
         ALLOC   x21
         str     x0, [x20, #OC_FX]
         bl      glu8_ok
-77:     LDRG    x9, g_moe                       // (with experts, and for a Nemotron: exact mode's form as well)
+77:     GETW    w9, ops_ctx + OC_FAM            // (Qwen3.5, whose Q8_0 matrices are exact mode's rows, any mixture, a Nemotron and the guessing layer:
+        cmp     w9, #FAM_QWEN35                 // its form as well)
+        b.eq    73f
+        LDRG    x9, g_moe
         LDRG    x10, g_nemo
         orr     x9, x9, x10
+        LDRG    x10, dr_on
+        orr     x9, x9, x10
         cbz     x9, 72f
-73:     lsl     x21, x28, #9
+73:     CHUNKS  x21, x28
         SETG    x21, g_q8e_n
         ALLOC   x21
         str     x0, [x20, #OC_Q8E]
@@ -1864,18 +2049,50 @@ buffers:
         bl      moe_room
         LDRG    x9, g_q4                        // a chunk's rows of the n-gram table
         cbz     x9, 76f
-        ALLOC2  #(CHUNK * 32 * 128 * 4)
+        mov     x21, #(32 * 128 * 4)
+        CHUNKS  x21, x21
+        ALLOC2  x21
         bl      ple_room
 76:
         ALLOC2  #STATE_BYTES
         str     x0, [x20, #OC_STATE]
         add     x0, x0, #S_IDS
         str     x0, [x20, #OC_IDS]
-        ALLOC2  #4096
+        ALLOC2  #(DR_SCR1 * DR_LANES)
         str     x0, [x20, #OC_SCRATCH]
+        bl      dr_buffers
         UNFRAME
 9:      LADR    x0, s_limits
         bl      die
+
+// ctx_room() -> w0 = 1: M_CTX is lower now.  What is free beside the model and what a machine needs for itself (main.s,
+// g_need_kib) is the context's.  What that takes says buffers() itself, which counts in place of asking for memory; and
+// 16 bytes a position are the ids of a prompt and an answer.  It goes down in steps of a sixteenth, to whole tiles of 64
+ctx_room:
+        FRAME
+        mov     x9, #1
+        SETG    x9, g_count
+        SETG    xzr, g_counted
+        bl      buffers
+        SETG    xzr, g_count
+        LDRG    x22, g_counted
+        LADR    x20, g_m
+        ldr     x21, [x20, #M_CTX]
+        add     x22, x22, x21, lsl #4
+        bl      free_kib
+        LDRG    x9, g_need_kib
+        subs    x0, x0, x9
+        csel    x0, x0, xzr, hs
+        cmp     x22, x0, lsl #10
+        cset    w0, hi
+        b.ls    9f
+        sub     x21, x21, x21, lsr #4
+        and     x21, x21, #~63
+        str     x21, [x20, #M_CTX]
+        cbnz    x21, 9f
+        LADR    x0, s_noctx
+        bl      die
+9:      UNFRAME
 
         .globl  nv_setup
 nv_setup:
@@ -1897,7 +2114,7 @@ nv_setup:
 11:     SETG    x9, ops_mode
         ldr     w9, [x19, #PH_FID]
         SETG    w9, ops_ctx + OC_FAM
-        mov     w9, #CHUNK
+        LDRG    x9, g_longest                   // (cards.s)
         SETG    w9, ops_ctx + OC_MAX_CHUNK
         mov     x22, #0                         // the file's architecture among the program's
 1:      ldr     w9, [x19, #PH_NARCH]
@@ -1931,7 +2148,14 @@ nv_setup:
         cmp     x10, x11
         b.ne    90f
 31:     SETG    w9, g_exact_arch
-        LADR    x0, s_nextn                     // the blocks that guess ahead, after the layers: not run
+        LDRG    x9, g_worker                    // guesses with the model's own layer (gpu/metal/draft.s): behind the server alone
+        cbz     x9, 311f
+        LDRG    x9, g_guess                     // on a card that has run it (cards.s), or where --guess or --guess-layer is given
+        LDRG    x10, dr_asked
+        orr     x9, x9, x10
+        cbz     x9, 311f
+        bl      dr_ask
+311:    LADR    x0, s_nextn                     // the blocks that guess ahead, after the layers
         bl      gguf_meta_at
         ldr     x9, [x20, #M_NL]
         sub     x9, x9, w0, uxtw
@@ -1939,7 +2163,10 @@ nv_setup:
         sub     x9, x9, #1
         cmp     x9, #PMAXL
         b.hs    91f
-        str     x27, [x20, #M_CTX]
+        cmp     x9, #(PMAXL - 1)                // (no room for one more)
+        b.ne    312f
+        bl      dr_none
+312:    str     x27, [x20, #M_CTX]
         ldr     w0, [x19, #PH_CAP]              // the context: as asked, up to the model's
         bl      eval
         cmp     x0, x27
@@ -1970,15 +2197,36 @@ nv_setup:
         ldr     w9, [x22, #4]
         cbz     w9, 5f
         ldr     x23, [x20, #M_NL]
+        LDRG    x9, dr_on
+        add     x23, x23, x9
 5:      mov     x24, #0
 6:      ldr     w0, [x22]
         bl      prog_str
         mov     w1, w24
         bl      fmt_name
         bl      gguf_tensor
-        cbnz    x0, 61f
-        ldr     w9, [x22, #8]
+        cbz     x0, 62f
+        ldr     x9, [x20, #M_NL]                // the layer for guesses in a type that has no kernels: the file runs without it
+        cmp     x24, x9
+        b.lo    61f
+        ldr     w9, [x22, #4]
+        cbz     w9, 61f
+        mov     x25, x0
+        mov     w1, w21
+        bl      takes
+        cbz     x0, 63f
+        mov     x0, x25
+        b       61f
+63:     bl      dr_none
+        mov     x0, #0
+        b       61f
+62:     ldr     w9, [x22, #8]
         cbnz    w9, 61f
+        ldr     x9, [x20, #M_NL]
+        cmp     x24, x9
+        ldr     w9, [x22, #4]
+        ccmp    w9, #0, #4, hs
+        b.ne    63b
         LADR    x0, s_notensor
         LADR    x1, g_namebuf
         bl      die2
@@ -2004,7 +2252,7 @@ nv_setup:
         str     x0, [x9, x21, lsl #3]
         add     x21, x21, #1
         b       8b
-81:     ldr     w9, [x19, #PH_EXT]              // what the program requires of a file
+81:     ldr     w9, [x19, #PH_EXT]              // what the program requires of a file, before anything goes by its numbers
         cbz     w9, 83f
         add     x9, x19, x9
         ldr     w10, [x9]
@@ -2016,6 +2264,9 @@ nv_setup:
         bl      eval
         cbz     w0, 90f
 83:     bl      check_file
+        bl      ctx_room                        // as long as the free memory holds it: a shorter one, and the
+                                                // scalars once more, which may say how long it is
+        cbnz    w0, 7b
         bl      place_all
         ldr     w9, [x19, #PH_LAY]              // (the file's blocks: its rows made at load are all alike)
         cmp     w9, #LAY_GGUF
@@ -2027,10 +2278,15 @@ nv_setup:
         SETG    x9, enc_layer
         bl      load
         bl      buffers
+        SETG    xzr, g_draft                    // (the sizes were those with the guessing layer: draft.s)
         bl      keep_rows
         bl      mine_rows
+        bl      dr_floats
         bl      derive
+        bl      dr_eights
         bl      record_step                     // what writes a token, recorded once
+        bl      kernels
+        bl      dr_try
         UNFRAME
 90:     bl      gguf_arch_text
         mov     x1, x0
@@ -2043,6 +2299,18 @@ nv_setup:
 // forward(w0 = rows), head(): the program's code into the open graph
 forward:
         stp     x29, x30, [sp, #-16]!
+        bl      fwd
+        cbnz    w0, no_row
+        ldp     x29, x30, [sp], #16
+        ret
+head:
+        stp     x29, x30, [sp, #-16]!
+        bl      hd
+        cbnz    w0, no_row
+        ldp     x29, x30, [sp], #16
+        ret
+fwd:                                            // (the same -> w0 = 0, or 1: there is no kernel for a call of it)
+        stp     x29, x30, [sp, #-16]!
         mov     w0, w0
         SETG    x0, g_rows
         SETG    w0, ops_ctx + OC_B
@@ -2051,7 +2319,7 @@ forward:
         LDRG    x9, g_prog
         ldp     w0, w1, [x9, #PH_GF]
         b       1f
-head:
+hd:
         stp     x29, x30, [sp, #-16]!
         mov     x9, #1
         SETG    x9, g_head
@@ -2061,10 +2329,11 @@ head:
         bl      run_code
         SETG    xzr, g_head
         LDRG    x0, g_bad
-        cbnz    x0, no_row
         ldp     x29, x30, [sp], #16
         ret
 no_row:
+        LDRG    x9, g_try                       // kernels() only looks whether a chunk has them: it goes on there, in its own frame
+        cbnz    x9, less_rows
         LADR    x0, s_norow
         bl      die
 
@@ -2086,8 +2355,12 @@ record_step:
         bl      head
         bl      ops_end
         cbnz    w0, no_row
+        LDRG    x9, g_logits                    // (a pass over several tokens is recorded when it's wanted: draft_nv.inc)
+        SETG    x9, g_drlog
+        SETG    xzr, g_drhave
         UNFRAME
 
+        .equ    PASS_NOBODY, -2
 // set_state(w0 = token, w1 = start, w2 = rows): the block that the kernels read,
 // and the rows' RoPE angles where the program has them a run
 set_state:
@@ -2099,7 +2372,15 @@ set_state:
         mov     w1, w0
         LADR    x9, ops_ctx
         ldr     x0, [x9, #OC_STATE]
+        str     wzr, [x0, #ST_FIN]              // (finite; no look is in the graph yet)
+        mov     w9, #1
+        str     w9, [x0, #ST_LOOKS]
         bl      pack_state
+        LADR    x9, ops_ctx                     // nobody has written the pass's token yet (gpu/bm/runtime/ops/pass.inc)
+        ldr     x21, [x9, #OC_STATE]
+        bl      pack_out_tok
+        mov     w9, #PASS_NOBODY
+        str     w9, [x21, w0, uxtw]
         LDRG    x21, g_angles
         cbz     x21, 9f
         LDRG    x22, g_angdims
@@ -2116,15 +2397,99 @@ set_state:
         b       1b
 9:      UNFRAME
 
-// out_token() -> w0 = the token that the last head chose
+// finite(): a prompt's chunk is looked at (k_x_fin) where it enters the last layer that keeps something of its rows for later tokens,
+// the last pass of the program's loop over its layers: a row that isn't finite needn't show in the answer, which another row gives,
+// and the 8-bit rows make zeros of it (gpu/bm/runtime/ops/finite.inc; docs/EXACT.md; every engine at the same place).  The rows are
+// the activation that the head reads first.  nv_prefill reads what it found
+finite:
+        FRAME
+        LDRG    x9, g_look                      // (cards.s: on a card that has run it, or under test)
+        cbz     x9, 9f
+        LDRG    x9, g_head
+        cbnz    x9, 9f
+        LDRG    x9, g_draft                     // (what the guessing layer gives is a guess)
+        cbnz    x9, 9f
+        LDRG    x9, g_chunk                     // (a written token's own row goes to the head)
+        cbz     x9, 9f
+        LDRG    x19, g_prog
+        ldr     w9, [x19, #PH_GH]
+        add     x9, x19, x9
+3:      ldrb    w10, [x9]                       // its first call, in whatever block (run_code): a call, a loop, an if
+        cmp     w10, #1
+        b.eq    4f
+        add     x9, x9, #12
+        cmp     w10, #2
+        b.eq    3b
+        add     x9, x9, #4
+        cmp     w10, #3
+        b.eq    3b
+        b       no_row
+4:      ldrh    w10, [x9, #2]                   // the call's fields: offset, kind, value
+        add     x9, x9, #4
+1:      cbz     w10, no_row
+        ldrh    w11, [x9]
+        ldrb    w12, [x9, #2]
+        cmp     w11, #OPA_IN
+        ccmp    w12, #K_ACT, #0, eq
+        b.eq    2f
+        add     x9, x9, #8
+        sub     w10, w10, #1
+        b       1b
+2:      ldr     w20, [x9, #4]
+        ldr     w9, [x19, #PH_AC]
+        add     x9, x19, x9
+        mov     w10, #12
+        umaddl  x9, w20, w10, x9                // {values, kind, base}
+        ldr     w0, [x9]
+        bl      eval
+        mov     w21, w0
+        LADR    x0, g_opa
+        bl      opa_clear
+        LADR    x0, g_opa
+        mov     w9, #OP_FINITE
+        str     w9, [x0, #OPA_OP]
+        LDRG    x9, g_rows
+        str     w9, [x0, #OPA_ROWS]
+        str     w20, [x0, #OPA_IN]
+        str     w21, [x0, #OPA_K]
+        str     w21, [x0, #OPA_M]
+        str     wzr, [x0, #FNA_ROW]             // (from the chunk's first row on)
+        str     wzr, [x0, #FNA_LOOK]            // (the graph's one look)
+        bl      ops_record
+        cbnz    w0, no_row
+        LADR    x9, ops_ctx                     // nobody has looked yet
+        ldr     x9, [x9, #OC_STATE]
+        mov     w10, #PASS_NOBODY
+        str     w10, [x9, #ST_LOOKS]
+        LDRG    x9, g_looked
+        add     x9, x9, #1
+        SETG    x9, g_looked
+9:      UNFRAME
+
+// out_token() -> w0 = the token that the last head chose, or -1: its scores choose none.  The argmax says so itself of a score that isn't
+// finite.  Of scores that are all the same it chose the first, so only behind that one the scores are read again (result_ok).
+// The end where nobody wrote one
 out_token:
         stp     x29, x30, [sp, #-16]!
         bl      pack_out_tok
         LADR    x9, ops_ctx
         ldr     x9, [x9, #OC_STATE]
         ldr     w0, [x9, w0, uxtw]
-        ldp     x29, x30, [sp], #16
+        cmn     w0, #-PASS_NOBODY
+        b.eq    1f
+        cbnz    w0, 9f
+        LDRG    x0, g_logits
+        LDRG    x9, g_nlogits
+        LDRG    x1, g_pick                      // (those it chose among)
+        cmp     x1, #0
+        ccmp    x1, x9, #2, ne
+        csel    x1, x1, x9, lo
+        bl      result_ok
+        sub     w0, w0, #1
+9:      ldp     x29, x30, [sp], #16
         ret
+1:      LADR    x0, s_nobody
+        bl      die
 
 // room(w0 = rows) -> x0 = the position of the first, or the end
 room:
@@ -2139,7 +2504,15 @@ room:
 1:      LADR    x0, s_full
         bl      die
 
-        .globl  nv_prefill, nv_step, nv_logits, nv_reset
+        .globl  nv_prefill, nv_step, nv_logits, nv_reset, nv_at, nv_clear
+nv_at:  cbz     w0, nv_reset
+        mov     w0, w0
+        SETG    x0, g_pos
+        ret
+nv_clear:                                       // (the caches are the GPU's own: what lies there past a sequence's end is masked)
+        mov     x9, #1
+        SETG    x9, g_pos
+        b       nv_reset
 nv_reset:                                       // the recurrent states back to zeros (a KV cache is overwritten)
         FRAME
         LDRG    x9, g_pos
@@ -2180,13 +2553,186 @@ nv_reset:                                       // the recurrent states back to 
         b       1b
 9:      UNFRAME
 
+// record_chunk(w0 = rows, w1 = 1: with the head): a prompt's chunk at g_pos into the dynamic graph g_pf, or the end
+record_chunk:
+        FRAME
+        mov     w19, w0
+        mov     w20, w1
+        LADR    x21, ops_ctx
+        mov     x9, #1
+        SETG    x9, g_chunk
+        mov     w0, #0
+        bl      acts_mode
+        cbnz    w0, no_row
+        LDRG    x9, g_pos
+        str     w9, [x21, #OC_START]
+        str     w19, [x21, #OC_B]
+        LADR    x0, g_pf
+        mov     w1, #GK_BATCH
+        mov     w2, #1
+        bl      ops_begin
+        cmp     w19, #1                         // one token is a chunk, too
+        cset    w0, eq
+        bl      ops_as_chunk
+        cbnz    w0, no_row
+        mov     w0, w19
+        bl      forward
+        mov     w0, #0                          // (the head's one row; what the last layer still holds goes out before)
+        bl      ops_as_chunk
+        cbnz    w0, no_row
+        cbz     w20, 1f
+        mov     w0, #1
+        bl      acts_mode
+        cbnz    w0, no_row
+        bl      head
+        mov     w0, w19
+        bl      dr_copyrow                      // (what the guessing layer goes on from)
+1:      bl      ops_end
+        cbnz    w0, no_row
+        UNFRAME
+
+// kernels(): a prompt's chunks are recorded and not run, each length at which the pack changes its kernels, at the context's start
+// and at its end, and so is a written token in both parts of the context: no request finds out that the pack has none.  Prompts are read
+// in chunks no longer than the longest that has its kernels (g_chunk_run); where two tokens have none, or a written one, it ends here
+// (the x86-64 engine's: gpu/bm/runtime/ops/prompt_check.inc, with the same lengths).  Of what all that recording sets only g_chunk_run stays (trial)
+kernels:
+        FRAME
+        LADR    x24, ops_ctx
+  .ifdef NO_TRIAL
+        ldr     w25, [x24, #OC_MAX_CHUNK]
+        b       6f
+  .endif
+        mov     w0, #0
+        bl      trial
+        LADR    x9, g_m
+        ldr     x23, [x9, #M_CTX]
+        ldr     w22, [x24, #OC_MAX_CHUNK]       // the longest
+        SETG    x22, g_chunk_run
+        mov     x21, #0                         // the position
+1:      SETG    x21, g_try_at
+        SETG    xzr, g_try_ok                   // the longest that has its kernels here
+        mov     x9, sp
+        SETG    x9, g_try
+        bl      pack_tail_batch                 // (one token: the step's graph, or a chunk where the pack says so)
+        cmp     w0, #0
+        cset    w20, eq
+        add     x20, x20, #1
+2:      LDRG    x22, g_chunk_run
+        cmp     x22, x23
+        csel    x22, x22, x23, lo
+        cmp     x20, x22
+        b.hi    4f
+        subs    x9, x21, x20
+        csel    x9, x9, xzr, hs
+        SETG    x9, g_pos
+        mov     w0, w20
+        mov     w1, #1
+        bl      record_chunk
+        SETG    x20, g_try_ok
+        cmp     x20, x22
+        b.eq    4f
+        add     x9, x20, #1
+        cmp     x20, #17                        // every length up to here
+        b.lo    3f
+        mov     x10, #15                        // then both sides of the multiples of 16, behind 512 of 128
+        mov     x11, #127
+        cmp     x20, #512
+        csel    x10, x11, x10, hi
+        tst     x20, x10
+        b.eq    3f
+        add     x9, x20, x10
+        bic     x9, x9, x10
+3:      cmp     x9, x22
+        csel    x20, x9, x22, lo
+        b       2b
+less_rows:                                      // (x9: the frame's sp.  What the graph held is ops_begin's to clear)
+        mov     sp, x9
+        mov     x29, x9
+        SETG    xzr, g_try
+        LDRG    x9, g_try_ok
+        cmp     x9, #2
+        b.lo    no_row
+        SETG    x9, g_chunk_run
+        LADR    x24, ops_ctx
+        LADR    x9, g_m
+        ldr     x23, [x9, #M_CTX]
+        LDRG    x21, g_try_at
+4:      cbnz    x21, 5f
+        mov     x21, x23
+        b       1b
+5:      SETG    xzr, g_try
+        SETG    xzr, g_chunk
+        sub     x22, x23, #1                    // (the last position can have other kernels for a written token)
+        bl      far_step
+        LDRG    x25, g_chunk_run
+        mov     w0, #1
+        bl      trial
+6:      SETG    x25, g_chunk_run
+        bl      enc_reset                       // (the GPU's copy of the step's graph was written over)
+        bl      record_step
+        UNFRAME
+
+// trial(w0 = 0: aside, 1: back): all that the recorder, the pack and this runner keep between two calls (trial.s), and the state block in front
+// of a prompt's ids.  None of it is looked at one by one: whoever adds something to it needn't know of this
+trial:
+        FRAME
+        mov     w19, w0
+        ldr     x20, =trial_bss
+        ldr     x21, =trial_bss_to
+        sub     x21, x21, x20
+        ldr     x22, =trial_data
+        ldr     x23, =trial_data_to
+        sub     x23, x23, x22
+        LDRG    x24, g_aside
+        cbnz    w19, 1f
+        mov     x0, #0
+        add     x1, x21, x23
+        add     x1, x1, #S_IDS
+        mov     w2, #3                          // PROT_READ | PROT_WRITE
+        mov     w3, #0x1002                     // MAP_PRIVATE | MAP_ANON
+        mov     w4, #-1
+        mov     x5, #0
+        bl      _mmap
+        mov     x24, x0
+        SETG    x24, g_aside
+        cmn     x0, #1
+        b.ne    1f
+        LADR    x0, s_noctx
+        bl      die
+1:      LDRG    x25, ops_ctx + OC_STATE
+        mov     x0, x24
+        mov     x1, x20
+        mov     x2, x21
+        bl      2f
+        add     x0, x24, x21
+        mov     x1, x22
+        mov     x2, x23
+        bl      2f
+        add     x0, x24, x21
+        add     x0, x0, x23
+        mov     x1, x25
+        mov     x2, #S_IDS
+        bl      2f
+        cbz     w19, 8f
+        mov     x0, x24
+        add     x1, x21, x23
+        add     x1, x1, #S_IDS
+        bl      _munmap
+        SETG    xzr, g_aside
+8:      UNFRAME
+2:      cbz     w19, _memcpy                    // (x0 there, x1 here, x2 bytes)
+        mov     x9, x0
+        mov     x0, x1
+        mov     x1, x9
+        b       _memcpy
+
 nv_prefill:
         FRAME
         mov     x19, x0
         mov     w20, w1
         mov     w25, w1
         LADR    x24, ops_ctx
-1:      mov     w21, #CHUNK
+1:      LDRG    x21, g_chunk_run                // (kernels)
         cmp     w20, w21
         csel    w21, w20, w21, lo
         cmp     w21, #1                         // a last token alone: as the pack says
@@ -2216,33 +2762,18 @@ nv_prefill:
         mov     w1, w22
         mov     w2, w21
         bl      ple_stage                       // (Qwen4's rows of the n-gram table)
-        mov     x9, #1
-        SETG    x9, g_chunk
-        mov     w0, #0
-        bl      acts_mode
-        cbnz    w0, no_row
-        str     w22, [x24, #OC_START]
-        str     w21, [x24, #OC_B]
-        LADR    x0, g_pf
-        mov     w1, #GK_BATCH
-        mov     w2, #1
-        bl      ops_begin
-        cmp     w21, #1                         // one token is a chunk, too
-        cset    w9, eq
-        SETG    w9, ops_many
-        mov     w0, w21
-        bl      forward
-        SETG    wzr, ops_many
         cmp     w21, w20                        // the last chunk: the head as well
-        b.ne    2f
-        mov     w0, #1
-        bl      acts_mode
-        cbnz    w0, no_row
-        bl      head
-2:      bl      ops_end
-        cbnz    w0, no_row
+        cset    w1, eq
+        mov     w0, w21
+        bl      record_chunk
         LADR    x0, g_pf
         bl      run_graph
+        ldr     x9, [x24, #OC_STATE]            // a row that isn't finite: no answer, and no later chunk
+        ldr     w10, [x9, #ST_LOOKS]
+        cmn     w10, #-PASS_NOBODY
+        b.eq    4f
+        ldr     w9, [x9, #ST_FIN]
+        cbnz    w9, 3f
         add     x22, x22, x21
         SETG    x22, g_pos
         add     x19, x19, x21, lsl #2
@@ -2251,6 +2782,11 @@ nv_prefill:
         SETG    xzr, g_chunk
         bl      out_token
         UNFRAME
+3:      SETG    xzr, g_chunk
+        mov     w0, #-1
+        UNFRAME
+4:      LADR    x0, s_nobody                    // the look is in the graph and didn't run
+        bl      die
 
 nv_step:
         FRAME
@@ -2351,17 +2887,23 @@ n_up:   .ascii  "up.weight"
 n_up0:  .ascii  "ffn_up.weight"
 n_gate0: .ascii "gate.weight"
 n_down: .ascii  "ffn_down.weight"
+n_out:  .ascii  "attn_output.weight"
+s_hswa: .asciz  "attention.key_length_swa"
+s_nhead: .asciz "attention.head_count"
 s_nextn: .asciz "nextn_predict_layers"
 s_top:  .asciz  "attention.indexer.top_k"
         .balign 2
 gguf_blocks:                                    // type, values and bytes of a block
         .hword  WT_IQ4_XS, 256, 136, WT_BF16, 1, 2, 1, 1, 2, 0  // (1: f16)
+s_noctx: .asciz "there isn't enough free memory for a context beside this model"
 s_full: .asciz  "the context is full"
+s_nobody: .asciz "a pass ended and nobody had written its result"
 s_norow: .asciz "the GPU has no kernel for a call of the graph program"
 
         .equ    MAX_VIEWS, 32
         .bss
         .balign 16
+        .globl  g_nvt                           // (gpu/spark/tests/sys_model.s)
 g_nvt:  .skip   8192 * NT_SIZE
 g_acts2: .skip  MAX_AC * 16
 g_views: .skip  MAX_VIEWS * 16
@@ -2376,6 +2918,10 @@ g_angdims: .skip 8
 g_wbytes: .skip 8
 g_nviews: .skip 8
 g_mode: .skip   8
+        .globl  g_looked
+g_looked: .skip 8                               // the chunks whose rows were looked at (finite)
+g_count: .skip  8                               // 1: buffers() counts
+g_counted: .skip 8
 g_big:  .skip   8                               // the largest activation's bytes, and where it is
 g_bigva: .skip  8
 g_pos:  .skip   8
@@ -2390,6 +2936,13 @@ g_q8c:  .skip   24                              // a second set of OC_Q8B, OC_Q8
 g_glu8: .skip   8
 g_far:  .skip   8                               // 1: the recorded step is one far into the context
 g_bad:  .skip   8
+g_aside: .skip  8                               // trial's memory
+g_chunk_run: .skip 8                            // a prompt chunk's tokens at most: OC_MAX_CHUNK, or as many as have their kernels
+g_try:  .skip   8                               // kernels' stack while it looks, 0: a call without a kernel is the end
+g_try_ok: .skip 8
+g_try_at: .skip 8
 g_logits: .skip 8
 g_nlogits: .skip 8
         .text
+
+        .include "draft_nv.inc"                 // guess-ahead with the model's own layer

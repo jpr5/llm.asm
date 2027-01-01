@@ -5,6 +5,7 @@ for byte: the sigmoid router with a choice bias (tests/exact/ref/model.py
 Hybrid.experts) and relu(up)^2 quantized; and the list GEMM on Q4_0 rows (exact_gemms.inc
 k_x_gd_q40), the experts' in Nemotron 3.5 Lightning's Q4_0 file.
 test_xnmoe.py [GROUP ...]  (default: all)"""
+import functools
 import ctypes
 import sys
 
@@ -28,7 +29,7 @@ def sig(L, v):
 
 def t_route(K, L, rng):
     ok = True
-    for E, used, B, norm, scale in ((128, 6, 3, 1, 2.5), (8, 4, 2, 1, 2.5), (256, 16, 1, 0, 1.0), (40, 32, 1, 1, 0.75), (128, 6, 2, 1, 2.5)):
+    for E, used, B, norm, scale in ((128, 6, 3, 1, 2.5), (8, 4, 2, 1, 2.5), (256, 16, 1, 0, 1.0), (40, 32, 1, 1, 0.75), (128, 6, 2, 1, 2.5)) + tuple((40, u, 1, 1, 1.0) for u in range(1, 32)):
         l, b = (rng.standard_normal((B, E)) * 4).astype(F), (rng.standard_normal(E) * 0.1).astype(F)
         if E == 128:
             l[0, 10:20], b[10:20] = 1.5, 0.05                   # equal scores, some past the last route
@@ -169,9 +170,10 @@ def t_gemm(K, L, rng):
         ok &= run_gemm(K, Case(L, rng, M, Kd, B, E, used, xmode), "k_x_gd_q80", "gemms q80", add, tile=64, block=256, shmem=0x12000)
     # several groups of 64 rows a CTA, and fewer in the last one: a chunk alone in its row, a short last chunk, whole ones
     for rows, M, Kd, B, E, used, xmode, add in ((2, 192, 128, 5, 1, 1, 0, 0), (3, 192, 192, 20, 1, 1, 0, 1), (2, 128, 256, 66, 1, 1, 0, 0),
-                                                (3, 256, 448, 34, 3, 2, 0, 0), (4, 320, 512, 9, 4, 2, 1, 0), (2, 192, 1152, 40, 2, 1, 0, 1)):
+                                                (3, 256, 448, 34, 3, 2, 0, 0), (4, 320, 512, 9, 4, 2, 1, 0), (2, 192, 1152, 40, 2, 1, 0, 1), (4, 256, 640, 3, 1, 1, 0, 0), (3, 192, 896, 64, 1, 1, 0, 1)):
         ok &= run_gemm(K, Case(L, rng, M, Kd, B, E, used, xmode, q40_rows, REF_Q4_0), "k_x_gd_q40", "gemms q40", add, tile=64, block=256, shmem=0x12000, rows=rows)
-        ok &= run_gemm(K, Case(L, rng, M, Kd, B, 1, 1, 0), "k_x_gd_q80", "gemms q80", add, tile=64, block=256, shmem=0x12000, rows=rows)
+        for e, u, x in {(1, 1, 0), (E, used, xmode)}:
+            ok &= run_gemm(K, Case(L, rng, M, Kd, B, e, u, x), "k_x_gd_q80", "gemms q80", add, tile=64, block=256, shmem=0x12000, rows=rows)
     return ok
 
 
@@ -203,7 +205,8 @@ def t_ahead(K, L, rng):
                            tile=64, block=256, shmem=0x12000, rows=rows, later=later, memory=Watched)
     # one token's products: a warp's next row, in one matrix or two, as many as there are and none after them
     for ahead in (0, 1, 2):
-        for rows, M, Kd, B, E, used, xmode in ((7, 10, 2688, 1, 2, 2, 0), (2, 9, 1856, 1, 3, 2, 1), (3, 16, 1088, 1, 1, 1, 0), (1, 5, 4096, 1, 1, 1, 0), (5, 14, 192, 1, 3, 2, 0), (4, 14, 128, 1, 3, 2, 0)):
+        for rows, M, Kd, B, E, used, xmode in ((3, 21, 4096, 1, 1, 1, 0), (2, 22, 3136, 1, 2, 2, 0), (7, 10, 2688, 1, 2, 2, 0), (2, 9, 1856, 1, 3, 2, 1), (3, 16, 1088, 1, 1, 1, 0), (1, 5, 4096, 1, 1, 1, 0), (5, 14, 192, 1, 3, 2, 0), (4, 14, 128, 1, 3, 2, 0),
+                                                 (3, 9, 1024, 1, 1, 1, 0), (3, 9, 2048, 1, 1, 1, 0), (3, 9, 3968, 1, 1, 1, 0), (3, 9, 4224, 1, 1, 1, 0), (3, 9, 4352, 1, 1, 1, 0)):
             tag = "the row %d on in one piece, " % ahead
             ok &= run_gemv(K, Case(L, rng, M, Kd, B, E, used, xmode, q40_rows, REF_Q4_0), "k_x_ge_q40", tag + "q40", 0, rows, ahead, Watched)
             ok &= run_gemv(K, Case(L, rng, M, Kd, B, E, used, xmode), "k_x_ge_q80", tag + "q80", 0, rows, ahead, Watched)
@@ -219,7 +222,7 @@ def t_gemv(K, L, rng):
 
 def t_rdots(K, L, rng):
     ok = True
-    for E, Kd, B in ((8, 96, 3), (128, 2688, 1), (16, 288, 6), (32, 384, 35), (16, 256, 9)):
+    for E, Kd, B in ((8, 96, 3), (128, 2688, 1), (16, 288, 6), (32, 384, 35), (16, 256, 9)) + tuple((8, 32 * i, 1) for i in (*range(1, 12), *range(12, 97, 6))):
         W, X = noise(rng, (E, Kd), -3, 4), noise(rng, (B, Kd), -3, 4)
         want = [L.ref_dot_f32(xtest.ptr(W[e]), xtest.ptr(X[b]), Kd) for b in range(B) for e in range(E)]
         mem = xemu.Memory()
@@ -241,8 +244,14 @@ GROUPS = {"gemm": t_gemm, "ahead": t_ahead, "gemv": t_gemv, "rdots": t_rdots, "r
 F64 = ("route",)                                       # binary64 kernels (xemu alone runs them)
 
 
+@functools.lru_cache(None)
+def kern():
+    """the image, once: audit_exact.py makes it ahead of its processes, one for each group"""
+    return xtest.kernels("".join('%%include "%s.inc"\n' % m for m in MODS.split()))
+
+
 def main(names=()):
-    K, L = xtest.kernels("".join('%%include "%s.inc"\n' % m for m in MODS.split())), xtest.ref()
+    K, L = kern(), xtest.ref()
     L.ref_exp.restype, L.ref_exp.argtypes = ctypes.c_double, [ctypes.c_double]
     ok = True
     for n in names or GROUPS:

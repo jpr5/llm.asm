@@ -40,7 +40,11 @@ def play(folder, tapes=os.path.join(job.HERE, "tapes")):
     program = job.built("steps", folder)
     if not program:
         return 1
-    for path in sorted(glob.glob(os.path.join(tapes, "*.xz"))):
+    paths = sorted(glob.glob(os.path.join(tapes, "*.xz")))
+    if not paths:
+        say("no tape in " + tapes)
+        return 4
+    for path in paths:
         name = os.path.splitext(os.path.basename(path))[0]
         tape = os.path.join(folder, name + ".tape")
         with lzma.open(path) as f, open(tape, "wb") as o:
@@ -59,7 +63,7 @@ def play(folder, tapes=os.path.join(job.HERE, "tapes")):
 JOB = ("TIE on a DGX Spark, job 3: two small models, step by step", "j3-steps",
        "Plays two small models on a DGX Spark's GPU and compares every byte.", play,
        {0: "RIGHT: every byte as it has to be", 2: "OTHER BYTES than the right ones", 3: "NOT RUN: too little free memory",
-        4: "NOT RUN: a tape is damaged"})
+        4: "NOT RUN: a tape is damaged, or there is none"})
 
 if __name__ == "__main__":
     sys.exit(job.main(*JOB))

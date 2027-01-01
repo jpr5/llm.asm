@@ -1,0 +1,87 @@
+# scripts/gpu/test_formats.sh's files: name, base file (gen_fam_gguf.py), types, modes, engine (q: build/asm-llm-qwen35)
+# exact alone at eight lines: on files this small, after a few tokens, exact mode's own 8-bit rounding is farther from the unrounded model than fast mode is, so
+# the distance between the two says nothing of a kernel there.  Fast mode's kernels have their own test: test-gpu-code-sums
+# gm-experts-bf16 is exact alone for another reason: two of 74 places of this small mixture are so touchy that fast mode is 1.5 times as far from the unrounded
+# model as exact mode on average; the same model in the types that fast mode's kernels read (ship-gm-a4b) has such places, too
+# q4-q4km-q4k is exact alone, and Qwen3.6 with every matrix in Q6_K isn't here: three made-up tokens of a small mixture of random weights are touchy, whichever matrices change their
+# type (the embedding alone in Q4_K, every kernel an older one: 8.5e-02 of the spread; the value heads' alpha and beta alone in Q6_K: 3.2e-02).  The real files with these types ran on an L40S, 0.0005 to 0.04 of KL from exact mode (docs/GPU-OPS.md)
+ll-q41	synth-ll-g4u	blk\.\d+\.(attn_(q|k|v|output)|ffn_(gate|up|down))\.weight=q4_1 token_embd\.weight=q8_0	exact fast	-
+ll-iq4xs	synth-ll-g4u	blk\.\d+\.(attn_(q|k|v|output)|ffn_(gate|up|down))\.weight=iq4_xs token_embd\.weight=q8_0	exact fast	-
+ll-bf16	synth-ll-g4u	blk\.\d+\.(attn_(q|k|v|output)|ffn_(gate|up|down))\.weight=bf16 token_embd\.weight=q8_0	exact fast	-
+ll-f16	synth-ll-g4u	blk\.\d+\.(attn_(q|k|v|output)|ffn_(gate|up|down))\.weight=f16 token_embd\.weight=q8_0	exact fast	-
+ll-q5k	synth-ll-g4u	blk\.\d+\.(attn_(q|k|v|output)|ffn_(gate|up|down))\.weight=q5_k token_embd\.weight=q8_0	exact fast	-
+ll-q3k	synth-ll-g4u	blk\.\d+\.(attn_(q|k|v|output)|ffn_(gate|up|down))\.weight=q3_k token_embd\.weight=q8_0	exact fast	-
+ll-iq3s	synth-ll-g4u	blk\.\d+\.(attn_(q|k|v|output)|ffn_(gate|up|down))\.weight=iq3_s token_embd\.weight=q8_0	exact fast	-
+ll-q2k	synth-ll-g4u	blk\.\d+\.(attn_(q|k|v|output)|ffn_(gate|up|down))\.weight=q2_k token_embd\.weight=q8_0	exact fast	-
+ll-iq2xxs	synth-ll-g4u	blk\.\d+\.(attn_(q|k|v|output)|ffn_(gate|up|down))\.weight=iq2_xxs token_embd\.weight=q8_0	exact fast	-
+ll-q51	synth-ll-g4u	blk\.\d+\.(attn_(q|k|v|output)|ffn_(gate|up|down))\.weight=q5_1 token_embd\.weight=q8_0	exact fast	-
+ll-q40	synth-ll-g4u	blk\.\d+\.(attn_(q|k|v|output)|ffn_(gate|up|down))\.weight=q4_0 token_embd\.weight=q8_0	exact fast	-
+ll-emb-bf16	synth-ll-g4u	token_embd\.weight=bf16 output\.weight=bf16	exact fast	-
+ll-emb-iq4xs	synth-ll-g4u	token_embd\.weight=q4_1 output\.weight=iq4_xs	exact fast	-
+ll-mix	synth-ll-g4	blk\.\d+\.(attn_v|ffn_down)\.weight=q5_k blk\.0\.(ffn_gate|ffn_up|attn_q|attn_k)\.weight=iq4_xs	exact fast	-
+q35-q80	synth-q35-g4	blk\.\d+\.(attn_(qkv|gate|q|k|v|output)|ssm_out|ffn_(gate|up|down))\.weight=q8_0	exact fast	q
+q35-q80-tied	synth-q35-g4	blk\.\d+\.(attn_(qkv|gate|q|k|v|output)|ssm_out|ffn_(gate|up|down))\.weight=q8_0 token_embd\.weight=q8_0	exact fast	q
+q35-q41	synth-q35-g4	blk\.\d+\.(attn_(qkv|gate|q|k|v|output)|ssm_out|ffn_(gate|up|down))\.weight=q4_1	exact	q
+q35-bf16	synth-q35-g4	blk\.\d+\.(attn_(qkv|gate|q|k|v|output)|ssm_out|ffn_(gate|up|down))\.weight=bf16	exact fast	q
+q35-iq4xs	synth-q35-g4	blk\.\d+\.(attn_(qkv|gate|q|k|v|output)|ssm_out|ffn_(gate|up|down))\.weight=iq4_xs	exact fast	q
+q35-q3k	synth-q35-g4	blk\.\d+\.(attn_(qkv|gate|q|k|v|output)|ssm_out|ffn_(gate|up|down))\.weight=q3_k	exact	q
+q35-q6k	synth-q35-g4	blk\.\d+\.(attn_(qkv|gate|q|k|v|output)|ssm_out|ffn_(gate|up|down))\.weight=q6_k	exact	q
+q35-q5k	synth-q35-g4	blk\.\d+\.(attn_(qkv|gate|q|k|v|output)|ssm_out|ffn_(gate|up|down))\.weight=q5_k	exact fast	q
+q35-gates-bf16	synth-q35-g4	blk\.\d+\.ssm_(alpha|beta)\.weight=bf16	exact	q
+q35-gates-q3k	synth-q35-g4	blk\.\d+\.ssm_(alpha|beta)\.weight=q3_k	exact fast	q
+q35-gates-q40	synth-q35-g4	blk\.\d+\.ssm_(alpha|beta)\.weight=q4_0	exact fast	q
+q35moe-experts-iq4xs	synth-q35moe-g4	blk\.\d+\.ffn_(gate|up|down)_exps\.weight=iq4_xs	exact fast	q
+q35moe-bf16	synth-q35moe-g4	blk\.\d+\.(attn_(qkv|gate|q|k|v|output)|ssm_out|ffn_(gate|up|down)_(exps|shexp))\.weight=bf16	exact fast	q
+q3moe-q41	synth-q3moe-g4	blk\.\d+\.(attn_(q|k|v|output)|ffn_(gate|up|down)_exps)\.weight=q4_1	exact fast	q
+q3moe-down-q80	synth-q3moe-g4	blk\.\d+\.ffn_down_exps\.weight=q8_0	exact fast	q
+q35moe-down-q80	synth-q35moe-g4	blk\.\d+\.ffn_down_exps\.weight=q8_0	exact fast	q
+gm-iq4xs	synth-gm-g16	blk\.\d+\.(attn_(q|k|v|output)|ffn_(gate|up|down))\.weight=iq4_xs	exact fast	-
+gm-bf16	synth-gm-g16	blk\.\d+\.(attn_(q|k|v|output)|ffn_(gate|up|down))\.weight=bf16	exact fast	-
+gm-q41	synth-gm-g16	blk\.\d+\.(attn_(q|k|v|output)|ffn_(gate|up|down))\.weight=q4_1	exact fast	-
+gm-experts-bf16	synth-gm-a4b	blk\.\d+\.ffn_(gate_up|down)_exps\.weight=bf16	exact	-
+gptoss-q4k	synth-gptoss	blk\.\d+\.attn_(q|k|v|output)\.weight=bf16 token_embd\.weight=bf16	exact	-
+q35-27w-q80	synth-q35-27w	blk\.\d+\.(attn_(qkv|gate|q|k|v|output)|ssm_out|ffn_(gate|up|down))\.weight=q8_0 token_embd\.weight=q8_0 output\.weight=q8_0	exact	q
+q35-27b-ud	synth-q35-ud	blk\.0\.ssm_norm\.weight=f32	exact	q
+q35-mix-gate	synth-q35-g4	blk\.\d+\.ffn_gate\.weight=q8_0	exact	q
+q35-mix-up	synth-q35-g4	blk\.\d+\.ffn_up\.weight=bf16	exact fast	q
+q4-ple-bf16	qwen4-ud	blk\.\d+\.ple_conv1d\.weight=bf16	exact	q
+q4-bf16	qwen4-ud	blk\.\d+\.(ple_conv1d|attn_(qkv_gate|q|k|v|output)|ssm_out|hc_\w+_up)\.weight=bf16 token_embd\.weight=bf16	exact	q
+ll-v-q80	synth-ll-g4	blk\.\d+\.attn_v\.weight=q8_0	exact fast	-
+ll-qk-q80	synth-ll-g4	blk\.\d+\.attn_(q|k)\.weight=q8_0	exact fast	-
+gm-ple-e4b	synth-gm-e2b	blk\.\d+\.(inp_gate|proj)\.weight=f32 per_layer_token_embd\.weight=q5_k	exact fast	-
+gm-e4b-q4km	synth-gm-e4b	blk\.\d+\.(inp_gate|proj)\.weight=f32 per_layer_token_embd\.weight=q5_k per_layer_model_proj\.weight=bf16	exact fast	-
+gm-shared-k	synth-gm-e2b	blk\.[34]\.attn_k\.weight=q8_0	exact	-
+gm-shared-q	synth-gm-e4b	blk\.[34]\.attn_q\.weight=q6_k	exact	-
+gm-ple-f32-gates	synth-gm-e2b	blk\.\d+\.inp_gate\.weight=f32 per_layer_model_proj\.weight=f32	exact	-
+ll-f32	synth-ll-g4u	blk\.\d+\.(attn_(q|k|v|output)|ffn_(gate|up|down))\.weight=f32 token_embd\.weight=q8_0	exact fast	-
+q3-q41	synth-g4-mix	blk\.\d+\.(attn_(q|k|v|output)|ffn_(gate|up|down))\.weight=q4_1 token_embd\.weight=q8_0	exact fast	-
+q3-bf16	synth-g4-mix	blk\.\d+\.(attn_(q|k|v|output)|ffn_(gate|up|down))\.weight=bf16 token_embd\.weight=bf16	exact fast	-
+q3-f32	synth-g4-mix	blk\.\d+\.(attn_(q|k|v|output)|ffn_(gate|up|down))\.weight=f32 token_embd\.weight=q8_0	exact fast	-
+q3-iq4xs	synth-g4-mix	blk\.\d+\.(attn_(q|k|v|output)|ffn_(gate|up|down))\.weight=iq4_xs token_embd\.weight=iq4_xs	exact fast	-
+q3-q3k	synth-g4-mix	blk\.\d+\.(attn_(q|k|v|output)|ffn_(gate|up|down))\.weight=q3_k token_embd\.weight=q6_k	exact fast	-
+q3-iq3s	synth-g4-mix	blk\.\d+\.(attn_(q|k|v|output)|ffn_(gate|up|down))\.weight=iq3_s token_embd\.weight=q3_k	exact fast	-
+q3-q2k	synth-g4-mix	blk\.\d+\.(attn_(q|k|v|output)|ffn_(gate|up|down))\.weight=q2_k token_embd\.weight=q6_k	exact fast	-
+q3-q5k	synth-g4-mix	blk\.\d+\.(attn_(q|k|v|output)|ffn_(gate|up|down))\.weight=q5_k token_embd\.weight=q5_k	exact fast	-
+q3-iq2xxs	synth-g4-mix	blk\.\d+\.(attn_(q|k|v|output)|ffn_(gate|up|down))\.weight=iq2_xxs token_embd\.weight=q6_k	exact fast	-
+q3-v-q80	synth-g4-mix	blk\.\d+\.attn_v\.weight=q8_0	exact fast	-
+q3-mix	synth-g4-mix	blk\.\d+\.(attn_v|ffn_down)\.weight=q5_k blk\.0\.(ffn_gate|ffn_up|attn_q|attn_k)\.weight=iq4_xs	exact fast	-
+q4-ud	qwen4-ud	output\.weight=q6_k	exact fast	q
+q4-q4km-iq4	qwen4-ud	(output|blk\.\d+\.(hc_\w+_up|hc_\w+_inject|attn_qkv_gate|ssm_out|attn_(q|k|v|output)|ffn_\w+_shexp))\.weight=q8_0 token_embd\.weight=q5_k blk\.\d+\.ffn_(gate|up)_exps\.weight=iq4_xs blk\.\d+\.ffn_down_exps\.weight=q5_k	exact fast	q
+q4-q4km-q4k	qwen4-ud	(output|blk\.\d+\.(hc_\w+_up|hc_\w+_inject|attn_qkv_gate|ssm_out|attn_(q|k|v|output)|ffn_\w+_shexp))\.weight=q8_0 token_embd\.weight=q5_k blk\.\d+\.ffn_(gate|up)_exps\.weight=q4_k blk\.\d+\.ffn_down_exps\.weight=q5_k	exact	q
+q4-q4km-q5k	qwen4-ud	(output|blk\.\d+\.(hc_\w+_up|hc_\w+_inject|attn_qkv_gate|ssm_out|attn_(q|k|v|output)|ffn_\w+_shexp))\.weight=q8_0 token_embd\.weight=q5_k blk\.\d+\.ffn_(gate|up)_exps\.weight=q5_k blk\.\d+\.ffn_down_exps\.weight=q6_k	exact fast	q
+q4-q5km-q6k	qwen4-ud	(output|blk\.\d+\.(hc_\w+_up|hc_\w+_inject|attn_qkv_gate|ssm_out|attn_(q|k|v|output)|ffn_\w+_shexp))\.weight=q8_0 token_embd\.weight=q6_k blk\.\d+\.ffn_(gate|up)_exps\.weight=q6_k blk\.\d+\.ffn_down_exps\.weight=q6_k	exact fast	q
+q4-q6k-q80	qwen4-ud	(output|blk\.\d+\.(hc_\w+_up|hc_\w+_inject|attn_qkv_gate|ssm_out|attn_(q|k|v|output)|ffn_\w+_shexp))\.weight=q8_0 token_embd\.weight=q8_0 blk\.\d+\.ffn_(gate|up)_exps\.weight=q8_0 blk\.\d+\.ffn_down_exps\.weight=q8_0	exact fast	q
+q4-lm-q4km	qwen4-ud	(output|blk\.\d+\.(attn_v|ffn_down_exps|ffn_down_shexp))\.weight=q6_k (token_embd|blk\.\d+\.(hc_\w+_up|hc_\w+_inject|attn_qkv_gate|ssm_out|ssm_beta_alpha|attn_(q|k|output)|ffn_(gate|up)_\w+))\.weight=q4_k	exact	q
+q4-lm-q6k	qwen4-ud	(output|token_embd|blk\.\d+\.(hc_\w+_up|hc_\w+_inject|attn_qkv_gate|ssm_out|ssm_beta_alpha|attn_(q|k|v|output)|ffn_\w+(_exps|_shexp)))\.weight=q6_k	fast	q
+q36-q4kxl	synth-q35moe-f4	output\.weight=q8_0 blk\.\d+\.ffn_(gate|up)_exps\.weight=q5_k blk\.\d+\.ffn_down_exps\.weight=q6_k	exact fast	q
+q36-q5ks	synth-q35moe-f4	output\.weight=q8_0 blk\.\d+\.ffn_(gate|up)_exps\.weight=q5_k blk\.\d+\.ffn_down_exps\.weight=q5_k	exact fast	q
+q36-q5km	synth-q35moe-f4	output\.weight=q8_0 blk\.\d+\.ffn_(gate|up)_exps\.weight=q5_k blk\.\d+\.ffn_down_exps\.weight=q8_0	exact fast	q
+q36-q6k	synth-q35moe-f4	output\.weight=q8_0 blk\.\d+\.ffn_(gate|up)_exps\.weight=q6_k blk\.\d+\.ffn_down_exps\.weight=q8_0	exact fast	q
+q36-q6kd	synth-q35moe-f4	output\.weight=q8_0 blk\.\d+\.ffn_(gate|up)_exps\.weight=q6_k blk\.\d+\.ffn_down_exps\.weight=q6_k	exact fast	q
+q36-q80	synth-q35moe-f4	output\.weight=q8_0 blk\.\d+\.ffn_(gate|up)_exps\.weight=q8_0 blk\.\d+\.ffn_down_exps\.weight=q8_0	exact fast	q
+q36-lm-q4km	synth-q35moe-f4	blk\.\d+\.(attn_v|attn_qkv|ffn_down_exps|ffn_down_shexp)\.weight=q6_k (token_embd|blk\.\d+\.(attn_(gate|q|k|output)|ssm_(out|alpha|beta)|ffn_(gate|up)_shexp))\.weight=q4_k	exact fast	q
+phi3-q80	synth-phi3-g4	blk\.\d+\.(attn_(qkv|output)|ffn_(up|down))\.weight=q8_0 token_embd\.weight=q8_0	exact fast	-
+gh-q80	synth-gh-g4	blk\.\d+\.(ssm_(in|out)|attn_(q|k|v|output)|ffn_(gate|up|down))\.weight=q8_0 token_embd\.weight=q8_0	exact fast	-
+gm-ple-q80	synth-gm-e2b	blk\.\d+\.(attn_(q|k|v|output)|ffn_(gate|up|down)|inp_gate|proj)\.weight=q8_0 (per_layer_)?token_embd\.weight=q8_0 per_layer_model_proj\.weight=bf16	exact fast	-
+gm-a4b-q80	synth-gm-a4b	blk\.\d+\.(attn_(q|k|v|output)|ffn_(gate|up|down)|ffn_(gate_up|down)_exps)\.weight=q8_0 token_embd\.weight=q8_0	exact fast	-
+gm-q80	synth-gm-g16	blk\.\d+\.(attn_(q|k|v|output)|ffn_(gate|up|down))\.weight=q8_0 token_embd\.weight=q8_0	exact fast	-

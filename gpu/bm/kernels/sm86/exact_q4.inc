@@ -424,7 +424,8 @@ align 256
 k_x_cstate4:
     XCSTATE35 1
 ; k_x_gate4: k_x_gate35 from [beta | alpha] rows into rows of their own (c0[0x160] =
-; the first alpha, [0x168] the first beta, [0x188] decays, [0x190] write strengths)
+; the first alpha, [0x168] the first beta, [0x188] decays, [0x190] write strengths,
+; [0x198] u32 ceil(2^31 / H))
 align 256
 k_x_gate4:
     XGATE35 1

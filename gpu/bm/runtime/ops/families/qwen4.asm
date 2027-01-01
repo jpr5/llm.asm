@@ -19,6 +19,7 @@
 ; ============================================================================
 %include "opg.inc"
 
+%include "../../../../shared/modules.inc"
 family qwen4 2
 arch qwen4exp
 tokenizer qwen35
@@ -172,10 +173,12 @@ state cs   convd * 12 when L < nlayer && (L + 1) % interval != 0 zero
 state ss   vd * 512 when L < nlayer && (L + 1) % interval != 0 zero
 state kc   kvd * MAXSEQ * kvb when L < nlayer && (L + 1) % interval == 0
 state vc   kvd * MAXSEQ * kvb when L < nlayer && (L + 1) % interval == 0
-state ptk  16 when has(pkey[L]) zero
-state pch  (pkern - 1) * pn * hdim * 4 when has(pkey[L]) zero
+; (a layer with any of the PLE's tensors is one that needs all: a missing one is refused, not left out with the rest)
+state ptk  16 when (has(pkey[L]) || has(pval[L]) || has(pnk[L]) || has(pnq[L]) || has(pnc[L]) || has(pconv[L])) zero
+state pch  (pkern - 1) * pn * hdim * 4 when (has(pkey[L]) || has(pval[L]) || has(pnk[L]) || has(pnq[L]) || has(pnc[L]) || has(pconv[L])) zero
 state ikr  MAXSEQ * ikd * 4 when L < nlayer && has(iqp[L])
-state ikq  MAXSEQ / kpool * ikd * 4 when L < nlayer && has(iqp[L])
+; (whole groups of 64 cells: k_x_iscore reads so many at a time, the last of them too)
+state ikq  (MAXSEQ / kpool + 63) / 64 * 64 * ikd * 4 when L < nlayer && has(iqp[L])
 ; the draft block's cache: f32 in both modes, as its kernels are exact mode's
 state dkc  kvd * MAXSEQ * 4 when DRAFT && L == nlayer
 state dvc  kvd * MAXSEQ * 4 when DRAFT && L == nlayer
@@ -232,7 +235,7 @@ graph forward
   embed w=emb out=x k=dim
   hc_add in=x out=res k=dim hc=hc flags=1
   for L in nlayer
-    if has(pkey[L])
+    if has(pkey[L]) || has(pval[L]) || has(pnk[L]) || has(pnq[L]) || has(pnc[L]) || has(pconv[L])
       ple_rows w=ptab out=pe state=ptk n=pn per=pper eos=peos k=pd m=ple_w
       matmul w=pkey[L] in=pe out=pk
       matmul w=pval[L] in=pe out=pv
@@ -263,7 +266,8 @@ graph forward
       matmul w=wq[L] in=x out=qkvz
       matmul w=wk[L] in=x out=k
       matmul w=wv[L] in=x out=v
-      if MAXSEQ > dense
+      ; (a file without one of the indexer's four isn't whole, also for a context that needs none)
+      if MAXSEQ > dense || !(has(iqp[L]) && has(ikp[L]) && has(iqn[L]) && has(ikn[L]))
       matmul w=iqp[L] in=x out=iq
       matmul w=ikp[L] in=x out=ik
       qsa_index in=iq in2=ik out=isl a3=isc w=iqn[L] w1=ikn[L] raw=ikr pool=ikq nh=nih hd=ikd top=itop kpool=kpool eps=eps rot=rot theta=theta m=itop / kpool + 4
@@ -276,6 +280,11 @@ graph forward
       end
       matmul w=wo[L] in=og out=mo
     end
+%if STEERING
+    if STEER / 4 % 2                          ; a steering file at this layer (steer.inc): the mixer's output, before the streams get it,
+      steer in=mo out=mo k=dim place=3
+    end
+%endif
     hc_add in=mo in2=li out=res k=dim hc=hc col=lr ldx=lr + hc
     hc_pre in=res out=hn w=hfn[L] k=dim hc=hc eps=eps m=hdim
     matmul w=hfi[L] in=hn out=li
@@ -296,7 +305,17 @@ graph forward
       lane m=0
     end
     gate_add in=sg in2=x out=mo w=wsg[L] k=dim
+%if STEERING
+    if STEER / 2 % 2                          ; the experts',
+      steer in=mo out=mo k=dim place=2
+    end
+%endif
     hc_add in=mo in2=li out=res k=dim hc=hc col=lr ldx=lr + hc
+%if STEERING
+    if STEER % 2                              ; and the streams after the layer
+      steer in=res out=res k=dim rows=hc * B place=1 copies=hc
+    end
+%endif
   end
   end
 end

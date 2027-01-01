@@ -15,6 +15,7 @@
 ; without text (the vocabulary alone).
 ; ============================================================================
 %include "opg.inc"
+%include "families/steered.inc"
 
 family qwen3moe 2
 arch qwen3moe
@@ -43,7 +44,7 @@ scratch max(max(dim, qd), eff)
 u32 kvb     = 2 + 2 * EXACT
 
 ; FP16 KV, as many positions as fit beside the weights and 512 MiB
-context cap=min(meta_or(@context_length,4096),65536) per_pos=nlayer*kvd*2*kvb reserve=WTS+536870912
+context cap=min(meta_or(@context_length,4096),65536) per_pos=nlayer*kvd*2*kvb+hd*4 reserve=WTS+536870912-hd*262144
 
 tensor  emb       "token_embd.weight"  types q4_k q5_k q6_k q8_0  shape k=dim m=count("tokenizer.ggml.tokens")
 tensor  out_norm  "output_norm.weight"  types f32  shape k=dim
@@ -57,9 +58,9 @@ ltensor q_norm    "blk.%d.attn_q_norm.weight"  types f32  shape k=hd
 ltensor k_norm    "blk.%d.attn_k_norm.weight"  types f32  shape k=hd
 ltensor wo        "blk.%d.attn_output.weight"  types q4_k q5_k q6_k q8_0  shape k=qd m=dim
 ltensor wrouter   "blk.%d.ffn_gate_inp.weight"  types f32  shape k=dim m=nexp
-ltensor wge       "blk.%d.ffn_gate_exps.weight"  types q4_k q5_k q6_k q8_0  shape k=dim m=nexp * eff
-ltensor wue       "blk.%d.ffn_up_exps.weight"  types q4_k q5_k q6_k q8_0  shape k=dim m=nexp * eff
-ltensor wde       "blk.%d.ffn_down_exps.weight"  types q4_k q5_k q6_k q8_0  shape k=eff m=nexp * dim
+ltensor wge       "blk.%d.ffn_gate_exps.weight"  types q4_k q5_k q6_k q8_0 perm experts  shape k=dim m=nexp * eff
+ltensor wue       "blk.%d.ffn_up_exps.weight"  types q4_k q5_k q6_k q8_0 perm experts  shape k=dim m=nexp * eff
+ltensor wde       "blk.%d.ffn_down_exps.weight"  types q4_k q5_k q6_k q8_0 perm experts  shape k=eff m=nexp * dim
 
 ; what the kernels and the buffers below take
 check nh > 0 && nkv > 0 && nh % nkv == 0 && hd > 0 && hd % 2 == 0 && dim <= 32768 && hd <= 256 && \
@@ -73,7 +74,12 @@ act qkv    qkvd rows              ; q | k | v (q and k normed and turned in plac
 act og     max(dim, qd) rows      ; attention output; the head's norm
 act rt     2 * nused rows         ; routes: expert ids | weights
 act eh     nused * eff rows       ; the experts' silu(gate) * up
+%ifdef METAL                      ; (gate | up stand there first in exact mode)
+act ed     nused * max(2 * eff, dim) rows ; a chunk's experts' rows, by slot
+act mp     2 * nused + 4 rows     ; a prompt's expert map (entries by expert, tiles)
+%else
 act ed     nused * dim rows       ; a chunk's experts' outputs, by slot
+%endif
 act gu     2 * eff rows           ; scratch (argmax)
 act logits vocab
 
@@ -88,10 +94,11 @@ graph forward
     matmul w=wq[L] w1=wk[L] w2=wv[L] in=xn out=qkv k=dim ldy=qkvd
     rope_kv in=qkv out=qkv qnorm=q_norm[L] knorm=k_norm[L] kcache=kc vcache=vc cos=ra sin=ra nh=nh nkv=nkv hdim=hd rot=hd kvstride=MAXSEQ*hd*kvb scale=scale eps=eps flags=3
     attention in=qkv out=og qnorm=q_norm[L] knorm=k_norm[L] kcache=kc vcache=vc cos=ra sin=ra nh=nh nkv=nkv hdim=hd kvstride=MAXSEQ*hd*kvb scale=scale eps=eps flags=3 k=qd
-    matmul w=wo[L] in=og out=x add=1
+    into_x 3, xn, matmul w=wo[L] in=og
     norm in=x out=xn weight=ffn_norm[L] eps=eps k=dim
     moe_route in=xn out=rt w=wrouter[L] m=nexp k=dim used=nused flags=1
-    moe_glu in=xn in2=rt out=x a3=eh a4=ed w=wge[L] w1=wue[L] w2=wde[L] m=eff k=dim used=nused nexp=nexp add=1
+    into_x 2, og, moe_glu in=xn in2=rt a3=eh a4=ed metal_too(a5=mp) w=wge[L] w1=wue[L] w2=wde[L] m=eff k=dim used=nused nexp=nexp
+    after_layer
   end
 end
 

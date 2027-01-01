@@ -366,7 +366,7 @@ cc_push:
     pop rbx
     ret
 
-; queue_pop's place: (rdi = writer, rsi = reader, rdx = wire form, rcx) -> rax = pages or 0
+; queue_pop's place: (rdi = writer, rsi = reader, rdx = wire form, rcx) -> rax = bytes of the wire form, as queue_pop, or 0
 cc_pop:
     push rbx
     push r12
@@ -375,7 +375,6 @@ cc_pop:
     call cc_take
     test eax,eax
     jz .r
-    mov ebx,eax
     lea rdi,[cc_buf]
     mov esi,eax
     shl esi,12
@@ -384,13 +383,19 @@ cc_pop:
     jle .bad                            ; the session is over; nothing more will verify
     cmp rax,65536-16
     ja .bad
+    mov ebx,[cc_buf+CC_HEAD+8]          ; the message says its length itself, its own header with it: so much has to be there.
+    cmp ebx,32                          ; (behind it lies what an earlier one left)
+    jb .bad
+    cmp rbx,rax
+    ja .bad
     mov qword [r12],0
     mov qword [r12+8],0
     lea rdi,[r12+16]
     lea rsi,[cc_buf+CC_HEAD]
     mov ecx,eax
     rep movsb
-    mov eax,ebx
+    lea eax,[rbx+16+7]
+    and eax,-8
 .r: pop r12
     pop rbx
     ret

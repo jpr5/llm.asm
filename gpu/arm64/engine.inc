@@ -47,7 +47,7 @@
         .equ    SLOT, 1024
         .equ    CBUF, 256
         .equ    CBUF_BYTES, 768
-        .equ    GRID_X, 12 * 4                  // u32; y, z: u16
+        .equ    GRID_X, 12 * 4                  // (a card reads 32 bits of x, 16 of y and z: enc_end)
         .equ    GRID_Y, 13 * 4
         .equ    GRID_Z, 14 * 4
         .equ    BLOCK_X, 18 * 4 + 2             // u16

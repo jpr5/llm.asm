@@ -9,7 +9,6 @@
 ; Qwen3.5 (hybrid) additions, all selected by the .asmbin v3 header / per-layer descriptor:
 ;   - layer type 1 = Gated DeltaNet (deltanet_layer), full-attn layers with output gate and partial RoPE
 ;   - KV cache only for full-attention layers; DeltaNet S + conv state zeroed when pos == 0
-;   - optional per-layer debug taps (CTX_TAP_FN)
 ;
 ; Qwen3 architecture (all-full-attention path, unchanged math):
 %else
@@ -26,6 +25,7 @@ bits 64
 default rel
 
 %include "constants.inc"
+%include "cr_names.inc"
 %include "isa.inc"
 extern f_2m64                           ; 2^-64
 ; CUT xmm, scratch: what an exponential or a sigmoid gave, in binary32, counts as
@@ -58,6 +58,7 @@ extern f_2m64                           ; 2^-64
 %define Q35B_JATT   0x101               ; ... the attention
 %define Q35B_JMOE   0x102               ; ... a mixture of experts' FFN (moe.inc moe_chunk)
 %define Q35B_JQ4    0x103               ; ... a Qwen4 step between two matmuls (qwen4.inc q4_pj)
+%define Q35B_LM     0x104               ; q35b_park kind of the LM head: rows that are sequences of their own
 %define Q4MM_KIND   0x200               ; q35b_park kind of a Qwen4 matrix (qwen4.inc q4_mm): + its weight type
 %define Q35B_QMAIN  8                   ; (q35b_qmain)
 %define MOE_BDIM    4096                ; widest model a mixture's prompt chunk takes (moe.inc)
@@ -73,6 +74,8 @@ extern f_2m64                           ; 2^-64
 %endif
 %endif
 %endif
+; MTP_RUN: with the model's own guessing layer (mtp.inc): Qwen3.5's, and in the other build nemotron_h_moe's
+%define MTP_RUN (Q35B || GH_ON)
 ; Q4X_ON: Qwen4 (GGUF qwen4exp, qwen4.inc), the Qwen3.5 build on Linux
 %define Q4X_ON 0
 %ifdef QWEN35
@@ -81,17 +84,42 @@ extern f_2m64                           ; 2^-64
 %define Q4X_ON 1
 %endif
 %endif
+; STEER_ON: steering (steer.inc), in every engine for CPUs that can be given a file, if the module is built in: not in the one with a shell (OS_BUILD)
+%define STEER_ON STEERING
+%ifdef BARE_METAL
+%undef STEER_ON
+%define STEER_ON 0
+%endif
 %if Q4X_ON
 extern g_q4k                            ; gguf.asm: a Qwen4 file's keys (qwen4.inc)
+%endif
+; PLE_ON: a model with a table of n-gram rows, --ple (ple.inc): Qwen4, and DeepSeek V4.1 in the default build
+%define PLE_ON (Q4X_ON || GM_ON)
+; GMM_ON: the small model that guesses for a Gemma 4 model (gemma_mtp.inc), which comes in a file (--mtp)
+%define GMM_ON (GM_ON && MTP_RUN)
+%ifdef BARE_METAL
+%undef GMM_ON
+%define GMM_ON 0
 %endif
 
 %ifndef BARE_METAL
 extern q8_prompt
+%if SPLIT
+extern sp_fed                           ; split.inc
+extern sp_fed_rows
+extern sp_fed1
+extern sp_n
+%endif
 extern sys_openat_ro
 extern sys_close
 extern sys_fstat
 extern sys_mmap_file
-extern gguf_load
+extern gguf_load, gate_memory, gate_find
+%include "model_gate.inc"
+extern gg_files                         ; (parts.inc)
+extern g_gate_rec                       ; (parts_mtp.inc)
+extern g_gate_aside
+extern gg_table
 extern ld_view
 %endif
 extern sys_mmap_anon
@@ -105,6 +133,7 @@ extern arch_rope_yarn
 extern arch_rope_cs
 extern g_arch_flags
 extern g_arch_rot
+extern g_lr_orig, g_lr_long
 extern g_arch_lm
 extern g_arch_attsc
 extern g_arch_logit
@@ -121,11 +150,18 @@ extern mem_enough
 extern g_gg_q4any                       ; (one_at_a_time: in every build)
 extern g_gg_fill
 extern g_gg_fill2m
+%if SPLIT
+extern g_gg_part
+%endif
 extern g_gg_work
 extern g_gg_kvn
 extern g_gg_hd
 extern g_gg_kv1
 extern g_gg_row
+extern g_gg_st
+extern g_gg_sb
+extern g_gg_lay
+extern g_gg_mtpw
 extern thp_on
 extern sys_exit_group
 %endif
@@ -135,6 +171,8 @@ global g_kv_raw
 global g_ctx_auto
 global g_ctx_least
 global g_mem_share
+global g_mem_copies
+global g_mem_guess
 ; q8_scores_zq's record (--kv q8 prompt scores on AVX-512 VNNI)
 %define Q8Z_NQ      0
 %define Q8Z_T0      8
@@ -177,15 +215,24 @@ extern q8b_xsum
 extern q8b_n
 extern q8b_out_stride
 extern q4kf_quant
+extern q4kf_quant_at
+extern q8v_quant_at
+extern g_q8vnni
 extern q4kf_nf
 extern q35_kf_on
 extern g_q35f_on
 extern g_q35vnni
 extern g_q4kf_off
 extern g_wq4
-global g_q35b_off
+%if Q35B
+extern g_gg_embt
+extern g_gg_lmt
+extern cr_row
+global q35b_ok, q35b_verify, q35b_end, q35b_chunk, dn_snapv, dn_snapn, q35b_x
+%endif
 extern tp_run
 extern tp_chunk_align
+extern tp_n_threads
 extern g_q8amx
 %endif
 %endif
@@ -227,11 +274,14 @@ extern quantize_x_q8_0_to
 %undef Q8V_QUANT
 %define Q8V_QUANT 1
 extern q8v_quant
+extern q8v_quant_at
+extern g_q8vnni
 extern matmul_q4kf_set
 extern g_q8f_on
 extern g_q4f_on
 extern g_q4kf_off
 extern tp_chunk_align
+extern tp_n_threads
 extern g_q8amx
 extern g_q4kf_on
 extern g_cpu_intel
@@ -290,6 +340,7 @@ global g_q6_able
 section .rodata
 g_q6_able:      dd Q6_ON                ; 1: this build reads Q6_K rows natively (exact mode, main.asm)
 section .text
+%include "row_rs.inc"
 global g_model_err
 global model_init
 %ifndef BARE_METAL
@@ -313,6 +364,7 @@ global g_prompt_cap
 global msg_err_kv16
 global msg_err_kvq8
 global kv_reserve
+global g_kv_rb
 global kv_trim
 %ifndef BARE_METAL
 global kv_discard
@@ -426,6 +478,7 @@ global gqa_attn_range
 %endmacro
 
 %ifdef QWEN35
+%ifdef BARE_METAL                       ; (the learning system's alone: it sets the address itself; the engines have no such place)
 ; Debug tap: if CTX_TAP_FN != 0 call it as tap(layer=%1 (-1 embed, -2 final norm), pos, buf_x, dim, token)
 %macro TAP_CALL 1
     cmp     qword [rbx + CTX_TAP_FN], 0
@@ -438,6 +491,10 @@ global gqa_attn_range
     call    [rbx + CTX_TAP_FN]
 %%skip:
 %endmacro
+%else
+%macro TAP_CALL 1
+%endmacro
+%endif
 
 ; ctx[%2] = header[%1] if non-zero else the legacy Qwen3 constant %3
 %macro LOAD_TOK 3
@@ -557,6 +614,76 @@ global gqa_attn_range
 %endmacro
 %endif
 
+; Compact rows (gguf_cr.inc: Qwen3.5's build): LMH_CR: the LM head's weight type; EMB_CR label: token
+; rdi's row of the embedding into rsi (K rax) and on to label, where that has them
+%macro LMH_CR 0
+%if Q35B
+    mov     edi, [rel g_gg_lmt]
+    call    matmul_set_wq4
+    mov     dword [rel g_q35_kftok], 0  ; (its arithmetic is a written token's, whoever reads the last one)
+%endif
+%endmacro
+%macro LMH_END 0                                ; and Q8_0 rows again for whatever comes next
+%if Q35B
+    xor     edi, edi
+    call    matmul_set_wq4
+%endif
+%endmacro
+; PF_LOGITS r32: r32 = 1 at a prompt's last token: 0 where more of it comes (pf_more)
+%macro PF_LOGITS 1
+    cmp     dword [rel pf_more], 0
+    je      %%w
+    xor     %1, %1
+%%w:
+%endmacro
+; Q35B_KV layer, label: on to label where the chunk's tokens are done with the last layer's K and V: nobody reads what comes behind.
+; Clobbers rax
+%macro Q35B_KV 2
+%if Q35B
+    cmp     dword [rel q35b_mode], 1
+    jne     %%on
+    mov     rax, %1
+    inc     rax
+    cmp     rax, [rbx + CTX_N_LAYERS]
+    je      %2
+%%on:
+%endif
+%endmacro
+; MTP_IF label: on to label unless the guessing layer runs (mtp.inc); MTP_ELSE: when it does.  Keep all registers
+%macro MTP_IF 1
+%if MTP_RUN
+    cmp     dword [rel g_mtp_run], 0
+    je      %1
+%endif
+%endmacro
+%macro MTP_ELSE 1
+%if MTP_RUN
+    cmp     dword [rel g_mtp_run], 0
+    jne     %1
+%endif
+%endmacro
+; Q35B_LAST: a token that wants logits is past the last layer, and so alone: the others of its chunk have ended
+%macro Q35B_LAST 0
+%if Q35B
+    cmp     dword [rel q35b_mode], 2
+    jne     %%n
+    mov     dword [rel q35b_on], 0
+%%n:
+%endif
+%endmacro
+%macro EMB_CR 1
+%if Q35B
+    cmp     dword [rel g_gg_embt], 0
+    je      %%q8
+    mov     rcx, rdi
+    mov     rdi, [rbx + CTX_EMB_PTR]
+    mov     rdx, rax
+    mov     r8d, [rel g_gg_embt]
+    call    cr_row
+    jmp     %1
+%%q8:
+%endif
+%endmacro
 ; ----------------------------------------------------------------------------
 ; Linux:      int64 model_init(const char *path, uint64 max_seq_override)
 ; Bare-Metal: int64 model_init(const void *base, uint64 size, uint64 max_seq_override)
@@ -587,6 +714,9 @@ model_init:
 %endif
 
     mov     dword [rel mi_anon], 0
+%if PLE_ON
+    mov     [rel pt_arg], rdi
+%endif
     ; Open .asmbin read-only
     call    sys_openat_ro
     test    rax, rax
@@ -619,6 +749,15 @@ model_init:
     mov     rsi, r14
     call    sys_munmap
     mov     [rel ld_linux_fd], r13
+%if PLE_ON
+    mov     rdi, [rel pt_arg]           ; the first of several files: the loader sees one (parts.inc)
+    mov     esi, r13d
+    mov     rdx, r14
+    call    files_open
+    test    rax, rax
+    jnz     .err_parts
+    mov     r14, rdx
+%endif
     call    ld_q6
     mov     edx, eax
     lea     rax, [rel ld_linux_view]
@@ -627,16 +766,31 @@ model_init:
     mov     rsi, r14
     call    model_load
     mov     [rsp], rax
+%if PLE_ON
+    call    files_close
+%endif
     mov     rdi, r13
     call    sys_close
     mov     rax, [rsp]
     test    rax, rax
     jnz     .ret
     jmp     .loaded
+%if PLE_ON
+.err_parts:
+    mov     [rel g_model_err], rax
+    mov     rax, -5
+    jmp     .ret
+%endif
 .asmbin:
     ; Close fd (mmap keeps mapping alive)
     mov     rdi, r13
     call    sys_close
+%if PLE_ON
+    lea     rax, [rel mf_e_KIND]        ; (--mtp is for a GGUF file)
+    cmp     qword [rel g_mtp_path], 0
+    setne   byte [rel g_mtp_no]
+    jne     .err_parts
+%endif
 
 %ifdef QWEN35
     mov     dword [rel q35_moe_e], 0    ; an .asmbin: a dense FFN, Hugging Face's
@@ -649,6 +803,21 @@ model_init:
     mov     r14, [rel g_ld_imgsz]
     mov     qword [rel g_ld_img], 0
     mov     dword [rel mi_anon], 1      ; the image is ours
+%if GMM_ON
+    cmp     qword [rel gmm_map], 0      ; (no image has one: scripts/image_parts_x86.tsv)
+    je      .guesser
+    call    gmm_load                    ; and the small model that guesses for it
+    test    rax, rax
+    jz      .guesser
+    mov     [rel g_model_err], rax
+    mov     rcx, rax
+    mov     rax, -4
+    test    rcx, rcx
+    js      .ret
+    dec     rax
+    jmp     .ret
+.guesser:
+%endif
 %if Q6_ON
     call    ld_q6
     cmp     eax, [rel g_gg_q6]
@@ -997,6 +1166,17 @@ model_init:
     mov     rax, [r15 + HDR_OFF_FINAL_NORM]
     add     rax, r15
     mov     [rbx + CTX_FINAL_NORM_PTR], rax
+%ifndef QWEN35
+%ifndef BARE_METAL                      ; (that system's image has no gguf.asm)
+    cmp     dword [rel mi_anon], 0      ; a mapped .asmbin: none of its weights is an infinity or a NaN (a GGUF file's
+    jne     .finite                     ; are looked at as they are read: gguf.asm gg_look; Qwen3.5's in model_check)
+    call    ab_look
+    test    eax, eax
+    lea     rax, [rel me_finite]
+    jnz     .err_shape
+.finite:
+%endif
+%endif
 
 %ifdef QWEN35
     ; Count full-attention / DeltaNet layers; refuse unknown types and unsupported DeltaNet shapes
@@ -1095,6 +1275,17 @@ model_init:
 
     %macro ALLOC_BUF 2
         ALIGN64 rbp
+%ifdef BUF_FENCE                            ; (make test-fence: 256 bytes that stay 0 before each buffer; Q, K and V are one, and so are gate and up, and DeltaNet's states)
+    %ifnidn %1, CTX_BUF_K
+    %ifnidn %1, CTX_BUF_V
+    %ifnidn %1, CTX_BUF_DN_CONV
+    %ifnidn %1, CTX_BUF_UP
+        add     rbp, 256
+    %endif
+    %endif
+    %endif
+    %endif
+%endif
         mov     [rbx + %1], rbp
         add     rbp, %2
     %endmacro
@@ -1209,8 +1400,8 @@ model_init:
     ALLOC_BUF CTX_BUF_COS, rax
     ALLOC_BUF CTX_BUF_SIN, rax
 
-    ; Prompt & gen token buffers (prompt: the larger of MAX_PROMPT_TOKENS
-    ; and the context, g_prompt_cap)
+    ; Prompt & gen token buffers: each the larger of MAX_PROMPT_TOKENS
+    ; and the context (g_prompt_cap)
     mov     rax, [rbx + CTX_MAX_SEQ]
     mov     ecx, MAX_PROMPT_TOKENS
     cmp     rax, rcx
@@ -1218,7 +1409,7 @@ model_init:
     mov     [rel g_prompt_cap], rax
     shl     rax, 2
     ALLOC_BUF CTX_BUF_PROMPT, rax
-    ALLOC_BUF CTX_BUF_GEN,    MAX_GEN_TOKENS * 4
+    ALLOC_BUF CTX_BUF_GEN, rax
 
     ; Paged KV-cache geometry. Only the block table lives in this arena; the
     ; blocks themselves come from the global pool on demand (kv_reserve).
@@ -1231,8 +1422,13 @@ model_init:
     ; needs head_dim <= 128 and not Gemma 4, as on ARM
     mov     eax, [rel g_kv_f16]
     mov     rcx, [rbx + CTX_HEAD_DIM]
+%if GM_ON
+    cmp     qword [rel g_gm_on], 4      ; DeepSeek V4.1: rows of small floats, exact in 32 bits
+    je      .kv_wide
+%endif
     cmp     rcx, 256
     jbe     .kv_hd
+.kv_wide:
     cmp     eax, 2
     je      .err_kv16
     ja      .err_kvq8
@@ -1319,6 +1515,16 @@ model_init:
     imul    rax, [rel g_gm_s]
     jmp     .kv_vo
 .kv_lb:
+%if GM_ON
+    cmp     qword [rel g_gm_on], 4      ; DeepSeek V4.1: a place for each layer that makes compressed rows
+    jne     .kv_lb2
+    mov     [rbx + CTX_KV_LAYER_BYTES], rax
+    mov     rcx, rax
+    call    ds_places
+    imul    rax, rcx
+    jmp     .kv_vo
+.kv_lb2:
+%endif
 %endif
     imul    rax, [rbx + CTX_N_KV_HEADS]
     mov     [rbx + CTX_KV_LAYER_BYTES], rax
@@ -1427,6 +1633,11 @@ model_init:
     vmovss  xmm0, [rbx + CTX_ROPE_THETA]
     call    init_rope_freqs
 %if ARCH_GG
+%if LR_ON
+    call    lr_init                     ; LongRoPE's long factors (longrope.inc)
+    test    eax, eax
+    jnz     .err_arena
+%endif
     call    arch_rope_freqs             ; Llama 3 frequency divisors (arch.asm)
     call    arch_rope_yarn              ; YaRN (arch.asm)
 %endif
@@ -1525,6 +1736,14 @@ model_init:
     rep     stosq
 .no_gh_state:
 %endif
+%if GM_ON
+    cmp     qword [rel g_gm_on], 4
+    jne     .no_ds
+    call    ds_setup
+    test    rax, rax
+    jnz     .err_shape
+.no_ds:
+%endif
 %ifdef QWEN35
     mov     rdi, [rbx + CTX_BUF_DN_STATE]
     mov     rcx, [rbx + CTX_DN_ZERO_BYTES]
@@ -1543,8 +1762,8 @@ model_init:
 .no_q4_state:
 %endif
 %endif
-%if Q4X_ON
-    call    q4_ple_warm                 ; Qwen4: its table into the page cache
+%if PLE_ON
+    call    ple_last                    ; its table of n-gram rows into the page cache
 %endif
     xor     eax, eax                    ; success!
     jmp     .ret
@@ -1662,6 +1881,12 @@ ld_q6:
 %endif
     ret
 
+extern numa_spread
+extern ab_rows
+extern gg_numbers
+extern numa_map
+%include "ple_rows.inc"
+%include "load_ahead.inc"
 ; The loader's three functions on Linux: the open file ld_linux_fd (pread
 ; until all of it is there), memory from mmap. Huge pages for the weights
 ; (madvise, the default policy of most distributions): decode reads all of
@@ -1673,6 +1898,22 @@ ld_linux_read:
     push    rbx
     push    r12
     push    r13
+    push    r14
+    push    r15
+    push    rbp
+    mov     r14, [rel ld_linux_fd]
+    mov     rbp, rdi                    ; offset in the model
+%if PLE_ON
+    cmp     dword [rel pt_n], 0         ; a model in several files: which one, and where
+    je      .one
+    call    files_at
+    cmp     rax, -2
+    je      .front
+    cmp     rax, -1
+    je      .ret
+    mov     r14, rax
+.one:
+%endif
     mov     rbx, rdi                    ; offset
     mov     r12, rsi                    ; left
     mov     r13, rdx
@@ -1680,35 +1921,74 @@ ld_linux_read:
     xor     eax, eax
     test    r12, r12
     jz      .ret
-    mov     rdi, [rel ld_linux_fd]
+    mov     r15d, LD_PIECE
+    cmp     r12, r15
+    cmovb   r15, r12
+    mov     rdi, r14
+    mov     rsi, rbx
+    mov     rdx, r15
+    mov     rcx, rbp
+    call    ld_ahead
+    rdtsc
+    shl     rdx, 32
+    or      rdx, rax
+    push    rdx
+    mov     rdi, r14
     mov     rsi, r13
-    mov     rdx, r12
+    mov     rdx, r15
     mov     r10, rbx
     mov     eax, SYS_pread64
     syscall
+    mov     r15, rax
+    rdtsc
+    shl     rdx, 32
+    or      rax, rdx
+    pop     rdx
+    sub     rax, rdx
+    cmp     r15, LD_LARGE
+    jl      .took
+    imul    rdx, r15, PLE_SLOW_TSC / PLE_SLOW_US ; (a byte a nanosecond)
+    shr     rdx, 10
+    call    ld_took
+.took:
+    mov     rax, r15
     test    rax, rax
     jle     .fail                       ; error, or the file ends early
     add     rbx, rax
+    add     rbp, rax
     add     r13, rax
     sub     r12, rax
     jmp     .lp
 .fail:
     mov     rax, -1
 .ret:
+    pop     rbp
+    pop     r15
+    pop     r14
     pop     r13
     pop     r12
     pop     rbx
     ret
+%if PLE_ON
+.front:
+    pop     rbp
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbx
+    jmp     files_front
+%endif
 ; ld_linux_view(rdi = offset, rsi = bytes) -> rax = the file's bytes there,
 ; until the next call (0 bytes: the last ones go), or 0. The page cache's own
-; pages: a read would copy them. The disk starts on all of them now (fadvise),
-; while the first are converted.
+; pages: a read would copy them. What lies on the disk is asked for ahead (load_ahead.inc).
 ld_linux_view:
     push    rbx
     push    r12
     sub     rsp, 8
     mov     rbx, rdi
     mov     r12, rsi
+    mov     [rsp], rdi
     mov     rdi, [rel ld_linux_vat]
     test    rdi, rdi
     jz      .map
@@ -1719,6 +1999,19 @@ ld_linux_view:
     xor     eax, eax
     test    r12, r12
     jz      .ret
+    mov     r8, [rel ld_linux_fd]
+%if PLE_ON
+    cmp     dword [rel pt_n], 0
+    je      .one
+    mov     rdi, rbx
+    mov     rsi, r12
+    call    files_at
+    test    rax, rax
+    js      .none                       ; (no tensor's bytes are in the front)
+    mov     r8, rax
+    mov     rbx, rdi
+.one:
+%endif
     mov     r9, rbx
     and     r9, -4096
     and     ebx, 4095
@@ -1727,7 +2020,6 @@ ld_linux_view:
     xor     edi, edi
     mov     edx, PROT_READ
     mov     r10d, MAP_PRIVATE
-    mov     r8, [rel ld_linux_fd]
     mov     eax, SYS_mmap
     syscall
     cmp     rax, -4096
@@ -1736,10 +2028,20 @@ ld_linux_view:
     add     rbx, rax
     mov     rdi, r8
     mov     rsi, r9
-    mov     rdx, [rel ld_linux_vlen]
-    mov     r10d, POSIX_FADV_WILLNEED   ; (advice: its answer does not matter)
-    mov     eax, SYS_fadvise64
-    syscall
+    add     rsi, rbx
+    sub     rsi, rax
+    mov     rdx, r12
+    mov     rcx, [rsp]
+    call    ld_ahead
+    cmp     r12, LD_LARGE
+    jb      .there
+    lea     rsi, [rbx + r12 - 1]
+    mov     r12, rbx
+    PLE_TIME 1
+    mov     rbx, r12
+    mov     edx, 4 * PLE_SLOW_TSC
+    call    ld_took
+.there:
     mov     rax, rbx
     jmp     .ret
 .none:
@@ -1753,12 +2055,18 @@ ld_linux_view:
 ; pages of the image that are written to (it has places that stay empty; a huge
 ; page is filled whole), their page tables (8 bytes for 4 KiB, set aside for a
 ; huge page too), and beside them the loader's working memory or, after it, a
-; prompt chunk's buffers and the KV cache of the shortest context that
-; ctx_mem_cap gives, 256 tokens, for every request that runs at once: whichever
-; is more
+; prompt chunk's buffers, and a running state and the KV cache of the shortest
+; context that ctx_mem_cap gives, 256 tokens, for every request that runs at
+; once: whichever is more
 ld_linux_need:
     push    rbx
     call    thp_on
+%if SPLIT
+    cmp     qword [rel g_gg_part + 8], 0
+    je      .whole
+    xor     eax, eax                    ; (ld_linux_alloc: no huge pages)
+.whole:
+%endif
     mov     rbx, [rel g_gg_fill]
     test    eax, eax
     jz      .pages
@@ -1788,9 +2096,26 @@ ld_linux_need:
 .caches:
     cmp     rcx, 1
     adc     rcx, 0                      ; (0: nobody said)
+    add     rax, [rel g_gg_st]          ; and what each has beside its cache
+%if GMM_ON
+    cmp     qword [rel gmm_map], 0      ; once: the small model that guesses
+    je      .no_gmm
+    cmp     dword [rel g_gg_mtpw], 0
+    je      .no_gmm
+    add     rbx, [rel gmm_bytes]
+.no_gmm:
+%endif
+%if MTP_RUN
+    add     rax, [rel g_gg_lay]         ; and the guessing layer for it
+%endif
     imul    rax, rcx
 %if PREFILL_BATCHED
     imul    rcx, [rel g_gg_row], PREFILL_BATCH_MAX
+    add     rax, rcx
+%endif
+%if MTP_RUN
+    mov     rcx, [rel g_gg_sb]          ; once, for all slots: guess-ahead's copies of a state
+    imul    rcx, [rel g_mem_guess]
     add     rax, rcx
 %endif
     mov     rcx, [rel g_gg_work]
@@ -1812,7 +2137,24 @@ ld_linux_alloc:
     call    mem_enough
     mov     rdi, rbx
 .map:
-    call    sys_mmap_anon               ; (zeros)
+%if SPLIT
+    cmp     qword [rel g_gg_part + 8], 0
+    je      .count
+    test    r12d, LD_ALLOC_HUGE
+    jz      .count
+    mov     rsi, rdi                    ; --split: addresses for the whole model, more than this machine's memory
+    xor     edi, edi                    ; maybe, and pages for its own rows alone. The kernel refuses that
+    mov     edx, PROT_RW                ; unless it's told not to count it
+    mov     r10d, MAP_PRIV_ANON | 0x4000 ; MAP_NORESERVE
+    mov     r8, -1
+    xor     r9d, r9d
+    mov     eax, SYS_mmap
+    syscall
+    jmp     .mapped
+.count:
+%endif
+    call    numa_map                    ; (zeros)
+.mapped:
     cmp     rax, -4096
     ja      .none
     test    r12d, LD_ALLOC_HUGE
@@ -1821,8 +2163,22 @@ ld_linux_alloc:
     mov     rdi, rax
     mov     rsi, rbx
     mov     edx, MADV_HUGEPAGE
+%if SPLIT
+    cmp     qword [rel g_gg_part + 8], 0 ; --split: none, a huge page at the edge of this
+    je      .advise                     ; machine's rows would fill with others' places
+    mov     edx, MADV_NOHUGEPAGE
+.advise:
+%endif
     mov     eax, SYS_madvise
     syscall
+%if SPLIT
+    cmp     qword [rel g_gg_part + 8], 0 ; (nor a page touched for its node's sake)
+    jne     .placed
+%endif
+    mov     rdi, r13
+    mov     rsi, rbx
+    call    numa_spread
+.placed:
     mov     rax, r13
     jmp     .ret
 .none:
@@ -1931,6 +2287,141 @@ q4k_place:
 %endif
 
 %ifndef QWEN35
+; ----------------------------------------------------------------------------
+; ab_look(rbx = g_ctx, r15 = a mapped .asmbin that model_check has passed) -> eax = 1: one of its weights is an infinity or a NaN,
+; 0. The layers as LAYER_PTRS and model_check walk them
+; ----------------------------------------------------------------------------
+%macro AB_KIND 1                        ; ecx = ab_rows' kind of the groups' bits in eax
+    xor     ecx, ecx
+    cmp     dword [rbx + CTX_SCALE_SHIFT], 4
+    sete    cl
+    test    eax, %1
+    jz      %%q8
+    mov     ecx, [rbx + CTX_Q4_TYPE]
+    inc     ecx
+%%q8:
+%endmacro
+%macro AB_MAT 4                         ; rows, weights in one, the group's bit, 1: the last of its group
+    add     r13, 63
+    and     r13, -64
+    mov     eax, r14d
+    AB_KIND %3
+    mov     rdx, %2
+    mov     rax, rdx                    ; its bytes: r13 = behind it
+    shr     rax, 1
+    cmp     ecx, 1
+    ja      %%b
+    mov     rax, rdx
+%%b:
+    mov     rsi, rdx
+    shr     rsi, 4
+    test    ecx, ecx
+    jnz     %%c
+    shl     rsi, 1
+%%c:
+    add     rax, rsi
+    mov     rsi, %1
+    imul    rax, rsi
+    mov     rdi, r13
+    add     r13, rax
+    call    ab_rows
+    test    eax, eax
+    jnz     .bad
+    test    dword [rsp], %3             ; Q4_K in this layer alone: the group's rows from the start of its Q8_0 places on, and what
+    jz      %%s                         ; those have more is behind the last one
+    mov     rax, %1
+    imul    rax, %2
+    shr     rax, 1
+    add     [rsp + 4], eax
+%%s:
+%if %4
+    mov     eax, [rsp + 4]
+    add     r13, rax
+    mov     dword [rsp + 4], 0
+%endif
+%endmacro
+%ifndef BARE_METAL
+ab_look:
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    sub     rsp, 8
+    xor     eax, eax                    ; the embedding, and an output head of its own (of the same kind): Q4_0 there, whatever the layers have
+    AB_KIND 0
+    mov     eax, 2
+    cmp     dword [rbx + CTX_Q4_EMBED], 0
+    cmovne  ecx, eax
+    mov     r12d, ecx
+    mov     rdi, [rbx + CTX_EMB_PTR]
+    mov     rsi, [rbx + CTX_VOCAB_SIZE]
+    mov     rdx, [rbx + CTX_DIM]
+    call    ab_rows
+    test    eax, eax
+    jnz     .bad
+    mov     rdi, [rbx + CTX_LMHEAD_PTR]
+    cmp     rdi, [rbx + CTX_EMB_PTR]
+    je      .tied
+    mov     rsi, [rbx + CTX_VOCAB_SIZE]
+    mov     rdx, [rbx + CTX_DIM]
+    mov     ecx, r12d
+    call    ab_rows
+    test    eax, eax
+    jnz     .bad
+.tied:
+    xor     eax, eax                    ; F32
+    mov     rsi, [rbx + CTX_FINAL_NORM_PTR]
+    mov     rdx, [rbx + CTX_DIM]
+    shl     rdx, 2
+    call    gg_numbers
+    test    eax, eax
+    jnz     .bad
+    mov     rbp, [rbx + CTX_LAYERS_PTR]
+    mov     r12, [rbx + CTX_N_LAYERS]
+.layer:
+    mov     r14d, [rbx + CTX_Q4_LAYERS] ; its Q4 groups: the file's, and those of the layer's own word
+    mov     qword [rsp], 0              ; (these; bytes to pass by behind a group of theirs)
+    test    r14d, Q4C_PL
+    jz      .groups
+    mov     rax, rbp
+    add     rax, [rbx + CTX_LAYER_STRIDE]
+    mov     eax, [rax - Q4_PL_TAIL]
+    and     eax, Q4C_ALL
+    mov     [rsp], eax
+    or      r14d, eax
+.groups:
+    mov     r13, rbp
+    xor     eax, eax                    ; the four norms
+    mov     rsi, r13
+    mov     rdx, [rbx + CTX_DIM]
+    add     rdx, [rbx + CTX_HEAD_DIM]
+    shl     rdx, 3
+    add     r13, rdx
+    call    gg_numbers
+    test    eax, eax
+    jnz     .bad
+    AB_MAT  [rbx + CTX_Q_DIM], [rbx + CTX_DIM], Q4C_QKV, 0
+    AB_MAT  [rbx + CTX_KV_DIM], [rbx + CTX_DIM], Q4C_QKV, 0
+    AB_MAT  [rbx + CTX_KV_DIM], [rbx + CTX_DIM], Q4C_QKV, 1
+    AB_MAT  [rbx + CTX_DIM], [rbx + CTX_Q_DIM], Q4C_O, 1
+    AB_MAT  [rbx + CTX_HIDDEN_DIM], [rbx + CTX_DIM], Q4C_GU, 0
+    AB_MAT  [rbx + CTX_HIDDEN_DIM], [rbx + CTX_DIM], Q4C_GU, 1
+    AB_MAT  [rbx + CTX_DIM], [rbx + CTX_HIDDEN_DIM], Q4C_DOWN, 1
+    add     rbp, [rbx + CTX_LAYER_STRIDE]
+    dec     r12
+    jnz     .layer
+    xor     eax, eax
+    jmp     .r
+.bad:
+    mov     eax, 1
+.r: add     rsp, 8
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
+    ret
+%endif
+
 ; ----------------------------------------------------------------------------
 ; const char *model_check(const void *base, uint64 size, uint64 q4)
 ; rdi = mapped .asmbin (magic and version already checked), rsi = file size,
@@ -2493,6 +2984,9 @@ model_check:
     add     rsi, DESC_STRIDE
     dec     rdx
     jnz     .mc_type
+    lea     rax, [rel me_alllin]
+    cmp     r15, r12                    ; one has to attend: the KV cache is its layers'
+    je      .mc_ret
 
     ; slot lengths, type 0 at [rsp], type 1 at [rsp + 96]
     xor     ecx, ecx
@@ -2721,6 +3215,11 @@ model_check:
     add     rcx, rsi
     cmp     byte [rcx + LT_WT + rax], 0
     jne     .mc_slot_q4
+    cmp     eax, 2
+    jne     .mc_slot_one
+    cmp     dword [rcx + LT_UPB], 0     ; gate | up of two types
+    jne     .mc_slot_next
+.mc_slot_one:
     test    eax, eax
     jnz     .mc_slot_q8
     cmp     dword [rcx + LT_NPC], 0
@@ -2729,6 +3228,8 @@ model_check:
     mov     rsi, [rbx + r13*8]
     lea     rax, [rel me_range]
     call    .mc_in_file
+    xor     ecx, ecx
+    call    .mc_finite
     jmp     .mc_slot_next
 .mc_slot_q4:
     ; an .asmbin's Q4_0 slot (DESC_QTYPES): its Q4_0 length; else a GGUF
@@ -2741,6 +3242,8 @@ model_check:
     mov     rsi, [r11 + rax*8]
     lea     rax, [rel me_range]
     call    .mc_in_file
+    mov     ecx, 2
+    call    .mc_finite
 .mc_slot_next:
     inc     r13d
     cmp     r13d, N_DESC_SLOTS
@@ -2752,16 +3255,32 @@ model_check:
     lea     rax, [rel me_range]
     mov     esi, [rdi + HDR_VOCAB_SIZE]
     imul    rsi, r8                     ; vocab * row_stride(dim)
+%if Q35B
+    cmp     dword [rel g_gg_embt], 0    ; (compact rows: gguf.asm has laid them out in its own image)
+    jne     .mc_emb_cr
+%endif
     mov     rdx, [rdi + HDR_OFF_EMBED]
     call    .mc_in_file
+    mov     r13d, 2                     ; (rows of dim, as slot 2's)
+    xor     ecx, ecx
+    call    .mc_finite
+.mc_emb_cr:
+%if Q35B
+    cmp     dword [rel g_gg_lmt], 0
+    jne     .mc_tied_v3
+%endif
     test    dword [rdi + HDR_FLAGS], HDR_FLAG_TIED_EMB
     jnz     .mc_tied_v3
     mov     rdx, [rdi + HDR_OFF_LM_HEAD] ; untied lm_head: the embedding's size
     call    .mc_in_file
+    xor     ecx, ecx
+    call    .mc_finite
 .mc_tied_v3:
     lea     rsi, [r9 * 4]
     mov     rdx, [rdi + HDR_OFF_FINAL_NORM]
     call    .mc_in_file
+    xor     r13d, r13d                  ; (floats, as slot 0's)
+    call    .mc_finite
 
     mov     r15, r14                    ; .mc_in bound = file size
     ; Tokenizer section: its fixed header first, then the four tables the
@@ -2856,6 +3375,94 @@ model_check:
     pop     r12
     pop     rbp
     pop     rbx
+    ret
+
+; .mc_finite: the tensor of rsi bytes at offset rdx, of slot r13 (2 .. 5: rows of Q8_0, or of Q4_0 with ecx 2; else floats), has no
+; infinity and no NaN; otherwise leaves model_check as .mc_in_file does, with rax = me_finite. Not for a GGUF file's image, whose
+; numbers were looked at as they were read (gguf.asm gg_look). r9 = dim. Clobbers rcx, rdx; rax is
+; what it was, the line that the next .mc_in_file leaves with
+.mc_finite:
+%ifndef BARE_METAL
+    cmp     dword [rel mi_anon], 0
+    jne     .mc_fin_r
+    push    rdi
+    push    rsi
+    push    r8
+    push    r9
+    push    r10
+    push    r11
+    push    rax                         ; (the caller's line, for .mc_in_file)
+    add     rdi, rdx
+    lea     eax, [r13 - 2]
+    cmp     eax, 3
+    ja      .mc_fin_f32
+    test    ecx, ecx
+    jnz     .mc_fin_kind
+    mov     rax, [rsp + 48]             ; the header
+    test    dword [rax + HDR_FLAGS], HDR_FLAG_FP16_SCALES
+    setnz   cl
+.mc_fin_kind:
+    test    r13d, 1                     ; slots 3, 5: dim rows; 2, 4: rows of dim weights
+    jz      .mc_fin_dim
+    mov     rax, rsi                    ; bytes of a row -> its weights: 8/9, 16/17 or 16/9 of them
+    xor     edx, edx
+    div     r9
+    mov     r8d, 9
+    cmp     ecx, 1
+    jne     .mc_fin_nine
+    mov     r8d, 17
+.mc_fin_nine:
+    shl     rax, 3
+    test    ecx, ecx
+    jz      .mc_fin_k
+    add     rax, rax
+.mc_fin_k:
+    xor     edx, edx
+    div     r8
+    mov     rdx, rax
+    mov     rsi, r9
+    jmp     .mc_fin_rows
+.mc_fin_dim:
+    mov     rax, r9                     ; a row's bytes
+    cmp     ecx, 2
+    jne     .mc_fin_whole
+    shr     rax, 1
+.mc_fin_whole:
+    mov     r8, r9
+    shr     r8, 4
+    test    ecx, ecx
+    jnz     .mc_fin_half
+    add     r8, r8
+.mc_fin_half:
+    add     r8, rax
+    mov     rax, rsi
+    xor     edx, edx
+    div     r8
+    mov     rsi, rax
+    mov     rdx, r9
+.mc_fin_rows:
+    call    ab_rows
+    jmp     .mc_fin_said
+.mc_fin_f32:
+    mov     rdx, rsi
+    mov     rsi, rdi
+    xor     eax, eax
+    call    gg_numbers
+.mc_fin_said:
+    pop     rcx
+    pop     r11
+    pop     r10
+    pop     r9
+    pop     r8
+    pop     rsi
+    pop     rdi
+    test    eax, eax
+    mov     rax, rcx
+    jz      .mc_fin_r
+    lea     rax, [rel me_finite]
+    jmp     .mc_out
+.mc_fin_r:
+%endif
     ret
 
 ; rdx = offset, rsi = length, r14 = file size, rax = me_range. Returns if the
@@ -3115,7 +3722,9 @@ kv_trim:
 ; rdi = block table, rsi = end block, rdx = first block. Gives the pages
 ; behind blocks [first_block, n_blocks) of every strip of that table's
 ; mapping back to the kernel (madvise MADV_DONTNEED: they read back as
-; zeros); the mapping and the table stay as they are.
+; zeros); the mapping and the table stay as they are. A strip is a KV head's
+; rows; Gemma 4's global layers have wider ones than its sliding layers
+; (gemma.inc), so there it goes layer by layer.
 kv_discard:
     push    rbx
     push    rbp
@@ -3123,27 +3732,87 @@ kv_discard:
     push    r13
     push    r14
     push    r15
-    sub     rsp, 8
+    sub     rsp, 40                      ; [rsp] first block, + 8 blocks, + 16 the mapping, + 24 layer (K's, then V's)
     lea     rbx, [rel g_ctx]
-    cmp     rsi, rdx
+    sub     rsi, rdx
     jbe     .done
+    mov     [rsp], rdx
+    mov     [rsp + 8], rsi
     mov     rbp, [rdi]                   ; the mapping
     test    rbp, rbp
     jz      .done
-    mov     rax, [rel g_kv_rb]
-    shl     rax, KV_BLOCK_SHIFT          ; bytes of one block inside a strip
-    mov     r14, rsi
-    sub     r14, rdx
-    imul    r14, rax                     ; bytes per strip
+    mov     r12, [rbx + CTX_KV_HEAD_BYTES]
+    mov     r13, [rel g_kv_rb]
+%if GM_ON
+    cmp     qword [rel g_gm_on], 1
+    je      .gemma
+%endif
     mov     r15, [rbx + CTX_KV_V_OFF]
     shl     r15, 1
     add     r15, rbp                     ; end of the mapping
-    imul    rax, rdx
-    add     rbp, rax                     ; first byte of strip 0
+    call    .strips
+    jmp     .done
+%if GM_ON
+.gemma:
+    mov     [rsp + 16], rbp
+    mov     qword [rsp + 24], 0
+.layer:
+    mov     rax, [rsp + 24]
+    xor     edx, edx
+    div     qword [rel g_gm_s]           ; rax: 0 = K, 1 = V; rdx: the layer
+    cmp     rax, 2
+    jae     .done
+    mov     rbp, [rbx + CTX_KV_LAYER_BYTES]
+    imul    rbp, rdx
+    add     rbp, [rsp + 16]
+    test    rax, rax
+    jz      .k
+    add     rbp, [rbx + CTX_KV_V_OFF]
+.k:
     mov     r12, [rbx + CTX_KV_HEAD_BYTES]
+    mov     r13, [rel g_kv_rb]
+    mov     r15, [rbx + CTX_N_KV_HEADS]
+    imul    rcx, rdx, GM_LT_SZ
+    add     rcx, [rel g_gm_lt]
+    test    qword [rcx + GM_FL], GMF_SWA
+    jnz     .shape
+    mov     rax, r12                     ; a global layer: g_gm_kvg heads of g_gm_hdg values
+    imul    rax, [rel g_gm_hdg]
+    xor     edx, edx
+    div     qword [rbx + CTX_HEAD_DIM]
+    mov     r12, rax
+    mov     rax, r13
+    imul    rax, [rel g_gm_hdg]
+    xor     edx, edx
+    div     qword [rbx + CTX_HEAD_DIM]
+    mov     r13, rax
+    mov     r15, [rel g_gm_kvg]
+.shape:
+    imul    r15, r12
+    add     r15, rbp
+    call    .strips
+    inc     qword [rsp + 24]
+    jmp     .layer
+%endif
+.done:
+    add     rsp, 40
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
+    ret
+; rows of r13 bytes, strips of r12 bytes from rbp to r15: the blocks of each. Frame 8 deeper
+.strips:
+    shl     r13, KV_BLOCK_SHIFT          ; bytes of one block inside a strip
+    mov     r14, r13
+    imul    r14, [rsp + 8 + 8]           ; bytes per strip
+    imul    r13, [rsp + 8]
+    add     rbp, r13                     ; first byte of strip 0
 .strip:
     cmp     rbp, r15
-    jae     .done
+    jae     .ret
     mov     rdi, rbp
     mov     rsi, r14
     mov     edx, MADV_DONTNEED
@@ -3151,14 +3820,7 @@ kv_discard:
     syscall
     add     rbp, r12
     jmp     .strip
-.done:
-    add     rsp, 8
-    pop     r15
-    pop     r14
-    pop     r13
-    pop     r12
-    pop     rbp
-    pop     rbx
+.ret:
     ret
 %endif
 
@@ -3168,7 +3830,94 @@ kv_discard:
 ; compute_logits = 2 stops after the final RMSNorm and leaves the normed
 ; vector in buf_x
 ; ----------------------------------------------------------------------------
+%if STEER_ON
+; this layer's steering of a buffer, if it has any (steer.inc)
+%macro TF_STEER 2                       ; place, CTX_BUF_*
+    mov     rsi, [rel g_steer_cur]
+%ifdef QWEN35
+%if Q35B
+    cmp     qword [rel g_steer_rows], 0 ; several requests' tokens, one after the other (q35b_seq): this one's table
+    je      %%one
+    mov     rsi, [rel g_steer_rows]
+    mov     rax, [rel q35b_cur]
+    mov     rsi, [rsi + rax * 8]
+%%one:
+%endif
+%endif
+    test    rsi, rsi
+    jz      %%none
+    mov     rax, [rsp + 16]
+    mov     rsi, [rsi + rax * 8 + %1]
+    test    rsi, rsi
+    jz      %%none
+    mov     rdi, [rbx + %2]
+    mov     rdx, [rbx + CTX_DIM]
+    call    steer_vec
+%%none:
+%endmacro
+; the steering of a row: g_steer_in or g_steer_out, which row, its address, or its offset and its buffer's place
+%macro ROW_STEER 3-4
+    mov     rsi, [rel %1]
+    test    rsi, rsi
+    jz      %%none
+    test    sil, 1
+    jz      %%have
+    mov     rax, [rel g_steer_rows]     ; several requests: this row's table
+    mov     rax, [rax + %2 * 8]
+    test    rax, rax
+    jz      %%none
+    mov     rsi, [rax + rsi - 1]
+    test    rsi, rsi
+    jz      %%none
+%%have:
+    mov     rdi, %3
+%if %0 == 4
+    add     rdi, %4
+%endif
+    mov     rdx, [rbx + CTX_DIM]
+    call    steer_vec
+%%none:
+%endmacro
+; for the sum that comes: layer %1's records of place %2 -> %3; layer -1 has none
+%macro STEER_SET 3
+    mov     rax, %1
+    xor     ecx, ecx
+    test    rax, rax
+    js      %%set
+    cmp     [rel g_steer_rows], rcx
+    je      %%one
+    lea     rcx, [rax * 8 + %2 + 1]
+    jmp     %%set
+%%one:
+    mov     rcx, [rel g_steer_cur]
+    test    rcx, rcx
+    jz      %%set
+    mov     rcx, [rcx + rax * 8 + %2]
+%%set:
+    mov     [rel %3], rcx
+%endmacro
+; for the sum that comes, of what layer %1 left in BXB: its last block's records -> g_steer_in
+%macro STEER_LAST 1
+    STEER_SET %1, STEER_FFN, g_steer_in
+%if GH_ON
+    cmp     qword [rel g_gh_on], 0      ; Nemotron-H: a mixer with no FFN block
+    je      %%done
+    mov     rax, %1
+    test    rax, rax
+    js      %%done
+    imul    rax, rax, GHL_SZ
+    add     rax, [rel g_gh_lt]
+    cmp     byte [rax + GHL_NOFFN], 0
+    je      %%done
+    STEER_SET %1, STEER_ATT, g_steer_in
+%%done:
+%endif
+%endmacro
+%endif
 transformer_forward:
+%if SPLIT
+    SP_CALL sp_fed1                     ; (split.inc: all machines read the same)
+%endif
 %if Q4X_ON
     cmp     qword [rel g_q4_on], 0      ; Qwen4 (qwen4.inc)
     jne     qwen4_forward
@@ -3178,9 +3927,17 @@ transformer_forward:
     je      .not_own
     cmp     qword [rel g_gm_on], 2
     je      gptoss_forward
-    ja      inkling_forward             ; 3: Inkling 2 (inkling.inc)
-    jmp     gemma_forward
+    jb      gemma_forward
+    cmp     qword [rel g_gm_on], 4
+    je      ds_forward                  ; 4: DeepSeek V4.1 (deepseek.inc)
+    jmp     inkling_forward             ; 3: Inkling 2 (inkling.inc)
 .not_own:
+%endif
+%if LR_ON
+    cmp     qword [rel g_lr_orig], 0
+    je      .no_lr
+    call    lr_one
+.no_lr:
 %endif
     push    rbx
     push    rbp
@@ -3236,12 +3993,14 @@ transformer_forward:
 %if GH_ON
     cmp     qword [rel g_gh_on], 0      ; Granite 4.0-H: the Mamba-2 state (granite.inc)
     je      .no_gh
+    MTP_ELSE .no_gh                     ; (not where the guessing layer reads its first token)
     call    gh_begin
 .no_gh:
 %endif
 
 %ifdef QWEN35
     ; Start of a sequence: clear the DeltaNet state + conv history (covers /clear, ctx-full, bench)
+    MTP_ELSE .no_state_zero             ; (not where the guessing layer reads its first token)
     test    rsi, rsi
     jnz     .no_state_zero
     mov     rcx, [rbx + CTX_DN_ZERO_BYTES]
@@ -3276,6 +4035,9 @@ transformer_forward:
     div     qword [rbx + CTX_N_KV_HEADS]
     mov     [rsp + 116], eax
 
+%if Q35B
+    MTP_ELSE .emb_done                  ; the guessing layer: its input is there (mtp.inc)
+%endif
     ; 1. Embedding lookup: dequantize row token_id of embed_tokens into buf_x
     ;    emb_row_stride = (dim >> q4_embed) + (dim >> scale_shift)
     mov     rax, [rbx + CTX_DIM]
@@ -3304,9 +4066,10 @@ transformer_forward:
     jmp     .emb_done
 .emb_nq6:
 %endif
+    mov     rsi, [rbx + CTX_BUF_X]
+    EMB_CR  .emb_tap
     imul    rdi, rdx
     add     rdi, [rbx + CTX_EMB_PTR]
-    mov     rsi, [rbx + CTX_BUF_X]
     mov     rdx, rax                    ; dim
 %if Q4_ON
     test    ecx, ecx
@@ -3317,12 +4080,18 @@ transformer_forward:
 %endif
     call    dequant_row_q8_0
 %ifdef QWEN35
+.emb_tap:
     TAP_CALL -1
 %endif
 .emb_done:
 %if ARCH_GG
     mov     rdi, [rbx + CTX_BUF_X]      ; Granite: times its embedding scale (arch.asm)
     call    arch_emb
+%endif
+%if GH_ON
+    MTP_IF  .trunk_in
+    call    mtp_input                   ; the guessing layer: buf_x is its input then
+.trunk_in:
 %endif
 
 %ifdef QWEN35
@@ -3333,6 +4102,10 @@ transformer_forward:
     mov     rdi, [rbx + CTX_BUF_COS]
     mov     rsi, [rbx + CTX_BUF_SIN]
     mov     rdx, [rbx + CTX_BUF_INV_FREQ]
+%if LR_ON
+    cmp     qword [rel g_lr_orig], 0
+    cmovne  rdx, [rel g_lr_cur]
+%endif
 %ifdef QWEN35
     mov     rcx, [rbx + CTX_ROT_DIM]
     shr     rcx, 1                      ; half_dim of the rotary part
@@ -3352,13 +4125,29 @@ transformer_forward:
 %ifdef QWEN35
     mov     qword [rsp + 24], 0
     mov     qword [rsp + 32], 0
+%if Q35B
+    MTP_IF  .layer_lp
+    mov     rax, [rbx + CTX_N_LAYERS]   ; (the row behind the trunk's)
+    mov     [rsp + 16], rax
+%endif
+%elif GH_ON
+    MTP_IF  .layer_lp
+    mov     rax, [rbx + CTX_N_LAYERS]
+    mov     [rsp + 16], rax
 %endif
 
 .layer_lp:
     inc     qword [rel g_layers_run]
     mov     rax, [rsp + 16]
     cmp     rax, [rbx + CTX_N_LAYERS]
+%if MTP_RUN
+    jb      .layer_go
+    ja      .layers_done
+    MTP_IF  .layers_done
+.layer_go:
+%else
     jae     .layers_done
+%endif
 
 %ifdef QWEN35
     ; Load the layer's tensor pointers from its v3 descriptor (absolute = file base + offset)
@@ -3534,6 +4323,11 @@ transformer_forward:
     inc     qword [rsp + 24]
 %else
     mov     rax, [rsp + 16]             ; l
+%if GH_ON
+    MTP_IF  .kv_l
+    xor     eax, eax                    ; (its cache is one layer's)
+.kv_l:
+%endif
 %endif
     imul    rax, [rbx + CTX_KV_LAYER_BYTES]
     mov     [rsp + 120], rax
@@ -3630,6 +4424,13 @@ transformer_forward:
     dec     r12
     jnz     .kv_head_lp
 .kv_stored:
+    Q35B_KV [rsp + 16], .layers_done
+%if MTP_RUN
+    MTP_IF  .kv_all                     ; the guessing layer: only a token that it guesses behind goes on
+    cmp     qword [rsp + 8], 0
+    je      .done
+.kv_all:
+%endif
 
 %if FAST_Q8
     ; --- 3f. Parallel GQA Attention over heads h = 0 .. n_heads - 1 ---
@@ -3834,11 +4635,17 @@ transformer_forward:
 %if GH_ON
 .gh_resid:
 %endif
+%if STEER_ON
+    TF_STEER STEER_ATT, CTX_BUF_XB
+%endif
     mov     rdi, [rbx + CTX_BUF_X]
     mov     rsi, [rbx + CTX_BUF_XB]
     mov     rdx, [rbx + CTX_DIM]
     call    vec_add_avx2
 %if GH_ON
+%if STEER_ON
+    TF_STEER STEER_MID, CTX_BUF_X
+%endif
     cmp     qword [rel g_gh_on], 0      ; Nemotron-H: a mixer with no FFN block
     je      .gh_ffn
     mov     rax, [rsp + 16]
@@ -3951,6 +4758,9 @@ transformer_forward:
 %ifdef QWEN35
 .ffn_residual:
 %endif
+%if STEER_ON
+    TF_STEER STEER_FFN, CTX_BUF_XB
+%endif
     mov     rdi, [rbx + CTX_BUF_X]
     mov     rsi, [rbx + CTX_BUF_XB]
     mov     rdx, [rbx + CTX_DIM]
@@ -3958,6 +4768,9 @@ transformer_forward:
 
 %if GH_ON
 .gh_next_layer:
+%endif
+%if STEER_ON
+    TF_STEER STEER_OUT, CTX_BUF_X
 %endif
 %ifdef QWEN35
     TAP_CALL [rsp + 16]
@@ -3968,6 +4781,8 @@ transformer_forward:
 .layers_done:
     cmp     qword [rsp + 8], 0
     je      .done
+    MTP_ELSE .done                      ; (its norm and scores: mtp.inc)
+    Q35B_LAST
 
     ; 4. Final RMSNorm + tied LM-head projection -> buf_logits
     mov     rdi, [rbx + CTX_BUF_X]
@@ -3978,6 +4793,10 @@ transformer_forward:
     call    rmsnorm_avx2
 %ifdef QWEN35
     TAP_CALL -2
+%endif
+%if MTP_RUN
+    mov     rax, [rbx + CTX_BUF_X]      ; (what the guessing layer reads: mtp.inc)
+    mov     [rel mtp_out], rax
 %endif
 
     ; compute_logits = 2: the caller reads the final-norm vector in buf_x
@@ -3999,12 +4818,25 @@ transformer_forward:
 %endif
     call    matmul_set_wq4
 %endif
+    LMH_CR
     mov     rdi, [rbx + CTX_LMHEAD_PTR] ; the embedding, an untied lm_head or a GGUF file's output.weight
     mov     rsi, [rbx + CTX_BUF_X]
     mov     rdx, [rbx + CTX_BUF_LOGITS]
     mov     rcx, [rbx + CTX_VOCAB_SIZE]
     mov     r8,  [rbx + CTX_DIM]
+%if Q35B
+    cmp     dword [rel q35b_on], 0
+    je      .lm_one
+    mov     r9d, Q35B_LM                ; every sequence's in one matmul
+    call    q35b_park
+    jmp     .lm_done
+.lm_one:
+%endif
     call    tp_matmul_q8_0
+    LMH_END
+%if Q35B
+.lm_done:
+%endif
 %if ARCH_GG
     mov     rdi, [rbx + CTX_BUF_LOGITS] ; Granite: over its logit scale (arch.asm)
     call    arch_logits
@@ -4062,6 +4894,7 @@ rope_heads:
     pop     rbx
     ret
 
+%define PF_PIECE 128                    ; = PREFILL_SLICE (main.asm sees to it): a prompt read whole, in pieces (pf_whole)
 ; ----------------------------------------------------------------------------
 ; uint32 transformer_q4kf_ok(void): 1 when prompt chunks read g_ctx's Q4_K
 ; matrices through q4kf (matmul_q4kf.inc): fast kernels on (--fast, or
@@ -4096,13 +4929,170 @@ transformer_q4kf_ok:
 ; Q8_0-only) or its buffers are missing. Every K fits: PREFILL_MAX_K =
 ; MODEL_MAX_K, which model_init enforces (me_maxk).
 ; ----------------------------------------------------------------------------
+%assign BB_SPLIT Q35B
+%ifdef Q8V_QUANT
+%assign BB_SPLIT BB_SPLIT | Q8V_QUANT
+%endif
+%if BB_SPLIT
+; ----------------------------------------------------------------------------
+; A prompt chunk's quantizing with more threads than groups of 16 tokens. The
+; AMX and q4kf tables hold 16 tokens per cache line, so a claim is a whole
+; group: 128 tokens are 8 claims, and 40 of 48 threads stood idle for a fifth
+; of a prompt's time (fewer tokens a claim were slower still: the lines went
+; from core to core). Here an item is a group and a range of BB_QP values,
+; which has its lines for itself.
+;   BB_FEWER_GROUPS (rsi = tokens)  below: more threads than groups
+;   bb_split(rdi job, rsi tokens)   the job with its bb_quant calls noted in
+;                                   bb_qx, then what they noted by bb_qparts
+;   bb_qparts(rsi tokens)           bb_qx quantized; q4kf's inputs alone with
+;                                   bb_qp_kf
+; Scales are per 32 or 256 values, so the bytes are bb_quant's.
+; ----------------------------------------------------------------------------
+%define BB_QP               256
+%macro BB_FEWER_GROUPS 0                ; clobbers rax
+    lea     rax, [rsi + 15]
+    shr     rax, 4
+    cmp     rax, [rel tp_n_threads]
+%endmacro
+bb_split:
+    push    rbx
+    mov     rbx, rsi
+    lea     rax, [rel bb_qx]
+.clr:
+    mov     qword [rax + 8], 0
+    add     rax, 16
+    dec     rsi
+    jnz     .clr
+    mov     rsi, rbx
+    mov     dword [rel bb_later], 1
+    call    tp_run
+    mov     dword [rel bb_later], 0
+    mov     rsi, rbx
+    pop     rbx
+bb_qparts:
+    mov     [rel bb_qp_tok], rsi
+    lea     rcx, [rel bb_qx]
+    mov     rdx, rsi
+    xor     eax, eax                    ; the widest input
+.max:
+    cmp     rax, [rcx + 8]
+    cmovb   rax, [rcx + 8]
+    add     rcx, 16
+    dec     rdx
+    jnz     .max
+    add     rax, BB_QP - 1
+    shr     rax, 8                      ; ranges
+    jz      .ret
+    mov     [rel bb_qp_n], rax
+    add     rsi, 15
+    shr     rsi, 4                      ; groups
+    imul    rsi, rax
+    lea     rdi, [rel bb_j_qpart]
+    jmp     tp_run
+.ret:
+    ret
+
+; Items (group g of 16 tokens, range p): g * bb_qp_n + p
+bb_j_qpart:
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    sub     rsp, 8
+    mov     r12, rdi
+    mov     r13, rsi
+.item:
+    cmp     r12, r13
+    jae     .done
+    mov     rax, r12
+    xor     edx, edx
+    div     qword [rel bb_qp_n]
+    mov     rbp, rdx
+    shl     rbp, 8                      ; the range's first value
+    mov     r14, rax
+    shl     r14, 4                      ; token
+    lea     r15, [r14 + 16]
+    cmp     r15, [rel bb_qp_tok]
+    cmova   r15, [rel bb_qp_tok]
+.tok:
+    cmp     r14, r15
+    jae     .next
+    mov     rcx, r14
+    shl     rcx, 4
+    lea     rax, [rel bb_qx]
+    mov     r8, [rax + rcx + 8]         ; K
+    mov     rsi, r8
+    sub     rsi, rbp
+    jbe     .tn
+    cmp     rsi, BB_QP
+    jbe     .len
+    mov     esi, BB_QP
+.len:
+    mov     rdi, [rax + rcx]
+    lea     rdi, [rdi + rbp*4]
+    mov     rdx, r14
+    mov     rcx, rbp
+%if Q35B
+    cmp     dword [rel bb_qp_kf], 0
+    je      .q8
+    call    q4kf_quant_at
+    jmp     .tn
+.q8:
+%endif
+    call    q8v_quant_at
+.tn:
+    inc     r14
+    jmp     .tok
+.next:
+    inc     r12
+    jmp     .item
+.done:
+    add     rsp, 8
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
+    ret
+%endif
+
 %ifdef QWEN35
 %ifndef BARE_METAL
 extern g_q35_kftok
+extern g_gg_cr
 %define Q35_PF_CHUNK 128                ; = the ARM engine's TFB_PF_MAX
+; rax = 1 when the token at r14 gets the fast chunk arithmetic (g_q35_kftok) in a prompt of pf_whole tokens that is read whole, in
+; pieces of Q35_PF_CHUNK: a kept prompt's pieces begin and end elsewhere (keep.inc kp_slice), with the same bytes. With pf_ex a piece's
+; last token is on its own, and one before it, too; else a piece of one token. rsi = the first position that isn't read in chunks. Leaf; clobbers rcx, rdx
+pf_kftok:
+    mov     rdx, r14
+    and     rdx, -Q35_PF_CHUNK          ; the piece it is in there
+    lea     rcx, [rdx + Q35_PF_CHUNK]
+    cmp     rcx, [rel pf_whole]
+    cmova   rcx, [rel pf_whole]
+    sub     rcx, [rel pf_ex]            ; what its chunk takes
+    cmp     rcx, rsi
+    cmova   rcx, rsi
+    xor     eax, eax
+    cmp     r14, rcx
+    jae     .ret
+    sub     rcx, rdx
+    cmp     rcx, 2
+    setae   al
+.ret:
+    ret
 %endif
 %endif
 transformer_prefill:
+%if LR_ON
+    cmp     qword [rel g_lr_orig], 0
+    je      .no_lr
+    call    lr_text
+.no_lr:
+%endif
     push    rbx
     push    r12
     push    r13
@@ -4123,14 +5113,28 @@ transformer_prefill:
     cmp     dword [rbx + CTX_Q4_EMBED], 0   ; read the prompt token by token
     jne     .per_token
 %endif
+%ifdef QWEN35
+%ifndef BARE_METAL
+    ; The last token too in a chunk?  Not where the chunks' arithmetic is another (q4kf) and ARM64's bytes are wanted: it reads
+    ; that token on its own.  Exact mode has one arithmetic, and compact rows (g_gg_cr) are x86-64's own
+    xor     eax, eax
+    cmp     dword [rel g_q35f_on], 0
+    je      .ex
+    cmp     dword [rel g_gg_cr], 0
+    jne     .ex
+    inc     eax
+.ex:
+    mov     [rel pf_ex], rax
+%endif
+%endif
 %if Q4X_ON
     cmp     qword [rel g_q4_on], 0      ; Qwen4 (qwen4.inc): .q4
     jne     .q4
 %endif
 %if GM_ON
     cmp     qword [rel g_gm_on], 0      ; Gemma 4: chunks of up to GM_CB tokens
-    je      .not_gm                     ; (gemma_chunk), a lone one through
-%if PREFILL_BATCHED                     ; transformer_forward
+    je      .not_gm                     ; (gemma_chunk), a lone one through transformer_forward
+%if PREFILL_BATCHED
     mov     r15d, [rel g_prefill_batch]
     test    r15, r15
     jz      .gm_max
@@ -4150,14 +5154,35 @@ transformer_prefill:
     xor     ecx, ecx
     cmp     r13, rsi
     sete    cl                          ; logits only for the last chunk
+    PF_LOGITS ecx
     mov     rdi, r12
     mov     rdx, r14
+%if SPLIT
+    SP_CALL sp_fed
+%endif
     push    rsi
     sub     rsp, 8
     cmp     qword [rel g_gm_on], 2      ; 2: gpt-oss (gptoss.inc)
     je      .go_chunk
-    ja      .ik_chunk                   ; 3: Inkling 2 (inkling.inc)
+    cmp     qword [rel g_gm_on], 3      ; 3: Inkling 2 (inkling.inc)
+    je      .ik_chunk
+    ja      .ds_chunk                   ; 4: DeepSeek V4.1 (deepseek.inc)
     call    gemma_chunk
+    jmp     .gm_chunk_done
+.ds_chunk:
+    push    rcx
+    push    rdx
+    push    rdi
+    push    rsi
+    mov     rcx, rdx
+    mov     edx, [rel pf_more]
+    add     rdx, r13
+    call    ds_ahead
+    pop     rsi
+    pop     rdi
+    pop     rdx
+    pop     rcx
+    call    ds_chunk
     jmp     .gm_chunk_done
 .ik_chunk:
     call    inkling_chunk
@@ -4200,6 +5225,7 @@ transformer_prefill:
     xor     ecx, ecx
     cmp     r13, rdx
     sete    cl                          ; logits only for the last chunk
+    PF_LOGITS ecx
     mov     rdi, r12
     mov     rsi, r14
     push    rdx
@@ -4215,26 +5241,24 @@ transformer_prefill:
 
 %ifdef QWEN35
 %ifndef BARE_METAL
-    lea     r15, [r13 - 1]
-    and     r15, Q35_PF_CHUNK - 1       ; (n - 1) mod the ARM engine's chunk
+    mov     r15, r13
+    sub     r15, [rel pf_ex]
+    and     r15, Q35_PF_CHUNK - 1       ; the chunks' tokens mod the ARM engine's chunk
 %endif
 %endif
 %if Q35B
-    ; the ARM engine's chunks (all but the last token, Q35_PF_CHUNK at a
+    ; the ARM engine's chunks (all tokens, or all but the last: pf_ex; Q35_PF_CHUNK at a
     ; time, a lone remainder on its own) with batched matmuls (q35b_chunk)
 .q35b_lp:
-    cmp     dword [rel g_q35b_off], 0
-    jne     .per_token
+    cmp     dword [rel g_prefill_batch], 1  ; --no-batch
+    je      .per_token
     cmp     dword [rel q35_moe_e], 0    ; a mixture of experts: by expert (moe_chunk),
-    jne     .q35b_moe                   ; its tiled value heads token by token
-    cmp     dword [rel q35_tiled], 0    ; a dense file's tiled value heads: one token
-    jne     .per_token                  ; at a time
-    jmp     .q35b_w
-.q35b_moe:
+    je      .q35b_w
     cmp     qword [rbx + CTX_DIM], MOE_BDIM
     ja      .per_token
 .q35b_w:
-    lea     rax, [r13 - 1]
+    mov     rax, r13
+    sub     rax, [rel pf_ex]
     cmp     rax, 2
     jb      .per_token
     mov     rsi, Q35_PF_CHUNK
@@ -4244,7 +5268,7 @@ transformer_prefill:
     mov     rdx, r14
     push    rsi
     sub     rsp, 8
-    call    q35b_chunk
+    call    .q35b_go
     add     rsp, 8
     pop     rsi
     test    eax, eax
@@ -4254,26 +5278,52 @@ transformer_prefill:
     sub     r13, rsi
     jmp     .q35b_lp
 %endif
+%if Q35B
+    jmp     .per_token
+; q35b_chunk of the next rsi tokens, with logits if the prompt ends there
+.q35b_go:
+    xor     eax, eax
+    cmp     rsi, r13
+    sete    al
+    PF_LOGITS eax
+    inc     eax
+    mov     [rel q35b_mode], eax
+    sub     rsp, 8
+    call    q35b_chunk
+    add     rsp, 8
+    mov     dword [rel q35b_mode], 0
+    ret
+%endif
 %if Q4X_ON
     jmp     .per_token
-    ; Qwen4: the positions whose attention reads every cell (pos < top_k + CR - 1)
-    ; in chunks of up to Q35_PF_CHUNK (q35b_chunk), all but the last token; the
-    ; rest one token at a time (the indexer's selection), as the ARM engine
+    ; Qwen4: chunks of up to Q35_PF_CHUNK (q35b_chunk), all tokens or all but the last (pf_ex).  A chunk
+    ; ends where the indexer starts to select (position top_k + CR - 1): in one chunk
+    ; every token's attention reads all cells, or each its own (att_heads.inc: an even
+    ; number of queries for a key; else one token at a time from there)
 .q4:
 %if Q35B
-    cmp     dword [rel g_q35b_off], 0
-    jne     .q4_tok
+    cmp     dword [rel g_prefill_batch], 1  ; --no-batch
+    je      .q4_tok
     cmp     qword [rbx + CTX_DIM], MOE_BDIM
     ja      .q4_tok
 .q4_lp:
-    lea     rsi, [r13 - 1]              ; all but the last token
+    mov     rsi, r13
+    sub     rsi, [rel pf_ex]
     cmp     rsi, 2
     jb      .q4_tok
-    mov     rax, [rel g_q4k + Q4K_TOPK*8]
-    add     rax, [rel g_q4k + Q4K_CR*8]
-    dec     rax                         ; the first position with a selection
+    call    q4_first
     sub     rax, r14
-    jbe     .q4_tok
+    ja      .q4_all
+    call    gah_ok
+    test    eax, eax
+    jz      .q4_tok
+    call    gah_room
+    test    eax, eax
+    jz      .q4_tok
+    mov     rsi, r13
+    sub     rsi, [rel pf_ex]
+    mov     rax, rsi
+.q4_all:
     cmp     rax, rsi
     cmovb   rsi, rax
     mov     eax, Q35_PF_CHUNK
@@ -4281,11 +5331,17 @@ transformer_prefill:
     cmova   rsi, rax
     cmp     rsi, 2
     jb      .q4_tok
-    mov     rdi, r12
-    mov     rdx, r14
     push    rsi
     sub     rsp, 8
-    call    q35b_chunk
+    mov     rdi, r12
+    mov     edx, [rel pf_more]
+    add     rdx, r13
+    mov     rcx, r14
+    call    q4_ahead
+    mov     rsi, [rsp + 8]
+    mov     rdi, r12
+    mov     rdx, r14
+    call    .q35b_go
     add     rsp, 8
     pop     rsi
     test    eax, eax
@@ -4298,17 +5354,37 @@ transformer_prefill:
 .q4_tok:
     test    r13, r13
     jz      .done
-    mov     dword [rel g_q35_kftok], 0
+    xor     eax, eax
+%if Q35B
+    cmp     qword [rel pf_whole], 0     ; a piece of a kept prompt
+    je      .q4_kf
+    cmp     dword [rel g_prefill_batch], 1  ; --no-batch
+    je      .q4_kf
+    cmp     qword [rbx + CTX_DIM], MOE_BDIM
+    ja      .q4_kf
+    call    gah_ok
+    mov     rsi, -1
+    test    eax, eax
+    jnz     .q4_far
+    call    q4_first
+    mov     rsi, rax
+.q4_far:
+    call    pf_kftok
+.q4_kf:
+%endif
+    mov     [rel g_q35_kftok], eax
     mov     edi, [r12]
     mov     rsi, r14
     xor     edx, edx
     cmp     r13, 1
     sete    dl                          ; compute_logits for the last token
+    PF_LOGITS edx
     call    transformer_forward
     add     r12, 4
     inc     r14
     dec     r13
-    jmp     .q4_tok
+    jnz     .q4                         ; (a lone token before the selection starts)
+    jmp     .done
 %endif
 .per_token:
     test    r13, r13
@@ -4319,11 +5395,19 @@ transformer_prefill:
     ; Q35_PF_CHUNK, a lone remainder on its own; the tokens it reads in a
     ; chunk get its fast Q4_K chunk arithmetic here too (q35_kf_prep), one
     ; token at a time, so the bytes match
+    cmp     qword [rel pf_whole], 0
+    je      .kf_all
+    mov     rsi, -1                     ; a piece of a kept prompt
+    call    pf_kftok
+    jmp     .kf
+.kf_all:
     xor     eax, eax
-    cmp     r13, 2
-    jb      .kf
-    ja      .kf1
-    cmp     r15, 1
+    mov     rcx, r13
+    sub     rcx, [rel pf_ex]
+    jz      .kf                         ; the last token by itself
+    cmp     rcx, 1
+    jne     .kf1
+    cmp     r15, 1                      ; a lone remainder
     je      .kf
 .kf1:
     mov     eax, 1
@@ -4336,6 +5420,7 @@ transformer_prefill:
     xor     edx, edx
     cmp     r13, 1
     sete    dl                          ; compute_logits for the last token
+    PF_LOGITS edx
     call    transformer_forward
     add     r12, 4
     inc     r14
@@ -4383,7 +5468,14 @@ bb_matmul:
 ; Internal: bb_quant(src rdi, K rsi, b rdx): src quantized into batch slot b
 bb_quant:
 %if Q8V_QUANT
-    jmp     q8v_quant                   ; the same, plus the VNNI kernel's rows
+    cmp     dword [rel bb_later], 0
+    je      q8v_quant                   ; the same, plus the VNNI kernel's rows
+    mov     rcx, rdx                    ; bb_split: noted for its second job
+    shl     rcx, 4
+    lea     rax, [rel bb_qx]
+    mov     [rax + rcx], rdi
+    mov     [rax + rcx + 8], rsi
+    ret
 %else
     imul    rcx, rdx, Q8B_XS_STRIDE
     imul    rdx, rdx, Q8B_XQ_STRIDE
@@ -4419,8 +5511,9 @@ tp_run:
 ; of K values. q8v_quant then also fills tables that hold 16 tokens per
 ; cache line when q4kf is on (q4kf_quant) or AMX reads the input (AMX-INT8,
 ; fast kernels on, K > Q8F_AMX_MIN_K: q8f_amx_prep); its threads then claim
-; whole groups of 16 tokens so that they never share those lines. On Intel
-; only: on Zen 4 (c7a) the shared lines cost less than the idle threads.
+; whole groups of 16 tokens so that they never share those lines, or, with
+; more threads than groups, the work is split (bb_split). On Intel only: on
+; Zen 4 (c7a) the shared lines cost less than the idle threads.
 %macro BB_RUN_Q 1
 %if Q8V_QUANT
     cmp     dword [rel g_cpu_intel], 0
@@ -4434,10 +5527,19 @@ tp_run:
     cmp     qword %1, Q8F_AMX_MIN_K
     jbe     %%run
 %%align:
+    cmp     dword [rel g_q8vnni], 0
+    je      %%group
+    BB_FEWER_GROUPS
+    jb      %%split
+%%group:
     mov     qword [rel tp_chunk_align], 16
 %%run:
     call    tp_run
     mov     qword [rel tp_chunk_align], 0
+    jmp     %%done
+%%split:
+    call    bb_split
+%%done:
 %else
     call    tp_run
 %endif
@@ -4504,11 +5606,12 @@ bb_j_emb:
     jmp     .emb_done
 .emb_nq6:
 %endif
-    imul    rdi, rdx
-    add     rdi, [rbx + CTX_EMB_PTR]
     mov     rsi, r12
     imul    rsi, [rbp + 152]
     add     rsi, [rbx + CTX_BB_X]
+    EMB_CR  .emb_done
+    imul    rdi, rdx
+    add     rdi, [rbx + CTX_EMB_PTR]
     mov     rdx, rax
 %if Q4_ON
 %ifndef QWEN35
@@ -4534,6 +5637,11 @@ bb_j_emb:
     add     rdi, [rbx + CTX_BB_COS]
     add     rsi, [rbx + CTX_BB_SIN]
     mov     rdx, [rbx + CTX_BUF_INV_FREQ]
+%if LR_ON
+    lea     rcx, [rel g_lr_rows]
+    cmp     qword [rel g_lr_orig], 0
+    cmovne  rdx, [rcx + r12 * 8]
+%endif
     mov     rcx, [rbx + CTX_HEAD_DIM]
     shr     rcx, 1
     BB_POS  r8, r12, rbp
@@ -4559,12 +5667,18 @@ bb_j_norm:
     imul    r14, [rbp + 152]            ; row offset
     cmp     qword [rbp + 264], 0
     je      .norm
+%if STEER_ON
+    ROW_STEER g_steer_in, r12, r14, [rbx + CTX_BB_XB]
+%endif
     mov     rdi, r14
     add     rdi, [rbx + CTX_BB_X]
     mov     rsi, r14
     add     rsi, [rbx + CTX_BB_XB]
     mov     rdx, [rbx + CTX_DIM]
     call    vec_add_avx2
+%if STEER_ON
+    ROW_STEER g_steer_out, r12, r14, [rbx + CTX_BB_X]
+%endif
 .norm:
     mov     rdi, r14
     add     rdi, [rbp + 272]
@@ -4896,6 +6010,29 @@ ga_rows:
 ; transformer_decode_batch enters here with bb_pos / bb_kv / bb_logits set.
 ; ----------------------------------------------------------------------------
 transformer_forward_batch:
+%if SPLIT
+    xchg    rsi, rdx                    ; (split.inc: all machines read the same; a worker's slots come here by themselves)
+    SP_CALL sp_fed
+    xchg    rsi, rdx
+%endif
+%if GM_ON
+    cmp     qword [rel g_gm_on], 0      ; Gemma 4, gpt-oss, Inkling 2: their own
+    je      .own
+    xchg    rsi, rdx
+    cmp     qword [rel g_gm_on], 2
+    jb      gemma_chunk
+    je      gptoss_chunk
+    jmp     inkling_chunk
+.own:
+%endif
+%if LR_ON
+    cmp     qword [rel g_lr_orig], 0
+    je      .no_lr
+    cmp     qword [rel bb_pos], 0       ; (several sequences: lr_rows was there)
+    jne     .no_lr
+    call    lr_chunk
+.no_lr:
+%endif
     push    rbx
     push    rbp
     push    r12
@@ -4930,6 +6067,8 @@ transformer_forward_batch:
 %if GH_ON
     cmp     qword [rel g_gh_on], 0      ; Granite 4.0-H: the Mamba-2 state (granite.inc)
     je      .no_gh
+    cmp     qword [rel bb_pos], 0       ; (several sequences: no prompt begins here)
+    jne     .no_gh
     call    gh_begin
 .no_gh:
 %endif
@@ -4953,6 +6092,29 @@ transformer_forward_batch:
     test    eax, eax
     jz      .kf_set
     mov     rsi, [rsp + 136]
+    mov     rcx, [rel pf_whole]
+    test    rcx, rcx
+    jz      .kf_all
+    mov     rax, [rsp + 0]              ; a piece of a kept prompt: the rows that go through q4kf in a prompt read
+    mov     rdx, rax                    ; whole, in pieces of PF_PIECE (as pf_kftok)
+    and     rdx, -PF_PIECE
+    lea     r8, [rdx + PF_PIECE]
+    cmp     rcx, r8
+    ja      .kf_more
+    dec     rcx                         ; the prompt's last token, whose logits are taken: not in a piece that more of it follows
+    mov     r8, rcx
+.kf_more:
+    mov     rcx, r8                     ; (the end of what goes through it in that piece)
+    sub     r8, rdx
+    cmp     r8, 2
+    jb      .kf_set
+    sub     rcx, rax
+    cmp     rsi, rcx
+    cmova   rsi, rcx
+    test    rsi, rsi
+    jz      .kf_set
+    jmp     .kf_run
+.kf_all:
     cmp     qword [rsp + 8], 0
     je      .kf_n
     dec     rsi
@@ -4961,6 +6123,7 @@ transformer_forward_batch:
     ; one on its own (the same bytes on both)
     cmp     rsi, 2
     jb      .kf_set
+.kf_run:
     mov     edi, 1
     call    matmul_q4kf_set
 .kf_set:
@@ -5075,6 +6238,12 @@ transformer_forward_batch:
     mov     [rsp + 264], rax
     mov     rax, [rbx + CTX_BB_XB]
     mov     [rsp + 272], rax
+%if STEER_ON
+    dec     qword [rsp + 16]            ; the layer before: this one's 2a ends it
+    STEER_LAST [rsp + 16]
+    STEER_SET [rsp + 16], STEER_OUT, g_steer_out
+    inc     qword [rsp + 16]
+%endif
     lea     rdi, [rel bb_j_norm]
     mov     rsi, [rsp + 136]
     BB_RUN_Q [rbx + CTX_DIM]
@@ -5109,6 +6278,14 @@ transformer_forward_batch:
     mov     rsi, [rsp + 136]
     imul    rsi, [rbx + CTX_N_KV_HEADS]
     call    tp_run
+    mov     rax, [rsp + 8]              ; no logits: nobody reads what the last layer does
+    or      rax, [rsp + 224]            ; after its K and V
+    jnz     .att
+    mov     rax, [rsp + 16]
+    inc     rax
+    cmp     rax, [rbx + CTX_N_LAYERS]
+    je      .done
+.att:
     cmp     qword [rsp + 248], 0
     je      .att_each
     mov     eax, [rsp + 116]            ; pairs with an even GQA ratio, as
@@ -5150,6 +6327,7 @@ transformer_forward_batch:
     dec     rsi                         ; the last token's position
     shr     rsi, ATT_CHUNK_SHIFT
     inc     rsi                         ; chunks of the last token
+    mov     [rel gb_chunks], rsi
     imul    rsi, [rel gb_units]
     imul    rsi, rax
     mov     rdi, [rsp + 280]
@@ -5251,6 +6429,10 @@ transformer_forward_batch:
     mov     rax, [rsp + 48]
     mov     [rsp + 256], rax
     mov     qword [rsp + 264], 1
+%if STEER_ON
+    STEER_SET [rsp + 16], STEER_ATT, g_steer_in
+    STEER_SET [rsp + 16], STEER_MID, g_steer_out
+%endif
     lea     rdi, [rel bb_j_norm]
     mov     rsi, [rsp + 136]
     BB_RUN_Q [rbx + CTX_DIM]
@@ -5317,19 +6499,31 @@ transformer_forward_batch:
 .layers_done:
     cmp     qword [rsp + 8], 0
     je      .done
+%if STEER_ON
+    dec     qword [rsp + 16]            ; the last layer
+    STEER_LAST [rsp + 16]
+    STEER_SET [rsp + 16], STEER_OUT, g_steer_out
+%endif
     cmp     qword [rsp + 224], 0
     jne     .logits_all
 
     ; 3. Last token only: BX[B-1] += BXB[B-1] -> CTX_BUF_X, final RMSNorm +
     ; tied LM head
-    mov     rdi, [rsp + 136]
-    dec     rdi
-    imul    rdi, [rsp + 152]
-    mov     rsi, rdi
+    mov     r14, [rsp + 136]
+    dec     r14
+    imul    r14, [rsp + 152]
+%if STEER_ON
+    ROW_STEER g_steer_in, r12, r14, [rbx + CTX_BB_XB]
+%endif
+    mov     rdi, r14
+    mov     rsi, r14
     add     rdi, [rbx + CTX_BB_X]
     add     rsi, [rbx + CTX_BB_XB]
     mov     rdx, [rbx + CTX_DIM]
     call    vec_add_avx2
+%if STEER_ON
+    ROW_STEER g_steer_out, r12, r14, [rbx + CTX_BB_X]
+%endif
     mov     rsi, [rsp + 136]
     dec     rsi
     imul    rsi, [rsp + 152]
@@ -5344,6 +6538,10 @@ transformer_forward_batch:
     mov     rcx, [rbx + CTX_DIM]
     vmovss  xmm0, [rbx + CTX_RMS_EPS]
     call    rmsnorm_avx2
+%if MTP_RUN
+    mov     rax, [rbx + CTX_BUF_X]
+    mov     [rel mtp_out], rax
+%endif
 
 %if Q4_ON
     mov     edi, [rbx + CTX_Q4_EMBED]   ; the LM head: the embedding's type, as transformer_forward
@@ -5359,12 +6557,14 @@ transformer_forward_batch:
 %endif
     call    matmul_set_wq4
 %endif
+    LMH_CR
     mov     rdi, [rbx + CTX_LMHEAD_PTR] ; lm_head (== embed when tied)
     mov     rsi, [rbx + CTX_BUF_X]
     mov     rdx, [rbx + CTX_BUF_LOGITS]
     mov     rcx, [rbx + CTX_VOCAB_SIZE]
     mov     r8,  [rbx + CTX_DIM]
     call    tp_matmul_q8_0
+    LMH_END
 %if ARCH_GG
     mov     rdi, [rbx + CTX_BUF_LOGITS] ; Granite: over its logit scale (arch.asm)
     call    arch_logits
@@ -5384,7 +6584,7 @@ transformer_forward_batch:
     mov     rsi, [rsp + 136]
     BB_RUN_Q [rbx + CTX_DIM]
 %if Q4_ON
-    xor     edi, edi                    ; the LM head: Q8_0 here (several sequences: Q8_0 models only)
+    mov     edi, [rbx + CTX_Q4_EMBED]   ; the LM head: the embedding's type, as transformer_forward
 %if Q6_ON
     mov     eax, [rel g_gg_embq6]       ; ... or Q6_K rows in fast mode
     or      eax, [rel g_gg_lmq6]
@@ -5397,6 +6597,7 @@ transformer_forward_batch:
 %endif
     call    matmul_set_wq4
 %endif
+    LMH_CR
     mov     rdi, [rbx + CTX_LMHEAD_PTR]
     mov     rcx, [rbx + CTX_DIM]
     mov     r8,  [rsp + 224]
@@ -5404,6 +6605,7 @@ transformer_forward_batch:
     shl     r9,  2
     mov     rax, [rbx + CTX_VOCAB_SIZE]
     call    bb_matmul
+    LMH_END
 %if ARCH_GG
     cmp     dword [rel g_arch_logit], 0 ; Granite: every row's logits over its logit
     je      .done                       ; scale (arch.asm)
@@ -5437,19 +6639,51 @@ transformer_forward_batch:
 ; ----------------------------------------------------------------------------
 ; void transformer_decode_batch(const uint32 *tokens, const uint64 *pos,
 ;                               uint64 B, uint64 *const *kv_tables,
-;                               float *logits)
+;                               float *logits, void *const *states)
 ; One forward pass for B (2 <= B <= PREFILL_BATCH_MAX) different sequences
 ; (worker slots): row b is token tokens[b] at position pos[b] of the
 ; sequence whose KV block table is kv_tables[b]. Each weight matrix is read
 ; once for all rows (bb_matmul); row b's logits go to logits + b * vocab * 4.
 ; Every row's bytes are those of transformer_forward(tokens[b], pos[b], 1)
-; with that block table in g_ctx. The caller maps every position written.
+; with that block table in g_ctx (and that running state: seq_state; read for a
+; model that has one). The caller maps every position written.
+; logits 0: no scores.  states 0: the rows are one sequence's, tokens that follow each other, and its state is the one in use.
 ; ----------------------------------------------------------------------------
 transformer_decode_batch:
+%if SPLIT
+    SP_CALL sp_fed_rows
+%endif
+%if GM_ON
+    cmp     qword [rel g_gm_on], 0      ; Gemma 4, gpt-oss: rows of their own chunks (gm_rpos)
+    je      .own
+    mov     [rel gm_rpos], rsi
+    mov     [rel gm_rkv], rcx
+    mov     [rel gm_rlog], r8
+    sub     rsp, 8
+    xor     esi, esi
+    xor     ecx, ecx
+    call    transformer_forward_batch
+    add     rsp, 8
+    mov     qword [rel gm_rpos], 0
+    ret
+.own:
+%endif
+%if GH_ON
+    cmp     qword [rel g_gh_on], 0
+    je      .no_gh
+    mov     [rel gh_rst], r9
+.no_gh:
+%endif
     push    rbx
     push    r12
     push    r13
     sub     rsp, 16                     ; 3 pushes + 16 + ret = 48
+%if LR_ON
+    cmp     qword [rel g_lr_orig], 0
+    je      .no_lr
+    call    lr_rows
+.no_lr:
+%endif
     mov     [rel bb_pos], rsi
     mov     [rel bb_kv], rcx
     mov     [rel bb_logits], r8
@@ -5460,17 +6694,37 @@ transformer_decode_batch:
     mov     rdi, r12
     xor     esi, esi
     mov     rdx, r13
-    mov     ecx, 1
+    xor     ecx, ecx
+    cmp     qword [rel bb_logits], 0    ; (0: nobody wants scores)
+    setne   cl
     call    transformer_forward_batch
     xor     eax, eax
     mov     [rel bb_pos], rax
     mov     [rel bb_kv], rax
     mov     [rel bb_logits], rax
     mov     [rel bb_att_items], rax
+%if GH_ON
+    mov     [rel gh_rst], rax
+%endif
     add     rsp, 16
     pop     r13
     pop     r12
     pop     rbx
+    ret
+
+; slots_ready() -> eax = 1: this model's prompts and sequences run in batches
+global slots_ready
+slots_ready:
+    xor     eax, eax
+%if GM_ON
+    cmp     qword [rel g_gm_on], 0      ; (they have buffers of their own)
+    jne     .yes
+%endif
+    cmp     qword [rel g_ctx + CTX_BB_X], 0
+    je      .ret
+.yes:
+    inc     eax
+.ret:
     ret
 
 ; ----------------------------------------------------------------------------
@@ -5669,6 +6923,13 @@ q35_mm:
     test    eax, eax
     cmovnz  r15, rax                    ; W_proj's own rows
 .one:
+    cmp     r9d, 4
+    jne     .whole
+    cmp     dword [rbx + LT_UPB], 0
+    je      .whole
+    shr     r15, 1                      ; gate's rows, then up's
+    mov     dword [rsp], 1
+.whole:
 %if FAST_Q8
     movzx   edi, byte [rbx + LT_WT + r9 - 2]
     call    matmul_set_wq4
@@ -5679,6 +6940,21 @@ q35_mm:
     mov     rcx, r15
     mov     r8, r13
     call    tp_matmul_q8_0
+%if FAST_Q8
+    cmp     dword [rsp], 1
+    jne     .noup
+    movzx   edi, byte [rbx + LT_UPWT]
+    call    matmul_set_wq4
+    mov     edi, [rbx + LT_UPB]
+    add     rdi, r14
+    mov     rsi, rbp
+    lea     rdx, [r12 + r15*4]
+    mov     rcx, r15
+    mov     r8, r13
+    call    tp_matmul_q8_0
+    jmp     .done
+.noup:
+%endif
     cmp     qword [rsp], 2
     jne     .done
     xor     r14d, r14d                  ; piece
@@ -5760,7 +7036,7 @@ q35b_swap:
     pop     rbp
     ret
 
-; A token's coroutine: transformer_forward(token, pos + i, no logits)
+; A token's coroutine: transformer_forward(token, pos + i, no logits, or the last one's: q35b_mode); a sequence's (q35b_seq): (token, its position, logits)
 q35b_entry:
     sub     rsp, 8
     mov     rax, [rel q35b_cur]
@@ -5769,6 +7045,19 @@ q35b_entry:
     mov     rsi, [rel q35b_pos]
     add     rsi, rax
     xor     edx, edx
+    cmp     dword [rel q35b_seq], 0
+    je      .one
+    mov     rsi, [rel q35b_pos]
+    mov     rsi, [rsi + rax*8]
+    mov     edx, 1
+    jmp     .run
+.one:
+    cmp     dword [rel q35b_mode], 2
+    jne     .run
+    inc     rax
+    cmp     rax, [rel q35b_n]
+    sete    dl                          ; the last token's logits
+.run:
     call    transformer_forward
     mov     rax, [rel q35b_cur]
     lea     rcx, [rel q35b_done]
@@ -6004,7 +7293,10 @@ q35b_size:
 ; ----------------------------------------------------------------------------
 ; uint32 q35b_chunk(const uint32 *tokens, uint64 c (2..PREFILL_BATCH_MAX),
 ;                   uint64 pos): the chunk's tokens at pos .. pos + c - 1,
-; no logits. 0 (nothing done) when the buffers cannot be had.
+; no logits, or with q35b_mode 2 the last token's in CTX_BUF_LOGITS. 0 (nothing done) when the buffers cannot be had.
+; With q35b_seq (transformer_decode_batch) each token is another sequence's: rdx
+; = their positions, u64 each, and q35b_rkv, q35b_rst, q35b_rlog their KV block
+; tables, states and logits rows.
 ; ----------------------------------------------------------------------------
 q35b_chunk:
     push    rbx
@@ -6017,6 +7309,16 @@ q35b_chunk:
     mov     [rel q35b_tok], rdi
     mov     [rel q35b_n], rsi
     mov     [rel q35b_pos], rdx
+%if SPLIT
+    cmp     dword [rel q35b_seq], 0     ; (split.inc: all machines read the same)
+    jne     .rows
+    SP_CALL sp_fed
+    jmp     .fed
+.rows:
+    xchg    rsi, rdx                    ; (rdx: where the positions are)
+    SP_CALL sp_fed_rows
+.fed:
+%endif
     call    q35b_size
     test    eax, eax
     jz      .ret
@@ -6031,6 +7333,14 @@ q35b_chunk:
     inc     ecx
     cmp     ecx, Q35B_NF
     jb      .save
+    mov     rax, [rbx + CTX_KV_TABLE]
+    mov     [rel q35b_own], rax
+    mov     rax, [rbx + CTX_BUF_DN_STATE]
+    mov     [rel q35b_own + 8], rax
+    mov     rax, [rbx + CTX_BUF_DN_CONV]
+    mov     [rel q35b_own + 16], rax
+    mov     rax, [rbx + CTX_BUF_LOGITS]
+    mov     [rel q35b_own + 24], rax
     xor     r12d, r12d
 .init:
     cmp     r12, [rel q35b_n]
@@ -6074,6 +7384,23 @@ q35b_chunk:
     inc     ecx
     cmp     ecx, Q35B_NF
     jb      .ptr
+    cmp     dword [rel q35b_seq], 0
+    je      .ptr_ok
+    mov     rax, [rel q35b_rkv]
+    mov     rax, [rax + r12*8]
+    mov     [rbx + CTX_KV_TABLE], rax
+    mov     rax, [rel q35b_rst]
+    mov     rax, [rax + r12*8]
+    mov     [rbx + CTX_BUF_DN_STATE], rax
+    add     rax, [rel q35b_own + 16]
+    sub     rax, [rel q35b_own + 8]
+    mov     [rbx + CTX_BUF_DN_CONV], rax
+    mov     rax, [rbx + CTX_VOCAB_SIZE]
+    shl     rax, 2
+    imul    rax, r12
+    add     rax, [rel q35b_rlog]
+    mov     [rbx + CTX_BUF_LOGITS], rax
+.ptr_ok:
     lea     rdi, [rel q35b_msp]
     lea     rcx, [rel q35b_sp]
     mov     rsi, [rcx + r12*8]
@@ -6105,9 +7432,7 @@ q35b_chunk:
     jmp     .round
 .jdn:
     lea     rdi, [rel dn_chunk_range]   ; every key head over the tokens in order
-    mov     rsi, [rbx + CTX_KEY_DIM]
-    shr     rsi, 7
-    call    tp_run
+    call    dn_run
     jmp     .round
 %if Q4X_ON
 .jq4:
@@ -6136,6 +7461,14 @@ q35b_chunk:
     inc     ecx
     cmp     ecx, Q35B_NF
     jb      .rest
+    mov     rax, [rel q35b_own]
+    mov     [rbx + CTX_KV_TABLE], rax
+    mov     rax, [rel q35b_own + 8]
+    mov     [rbx + CTX_BUF_DN_STATE], rax
+    mov     rax, [rel q35b_own + 16]
+    mov     [rbx + CTX_BUF_DN_CONV], rax
+    mov     rax, [rel q35b_own + 24]
+    mov     [rbx + CTX_BUF_LOGITS], rax
     mov     eax, 1
 .ret:
     add     rsp, 8
@@ -6144,6 +7477,202 @@ q35b_chunk:
     pop     r13
     pop     r12
     pop     rbp
+    pop     rbx
+    ret
+
+; ----------------------------------------------------------------------------
+; A worker's slots (main.asm) in this build, by the names that the default build has:
+;   slots_ready() -> eax = 1: this model's prompts and sequences run in batches
+;   transformer_forward_batch(tokens rdi, pos rsi, n rdx, ecx 0): q35b_chunk
+;   transformer_decode_batch(tokens rdi, positions rsi, B rdx, KV block tables
+;     rcx, logits r8, states r9): one token of each of B sequences (2 or more).
+;     Each row's bytes are those of transformer_forward alone
+; Only after slots_ready said so: the buffers are there then.
+; ----------------------------------------------------------------------------
+global slots_ready
+global transformer_forward_batch
+global transformer_decode_batch
+slots_ready:
+    xor     eax, eax
+    cmp     dword [rel g_prefill_batch], 1
+    je      .ret
+    cmp     dword [rel q35_moe_e], 0    ; (as transformer_prefill)
+    je      .size
+    cmp     qword [rel g_ctx + CTX_DIM], MOE_BDIM
+    ja      .ret
+.size:
+    sub     rsp, 8
+    call    q35b_size
+    add     rsp, 8
+.ret:
+    ret
+
+transformer_forward_batch:
+    xchg    rsi, rdx
+    sub     rsp, 8
+    call    q35b_chunk
+    add     rsp, 8
+    test    eax, eax
+    jz      .bad
+    ret
+.bad:
+    ud2
+
+transformer_decode_batch:
+    mov     [rel q35b_rkv], rcx
+    mov     [rel q35b_rlog], r8
+    mov     [rel q35b_rst], r9
+    mov     dword [rel q35b_seq], 1
+    call    transformer_forward_batch
+    mov     dword [rel q35b_seq], 0
+    ret
+
+; q35b_ok() -> eax: 1: this model's tokens can run side by side as q35b_verify does (transformer_prefill's
+; conditions; for Qwen4 q4_rows_ok, too)
+q35b_ok:
+%if Q4X_ON
+    cmp     qword [rel g_q4_on], 0
+    je      .any
+    call    q4_rows_ok
+    test    eax, eax
+    jz      .r
+.any:
+%endif
+    xor     eax, eax
+    lea     rcx, [rel g_ctx]
+    cmp     dword [rel g_prefill_batch], 1  ; --no-batch
+    je      .r
+    cmp     dword [rel q35_moe_e], 0
+    jne     .moe
+    jmp     q35b_size
+.moe:
+    cmp     qword [rcx + CTX_DIM], MOE_BDIM
+    jbe     q35b_size
+.r: ret
+
+; q35b_end(rsi position) -> rax: the position that the tokens of one pass from there may go up to: the context's end, and with Qwen4
+; the first one whose attention reads what the indexer picks, for in one chunk every token's reads all cells, or each its own.  Leaf; clobbers rcx
+q35b_end:
+    lea     rcx, [rel g_ctx]
+    mov     rcx, [rcx + CTX_MAX_SEQ]
+%if Q4X_ON
+    cmp     qword [rel g_q4_on], 0
+    je      .r
+    call    q4_first
+    cmp     rsi, rax
+    jae     .r
+    cmp     rax, rcx
+    jb      .ret
+.r:
+%endif
+    mov     rax, rcx
+.ret:
+    ret
+
+; uint32 q35b_verify(rdi tokens, rsi n (2..PREFILL_BATCH_MAX), rdx pos, rcx float *logits): q35b_chunk with each
+; token's logits at logits + b * vocab * 4, and the arithmetic of a generated token (no q4kf): the bytes of
+; transformer_forward(token, pos + b, 1).  0 (nothing done) when the buffers cannot be had.  For guesses
+q35b_verify:
+    push    rbx
+    push    r12
+    push    r13
+    push    r14
+    sub     rsp, 8                      ; 4 pushes + 8 + ret = 48
+    mov     r12, rcx
+    mov     r13, rsi
+    mov     r14d, [rel g_q4kf_off]
+    mov     dword [rel g_q4kf_off], 1
+    call    q35b_chunk
+    test    eax, eax
+    jz      .ret
+    lea     rbx, [rel g_ctx]
+    mov     rax, [rel q35b_maxm]
+    mov     [rsp], rax
+    xor     ecx, ecx
+.each:                                  ; x of each token as its forward pass left it, its final norm in place
+    push    rcx
+    push    rcx
+    mov     rdi, rcx
+    imul    rdi, [rel q35b_tsz]
+    add     rdi, [rel q35b_buf]
+    add     rdi, [rel q35b_off]
+    lea     rax, [rel q35b_x]
+    mov     [rax + rcx * 8], rdi
+    mov     rdx, [rbx + CTX_VOCAB_SIZE]
+    imul    rdx, rcx
+    lea     rdx, [r12 + rdx * 4]
+    lea     rax, [rel q35b_out]
+    mov     [rax + rcx * 8], rdx
+%if Q4X_ON
+    cmp     qword [rel g_q4_on], 0
+    je      .norm
+    mov     r9, rdi                     ; Qwen4: its four streams as one, by the head's mixer (as qwen4_forward)
+    mov     rdi, [rsp]
+    call    q4_mix_tok
+    jmp     .normed
+.norm:
+%endif
+    mov     rsi, rdi
+    mov     rdx, [rbx + CTX_FINAL_NORM_PTR]
+    mov     rcx, [rbx + CTX_DIM]
+    vmovss  xmm0, [rbx + CTX_RMS_EPS]
+    call    rmsnorm_avx2
+.normed:
+    pop     rcx
+    pop     rcx
+    inc     rcx
+    cmp     rcx, r13
+    jb      .each
+    xor     edi, edi                    ; (the LM head as in transformer_forward)
+%if Q4_ON
+    mov     edi, [rbx + CTX_Q4_EMBED]
+%if Q6_ON
+    mov     eax, [rel g_gg_embq6]
+    or      eax, [rel g_gg_lmq6]
+    mov     ecx, 3
+    test    eax, eax
+    cmovnz  edi, ecx
+    mov     rax, [rbx + CTX_LMHEAD_PTR]
+    mov     [rel g_q6w], rax
+    mov     dword [rel g_q6nq8], 1
+%endif
+%endif
+    call    matmul_set_wq4
+    LMH_CR
+    mov     rdi, [rbx + CTX_LMHEAD_PTR]
+    mov     rsi, [rbx + CTX_VOCAB_SIZE]
+    mov     [rel q35b_maxm], rsi        ; (the outputs are evenly spaced: none goes through q35b_tmp)
+    mov     rdx, [rbx + CTX_DIM]
+    xor     ecx, ecx
+    call    q35b_bmm
+    LMH_END
+    mov     rax, [rsp]
+    mov     [rel q35b_maxm], rax
+    xor     edi, edi
+    call    matmul_set_wq4
+%if Q4X_ON
+    cmp     qword [rel g_q4_on], 0      ; Qwen4: what the guessing layer reads of a token are its streams
+    je      .outs
+    call    q4_mtp_outs
+.outs:
+%endif
+%if ARCH_GG
+.scale:
+    dec     r13
+    mov     rdi, [rbx + CTX_VOCAB_SIZE]
+    imul    rdi, r13
+    lea     rdi, [r12 + rdi * 4]
+    call    arch_logits
+    test    r13, r13
+    jnz     .scale
+%endif
+    mov     eax, 1
+.ret:
+    mov     [rel g_q4kf_off], r14d
+    add     rsp, 8
+    pop     r14
+    pop     r13
+    pop     r12
     pop     rbx
     ret
 
@@ -6178,12 +7707,31 @@ q35b_mm_run:
     jmp     .done
 .nq4:
 %endif
+    cmp     ebp, Q35B_LM
+    jne     .layer
+    mov     edi, [rel g_gg_lmt]         ; its weight type, as LMH_CR
+    call    matmul_set_wq4
+    mov     rdi, r14
+    mov     rsi, r15
+    mov     rdx, r13
+    xor     ecx, ecx
+    call    q35b_bmm
+    jmp     .done
+.layer:
     cmp     ebp, 2
     jne     .one
     mov     eax, [rbx + LT_PROJM]
     test    eax, eax
     cmovnz  r15, rax
 .one:
+    xor     r12d, r12d
+    cmp     ebp, 4
+    jne     .whole
+    mov     r12d, [rbx + LT_UPB]
+    test    r12d, r12d
+    jz      .whole
+    shr     r15, 1                      ; gate's rows, then up's
+.whole:
     movzx   edi, byte [rbx + LT_WT + rbp - 2]
     call    matmul_set_wq4
     mov     rdi, r14
@@ -6191,6 +7739,17 @@ q35b_mm_run:
     mov     rdx, r13
     xor     ecx, ecx
     call    q35b_bmm
+    test    r12d, r12d
+    jz      .noup
+    movzx   edi, byte [rbx + LT_UPWT]
+    call    matmul_set_wq4
+    lea     rdi, [r14 + r12]
+    mov     rsi, r15
+    mov     rdx, r13
+    lea     rcx, [r15*4]
+    call    q35b_bmm
+    jmp     .done
+.noup:
     cmp     ebp, 2
     jne     .done
     xor     r12d, r12d
@@ -6273,17 +7832,17 @@ q35b_bmm:
     mov     rbp, rsi
     mov     r13, rdx
     mov     r14, rcx
-    cmp     rbp, [rel q35b_maxm]
-    ja      .bad
-    xor     r15d, r15d                  ; 1: q4kf (fast mode, Q4_K)
+    xor     r15d, r15d                  ; 1: q4kf (fast mode, Q4_K; not written tokens: they have the arithmetic of one alone)
+    cmp     dword [rel q35b_seq], 0
+    jne     .q
     cmp     dword [rel g_q35f_on], 0
     je      .q
     cmp     dword [rel g_q35vnni], 0
     je      .q
     cmp     dword [rel g_q4kf_off], 0
     jne     .q
-    cmp     dword [rel g_wq4], 2
-    jne     .q
+    mov     eax, [rel g_wq4]
+    CR_KF   eax, .q
     test    r13d, 255
     jnz     .q
     cmp     r13, PREFILL_MAX_K
@@ -6308,19 +7867,37 @@ q35b_bmm:
 .qpool:
     mov     eax, r15d
     or      eax, [rel g_q8amx]
+    mov     rsi, [rel q35b_n]
     jz      .qrun
+    BB_FEWER_GROUPS
+    jb      .qsplit
     mov     qword [rel tp_chunk_align], 16
 .qrun:
     lea     rdi, [rel q35b_qjob]
-    mov     rsi, [rel q35b_n]
     call    tp_run
     mov     qword [rel tp_chunk_align], 0
+    jmp     .qdone
+.qsplit:
+    lea     rdi, [rel bb_qx]
+    lea     rdx, [rel q35b_x]
+    xor     ecx, ecx
+.qnote:
+    mov     rax, [rdx + rcx*8]
+    mov     [rdi], rax
+    mov     [rdi + 8], r13
+    add     rdi, 16
+    inc     rcx
+    cmp     rcx, rsi
+    jb      .qnote
+    mov     [rel bb_qp_kf], r15d
+    call    bb_qparts
+    mov     dword [rel bb_qp_kf], 0
 .qdone:
+    mov     [rel q35_kf_on], r15d       ; (0, too: a token read alone may have left a 1, the output matrix of a kept prompt's piece)
     test    r15d, r15d
     jz      .mm
     mov     rax, [rel q35b_n]
     mov     [rel q4kf_nf], rax
-    mov     dword [rel q35_kf_on], 1
 .mm:
     ; the tokens' outputs evenly spaced, at least M floats apart (the same
     ; field of each token's buffers; moe_chunk's arrays): the kernels write
@@ -6359,6 +7936,8 @@ q35b_bmm:
     mov     dword [rel q35_kf_on], 0
     jmp     .sdone
 .staged:
+    cmp     rbp, [rel q35b_maxm]
+    ja      .bad
     mov     rax, rbp
     shl     rax, 2
     mov     [rel q8b_out_stride], rax
@@ -6403,7 +7982,9 @@ q35b_bmm:
 ; Internal: q35b_att_run - the attention of the chunk's tokens (parked at
 ; Q35B_JATT, their K and V stored): each token gets a context (g_ctx with its
 ; q, att_out and scratch, as transformer_decode_batch's rows) and its items
-; (gqa_attn_range's, ga_attend's chunks); one tp_run over all of them.
+; (gqa_attn_range's, ga_attend's chunks); one tp_run over all of them.  With
+; AVX-512, and where the tokens have lists of cells (q35b_asel): by whole key
+; heads (att_heads.inc), the same bytes
 q35b_att_run:
     push    rbx
     push    rbp
@@ -6413,6 +7994,49 @@ q35b_att_run:
     push    r15
     sub     rsp, 8
     lea     rbx, [rel g_ctx]
+    cmp     dword [rel q35b_seq], 0     ; (sequences of their own: each has another cache)
+    jne     .items_way
+    mov     eax, [rel q35b_asel]
+    or      eax, [rel g_q8vnni]
+    jz      .items_way
+    call    gah_ok
+    test    eax, eax
+    jz      .items_way
+    mov     rcx, [rel q35b_n]
+    mov     [rel gah_job + GAHJ_N], rcx
+    lea     rsi, [rel q35b_apos]
+    lea     rdi, [rel gah_last]
+    cld
+    rep     movsq
+    mov     qword [rel gah_job + GAHJ_WIN], 0
+    lea     rax, [rel q35b_acl]
+    xor     ecx, ecx
+    cmp     dword [rel q35b_asel], 0
+    cmove   rax, rcx
+    mov     [rel gah_job + GAHJ_CELLS], rax
+    mov     rax, [rel q35b_alo]
+    mov     [rel gah_job + GAHJ_STRIP], rax
+    mov     rax, [rel q35b_apk]
+    mov     [rel gah_job + GAHJ_SC], rax
+    mov     rax, [rel q35b_tsz]
+    mov     [rel gah_job + GAHJ_QS], rax
+    mov     [rel gah_job + GAHJ_OS], rax
+    mov     rax, [rel q35b_buf]
+    mov     rcx, rax
+    add     rax, [rel q35b_off + 2*8]
+    mov     [rel gah_job + GAHJ_Q], rax
+    add     rcx, [rel q35b_off + 5*8]
+    mov     [rel gah_job + GAHJ_OUT], rcx
+    call    gah_run
+    test    eax, eax
+    jnz     .heads_done
+    cmp     dword [rel q35b_asel], 0    ; (lists: transformer_prefill has seen to the room)
+    je      .items_way
+    ud2
+.heads_done:
+    mov     dword [rel q35b_asel], 0
+    jmp     .ret
+.items_way:
     ; per token: scores, chunk results, chunks-left lines (bb_rows_init's layout)
     mov     rax, [rbx + CTX_N_HEADS]
     imul    rax, [rbx + CTX_MAX_SEQ]
@@ -6472,6 +8096,12 @@ q35b_att_run:
     mov     ecx, CTX_SIZE / 8
     cld
     rep     movsq
+    cmp     dword [rel q35b_seq], 0
+    je      .kv
+    mov     rax, [rel q35b_rkv]
+    mov     rax, [rax + r15*8]
+    mov     [r14 + CTX_KV_TABLE], rax
+.kv:
     mov     r12, r15
     imul    r12, [rel q35b_tsz]
     add     r12, [rel q35b_buf]         ; the token's buffers
@@ -6520,6 +8150,12 @@ q35b_att_run:
 .one_lp:
     cmp     r15, [rel q35b_n]
     jae     .ret
+    cmp     dword [rel q35b_seq], 0
+    je      .one_kv
+    mov     rax, [rel q35b_rkv]
+    mov     rax, [rax + r15*8]
+    mov     [rbx + CTX_KV_TABLE], rax
+.one_kv:
     mov     r12, r15
     imul    r12, [rel q35b_tsz]
     add     r12, [rel q35b_buf]
@@ -6659,14 +8295,8 @@ deltanet_layer:
     mov     r9d, 2
     call    q35_mm
 %if Q35B
-%if Q4X_ON
-    cmp     qword [rel g_q4_on], 0      ; (Qwen4: below, for its output gate)
-    jne     .dn_tok
-%endif
-    cmp     dword [rel q35_tiled], 0    ; a GGUF file's tiled value heads: per value
-    jne     .dn_tok                     ; head below, a chunk's tokens too, each in
-    cmp     dword [rel q35b_on], 0      ; turn (dn_dec_kh and dn_chunk_range group
-    jne     .dn_chunk                   ; them by key head)
+    cmp     dword [rel q35b_on], 0
+    jne     .dn_chunk
     ; one token on the pool, as a prompt chunk's: per key head (dn_dec_kh)
     ; the conv of its channels, SiLU, the l2norms, then its value heads (a,
     ; b, the state update, the gated norm, silu(z) * o)
@@ -6687,14 +8317,11 @@ deltanet_layer:
     mov     rcx, [rbp + 8*6]
     mov     [rax + 56], rcx             ; conv taps
     lea     rdi, [rel dn_dec_kh]
-    mov     rsi, [rbx + CTX_KEY_DIM]
-    shr     rsi, 7                      ; key heads
-    call    tp_run
+    call    dn_run
     mov     r14, [rbx + CTX_CONV_DIM]
     shl     r14, 2
     add     r14, [rbx + CTX_BUF_Q]      ; z region (silu(z) * o done)
     jmp     .z_done
-.dn_tok:
 %endif
 
     ; a[h] = W_a[h] . xb, b[h] = W_b[h] . xb  (fp32 weights, fp32 dots) -> MISC[0..], MISC[256..]
@@ -6858,6 +8485,92 @@ deltanet_layer:
 
 
 %if Q35B
+; The value heads of a key head, in the frame of dn_dec_kh and dn_chunk_range:
+; [rsp + 16] the value head, [rsp + 24] how many are left, [rsp + 40] from one to
+; the next.  Hugging Face's order: kh * group and the ones after it; llama.cpp's
+; (q35_tiled, GGUF files of 4B and more): kh, kh + Hk, ...
+%macro DN_STEP 0
+    mov     rax, [rbx + CTX_KEY_DIM]
+    shr     rax, 7                      ; Hk
+    mov     ecx, 1
+    cmp     dword [rel q35_tiled], 0
+    cmove   rax, rcx
+    mov     [rsp + 40], rax
+%endmacro
+%macro DN_VH0 0                         ; r12 = the item
+    mov     rax, [rbx + CTX_LIN_GROUP]
+    mov     [rsp + 24], rax
+    imul    rax, r12
+    cmp     dword [rel q35_tiled], 0
+    cmovne  rax, r12
+    mov     [rsp + 16], rax
+    cmp     dword [rel dn_part], 0
+    je      %%set
+    mov     [rsp + 16], r12             ; dn_run: value head r12 alone, or none
+    mov     eax, [rel dn_part]
+    dec     eax
+    mov     [rsp + 24], rax
+%%set:
+%endmacro
+; dn_run(rdi = dn_dec_kh or dn_chunk_range): the layer's heads on the pool, an item
+; a key head with its value heads. With more threads than key heads and several value
+; heads to each (Qwen3.5-4B: 16 and 32; 32 of 48 threads stood idle), two jobs: q and
+; k by key head (dn_part 1), then an item a value head (2). The same operations per
+; head, so the same bytes.
+dn_run:
+    lea     rax, [rel g_ctx]
+    mov     rsi, [rax + CTX_KEY_DIM]
+    shr     rsi, 7                      ; key heads
+    cmp     qword [rax + CTX_LIN_GROUP], 1
+    jbe     tp_run
+    cmp     rsi, [rel tp_n_threads]
+    jae     tp_run
+    push    rdi
+    mov     dword [rel dn_part], 1
+    call    tp_run
+    mov     dword [rel dn_part], 2
+    mov     rdi, [rsp]
+    lea     rax, [rel g_ctx]
+    mov     rsi, [rax + CTX_LIN_HEADS]
+    call    tp_run
+    mov     dword [rel dn_part], 0
+    pop     rdi
+    ret
+; DN_ZGATE: a value head's output gate on its 128 values: z (rdi) = silu(z) * o (rsi), Qwen4's o * sigmoid(z)
+%macro DN_ZGATE 0
+    mov     edx, 128
+%if Q4X_ON
+    cmp     qword [rel g_q4_on], 0
+    je      %%silu
+    call    dn_zsig
+    jmp     %%done
+%%silu:
+%endif
+    call    silu_mul_avx2
+%%done:
+%endmacro
+%if Q4X_ON
+dn_zsig:
+    push    rdi
+    push    rsi
+    sub     rsp, 8                      ; 2 pushes + 8 + ret = 32
+    xchg    rdi, rsi
+    call    sigmoid_mul_avx2
+    add     rsp, 8
+    pop     rsi
+    pop     rdi
+    mov     ecx, 128
+    cld
+    rep     movsd
+    ret
+%endif
+%macro DN_V 0                           ; rax = where its v is in the conv's [q | k | v]
+    mov     rax, [rsp + 16]
+    shl     rax, 9
+    mov     rdx, [rbx + CTX_KEY_DIM]
+    lea     rax, [rax + rdx*8]
+%endmacro
+
 ; ----------------------------------------------------------------------------
 ; Internal: dn_dec_kh(k0, k1) (tp_run): key heads [k0, k1) of one token, as
 ; dn_chunk_range does for a chunk's tokens, on g_ctx's buffers: the causal
@@ -6884,13 +8597,13 @@ dn_dec_kh:
     imul    rax, rax, 12                ; lin_ord * conv_dim * 3 rows * 4 B
     add     rax, [rbx + CTX_BUF_DN_CONV]
     mov     [rsp + 32], rax
-    mov     rax, [rbx + CTX_LIN_GROUP]
-    shl     rax, 7
-    mov     [rsp + 40], rax
+    DN_STEP
     mov     r15, [rbx + CTX_BUF_Q]      ; the token's q region [q | k | v | z]
 .kh:
     cmp     r12, [rsp + 0]
     jae     .done
+    cmp     dword [rel dn_part], 2
+    je      .vh0
     mov     rax, r12
     shl     rax, 9                      ; q_kh: kh * 128 * 4
     call    dn_chunk_range.conv_silu_128
@@ -6899,13 +8612,6 @@ dn_dec_kh:
     mov     rdx, [rbx + CTX_KEY_DIM]
     lea     rax, [rax + rdx*4]          ; k_kh
     call    dn_chunk_range.conv_silu_128
-    mov     rax, r12
-    imul    rax, [rsp + 40]
-    mov     rdx, [rbx + CTX_KEY_DIM]
-    lea     rax, [rdx*2 + rax]
-    shl     rax, 2                      ; v of its value heads
-    mov     rcx, [rsp + 40]
-    call    dn_chunk_range.conv_silu_n
     mov     rdi, r12
     shl     rdi, 9
     add     rdi, r15
@@ -6922,15 +8628,13 @@ dn_dec_kh:
     lea     rdi, [rdi + rax*4]
     add     rdi, r15
     call    l2norm128
-    mov     rax, r12
-    imul    rax, [rbx + CTX_LIN_GROUP]
-    mov     [rsp + 16], rax
-    add     rax, [rbx + CTX_LIN_GROUP]
-    mov     [rsp + 24], rax
+.vh0:
+    DN_VH0
 .vh:
-    mov     rax, [rsp + 16]
-    cmp     rax, [rsp + 24]
-    jae     .khn
+    dec     qword [rsp + 24]
+    js      .khn
+    DN_V
+    call    dn_chunk_range.conv_silu_128
     mov     rax, [rbx + CTX_DIM]
     shl     rax, 2
     imul    rax, [rsp + 16]             ; the head's weight row offset
@@ -6953,6 +8657,8 @@ dn_dec_kh:
     mov     rdi, [rsp + 16]
     mov     rsi, r15
     mov     rdx, [rbx + CTX_BUF_ATT_OUT]
+    mov     r8, [rbx + CTX_BUF_DN_STATE]
+    xor     r9d, r9d
     call    dn_head
     mov     rax, [rsp + 16]
     shl     rax, 9
@@ -6962,9 +8668,9 @@ dn_dec_kh:
     shl     rdi, 2
     add     rdi, r15
     add     rdi, rax                    ; z_h
-    mov     edx, 128
-    call    silu_mul_avx2
-    inc     qword [rsp + 16]
+    DN_ZGATE
+    mov     rax, [rsp + 40]
+    add     [rsp + 16], rax
     jmp     .vh
 .khn:
     inc     r12
@@ -7002,6 +8708,8 @@ deltanet_heads_range:
     mov     rdi, r12
     mov     rsi, [rax + CTX_BUF_Q]
     mov     rdx, [rax + CTX_BUF_ATT_OUT]
+    mov     r8, [rax + CTX_BUF_DN_STATE]
+    xor     r9d, r9d
     call    dn_head
     inc     r12
     jmp     .lp
@@ -7012,7 +8720,7 @@ deltanet_heads_range:
     ret
 
 ; ----------------------------------------------------------------------------
-; Internal: dn_head(h rdi, q region rsi, att_out rdx, a xmm0, b xmm1)
+; Internal: dn_head(h rdi, q region rsi, att_out rdx, the token's states r8, which token of the pass r9, a xmm0, b xmm1)
 ; Value head h of one token: g, beta; the state recurrence; the gated-norm
 ; rmsnorm -> att_out[h*128]. The token's q, k (key head h / group,
 ; normalised by deltanet_layer) and v in its q region [q | k | v | z].
@@ -7027,12 +8735,14 @@ dn_head:
     push    r15
     sub     rsp, 584                    ; 6 pushes + 584 + ret = 640 -> 16B aligned
     ; [rsp + 0] dec f32, [rsp + 4] beta f32, [rsp + 8] b f32, [rsp + 16] q region,
-    ; [rsp + 24] att_out, [rsp + 64..575] delta scratch
+    ; [rsp + 24] att_out, [rsp + 32] states, [rsp + 40] which token, [rsp + 64..575] delta scratch
     lea     rbx, [rel g_ctx]
     lea     rbp, [rel g_dn_job]
     mov     r12, rdi                    ; h
     mov     [rsp + 16], rsi
     mov     [rsp + 24], rdx
+    mov     [rsp + 32], r8
+    mov     [rsp + 40], r9
     vmovss  [rsp + 8], xmm1
     mov     r13, [rbp + 0]              ; lin_ord
     vmovaps xmm2, xmm0
@@ -7086,13 +8796,16 @@ dn_head:
     vdivsd  xmm1, xmm1, xmm0
     vcvtsd2ss xmm1, xmm1, xmm1
     CUT     xmm1, xmm0
+    vmovss  xmm0, [rsp + 8]
+    vsubss  xmm0, xmm0, xmm0            ; 0, or a NaN when b is not finite
+    vaddss  xmm1, xmm1, xmm0
     vmovss  [rsp + 4], xmm1             ; beta = sigmoid(b)
 
     mov     rdi, r13
     imul    rdi, [rbx + CTX_LIN_HEADS]
     add     rdi, r12
     shl     rdi, 16                     ; (lin_ord*H + h) * 64 KiB
-    add     rdi, [rbx + CTX_BUF_DN_STATE]
+    add     rdi, [rsp + 32]
     mov     rsi, r14                    ; q
     mov     rdx, r15                    ; k
     mov     rcx, [rbx + CTX_KEY_DIM]
@@ -7108,7 +8821,12 @@ dn_head:
     lea     r9, [rsp + 64]
     vmovss  xmm0, [rsp + 0]
     vmovss  xmm1, [rsp + 4]
+%if Q35B
+    mov     rax, [rsp + 40]
+    call    dn_step
+%else
     call    deltanet_head_avx2
+%endif
 
     ; gated norm part 1: o_h = rmsnorm(o_h) * w  (the silu(z) factor is applied after the join)
     mov     rdi, r14
@@ -7130,7 +8848,7 @@ dn_head:
 ; ----------------------------------------------------------------------------
 ; Internal: dn_chunk_range(k0, k1) (tp_run, parked at Q35B_JDN): key heads
 ; [k0, k1) of the chunk's tokens, each over the tokens in order, on each
-; token's own buffers: the causal conv of the head's channels (its q and k,
+; token's own buffers (and state, where the rows are sequences of their own: q35b_seq): the causal conv of the head's channels (its q and k,
 ; and the v of its value heads) on the layer's history, SiLU, the l2norm of
 ; q (then the q scale) and of k, then per value head of the key head a =
 ; W_a[h] . xb and b = W_b[h] . xb, dn_head, and z = silu(z) * o. Every
@@ -7146,20 +8864,14 @@ dn_chunk_range:
     push    r14
     push    r15
     sub     rsp, 56                     ; 6 pushes + 56 + ret = 112
-    ; [rsp + 0] k1, [rsp + 8] a f32, [rsp + 16] value head, [rsp + 24] its end,
-    ; [rsp + 32] the layer's conv history, [rsp + 40] channels of v per key head
+    ; [rsp + 0] k1, [rsp + 8] a f32, [rsp + 16] value head, [rsp + 24] how many are
+    ; left, [rsp + 32] the layer's conv history, [rsp + 40] from one to the next,
+    ; [rsp + 48] the token's states
     lea     rbx, [rel g_ctx]
     lea     rbp, [rel g_dn_job]
     mov     r12, rdi                    ; key head
     mov     [rsp + 0], rsi
-    mov     rax, [rbx + CTX_CONV_DIM]
-    imul    rax, [rbp + 0]
-    imul    rax, rax, 12                ; lin_ord * conv_dim * 3 rows * 4 B
-    add     rax, [rbx + CTX_BUF_DN_CONV]
-    mov     [rsp + 32], rax
-    mov     rax, [rbx + CTX_LIN_GROUP]
-    shl     rax, 7
-    mov     [rsp + 40], rax
+    DN_STEP
 .kh:
     cmp     r12, [rsp + 0]
     jae     .done
@@ -7172,8 +8884,24 @@ dn_chunk_range:
     add     r14, [rel q35b_buf]         ; the token's buffers
     mov     r15, [rel q35b_off + 2*8]
     add     r15, r14                    ; its q region [q | k | v | z]
-    ; conv + SiLU: q_kh (channel kh*128), k_kh (key_dim + kh*128), v of the
-    ; key head's value heads (2*key_dim + kh*group*128)
+    mov     rcx, [rbx + CTX_BUF_DN_STATE]
+    cmp     dword [rel q35b_seq], 0
+    je      .st
+    mov     rcx, [rel q35b_rst]
+    mov     rcx, [rcx + r13*8]
+.st:
+    mov     [rsp + 48], rcx
+    mov     rax, [rbx + CTX_CONV_DIM]
+    imul    rax, [rbp + 0]
+    imul    rax, rax, 12                ; lin_ord * conv_dim * 3 rows * 4 B
+    add     rax, rcx
+    add     rax, [rbx + CTX_BUF_DN_CONV] ; (behind the states, in every slot's)
+    sub     rax, [rbx + CTX_BUF_DN_STATE]
+    mov     [rsp + 32], rax
+    ; conv + SiLU: q_kh (channel kh*128), k_kh (key_dim + kh*128); below, with
+    ; each of the key head's value heads, its v (2*key_dim + h*128)
+    cmp     dword [rel dn_part], 2
+    je      .vh0
     mov     rax, r12
     shl     rax, 9                      ; kh * 128 * 4
     xor     ecx, ecx
@@ -7183,13 +8911,6 @@ dn_chunk_range:
     mov     rdx, [rbx + CTX_KEY_DIM]
     lea     rax, [rax + rdx*4]
     call    .conv_silu_128
-    mov     rax, r12
-    imul    rax, [rsp + 40]
-    mov     rdx, [rbx + CTX_KEY_DIM]
-    lea     rax, [rdx*2 + rax]
-    shl     rax, 2
-    mov     rcx, [rsp + 40]
-    call    .conv_silu_n
     ; l2norm q_kh, then the q scale; l2norm k_kh
     mov     rdi, r12
     shl     rdi, 9
@@ -7208,15 +8929,13 @@ dn_chunk_range:
     add     rdi, r15
     call    l2norm128
     ; the key head's value heads
-    mov     rax, r12
-    imul    rax, [rbx + CTX_LIN_GROUP]
-    mov     [rsp + 16], rax
-    add     rax, [rbx + CTX_LIN_GROUP]
-    mov     [rsp + 24], rax
+.vh0:
+    DN_VH0
 .vh:
-    mov     rax, [rsp + 16]
-    cmp     rax, [rsp + 24]
-    jae     .tn
+    dec     qword [rsp + 24]
+    js      .tn
+    DN_V
+    call    .conv_silu_128
     mov     rax, [rbx + CTX_DIM]
     shl     rax, 2
     imul    rax, [rsp + 16]             ; the head's weight row offset
@@ -7242,6 +8961,8 @@ dn_chunk_range:
     mov     rsi, r15
     mov     rdx, [rel q35b_off + 5*8]
     add     rdx, r14                    ; its att_out
+    mov     r8, [rsp + 48]
+    mov     r9, r13
     call    dn_head
     ; z = silu(z) * o for the head's 128 values (elementwise, as deltanet_layer)
     mov     rax, [rsp + 16]
@@ -7253,13 +8974,26 @@ dn_chunk_range:
     shl     rdi, 2
     add     rdi, r15
     add     rdi, rax                    ; z_h
-    mov     edx, 128
-    call    silu_mul_avx2
-    inc     qword [rsp + 16]
+    DN_ZGATE
+    mov     rax, [rsp + 40]
+    add     [rsp + 16], rax
     jmp     .vh
 .tn:
     inc     r13
     jmp     .t
+.snap:                                  ; rsi in token r13's states -> rdi its place in the copy of them.  Clobbers rax
+    lea     rax, [rel dn_snapv]
+    mov     rdi, [rax + r13*8]
+    add     rdi, rsi
+    mov     rax, [rbx + CTX_BUF_DN_STATE]
+    cmp     dword [rel q35b_seq], 0
+    je      .snap_of
+    mov     rax, [rel q35b_rst]
+    mov     rax, [rax + r13*8]
+.snap_of:
+    sub     rdi, rax
+    cld
+    ret
 .khn:
     inc     r12
     jmp     .kh
@@ -7273,31 +9007,44 @@ dn_chunk_range:
     pop     rbx
     ret
 
-; .conv_silu_128 / .conv_silu_n (rax = byte offset of a run of channels in
-; the conv's [q | k | v], rcx = its channels for _n): conv4_step_ld then
-; SiLU on the token's run (r15 = its q region). Local calls of
-; dn_chunk_range (rsp + 8 = its frame).
+; .conv_silu_128 (rax = byte offset of a head's 128 channels in the conv's
+; [q | k | v]): conv4_step_ld then SiLU on them (r15 = the token's q region).
+; Called from dn_chunk_range and dn_dec_kh (rsp + 8 = their frame).
 .conv_silu_128:
-    mov     ecx, 128
-.conv_silu_n:
-    push    rax
-    push    rcx
-    sub     rsp, 8                      ; ret + 3 * 8: 16B aligned for the calls
+    push    rax                         ; ret + 8: 16B aligned for the calls
     lea     rdi, [r15 + rax]
-    mov     rsi, [rsp + 24 + 8 + 32]    ; conv history (dn_chunk_range's [rsp + 32])
+    mov     rsi, [rsp + 8 + 8 + 32]     ; conv history (the frame's [rsp + 32])
     add     rsi, rax
     mov     rdx, [rbp + 56]
     add     rdx, rax                    ; taps
+    mov     ecx, 128
     mov     r8, [rbx + CTX_CONV_DIM]
     call    conv4_step_ld
-    mov     rax, [rsp + 16]
-    mov     rcx, [rsp + 8]
-    lea     rdi, [r15 + rax]
+    cmp     qword [rel dn_snapn], 0     ; (a chunk's: r13 is the token)
+    je      .csn
+    cmp     r13, [rel dn_snapn]
+    jae     .csn
+    lea     rax, [rel dn_snapv]
+    cmp     qword [rax + r13*8], 0
+    je      .csn
+    mov     rsi, [rsp + 8 + 8 + 32]
+    add     rsi, [rsp]
+    mov     edx, 3
+.csr:
+    call    .snap
+    mov     ecx, 128
+    rep     movsd
+    mov     rax, [rbx + CTX_CONV_DIM]
+    lea     rsi, [rsi + rax*4 - 512]
+    dec     edx
+    jnz     .csr
+.csn:
+    pop     rdi
+    push    rdi
+    add     rdi, r15
     mov     rsi, [rbx + CTX_BUF_ONES]
-    mov     rdx, rcx
+    mov     edx, 128
     call    silu_mul_avx2
-    add     rsp, 8
-    pop     rcx
     pop     rax
     ret
 %endif
@@ -8346,7 +10093,10 @@ gqa_attn_ctx:
 ; (bb_rows_init row contexts, consecutive positions, one KV block table) with
 ; pairs of query heads, blocked over its tokens. Item i is (chunk c of
 ; ATT_CHUNK positions, pair u of query heads 2u and 2u+1, group g of GB_ROWS
-; tokens): i = (c * gb_units + u) * gb_groups + g. For each of the group's
+; tokens): i = (u * gb_chunks + c) * gb_groups + g, so that the short items of
+; the last chunk lie between the long ones and not all in the last threads'
+; ranges (48 threads, 2,000 tokens: half of attention was waiting for the
+; others). For each of the group's
 ; tokens whose position reaches c, the item does what that token's (u, c)
 ; item of ga_rows does, in the same order per token, but walks the positions
 ; once for the whole group: each K row is read once for every token's two
@@ -8430,8 +10180,9 @@ gqa_attn_ctx:
     div     qword [rel gb_groups]
     mov     r12, rdx                    ; g
     xor     edx, edx
-    div     qword [rel gb_units]
-    mov     r13, rdx                    ; u
+    div     qword [rel gb_chunks]
+    mov     r13, rax                    ; u
+    mov     rax, rdx
     mov     [rsp + 72], rax             ; c
     shl     rax, ATT_CHUNK_SHIFT
     mov     [rsp + 24], rax             ; t0
@@ -9156,7 +10907,7 @@ gqa_attn_ctx:
 ga_block:
     GA_BLOCK 1, 0
 ; ga_block1: the same with one query head per item (an odd GQA ratio):
-; item i = (c * gb_units + h) * gb_groups + g, the operations of
+; item i = (h * gb_chunks + c) * gb_groups + g, the operations of
 ; gqa_attn_ctx's one-head item per token, in its order.
 ga_block1:
     GA_BLOCK 0, 0
@@ -9298,287 +11049,104 @@ gbz_vstage:
 ;                        uint64 n, const float *scale): rdi, rsi, rdx, rcx,
 ; r10, head_dim 64 / 128. sc[t] = dot(q, K row t) * scale for t < n, the K
 ; rows staged by gbz_kstage.
+%macro GBZ_SC 1                          ; pairs of registers of a head: 2 (gbz_sc2), 4 (gbz_sc4)
+%assign gz_k 0
+%rep %1
+%assign gz_a 24 + 2 * gz_k
+%assign gz_b gz_a + 1
+    vmovups zmm16, [rdi + gz_k * 128]
+    vmovups zmm17, [rdi + gz_k * 128 + 64]
+    vshuff64x2 zmm%[gz_a], zmm16, zmm17, 0x44
+    vshuff64x2 zmm%[gz_b], zmm16, zmm17, 0xEE
+%assign gz_k gz_k + 1
+%endrep
+    xor     eax, eax
+.g8:
+%assign gz_k 0
+%rep 16
+    vpxord  zmm%[gz_k], zmm%[gz_k], zmm%[gz_k]
+%assign gz_k gz_k + 1
+%endrep
+%assign gz_p 0                          ; 8 positions, two accumulators each
+%rep 8
+%assign gz_k 0
+%rep %1
+%assign gz_a 2 * gz_p
+%assign gz_b gz_a + 1
+%assign gz_c 24 + 2 * gz_k
+%assign gz_d gz_c + 1
+    vfmadd231ps zmm%[gz_a], zmm%[gz_c], [rdx + (gz_p * %1 + gz_k) * 128]
+    vfmadd231ps zmm%[gz_b], zmm%[gz_d], [rdx + (gz_p * %1 + gz_k) * 128 + 64]
+%assign gz_k gz_k + 1
+%endrep
+%assign gz_p gz_p + 1
+%endrep
+    ; [acc0 + acc1 | acc2 + acc3] per position
+    vaddps  zmm0, zmm0, zmm1
+    vaddps  zmm2, zmm2, zmm3
+    vaddps  zmm4, zmm4, zmm5
+    vaddps  zmm6, zmm6, zmm7
+    vaddps  zmm8, zmm8, zmm9
+    vaddps  zmm10, zmm10, zmm11
+    vaddps  zmm12, zmm12, zmm13
+    vaddps  zmm14, zmm14, zmm15
+    ; s = (acc0 + acc1) + (acc2 + acc3), two positions per register
+    vshuff64x2 zmm16, zmm0, zmm2, 0x44
+    vshuff64x2 zmm17, zmm0, zmm2, 0xEE
+    vaddps  zmm18, zmm16, zmm17
+    vshuff64x2 zmm16, zmm4, zmm6, 0x44
+    vshuff64x2 zmm17, zmm4, zmm6, 0xEE
+    vaddps  zmm19, zmm16, zmm17
+    vshuff64x2 zmm16, zmm8, zmm10, 0x44
+    vshuff64x2 zmm17, zmm8, zmm10, 0xEE
+    vaddps  zmm20, zmm16, zmm17
+    vshuff64x2 zmm16, zmm12, zmm14, 0x44
+    vshuff64x2 zmm17, zmm12, zmm14, 0xEE
+    vaddps  zmm21, zmm16, zmm17
+    ; u = low half + high half of s, four positions per register
+    vshuff64x2 zmm16, zmm18, zmm19, 0x88
+    vshuff64x2 zmm17, zmm18, zmm19, 0xDD
+    vaddps  zmm22, zmm16, zmm17
+    vshuff64x2 zmm16, zmm20, zmm21, 0x88
+    vshuff64x2 zmm17, zmm20, zmm21, 0xDD
+    vaddps  zmm23, zmm16, zmm17
+    ; the two horizontal adds: (u0 + u1), (u2 + u3), then their sum
+    vshufps zmm16, zmm22, zmm23, 0x88
+    vshufps zmm17, zmm22, zmm23, 0xDD
+    vaddps  zmm16, zmm16, zmm17
+    vshufps zmm17, zmm16, zmm16, 0x88
+    vshufps zmm18, zmm16, zmm16, 0xDD
+    vaddps  zmm17, zmm17, zmm18
+    vmovdqu32 zmm18, [rel gbz_perm]
+    vpermps zmm17, zmm18, zmm17         ; positions 0..7 in order
+    vmulps  ymm17, ymm17, [r10]{1to8}
+    mov     r8, rcx
+    sub     r8, rax
+    cmp     r8, 8
+    jb      .part
+    vmovups [rsi + rax * 4], ymm17
+    add     rax, 8
+    add     rdx, 1024 * %1
+    cmp     rax, rcx
+    jb      .g8
+    vzeroupper
+    ret
+.part:
+    mov     r9, rcx
+    mov     ecx, r8d
+    mov     r8d, 1
+    shl     r8d, cl
+    dec     r8d
+    kmovw   k1, r8d
+    vmovups [rsi + rax * 4]{k1}, ymm17
+    mov     rcx, r9
+    vzeroupper
+    ret
+%endmacro
 gbz_sc2:
-    vmovups zmm16, [rdi + 0]
-    vmovups zmm17, [rdi + 64]
-    vshuff64x2 zmm24, zmm16, zmm17, 0x44
-    vshuff64x2 zmm25, zmm16, zmm17, 0xEE
-    vmovups zmm16, [rdi + 128]
-    vmovups zmm17, [rdi + 192]
-    vshuff64x2 zmm26, zmm16, zmm17, 0x44
-    vshuff64x2 zmm27, zmm16, zmm17, 0xEE
-    xor     eax, eax
-.g8:
-    vpxord  zmm0, zmm0, zmm0
-    vpxord  zmm1, zmm1, zmm1
-    vpxord  zmm2, zmm2, zmm2
-    vpxord  zmm3, zmm3, zmm3
-    vpxord  zmm4, zmm4, zmm4
-    vpxord  zmm5, zmm5, zmm5
-    vpxord  zmm6, zmm6, zmm6
-    vpxord  zmm7, zmm7, zmm7
-    vpxord  zmm8, zmm8, zmm8
-    vpxord  zmm9, zmm9, zmm9
-    vpxord  zmm10, zmm10, zmm10
-    vpxord  zmm11, zmm11, zmm11
-    vpxord  zmm12, zmm12, zmm12
-    vpxord  zmm13, zmm13, zmm13
-    vpxord  zmm14, zmm14, zmm14
-    vpxord  zmm15, zmm15, zmm15
-    vfmadd231ps zmm0, zmm24, [rdx + 0]
-    vfmadd231ps zmm1, zmm25, [rdx + 64]
-    vfmadd231ps zmm0, zmm26, [rdx + 128]
-    vfmadd231ps zmm1, zmm27, [rdx + 192]
-    vfmadd231ps zmm2, zmm24, [rdx + 256]
-    vfmadd231ps zmm3, zmm25, [rdx + 320]
-    vfmadd231ps zmm2, zmm26, [rdx + 384]
-    vfmadd231ps zmm3, zmm27, [rdx + 448]
-    vfmadd231ps zmm4, zmm24, [rdx + 512]
-    vfmadd231ps zmm5, zmm25, [rdx + 576]
-    vfmadd231ps zmm4, zmm26, [rdx + 640]
-    vfmadd231ps zmm5, zmm27, [rdx + 704]
-    vfmadd231ps zmm6, zmm24, [rdx + 768]
-    vfmadd231ps zmm7, zmm25, [rdx + 832]
-    vfmadd231ps zmm6, zmm26, [rdx + 896]
-    vfmadd231ps zmm7, zmm27, [rdx + 960]
-    vfmadd231ps zmm8, zmm24, [rdx + 1024]
-    vfmadd231ps zmm9, zmm25, [rdx + 1088]
-    vfmadd231ps zmm8, zmm26, [rdx + 1152]
-    vfmadd231ps zmm9, zmm27, [rdx + 1216]
-    vfmadd231ps zmm10, zmm24, [rdx + 1280]
-    vfmadd231ps zmm11, zmm25, [rdx + 1344]
-    vfmadd231ps zmm10, zmm26, [rdx + 1408]
-    vfmadd231ps zmm11, zmm27, [rdx + 1472]
-    vfmadd231ps zmm12, zmm24, [rdx + 1536]
-    vfmadd231ps zmm13, zmm25, [rdx + 1600]
-    vfmadd231ps zmm12, zmm26, [rdx + 1664]
-    vfmadd231ps zmm13, zmm27, [rdx + 1728]
-    vfmadd231ps zmm14, zmm24, [rdx + 1792]
-    vfmadd231ps zmm15, zmm25, [rdx + 1856]
-    vfmadd231ps zmm14, zmm26, [rdx + 1920]
-    vfmadd231ps zmm15, zmm27, [rdx + 1984]
-    ; [acc0 + acc1 | acc2 + acc3] per position
-    vaddps  zmm0, zmm0, zmm1
-    vaddps  zmm2, zmm2, zmm3
-    vaddps  zmm4, zmm4, zmm5
-    vaddps  zmm6, zmm6, zmm7
-    vaddps  zmm8, zmm8, zmm9
-    vaddps  zmm10, zmm10, zmm11
-    vaddps  zmm12, zmm12, zmm13
-    vaddps  zmm14, zmm14, zmm15
-    ; s = (acc0 + acc1) + (acc2 + acc3), two positions per register
-    vshuff64x2 zmm16, zmm0, zmm2, 0x44
-    vshuff64x2 zmm17, zmm0, zmm2, 0xEE
-    vaddps  zmm18, zmm16, zmm17
-    vshuff64x2 zmm16, zmm4, zmm6, 0x44
-    vshuff64x2 zmm17, zmm4, zmm6, 0xEE
-    vaddps  zmm19, zmm16, zmm17
-    vshuff64x2 zmm16, zmm8, zmm10, 0x44
-    vshuff64x2 zmm17, zmm8, zmm10, 0xEE
-    vaddps  zmm20, zmm16, zmm17
-    vshuff64x2 zmm16, zmm12, zmm14, 0x44
-    vshuff64x2 zmm17, zmm12, zmm14, 0xEE
-    vaddps  zmm21, zmm16, zmm17
-    ; u = low half + high half of s, four positions per register
-    vshuff64x2 zmm16, zmm18, zmm19, 0x88
-    vshuff64x2 zmm17, zmm18, zmm19, 0xDD
-    vaddps  zmm22, zmm16, zmm17
-    vshuff64x2 zmm16, zmm20, zmm21, 0x88
-    vshuff64x2 zmm17, zmm20, zmm21, 0xDD
-    vaddps  zmm23, zmm16, zmm17
-    ; the two horizontal adds: (u0 + u1), (u2 + u3), then their sum
-    vshufps zmm16, zmm22, zmm23, 0x88
-    vshufps zmm17, zmm22, zmm23, 0xDD
-    vaddps  zmm16, zmm16, zmm17
-    vshufps zmm17, zmm16, zmm16, 0x88
-    vshufps zmm18, zmm16, zmm16, 0xDD
-    vaddps  zmm17, zmm17, zmm18
-    vmovdqu32 zmm18, [rel gbz_perm]
-    vpermps zmm17, zmm18, zmm17         ; positions 0..7 in order
-    vmulps  ymm17, ymm17, [r10]{1to8}
-    mov     r8, rcx
-    sub     r8, rax
-    cmp     r8, 8
-    jb      .part
-    vmovups [rsi + rax * 4], ymm17
-    add     rax, 8
-    add     rdx, 2048
-    cmp     rax, rcx
-    jb      .g8
-    vzeroupper
-    ret
-.part:
-    mov     r9, rcx
-    mov     ecx, r8d
-    mov     r8d, 1
-    shl     r8d, cl
-    dec     r8d
-    kmovw   k1, r8d
-    vmovups [rsi + rax * 4]{k1}, ymm17
-    mov     rcx, r9
-    vzeroupper
-    ret
-
+    GBZ_SC  2
 gbz_sc4:
-    vmovups zmm16, [rdi + 0]
-    vmovups zmm17, [rdi + 64]
-    vshuff64x2 zmm24, zmm16, zmm17, 0x44
-    vshuff64x2 zmm25, zmm16, zmm17, 0xEE
-    vmovups zmm16, [rdi + 128]
-    vmovups zmm17, [rdi + 192]
-    vshuff64x2 zmm26, zmm16, zmm17, 0x44
-    vshuff64x2 zmm27, zmm16, zmm17, 0xEE
-    vmovups zmm16, [rdi + 256]
-    vmovups zmm17, [rdi + 320]
-    vshuff64x2 zmm28, zmm16, zmm17, 0x44
-    vshuff64x2 zmm29, zmm16, zmm17, 0xEE
-    vmovups zmm16, [rdi + 384]
-    vmovups zmm17, [rdi + 448]
-    vshuff64x2 zmm30, zmm16, zmm17, 0x44
-    vshuff64x2 zmm31, zmm16, zmm17, 0xEE
-    xor     eax, eax
-.g8:
-    vpxord  zmm0, zmm0, zmm0
-    vpxord  zmm1, zmm1, zmm1
-    vpxord  zmm2, zmm2, zmm2
-    vpxord  zmm3, zmm3, zmm3
-    vpxord  zmm4, zmm4, zmm4
-    vpxord  zmm5, zmm5, zmm5
-    vpxord  zmm6, zmm6, zmm6
-    vpxord  zmm7, zmm7, zmm7
-    vpxord  zmm8, zmm8, zmm8
-    vpxord  zmm9, zmm9, zmm9
-    vpxord  zmm10, zmm10, zmm10
-    vpxord  zmm11, zmm11, zmm11
-    vpxord  zmm12, zmm12, zmm12
-    vpxord  zmm13, zmm13, zmm13
-    vpxord  zmm14, zmm14, zmm14
-    vpxord  zmm15, zmm15, zmm15
-    vfmadd231ps zmm0, zmm24, [rdx + 0]
-    vfmadd231ps zmm1, zmm25, [rdx + 64]
-    vfmadd231ps zmm0, zmm26, [rdx + 128]
-    vfmadd231ps zmm1, zmm27, [rdx + 192]
-    vfmadd231ps zmm0, zmm28, [rdx + 256]
-    vfmadd231ps zmm1, zmm29, [rdx + 320]
-    vfmadd231ps zmm0, zmm30, [rdx + 384]
-    vfmadd231ps zmm1, zmm31, [rdx + 448]
-    vfmadd231ps zmm2, zmm24, [rdx + 512]
-    vfmadd231ps zmm3, zmm25, [rdx + 576]
-    vfmadd231ps zmm2, zmm26, [rdx + 640]
-    vfmadd231ps zmm3, zmm27, [rdx + 704]
-    vfmadd231ps zmm2, zmm28, [rdx + 768]
-    vfmadd231ps zmm3, zmm29, [rdx + 832]
-    vfmadd231ps zmm2, zmm30, [rdx + 896]
-    vfmadd231ps zmm3, zmm31, [rdx + 960]
-    vfmadd231ps zmm4, zmm24, [rdx + 1024]
-    vfmadd231ps zmm5, zmm25, [rdx + 1088]
-    vfmadd231ps zmm4, zmm26, [rdx + 1152]
-    vfmadd231ps zmm5, zmm27, [rdx + 1216]
-    vfmadd231ps zmm4, zmm28, [rdx + 1280]
-    vfmadd231ps zmm5, zmm29, [rdx + 1344]
-    vfmadd231ps zmm4, zmm30, [rdx + 1408]
-    vfmadd231ps zmm5, zmm31, [rdx + 1472]
-    vfmadd231ps zmm6, zmm24, [rdx + 1536]
-    vfmadd231ps zmm7, zmm25, [rdx + 1600]
-    vfmadd231ps zmm6, zmm26, [rdx + 1664]
-    vfmadd231ps zmm7, zmm27, [rdx + 1728]
-    vfmadd231ps zmm6, zmm28, [rdx + 1792]
-    vfmadd231ps zmm7, zmm29, [rdx + 1856]
-    vfmadd231ps zmm6, zmm30, [rdx + 1920]
-    vfmadd231ps zmm7, zmm31, [rdx + 1984]
-    vfmadd231ps zmm8, zmm24, [rdx + 2048]
-    vfmadd231ps zmm9, zmm25, [rdx + 2112]
-    vfmadd231ps zmm8, zmm26, [rdx + 2176]
-    vfmadd231ps zmm9, zmm27, [rdx + 2240]
-    vfmadd231ps zmm8, zmm28, [rdx + 2304]
-    vfmadd231ps zmm9, zmm29, [rdx + 2368]
-    vfmadd231ps zmm8, zmm30, [rdx + 2432]
-    vfmadd231ps zmm9, zmm31, [rdx + 2496]
-    vfmadd231ps zmm10, zmm24, [rdx + 2560]
-    vfmadd231ps zmm11, zmm25, [rdx + 2624]
-    vfmadd231ps zmm10, zmm26, [rdx + 2688]
-    vfmadd231ps zmm11, zmm27, [rdx + 2752]
-    vfmadd231ps zmm10, zmm28, [rdx + 2816]
-    vfmadd231ps zmm11, zmm29, [rdx + 2880]
-    vfmadd231ps zmm10, zmm30, [rdx + 2944]
-    vfmadd231ps zmm11, zmm31, [rdx + 3008]
-    vfmadd231ps zmm12, zmm24, [rdx + 3072]
-    vfmadd231ps zmm13, zmm25, [rdx + 3136]
-    vfmadd231ps zmm12, zmm26, [rdx + 3200]
-    vfmadd231ps zmm13, zmm27, [rdx + 3264]
-    vfmadd231ps zmm12, zmm28, [rdx + 3328]
-    vfmadd231ps zmm13, zmm29, [rdx + 3392]
-    vfmadd231ps zmm12, zmm30, [rdx + 3456]
-    vfmadd231ps zmm13, zmm31, [rdx + 3520]
-    vfmadd231ps zmm14, zmm24, [rdx + 3584]
-    vfmadd231ps zmm15, zmm25, [rdx + 3648]
-    vfmadd231ps zmm14, zmm26, [rdx + 3712]
-    vfmadd231ps zmm15, zmm27, [rdx + 3776]
-    vfmadd231ps zmm14, zmm28, [rdx + 3840]
-    vfmadd231ps zmm15, zmm29, [rdx + 3904]
-    vfmadd231ps zmm14, zmm30, [rdx + 3968]
-    vfmadd231ps zmm15, zmm31, [rdx + 4032]
-    ; [acc0 + acc1 | acc2 + acc3] per position
-    vaddps  zmm0, zmm0, zmm1
-    vaddps  zmm2, zmm2, zmm3
-    vaddps  zmm4, zmm4, zmm5
-    vaddps  zmm6, zmm6, zmm7
-    vaddps  zmm8, zmm8, zmm9
-    vaddps  zmm10, zmm10, zmm11
-    vaddps  zmm12, zmm12, zmm13
-    vaddps  zmm14, zmm14, zmm15
-    ; s = (acc0 + acc1) + (acc2 + acc3), two positions per register
-    vshuff64x2 zmm16, zmm0, zmm2, 0x44
-    vshuff64x2 zmm17, zmm0, zmm2, 0xEE
-    vaddps  zmm18, zmm16, zmm17
-    vshuff64x2 zmm16, zmm4, zmm6, 0x44
-    vshuff64x2 zmm17, zmm4, zmm6, 0xEE
-    vaddps  zmm19, zmm16, zmm17
-    vshuff64x2 zmm16, zmm8, zmm10, 0x44
-    vshuff64x2 zmm17, zmm8, zmm10, 0xEE
-    vaddps  zmm20, zmm16, zmm17
-    vshuff64x2 zmm16, zmm12, zmm14, 0x44
-    vshuff64x2 zmm17, zmm12, zmm14, 0xEE
-    vaddps  zmm21, zmm16, zmm17
-    ; u = low half + high half of s, four positions per register
-    vshuff64x2 zmm16, zmm18, zmm19, 0x88
-    vshuff64x2 zmm17, zmm18, zmm19, 0xDD
-    vaddps  zmm22, zmm16, zmm17
-    vshuff64x2 zmm16, zmm20, zmm21, 0x88
-    vshuff64x2 zmm17, zmm20, zmm21, 0xDD
-    vaddps  zmm23, zmm16, zmm17
-    ; the two horizontal adds: (u0 + u1), (u2 + u3), then their sum
-    vshufps zmm16, zmm22, zmm23, 0x88
-    vshufps zmm17, zmm22, zmm23, 0xDD
-    vaddps  zmm16, zmm16, zmm17
-    vshufps zmm17, zmm16, zmm16, 0x88
-    vshufps zmm18, zmm16, zmm16, 0xDD
-    vaddps  zmm17, zmm17, zmm18
-    vmovdqu32 zmm18, [rel gbz_perm]
-    vpermps zmm17, zmm18, zmm17         ; positions 0..7 in order
-    vmulps  ymm17, ymm17, [r10]{1to8}
-    mov     r8, rcx
-    sub     r8, rax
-    cmp     r8, 8
-    jb      .part
-    vmovups [rsi + rax * 4], ymm17
-    add     rax, 8
-    add     rdx, 4096
-    cmp     rax, rcx
-    jb      .g8
-    vzeroupper
-    ret
-.part:
-    mov     r9, rcx
-    mov     ecx, r8d
-    mov     r8d, 1
-    shl     r8d, cl
-    dec     r8d
-    kmovw   k1, r8d
-    vmovups [rsi + rax * 4]{k1}, ymm17
-    mov     rcx, r9
-    vzeroupper
-    ret
+    GBZ_SC  4
 
 ; void gbz_v2 / gbz_v4(float *out_a, float *out_b, const float *p_a,
 ;                      const float *p_b, const float *v, uint64 n,
@@ -9587,219 +11155,89 @@ gbz_sc4:
 ; out_b (rsi != 0) the same for t < n + extra, fused multiply-adds over t
 ; ascending from the outputs (first = 0) or from 0 (first = 1); V rows
 ; float32, head_dim apart.
+%macro GBZ_EACH 2+                       ; the macro %2 for each register gz_i of a head's %1
+%assign gz_i 0
+%rep %1
+    %2
+%assign gz_i gz_i + 1
+%endrep
+%endmacro
+%macro GBZ_LD 2                          ; from zmm%1 on (0: out_a, 8: out_b), pointer
+%assign gz_r %1 + gz_i
+    vmovups zmm%[gz_r], [%2 + gz_i * 64]
+%endmacro
+%macro GBZ_ST 2
+%assign gz_r %1 + gz_i
+    vmovups [%2 + gz_i * 64], zmm%[gz_r]
+%endmacro
+%macro GBZ_FMA 2
+%assign gz_r %1 + gz_i
+    vfmadd231ps zmm%[gz_r], %2, [rdx + gz_i * 64]
+%endmacro
+%macro GBZ_BOTH 0
+%assign gz_r 8 + gz_i
+    vmovups zmm18, [rdx + gz_i * 64]
+    vfmadd231ps zmm%[gz_i], zmm16, zmm18
+    vfmadd231ps zmm%[gz_r], zmm17, zmm18
+%endmacro
+%macro GBZ_ZERO 0
+%assign gz_r 8 + gz_i
+    vpxord  zmm%[gz_i], zmm%[gz_i], zmm%[gz_i]
+    vpxord  zmm%[gz_r], zmm%[gz_r], zmm%[gz_r]
+%endmacro
+%macro GBZ_V 1                           ; registers of a head: 4 (gbz_v2), 8 (gbz_v4)
+    test    r11, r11
+    jz      .load
+    GBZ_EACH %1, GBZ_ZERO
+    jmp     .go
+.load:
+    GBZ_EACH %1, GBZ_LD 0, rdi
+    test    rsi, rsi
+    jz      .go
+    GBZ_EACH %1, GBZ_LD 8, rsi
+.go:
+    xor     eax, eax
+    test    rsi, rsi
+    jz      .one
+.two:
+    cmp     rax, rcx
+    jae     .two_done
+    vbroadcastss zmm16, [r8 + rax * 4]
+    vbroadcastss zmm17, [r9 + rax * 4]
+    GBZ_EACH %1, GBZ_BOTH
+    add     rdx, %1 * 64
+    inc     rax
+    jmp     .two
+.two_done:
+    add     rcx, r10
+.btail:
+    cmp     rax, rcx
+    jae     .store2
+    vbroadcastss zmm17, [r9 + rax * 4]
+    GBZ_EACH %1, GBZ_FMA 8, zmm17
+    add     rdx, %1 * 64
+    inc     rax
+    jmp     .btail
+.store2:
+    GBZ_EACH %1, GBZ_ST 8, rsi
+    jmp     .store1
+.one:
+    cmp     rax, rcx
+    jae     .store1
+    vbroadcastss zmm16, [r8 + rax * 4]
+    GBZ_EACH %1, GBZ_FMA 0, zmm16
+    add     rdx, %1 * 64
+    inc     rax
+    jmp     .one
+.store1:
+    GBZ_EACH %1, GBZ_ST 0, rdi
+    vzeroupper
+    ret
+%endmacro
 gbz_v2:
-    test    r11, r11
-    jz      .load
-    vpxord  zmm0, zmm0, zmm0
-    vpxord  zmm8, zmm8, zmm8
-    vpxord  zmm1, zmm1, zmm1
-    vpxord  zmm9, zmm9, zmm9
-    vpxord  zmm2, zmm2, zmm2
-    vpxord  zmm10, zmm10, zmm10
-    vpxord  zmm3, zmm3, zmm3
-    vpxord  zmm11, zmm11, zmm11
-    jmp     .go
-.load:
-    vmovups zmm0, [rdi + 0]
-    vmovups zmm1, [rdi + 64]
-    vmovups zmm2, [rdi + 128]
-    vmovups zmm3, [rdi + 192]
-    test    rsi, rsi
-    jz      .go
-    vmovups zmm8, [rsi + 0]
-    vmovups zmm9, [rsi + 64]
-    vmovups zmm10, [rsi + 128]
-    vmovups zmm11, [rsi + 192]
-.go:
-    xor     eax, eax
-    test    rsi, rsi
-    jz      .one
-.two:
-    cmp     rax, rcx
-    jae     .two_done
-    vbroadcastss zmm16, [r8 + rax * 4]
-    vbroadcastss zmm17, [r9 + rax * 4]
-    vmovups zmm18, [rdx + 0]
-    vfmadd231ps zmm0, zmm16, zmm18
-    vfmadd231ps zmm8, zmm17, zmm18
-    vmovups zmm18, [rdx + 64]
-    vfmadd231ps zmm1, zmm16, zmm18
-    vfmadd231ps zmm9, zmm17, zmm18
-    vmovups zmm18, [rdx + 128]
-    vfmadd231ps zmm2, zmm16, zmm18
-    vfmadd231ps zmm10, zmm17, zmm18
-    vmovups zmm18, [rdx + 192]
-    vfmadd231ps zmm3, zmm16, zmm18
-    vfmadd231ps zmm11, zmm17, zmm18
-    add     rdx, 256
-    inc     rax
-    jmp     .two
-.two_done:
-    add     rcx, r10
-.btail:
-    cmp     rax, rcx
-    jae     .store2
-    vbroadcastss zmm17, [r9 + rax * 4]
-    vfmadd231ps zmm8, zmm17, [rdx + 0]
-    vfmadd231ps zmm9, zmm17, [rdx + 64]
-    vfmadd231ps zmm10, zmm17, [rdx + 128]
-    vfmadd231ps zmm11, zmm17, [rdx + 192]
-    add     rdx, 256
-    inc     rax
-    jmp     .btail
-.store2:
-    vmovups [rsi + 0], zmm8
-    vmovups [rsi + 64], zmm9
-    vmovups [rsi + 128], zmm10
-    vmovups [rsi + 192], zmm11
-    jmp     .store1
-.one:
-    cmp     rax, rcx
-    jae     .store1
-    vbroadcastss zmm16, [r8 + rax * 4]
-    vfmadd231ps zmm0, zmm16, [rdx + 0]
-    vfmadd231ps zmm1, zmm16, [rdx + 64]
-    vfmadd231ps zmm2, zmm16, [rdx + 128]
-    vfmadd231ps zmm3, zmm16, [rdx + 192]
-    add     rdx, 256
-    inc     rax
-    jmp     .one
-.store1:
-    vmovups [rdi + 0], zmm0
-    vmovups [rdi + 64], zmm1
-    vmovups [rdi + 128], zmm2
-    vmovups [rdi + 192], zmm3
-    vzeroupper
-    ret
-
+    GBZ_V   4
 gbz_v4:
-    test    r11, r11
-    jz      .load
-    vpxord  zmm0, zmm0, zmm0
-    vpxord  zmm8, zmm8, zmm8
-    vpxord  zmm1, zmm1, zmm1
-    vpxord  zmm9, zmm9, zmm9
-    vpxord  zmm2, zmm2, zmm2
-    vpxord  zmm10, zmm10, zmm10
-    vpxord  zmm3, zmm3, zmm3
-    vpxord  zmm11, zmm11, zmm11
-    vpxord  zmm4, zmm4, zmm4
-    vpxord  zmm12, zmm12, zmm12
-    vpxord  zmm5, zmm5, zmm5
-    vpxord  zmm13, zmm13, zmm13
-    vpxord  zmm6, zmm6, zmm6
-    vpxord  zmm14, zmm14, zmm14
-    vpxord  zmm7, zmm7, zmm7
-    vpxord  zmm15, zmm15, zmm15
-    jmp     .go
-.load:
-    vmovups zmm0, [rdi + 0]
-    vmovups zmm1, [rdi + 64]
-    vmovups zmm2, [rdi + 128]
-    vmovups zmm3, [rdi + 192]
-    vmovups zmm4, [rdi + 256]
-    vmovups zmm5, [rdi + 320]
-    vmovups zmm6, [rdi + 384]
-    vmovups zmm7, [rdi + 448]
-    test    rsi, rsi
-    jz      .go
-    vmovups zmm8, [rsi + 0]
-    vmovups zmm9, [rsi + 64]
-    vmovups zmm10, [rsi + 128]
-    vmovups zmm11, [rsi + 192]
-    vmovups zmm12, [rsi + 256]
-    vmovups zmm13, [rsi + 320]
-    vmovups zmm14, [rsi + 384]
-    vmovups zmm15, [rsi + 448]
-.go:
-    xor     eax, eax
-    test    rsi, rsi
-    jz      .one
-.two:
-    cmp     rax, rcx
-    jae     .two_done
-    vbroadcastss zmm16, [r8 + rax * 4]
-    vbroadcastss zmm17, [r9 + rax * 4]
-    vmovups zmm18, [rdx + 0]
-    vfmadd231ps zmm0, zmm16, zmm18
-    vfmadd231ps zmm8, zmm17, zmm18
-    vmovups zmm18, [rdx + 64]
-    vfmadd231ps zmm1, zmm16, zmm18
-    vfmadd231ps zmm9, zmm17, zmm18
-    vmovups zmm18, [rdx + 128]
-    vfmadd231ps zmm2, zmm16, zmm18
-    vfmadd231ps zmm10, zmm17, zmm18
-    vmovups zmm18, [rdx + 192]
-    vfmadd231ps zmm3, zmm16, zmm18
-    vfmadd231ps zmm11, zmm17, zmm18
-    vmovups zmm18, [rdx + 256]
-    vfmadd231ps zmm4, zmm16, zmm18
-    vfmadd231ps zmm12, zmm17, zmm18
-    vmovups zmm18, [rdx + 320]
-    vfmadd231ps zmm5, zmm16, zmm18
-    vfmadd231ps zmm13, zmm17, zmm18
-    vmovups zmm18, [rdx + 384]
-    vfmadd231ps zmm6, zmm16, zmm18
-    vfmadd231ps zmm14, zmm17, zmm18
-    vmovups zmm18, [rdx + 448]
-    vfmadd231ps zmm7, zmm16, zmm18
-    vfmadd231ps zmm15, zmm17, zmm18
-    add     rdx, 512
-    inc     rax
-    jmp     .two
-.two_done:
-    add     rcx, r10
-.btail:
-    cmp     rax, rcx
-    jae     .store2
-    vbroadcastss zmm17, [r9 + rax * 4]
-    vfmadd231ps zmm8, zmm17, [rdx + 0]
-    vfmadd231ps zmm9, zmm17, [rdx + 64]
-    vfmadd231ps zmm10, zmm17, [rdx + 128]
-    vfmadd231ps zmm11, zmm17, [rdx + 192]
-    vfmadd231ps zmm12, zmm17, [rdx + 256]
-    vfmadd231ps zmm13, zmm17, [rdx + 320]
-    vfmadd231ps zmm14, zmm17, [rdx + 384]
-    vfmadd231ps zmm15, zmm17, [rdx + 448]
-    add     rdx, 512
-    inc     rax
-    jmp     .btail
-.store2:
-    vmovups [rsi + 0], zmm8
-    vmovups [rsi + 64], zmm9
-    vmovups [rsi + 128], zmm10
-    vmovups [rsi + 192], zmm11
-    vmovups [rsi + 256], zmm12
-    vmovups [rsi + 320], zmm13
-    vmovups [rsi + 384], zmm14
-    vmovups [rsi + 448], zmm15
-    jmp     .store1
-.one:
-    cmp     rax, rcx
-    jae     .store1
-    vbroadcastss zmm16, [r8 + rax * 4]
-    vfmadd231ps zmm0, zmm16, [rdx + 0]
-    vfmadd231ps zmm1, zmm16, [rdx + 64]
-    vfmadd231ps zmm2, zmm16, [rdx + 128]
-    vfmadd231ps zmm3, zmm16, [rdx + 192]
-    vfmadd231ps zmm4, zmm16, [rdx + 256]
-    vfmadd231ps zmm5, zmm16, [rdx + 320]
-    vfmadd231ps zmm6, zmm16, [rdx + 384]
-    vfmadd231ps zmm7, zmm16, [rdx + 448]
-    add     rdx, 512
-    inc     rax
-    jmp     .one
-.store1:
-    vmovups [rdi + 0], zmm0
-    vmovups [rdi + 64], zmm1
-    vmovups [rdi + 128], zmm2
-    vmovups [rdi + 192], zmm3
-    vmovups [rdi + 256], zmm4
-    vmovups [rdi + 320], zmm5
-    vmovups [rdi + 384], zmm6
-    vmovups [rdi + 448], zmm7
-    vzeroupper
-    ret
+    GBZ_V   8
 
 
 ; uint32 gbz_detect(): 1 where the CPU and the OS give AVX-512 F and VL
@@ -9868,14 +11306,15 @@ gbz_on:
 ; CTX_MAX_SEQ at most the positions that the memory holds, and g_prompt_cap
 ; follows it; g_mem_low = the context asked for when it was lowered.
 ; - A context of so many tokens (-c N): the positions whose KV cache (kv_fits)
-;   fits in 7/8 of mem_avail (0: unknown, no cap), not below min(256, N).
-;   Gemma 4 (g_gm_on 1) isn't sized then.
+;   fits in 7/8 of mem_avail (0: unknown, no cap), and in 15/16 with the
+;   attention scratch of a prompt chunk and its activations (ctx_holds), not below min(256, N).
 ; - The longest (-c auto, g_ctx_auto): what fits in 3/4 of mem_avail less
 ;   CTX_SPARE, with a cache for each request that this model runs at once and
-;   the attention scratch of a prompt chunk counted too. The rest is for what
-;   the engine still allocates, the server's answers and the others on the
-;   machine. A model file that is mapped, not read, comes off first. Never less
-;   than CTX_PLAIN as far as -c CTX_PLAIN would have given it, nor than
+;   the attention scratch of a prompt chunk and the copies of a running state
+;   (g_mem_copies) counted too. The rest is for what the engine still
+;   allocates, the server's answers and the others on the machine. A model
+;   file that is mapped, not read, comes off first. Never less than CTX_PLAIN
+;   as far as -c CTX_PLAIN would have given it, nor than
 ;   --ctx-least, whatever the memory. No more than that where a mapping counts
 ;   as memory at once (vm.overcommit_memory 2) or the memory isn't known.
 ; -> rax = 0, or the error line: the recurrent state alone is more than there
@@ -9883,19 +11322,12 @@ gbz_on:
 ; Clobbers rcx, rdx.
 ; ----------------------------------------------------------------------------
 %define CTX_PLAIN   8192
-%define CTX_SPARE   0x10000000              ; 256 MiB: all that answers may keep (server: ANSWER_MEMORY)
+%define CTX_SPARE   0x10000000              ; 256 MiB: all that answers may keep (server: TIE_ANSWER_MEMORY)
 ctx_mem_cap:
     xor     eax, eax
     mov     qword [rel g_mem_low], 0
     cmp     qword [rel g_mem_div], 0
     je      .ret
-%ifndef QWEN35
-    cmp     qword [rel g_ctx_auto], 0
-    jne     .sized
-    cmp     qword [rel g_gm_on], 1      ; Gemma 4 (1): its own KV store, not sized
-    je      .ret                        ; for -c N (gpt-oss, 2, is)
-.sized:
-%endif
     push    rsi
     push    rdi
     push    rbp
@@ -9916,12 +11348,7 @@ ctx_mem_cap:
     jne     .auto
     test    rbp, rbp
     jz      .out
-    mov     r12, rbp
-    shr     r12, 3
-    neg     r12
-    add     r12, rbp                    ; 7/8 of it
-    xor     r15d, r15d
-    call    kv_fits
+    call    ctx_holds
     jc      .state
     jmp     .take
 .auto:
@@ -9931,12 +11358,7 @@ ctx_mem_cap:
     mov     eax, CTX_PLAIN
     test    rbp, rbp
     jz      .least
-    mov     r12, rbp
-    shr     r12, 3
-    neg     r12
-    add     r12, rbp
-    xor     r15d, r15d
-    call    kv_fits
+    call    ctx_holds
     jc      .state
     mov     ecx, CTX_PLAIN
     cmp     rax, rcx
@@ -10017,36 +11439,136 @@ ctx_mem_cap:
     lea     rax, [rel msg_err_state]
     jmp     .out_err
 
-; one_at_a_time() -> eax = 1: the model runs one request at a time, whatever --slots says (ws_init
-; in main.asm has the same list). Clobbers nothing else.
-one_at_a_time:
-%ifndef QWEN35
-    xor     eax, eax
-    cmp     qword [rel g_gm_on], 0      ; Gemma 4, gpt-oss
-    jne     .one
-%if GH_ON
-    cmp     qword [rel g_gh_on], 0      ; Granite 4.0-H
-    jne     .one
-%endif
-    cmp     dword [rbx + CTX_Q4_EMBED], 0
-    jne     .one
-    cmp     dword [rbx + CTX_Q4_LAYERS], 0
-    je      .r
-%if ARCH_GG
-    cmp     dword [rbx + CTX_Q4_LAYERS], Q4C_PL
-    jne     .one
-    cmp     dword [rel g_gg_q4any], 0
-    je      .r
-%endif
-.one:
-%endif
-    mov     eax, 1
-.r: ret
+; ctx_holds(rbx = context, rbp = bytes of memory, r13 = caches: one for each engine where the model runs one request at a time) -> rax =
+; the positions of a context that somebody asks for, CF as kv_fits.  Clobbers rcx, rdx, rdi, r12, r15
+ctx_holds:
+    push    r13
+    call    one_at_a_time
+    test    eax, eax
+    jz      .n
+    mov     r13, [rel g_mem_share]
+.n: mov     rax, rbp
+    shr     rax, 3
+    mov     r12, rbp
+    sub     r12, rax
+    xor     r15d, r15d
+    call    kv_fits
+    jc      .r
+    push    rax
+    mov     rax, [rbx + CTX_N_HEADS]    ; a chunk's activations, as ld_linux_need has them
+    add     rax, [rbx + CTX_N_KV_HEADS]
+    imul    rax, [rbx + CTX_HEAD_DIM]
+    add     rax, [rbx + CTX_DIM]
+    add     rax, [rbx + CTX_HIDDEN_DIM]
+    shl     rax, 1
+    add     rax, [rbx + CTX_HEAD_DIM]
+    imul    rax, rax, 4 * PREFILL_BATCH_MAX
+    imul    rax, [rel g_mem_share]
+    mov     rcx, rbp
+    shr     rcx, 4
+    add     rax, rcx
+    xor     ecx, ecx
+    mov     r12, rbp
+    sub     r12, rax
+    cmovb   r12, rcx
+    mov     r15d, 2
+    call    kv_fits
+    jnc     .st
+    xor     eax, eax                    ; (a running state and nothing beside it)
+.st:
+    pop     rcx
+    cmp     rax, rcx
+    cmova   rax, rcx
+    clc
+.r: pop     r13
+    ret
 
-; kv_fits(rbx = context, r12 = bytes, r13 = caches, r15 = 1: the attention scratch of a prompt chunk
+; seq_state() -> rax = the running state that a sequence goes on with (a DeltaNet's or Mamba-2's, the conv histories behind it), rcx =
+; its bytes, 0: this model has none.  seq_state_set(rax): that one from here on.  Clobber rcx, rdx.
+global seq_state
+global seq_state_set
+seq_state:
+    xor     eax, eax
+    xor     ecx, ecx
+%ifdef QWEN35
+    lea     rdx, [rel g_ctx]
+    mov     rax, [rdx + CTX_BUF_DN_STATE]
+    mov     rcx, [rdx + CTX_DN_ZERO_BYTES]
+%elif GH_ON
+    cmp     qword [rel g_gh_on], 0
+    je      .ret
+    mov     rax, [rel gh_state]
+    mov     rcx, [rel gh_zbytes]
+.ret:
+%endif
+    ret
+seq_state_set:
+%ifdef QWEN35
+    lea     rdx, [rel g_ctx]
+    mov     rcx, [rdx + CTX_BUF_DN_CONV]
+    sub     rcx, [rdx + CTX_BUF_DN_STATE]
+    add     rcx, rax
+    mov     [rdx + CTX_BUF_DN_STATE], rax
+    mov     [rdx + CTX_BUF_DN_CONV], rcx
+%elif GH_ON
+    mov     rcx, [rel gh_conv]
+    sub     rcx, [rel gh_state]
+    add     rcx, rax
+    mov     [rel gh_state], rax
+    mov     [rel gh_conv], rcx
+%endif
+    ret
+
+%macro KP_NOTE 0-1+
+%endmacro
+%macro KP_RULE 2
+%xdefine %1 %2
+%endmacro
+%include "family_rules.inc"
+
+; fm_can() -> eax: what may be done with the model's family, FM_* (family_rules.inc); 0 for one without a line there.
+; Clobbers nothing else
+global fm_can
+fm_can:
+%if Q35B
+    mov     eax, FAM_COMMON
+    cmp     qword [rel g_q4_on], 0
+    je      .r
+    mov     eax, FAM_QWEN4
+.r:
+    ret
+%elif PREFILL_BATCHED
+    push    rcx
+    xor     eax, eax
+    mov     rcx, [rel g_gm_on]
+    cmp     rcx, FM_N
+    jae     .r
+    lea     rax, [rel fm_tab]
+    movzx   eax, byte [rax + rcx]
+.r:
+    pop     rcx
+    ret
+fm_tab:     db FAM_COMMON, FAM_GEMMA, FAM_GPTOSS, FAM_INKLING, FAM_DEEPSEEK
+%else
+    mov     eax, FAM_COMMON & ~FM_SEVERAL ; (a build without the batches)
+    ret
+%endif
+
+; one_at_a_time() -> eax = 1: the model runs one request at a time, whatever --slots says (ws_init in
+; main.asm asks, too). Clobbers nothing else.
+global one_at_a_time
+one_at_a_time:
+    call    fm_can
+    not     eax
+    and     eax, FM_SEVERAL
+    ret
+
+; kv_fits(rbx = context, r12 = bytes, r13 = caches, r15 = 1 or 2: the attention scratch of a prompt chunk
 ; counts too) -> rax = the positions whose KV cache (K and V of every layer with one) fits, -1 for a
-; model without one; CF = 1: the recurrent state (one an engine, g_mem_share engines) alone is more.
-; That and what Qwen4's indexer keeps come off first. Clobbers rcx, rdx, rdi, r12.
+; model without one; CF = 1: one recurrent state alone is more. One for each cache (one_at_a_time: for each of
+; g_mem_share engines), with r15 = 1 its g_mem_copies copies, guess-ahead's copies of one and what Qwen4's indexer
+; keeps come off first; the guessing layer counts as one more layer of each cache.
+; Clobbers rcx, rdx, rdi, r12.
 kv_fits:
     xor     eax, eax                    ; the recurrent state and its conv history
 %ifdef QWEN35
@@ -10071,7 +11593,26 @@ kv_fits:
 %endif
     cmp     r12, rax
     jb      .r                          ; (CF)
-    imul    rax, [rel g_mem_share]
+%if MTP_RUN
+    mov     rdi, rax
+%endif
+    cmp     r15d, 1
+    jne     .one_st                     ; (-c auto: with the copies of it)
+    mov     rcx, [rel g_mem_copies]
+    inc     rcx
+    imul    rax, rcx
+.one_st:
+    mov     rcx, rax
+    call    one_at_a_time
+    test    eax, eax
+    mov     rax, r13
+    cmovnz  rax, [rel g_mem_share]
+    imul    rax, rcx
+%if MTP_RUN
+    imul    rdi, [rel g_mem_guess]
+    imul    rdi, [rel g_mem_share]
+    add     rax, rdi
+%endif
     sub     r12, rax
     jae     .st_ok
     xor     r12d, r12d
@@ -10088,6 +11629,11 @@ kv_fits:
     shr     rcx, 4
     add     rax, rcx
 .rb:
+%if MTP_RUN
+    xor     edi, edi                    ; (the guessing layer's row)
+    cmp     dword [rel g_gg_mtp], 0
+    cmovne  rdi, rax
+%endif
 %ifdef QWEN35
     imul    rax, [rbx + CTX_N_FULL]
 %else
@@ -10098,6 +11644,15 @@ kv_fits:
     imul    rax, [rel g_gm_s]
     jmp     .kv2
 .layers:
+%if GM_ON
+    cmp     qword [rel g_gm_on], 4      ; DeepSeek V4.1: for the layers that make compressed rows
+    jne     .each_layer
+    mov     rcx, rax
+    call    ds_places
+    imul    rax, rcx
+    jmp     .kv2
+.each_layer:
+%endif
 %endif
     imul    rax, [rbx + CTX_N_LAYERS]
 %endif
@@ -10129,6 +11684,15 @@ kv_fits:
     test    rax, rax
     jz      .none
     imul    rax, r13
+%if MTP_RUN
+    cmp     dword [rel g_gg_mtp], 0
+    je      .no_lay
+    imul    rdi, [rbx + CTX_N_KV_HEADS]
+    shl     rdi, 1
+    imul    rdi, r13
+    add     rax, rdi
+.no_lay:
+%endif
     test    r15d, r15d
     jz      .each
     ; a prompt chunk's scores (4 bytes a head and position) and its chunk results
@@ -10139,6 +11703,7 @@ kv_fits:
     add     rcx, 5
     imul    rcx, [rbx + CTX_N_HEADS]
     imul    rcx, rcx, PREFILL_BATCH_MAX
+    add     rcx, REQ_PER_TOKEN * REQ_COST ; and what a request may take before it's read (limits.inc)
     imul    rcx, [rel g_mem_share]
     add     rax, rcx
 .each:
@@ -10971,25 +12536,55 @@ ga_merge:
 %endif
 %endif
 
+%if FAST_Q8 && SSE2 == 0 && AVX1 == 0
+%ifndef BARE_METAL
+%include "att_heads.inc"
+%endif
+%endif
 %ifdef QWEN35
 %ifndef BARE_METAL
 %include "moe.inc"
 %endif
 %endif
+%if PLE_ON
+%include "ple.inc"
+%ifndef BARE_METAL
+%include "parts.inc"
+%endif
+%endif
 %if Q4X_ON
 %include "qwen4.inc"
+%include "q4_mtp.inc"
 %endif
 %if ARCH_GG
 %include "gemma.inc"
 %include "gptoss.inc"
 %include "inkling.inc"
+%if GM_ON
+%include "deepseek.inc"
+%endif
 %endif
 %if GH_ON
 %include "granite.inc"
 %include "nemoe.inc"
 %endif
+%include "mtp.inc"
+%include "dn_replay.inc"
+%include "gemma_mtp.inc"
 %ifndef BARE_METAL
 %include "state.inc"
+%if STEER_ON
+%if Q35B
+%define STEER_FOLDS                     ; qwen4.inc
+%endif
+%ifdef DS_LAYERS
+%define STEER_FOLDS                     ; deepseek.inc
+%endif
+%include "steer.inc"
+%endif
+%if LR_ON
+%include "longrope.inc"
+%endif
 %endif
 
 section .rodata
@@ -11061,6 +12656,7 @@ me_v3_q4tab: db "error: .asmbin v3 with a uniform layer stride and a 256-byte he
 me_q4k:    db "error: Q4 weights need row lengths that are multiples of 64 (Q4_0) or 256 (Q4_K)", 10, 0
 me_stride: db "error: layer_stride is smaller than one layer's tensors", 10, 0
 me_range:  db "error: a tensor in the model header lies outside the file", 10, 0
+me_finite: db "error: the model file has a number that is not finite: it is damaged", 10, 0
 me_tokhdr: db "error: tokenizer section header lies outside the file", 10, 0
 me_tok:    db "error: a tokenizer table lies outside the file", 10, 0
 me_tokoffs: db "error: tokenizer token offsets descend or run past the token bytes", 10, 0
@@ -11086,11 +12682,13 @@ me_gqa:    db "error: n_heads must be a multiple of n_kv_heads", 10, 0
 me_maxk:   db "error: dim, hidden_dim and n_heads*head_dim must be at most 32768", 10, 0
 me_rot:    db "error: rotary dims per head must be a multiple of 16 and at most head_dim", 10, 0
 me_tokid:  db "error: a token id or the sampling limit in the model header is outside the vocabulary", 10, 0
+me_alllin: db E_ALLLIN, 10, 0
 me_ltype:  db "error: unknown layer type in the layer table", 10, 0
 me_lin:    db "error: unsupported Gated DeltaNet shape (needs 1 to 64 value heads, a whole number of them per key head, head dim 128, conv kernel 4)", 10, 0
 me_slot:   db "error: a layer tensor is missing from the layer table", 10, 0
 me_qtype:  db "error: descriptor weight types need flags2 EXT_QUANT, Q8_0 or Q4_0 on slots 2..5, and K a multiple of 64", 10, 0
 me_range:  db "error: a tensor in the model header lies outside the file", 10, 0
+me_finite: db "error: the model file has a number that is not finite: it is damaged", 10, 0
 me_tokhdr: db "error: tokenizer section header lies outside the file", 10, 0
 me_tok:    db "error: a tokenizer table lies outside the file", 10, 0
 me_tokoffs: db "error: tokenizer token offsets descend or run past the token bytes", 10, 0
@@ -11114,6 +12712,16 @@ g_att_c0:  resq 1                       ; start), its chunk; 1: single heads on 
 g_att_gen: resq 1                       ; path (gemma.inc sets all three per layer)
 g_att_sink: resq 1                      ; ga_attend: f32 per head, the attention sinks
                                         ; (gpt-oss: gptoss.inc), 0: none
+alignb 8
+global pf_more
+pf_ex:    resq 1                        ; transformer_prefill, Qwen3.5: the tokens at the end that no chunk takes: 0 or 1
+pf_more:  resd 1                        ; so many tokens of the prompt lie behind those of this transformer_prefill, in the same place: no logits
+%if Q35B
+q35b_mode: resd 1                       ; q35b_chunk for transformer_prefill: 1 no logits, so a token ends with the last layer's K and V,
+%endif                                  ; 2 the last token's logits; 0 every token to its end (q35b_verify)
+alignb 8
+global pf_whole
+pf_whole: resq 1                        ; the tokens of a kept prompt whose pieces transformer_prefill gets, 0: none (pf_kftok)
 alignb 64
 g_ctx: resb CTX_GA_SIZE                ; the struct, then its attention state
 alignb 8
@@ -11137,9 +12745,13 @@ alignb 8
 q35_l:  resq 1                          ; the layer transformer_forward runs (q35_mm)
 %if Q35B
 q35b_on:    resd 1                      ; 1 while q35b_chunk runs (q35_mm parks)
-g_q35b_off: resd 1                      ; 1: Qwen3.5 prompts one token at a time
+q35b_seq:   resd 1                      ; 1: its tokens are different sequences' (transformer_decode_batch), and per row:
 alignb 8
-q35b_tok:   resq 1                      ; the chunk's tokens, count, first position
+q35b_rkv:   resq 1                      ; ... KV block tables
+q35b_rst:   resq 1                      ; ... states (CTX_BUF_DN_STATE, the conv histories behind them)
+q35b_rlog:  resq 1                      ; ... logits
+q35b_own:   resq 4                      ; g_ctx's own of these, and CTX_BUF_DN_CONV, put back after the chunk
+q35b_tok:   resq 1                      ; the chunk's tokens, count, first position (q35b_seq: where the positions are)
 q35b_n:     resq 1
 q35b_pos:   resq 1
 q35b_cur:   resq 1                      ; the token running now
@@ -11149,6 +12761,9 @@ q35b_alo:   resq 1                      ; Q35B_JATT: layer_off, packed scale / r
 q35b_apk:   resq 1
 q35b_aun:   resq 1
 q35b_apos:  resq PREFILL_BATCH_MAX      ; ... each token's position
+q35b_acl:   resq PREFILL_BATCH_MAX      ; ... its list of cells (u32, ascending), with q35b_asel
+q35b_asel:  resd 1                      ; ... 1: this attention's tokens have lists (qwen4.inc), until it has run
+alignb 8
 q35b_afirst: resq PREFILL_BATCH_MAX + 1 ; ... each token's first item
 q35b_ascr:  resq 1                      ; ... attention scratch per token (q35b_att_run)
 q35b_astride: resq 1
@@ -11156,6 +12771,9 @@ q35b_aleft: resq 1
 q35b_rctx:  resb PREFILL_BATCH_MAX * CTX_GA_SIZE ; ... token contexts (gqa_attn_ctx)
 alignb 8
 q35b_qk:    resq 1                      ; q35b_qjob: K, and 1 for q4kf's inputs
+dn_snapv:   resq PREFILL_BATCH_MAX      ; a pass with guesses: by row, where a copy of the state behind it goes, less what DeltaNets have there
+                                        ; (state_rest; 0: none),
+dn_snapn:   resq 1                      ; and for how many rows that is said (0: no copies)
 q35b_noq:   resq 1                      ; 1: q35b_bmm's inputs are already quantized
 q35b_qmain: resq 1                      ; 1: up to Q35B_QMAIN inputs quantized on the calling thread
 q35b_qkf:   resq 1
@@ -11204,7 +12822,16 @@ g_gbz: resd 1                           ; gbz_on: 0 not looked, 1 no AVX-512, 2 
 g_gbz_dec: resd 1                       ; 1: attention on AVX-512 (gbz_on)
 g_q8z:     resd 1                       ; 1: q8_scores_zq (AVX-512 VNNI) for --kv q8 prompt scores
 alignb 8
+alignb 64
+bb_qx:      resq 2 * PREFILL_BATCH_MAX  ; bb_split: per token the input to quantize, its K
+bb_qp_n:    resq 1                      ; ... ranges of BB_QP values
+bb_qp_tok:  resq 1                      ; ... tokens
+bb_qp_kf:   resd 1                      ; ... 1: q4kf's inputs alone
+bb_later:   resd 1                      ; 1: bb_quant notes its input in bb_qx
+dn_part:    resd 1                      ; dn_run: 0 whole key heads, 1 their q and k, 2 a value head
+alignb 8
 gb_units: resq 1                        ; ga_block: pairs of query heads
+gb_chunks:  resq 1                      ; ... chunks of positions, of its last token
 gb_groups: resq 1                       ; ... groups of GB_ROWS tokens
 %endif
 %endif
@@ -11216,6 +12843,8 @@ g_prompt_cap: resq 1                    ; prompt buffer tokens: max(MAX_PROMPT_T
 g_kv_rb: resq 1                         ; bytes of a cached K or V row of one head
 g_mem_div: resq 1                       ; ctx_mem_cap: KV cache copies (slots x --mem-share), 0: no check
 g_mem_share: resq 1                     ; ctx_mem_cap: engines that share the memory (--mem-share)
+g_mem_copies: resq 1                    ; and the copies of its running state that each of them may keep
+g_mem_guess: resq 1                     ; those that guess-ahead has of one, for all slots together
 g_kv_raw: resq 1                        ; 1: the next mapping needs no zeros (the no-OS image's linux_abi.asm)
 g_ctx_auto: resq 1                      ; ctx_mem_cap: the longest context that the memory allows (-c auto)
 g_ctx_least: resq 1                     ; and at least so many tokens, whatever the memory (--ctx-least), or 0

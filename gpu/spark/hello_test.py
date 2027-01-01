@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """hello_test.py -- job 2 (hello.py, hello.s, nvrm.s) without a DGX Spark
 (make test-spark-hello): the ARM64 program runs, on ARM64 Linux or under
-qemu-aarch64, against tests/model.py, a model of NVIDIA's driver and of the
+qemu-aarch64, against tests/spark_model.py, a model of NVIDIA's driver and of the
 GPU.  Needs aarch64 binutils (TOOL=prefix), python3; with nasm and ld for
 x86-64 it also compares the launch descriptor with upstream's own code.
 
@@ -21,13 +21,13 @@ import tempfile
 import threading
 import time
 
-import gen
+import gen_sm120 as gen
 import hello
 import job as jobs
 import look
 
 sys.path.insert(0, os.path.join(jobs.HERE, "tests"))
-import model    # noqa: E402
+import spark_model as model    # noqa: E402
 
 NATIVE = platform.machine() == "aarch64"
 TOOL = os.environ.get("TOOL", "" if NATIVE else "aarch64-linux-gnu-")
@@ -48,7 +48,8 @@ def once(program, words=(), **kw):
 
 
 def job(program, machines, part=hello, args=(), busy=1):
-    """The job PART (hello.py, steps.py, ask.py), its runs on the machines in turn -> status, summary, log"""
+    """The job PART (hello.py, steps.py, ask.py), its runs on the machines in turn -> status, summary, log.  busy: the programs on the GPU, or
+    the library's whole answer"""
     look.LOG, out, logs, left = [], io.StringIO(), tempfile.mkdtemp(), list(machines)
 
     def run(cmd, limit):
@@ -60,7 +61,7 @@ def job(program, machines, part=hello, args=(), busy=1):
         return rc, text.splitlines()
     keep = jobs.run, jobs.build, look.exists, look.apart, look.driver, sys.argv, shutil.which
     jobs.run, jobs.build, look.exists = run, lambda *a: None, lambda p: True
-    look.apart, look.driver = lambda part: {"programs": [busy, ""]}, lambda: look.say("driver", "580.196.07, the open kernel module")
+    look.apart, look.driver = lambda part: busy if isinstance(busy, dict) else {"programs": [busy, ""]}, lambda: look.say("driver", "580.196.07, the open kernel module")
     sys.argv, shutil.which = ["hello.py", "--logs", logs, "--build", logs] + list(args), lambda t: t
     m, s, platform.machine, platform.system = platform.machine, platform.system, lambda: "aarch64", lambda: "Linux"
     try:

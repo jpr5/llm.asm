@@ -61,6 +61,10 @@ x35_derive:
     imul rdx,[rbx+TR_NE1]
     ret
 %endif
+    mov edx,[rbx+TR_NLEN]
+    add rdx,[rbx+TR_NAME]
+    cmp dword [rdx-13],'_she'           ; ("_shexp.weight": the shared expert's are small)
+    je .made
     push rax
     push rcx
     lea rdi,[rel moe_name]              ; experts: the rows on the file's blocks
@@ -71,6 +75,7 @@ x35_derive:
     test rax,rax
     jnz .no
     mov eax,edx
+.made:
     mov edx,ecx
     imul rdx,[rbx+TR_NE1]
     ret
@@ -82,6 +87,12 @@ x35_derive:
 ; 1: a Q8_0 matrix of a file with experts as the exact Q8_0 rows, the same bytes,
 ; made where it is (k_x_ip_q80); not ssm_alpha and ssm_beta (k_x_dot_q8g)
 x35_inplace:
+    mov r8d,1                           ; (of a file with experts alone)
+    jmp x35_rows
+; the same for the layer for drafts, whatever the file
+x35_block:
+    xor r8d,r8d
+x35_rows:
     xor eax,eax
     cmp dword [rdi+TR_TYPE],WT_Q8_0
     jne .r
@@ -94,6 +105,8 @@ x35_inplace:
     ja .r
     cmp qword [rdi+TR_NE1],X35_ABM
     jbe .r
+    test r8d,r8d
+    jz .yes
     push rdi
     push rsi
     sub rsp,8
@@ -105,6 +118,7 @@ x35_inplace:
     pop rdi
     test rax,rax
     jz .r
+.yes:
     mov edx,256                         ; (no scratch: shared memory)
     mov ecx,1
     mov eax,LAY_Q8ROWS
@@ -137,6 +151,8 @@ p_x35_ga:
     xor eax,eax
     cmp dword [rdi+OPA_A3],NO_ACT
     je .r
+    cmp dword [rdi+OPA_K],512           ; (its kernels load two steps of 256 before they look how many there are)
+    jb .r
     test dword [rdi+OPA_K],255
     setz al
 .r: ret
@@ -348,8 +364,11 @@ a_x35_gnorm4:
 
 ; ---- the delta rule: decay and beta in place of the alpha and beta rows,
 ; then a CTA a value head over the chunk's tokens in order
-p_x35_delta:
+p_x35_delta:                            ; (rows with A6 are Qwen4's, [beta | alpha]: p_x4_delta)
     xor eax,eax
+    cmp dword [rdi+OPA_A3+12],NO_ACT
+    jne .r
+.any:
     cmp dword [rdi+DTA_NV],0
     je .r
     cmp dword [rdi+DTA_NQK],0
@@ -429,10 +448,7 @@ a_x35_gate:
     push rdx
     mov ecx,[rbx+DTA_NV]
     mov [rdi+0x184],ecx
-    mov eax,0x7fffffff                  ; ceil(2^31 / nv)
-    xor edx,edx
-    add eax,ecx
-    div ecx
+    call x35_nth
     mov [rdi+0x188],eax
     pop rdx
     pop rcx
@@ -442,6 +458,16 @@ a_x35_gate:
     add eax,31
     shr eax,5
     GRID eax,1,1
+    ret
+
+; x35_nth(ecx) -> eax ceil(2^31 / ecx): n / ecx = 2 n eax >> 32, for n ecx < 2^31
+x35_nth:
+    push rdx
+    mov eax,0x7fffffff
+    xor edx,edx
+    add eax,ecx
+    div ecx
+    pop rdx
     ret
 
 ; ---- the norm a head, times silu(z)
@@ -477,6 +503,8 @@ p_x35_rope:
     cmp dword [rdi+ATA_ROT],64
     jne .r
     test dword [rdi+ATA_FLAGS],ATF_QGATE
+    jz .r
+    test dword [rdi+ATA_FLAGS],ATF_QKNORM
     jz .r
     cmp dword [rdi+ATA_KVSTRIDE],0
     je .r

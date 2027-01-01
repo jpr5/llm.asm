@@ -31,6 +31,9 @@
         .equ    GK_BATCH, 1
 
         .bss
+        .globl  ops_err                         // (rec.s's, which isn't here: enc_end writes it)
+        .balign 4
+ops_err: .skip  4
         .balign 8
 g_buf:          .skip   BUFFERS * 8
 g_graph:        .skip   GRAPHS * GRAPH
@@ -145,6 +148,7 @@ _start:
         sub     x27, x27, #1
         b       6b
 7:      bl      enc_end
+        cbnz    w0, toolarge
         add     x25, x25, #1
         b       5b
 
@@ -179,6 +183,10 @@ late:   mov32   w9, (E_SYSTEM | 110)
         b       stopped
 nofile: puts    "stopped: a file can't be read or written, or is no plan\n"
         mov     w0, #4
+        b       quit
+toolarge:
+        puts    "stopped: a launch has more groups than the card reads; nothing ran on the GPU\n"
+        mov     w0, #1
         b       quit
 toomany:
         puts    "stopped: a launch asks for more registers than a core has; nothing ran on the GPU\n"

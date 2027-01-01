@@ -625,6 +625,13 @@ k_x_rdots:
 %endmacro
 ; XDW: wait for the last binary64 op (scoreboard 5)
 %define XDS CTRL_WR(5, 2)
+; XDF: the control of a DMUL, DADD or DFMA.  An H100 does these in a pipe of fixed length that sets no scoreboard: what reads
+; the result has to come 10 cycles later or more (docs/GPU-OPS.md, "Binary64 on Hopper")
+%ifdef SASS_SM90
+%define XDF CTRL_ALU(10)
+%else
+%define XDF XDS
+%endif
 %macro XDW 0
     S_NOP               CTRL_WAIT(32, 2)
 %endmacro
@@ -642,7 +649,7 @@ k_x_rdots:
 ; XDHORNER c_lo, c_hi: p (R68) = fma(p, r (R66), c)
 %macro XDHORNER 2
     XDC                 R70, %1, %2
-    S_DFMA              R68, R68, R66, R70, XDS
+    S_DFMA              R68, R68, R66, R70, XDF
     XDW
 %endmacro
 
@@ -822,21 +829,21 @@ k_x_route:
     XDW
     XDRANGE
     XDC                 R70, XD_LOG2E_LO, XD_LOG2E_HI
-    S_DMUL              R72, R64, R70, XDS
+    S_DMUL              R72, R64, R70, XDF
     XDW
     S_FRND_F64          R74, R72, XDS                          ; k
     XDW
     XDC                 R70, 0, XD_MAGIC_HI
-    S_DADD              R76, R74, R70, XDS                     ; k + 1.5 2^52: k in the low word
+    S_DADD              R76, R74, R70, XDF                     ; k + 1.5 2^52: k in the low word
     XDW
     S_MOV_R             R78, R74, CTRL_ALU(6)
     S_LOP3_I            R79, R75, 0x80000000, LOP3_XOR, CTRL_ALU(6)    ; -k
     XDC                 R70, XD_LN2HI_LO, XD_LN2HI_HI
-    S_DFMA              R66, R78, R70, R64, XDS                ; r = fma(-k, ln2_hi, x)
+    S_DFMA              R66, R78, R70, R64, XDF                ; r = fma(-k, ln2_hi, x)
     XDW
     S_MOV_I             R70, 0, CTRL_ALU(6)
     S_MOV_I             R71, 0, CTRL_ALU(6)
-    S_DFMA              R66, R78, R70, R66, XDS                ; r = fma(-k, ln2_lo, r)
+    S_DFMA              R66, R78, R70, R66, XDF                ; r = fma(-k, ln2_lo, r)
     XDW
     XDC                 R68, XD_E10_LO, XD_E10_HI
     XDHORNER            XD_E9_LO, XD_E9_HI
@@ -852,7 +859,7 @@ k_x_route:
     S_IADD3_I           R71, R76, 1023, RZ, CTRL_ALU(6)
     S_IMAD_I            R71, R71, 0x100000, RZ, CTRL_ALU(6)    ; 2^k (the exponent field)
     S_MOV_I             R70, 0, CTRL_ALU(6)
-    S_DMUL              R72, R68, R70, XDS
+    S_DMUL              R72, R68, R70, XDF
     XDW
     S_F2F_F32_F64       R50, R72, XDS                          ; e_j
     XDW

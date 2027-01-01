@@ -21,6 +21,7 @@ bits 64
 default rel
 
 %include "ops.inc"
+%include "cards.inc"
 
 %ifdef OPS_SLOTS
 %define MAX_ACTS        448             ; (slots.inc: a view a row)
@@ -37,6 +38,10 @@ default rel
 %define AC_SIZE         (16 + OPA_SIZE)
 
 extern pack_table, pack_table_end, pack_hold_ops
+extern ops_lost, ops_lose, g_nviews
+%ifdef OPS_SLOTS
+extern f35n_fast
+%endif
 extern enc_maybe_split, enc_init, enc_upload_code, enc_begin, enc_slot, enc_end, enc_run, enc_flush
 extern enc_reset, ops_qmd, enc_row_cfg, enc_row_pf, enc_row_op
 
@@ -114,11 +119,12 @@ ops_act_set:
     mov [rcx+rax+AC_VA],rsi
 .r: ret
 
-; ops_acts_keep(edi = count): the handles from count on are gone
+; ops_acts_keep(edi = count): the handles from count on are gone, and with them the views (prog.asm view_of), which come after all others
 ops_acts_keep:
     cmp edi,[rel g_nacts]
     jae .r
     mov [rel g_nacts],edi
+    mov dword [rel g_nviews],0
 .r: ret
 
 ; ops_act_va(edi = handle) -> rax = f32 VA (NO_ACT: 0)
@@ -137,6 +143,9 @@ ops_act_va:
 ops_begin:
 %ifdef OPS_SLOTS
     add [rel ops_dyn_n],edx             ; (dynamic graphs recorded: each is written over the one before)
+%endif
+%ifdef OPS_LANES
+    call lane_home
 %endif
     mov dword [rel g_pending],0
     mov dword [rel g_own_q81],-1
@@ -174,9 +183,10 @@ ops_begin:
     extern g_fam_turn
     cmp qword [rel g_fam_turn],0        ; (a card in confidential mode runs a graph as one chain: enc_turn)
     jne .lanes
-    cmp dword [rel ops_ctx+OC_SMS],82   ; the card that has run branches, an RTX PRO 4500, or a test
+    extern g_card
+    cmp dword [rel g_card],CARD_PRO4500 ; the card that has run branches, an RTX PRO 4500, or a test
     je .ran
-    cmp dword [rel ops_ctx+OC_SMS],48   ; (a DGX Spark's GPU, under test neither: its own engine has none, and the launches of both
+    cmp dword [rel g_card],CARD_SPARK   ; (a DGX Spark's GPU, under test neither: its own engine has none, and the launches of both
     je .lanes                           ; are compared: gpu/arm64/tests/engine_test.py)
     test dword [rel ops_mode],PM_XTEST | PM_FTEST
     jz .lanes
@@ -235,6 +245,12 @@ lane_call:
 .z: xor eax,eax
 .r: ret
 
+; lane_home(): the scratch's addresses are the first lane's.  A recording that ended early, wherever it was, leaves those of
+; its lane, so whoever begins a graph (ops_begin) or takes the addresses as the whole's (slots.inc sl_side_on) asks for it; nobody
+; who gives up has to.  Keeps all but rax, rcx
+global lane_home
+lane_home:
+    xor eax,eax
 ; lane_go(eax = the lane of the launches from here on): its scratch with it
 lane_go:
     mov ecx,[rel enc_lane]
@@ -390,11 +406,9 @@ record_one:
     push r13
     mov r12,rdi
     mov ecx,[r12+OPA_OP]
-    cmp ecx,32                          ; (the mask is 32 bits: ops from 32 on are
-    jae .now                            ; never held)
-    mov eax,1
-    shl eax,cl
-    test [rel pack_hold_ops],eax
+    mov eax,1                           ; (a bit an op: OP_COUNT is under 64)
+    shl rax,cl
+    test [rel pack_hold_ops],rax
     jnz .hold
 .now:
     mov rdi,r12
@@ -775,6 +789,8 @@ ops_take:
     ret
 
 ops_again:
+    cmp dword [rel ops_lost],0
+    jne ops_no
     jmp enc_again
 
 ; ops_want_f32(edi = handle, edx = row length) -> rax 0 | -1: its float32 values, for OC_B rows (a
@@ -1154,11 +1170,42 @@ ops_by_row:
     cmp eax,OP_NORM
     je .x
     cmp eax,OP_MATMUL
-    je .x
+    je .mm
     cmp eax,OP_SWIGLU
     jne .r
 .x: mov [rel ops_mode],r8d
 .r: ret
+%ifdef SL_PLANT_FORM                    ; (a test's: test_slots_kernels.py has to find it)
+.mm equ .x
+%else
+.mm:                                    ; (its input was written in the form of a prompt's tiles alone, by a call of fast mode's own: only
+    push rcx                            ; fast rows read that, and nothing makes another form of it)
+    push rdi
+    mov rdi,r12                         ; (nor where fast mode's own rows read a matrix once for them all: fast35n_rows.inc)
+    call f35n_fast
+    test eax,eax
+    jnz .fast
+    mov edi,[r12+OPA_IN]
+    call act_ptr
+    test rax,rax
+    jz .mx
+    cmp dword [rax+AC_PEND],0
+    jne .mx
+    cmp dword [rax+AC_F32],0
+    jne .mx
+    cmp [rel g_own_q8e],edi
+    je .mx
+    cmp [rel g_own_q8x],edi
+    jne .mx
+.fast:
+    pop rdi
+    pop rcx
+    ret
+.mx:
+    pop rdi
+    pop rcx
+    jmp .x
+%endif
 .both:
     or [rel ops_mode],r8d
     ret
@@ -1398,7 +1445,8 @@ emit:
     call note_forms
 .done:
     call enc_maybe_split                ; the GPU may start on what is recorded
-    xor eax,eax
+    test eax,eax
+    jnz .full
     jmp .ret
 .short:
     mov ecx,[rbx+PE_OP]
@@ -1571,6 +1619,45 @@ note_forms:
 ; out, every activation's f32 form valid and no scratch form owned: the
 ; activations' buffers may change now (ops_act_set)
 ; ---------------------------------------------------------------------------
+; ops_as_chunk(eax = 1: the graph's one row is a chunk of a prompt and takes the rows for many, as the prompt's others do; 0: it takes
+; those for one) -> rax 0 | -1.  The only writer of ops_many (tests/security/rules/settings.py): a call that is held chooses its kernel
+; when it goes out, so what was asked for under the old setting goes out before the new one stands
+; ops_as_before(): the setting without that, behind a recording that has ended.  Keeps the registers
+; ops_drop(): behind a recording that failed: what it still holds is nobody's, and the next one doesn't begin with it (acts_mode settles
+; before ops_begin does its work).  Keeps the registers
+; ---------------------------------------------------------------------------
+global ops_as_chunk, ops_as_before, ops_drop
+ops_as_chunk:
+    cmp eax,[rel ops_many]
+    je .same
+    push rax
+    call ops_settle
+    pop rcx
+    test rax,rax
+    jnz .r                              ; (the graph is given up: ops_drop)
+    mov [rel ops_many],ecx
+.r: ret
+.same:
+    xor eax,eax
+    ret
+ops_drop:
+    push rax
+    push rcx
+    mov dword [rel g_pending],0
+    lea rax,[rel g_acts]
+    mov ecx,[rel g_nacts]
+.l: dec ecx
+    js .d
+    mov dword [rax+AC_PEND],0
+    add rax,AC_SIZE
+    jmp .l
+.d: pop rcx
+    pop rax
+ops_as_before:
+    mov dword [rel ops_many],0
+    ret
+
+; ---------------------------------------------------------------------------
 ops_settle:
     push rbx
     push r12
@@ -1609,6 +1696,8 @@ ops_settle:
 
 ; ops_end() -> rax 0 | -1: ops_settle, then the encoder's graph end
 ops_end:
+    cmp dword [rel ops_lost],0
+    jne ops_no
     sub rsp,8
     call ops_settle
     test rax,rax
@@ -1630,7 +1719,23 @@ ops_end:
 
 ; ops_run(rdi = graph) -> eax 1 done | 0 timeout
 ops_run:
-    jmp enc_run
+    cmp dword [rel ops_lost],0
+    jne ops_none
+    sub rsp,8
+    call enc_run
+    test eax,eax
+    jnz .r
+    call ops_lose                       ; (also where nobody asks)
+    xor eax,eax
+.r: add rsp,8
+    ret
+ops_no:                                 ; (the GPU has work whose end wasn't seen: prog.asm ops_lost)
+    mov dword [rel ops_err],14
+    mov rax,-1
+    ret
+ops_none:
+    xor eax,eax
+    ret
 
 section .data
 align 4
@@ -1640,6 +1745,8 @@ ops_kept:   dd 0                        ; f32 values were written, or another fo
 section .text
 
 ops_flush:
+    cmp dword [rel ops_lost],0
+    jne ops_none
     jmp enc_flush
 
 section .rodata
@@ -1693,6 +1800,7 @@ out_slots:
     db 1 << 2           ; ATTN_REL
     db 1 << 2           ; PLE_IN
     db 1 << 2           ; PLE_GATE
+    db 1 << 2           ; STEER
     times OP_COUNT - ($ - out_slots) db 0
 
 section .data

@@ -29,6 +29,16 @@ def kernels(src, defines=()):
 _ref = None
 
 
+PART = [0, 1, 0]             # which share of a group's cases this process runs, of how many; the cases so far
+
+
+def other():
+    """is the group's next case another process's?  A long group asks this in each case, behind its random numbers, so that every case has the
+    same ones whoever runs it (SHARES in its module: into how many shares audit_exact.py cuts it)"""
+    PART[2] += 1
+    return (PART[2] - 1) % PART[1] != PART[0]
+
+
 def ref():
     """exact_ref.c as a ctypes library (built once into build/xemu)."""
     global _ref
@@ -68,6 +78,9 @@ def bits(a):
 
 def report(name, got, want, show=5):
     g, w = bits(got), bits(want)
+    if g.shape != w.shape or not w.size:                    # (numpy would compare a row with each row of a matrix)
+        print("FAIL %-28s %s values against %s" % (name, g.shape, w.shape))
+        return False
     bad = np.nonzero(g != w)[0]
     if len(bad) == 0:
         print("PASS %-28s %d values" % (name, len(w)))

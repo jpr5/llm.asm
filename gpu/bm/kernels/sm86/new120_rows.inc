@@ -50,6 +50,9 @@ EROW OP_FFN_GLU, WT_Q8_0, LAY_Q8ROWS, MANY, FAM_QWEN35, FMT_Q8E, FMT_Q8E, PC_ANY
 %endif
 EROW OP_MATMUL, WT_Q4_K, LAY_PACK, MANY, 0, FMT_Q8E, FMT_F32, PC_ANY, p_x_mm_n, 0, k_x_gs_q4k, 240, 0x12000, 256, 1, a_xgs, 0, 26, 0
 EROW OP_MATMUL, WT_Q4_K, LAY_Q4ROWS, MANY, 0, FMT_Q8E, FMT_F32, PC_ANY, p_x35_mm_n, 0, k_x_gs_q4k, 240, 0x12000, 256, 1, a_xgs, 0, 26, 0
+; ... and a Q4_K matrix of other than 64 k rows, which no tile fits (Qwen4's hyper-connections): one token after another, as Q6_K's (ops_pack.asm)
+EROW OP_MATMUL, WT_Q4_K, LAY_PACK, MANY, 0, FMT_Q8E, FMT_F32, PC_ANY, p_x_mv_n, 0, k_x_gr_q4k, 96, 0x400, 128, 1, a_xwv, 0, 0, 0
+EROW OP_MATMUL, WT_Q4_K, LAY_Q4ROWS, MANY, 0, FMT_Q8E, FMT_F32, PC_ANY, p_x35_mv_n, 0, k_x_gr_q4k, 96, 0x400, 128, 1, a_xwv, 0, 0, 0
 EROW OP_MATMUL, WT_Q8_0, LAY_Q8ROWS, MANY, 0, FMT_Q8E, FMT_F32, PC_ANY, p_x35_mm_n, 0, k_x_gs_q80, 240, 0x12000, 256, 1, a_xgs, 0, 26, 0
 EROW OP_FFN_GLU, WT_Q4_K, LAY_Q4ROWS, MANY, FAM_QWEN35, FMT_Q8E, FMT_Q8E, PC_ANY, p_x35_glub_n, 0, k_x_gs_q4k, 240, 0x12000, 256, 1, a_x35_glubs, 0, 26, 0
 EROW OP_FFN_GLU, WT_Q8_0, LAY_Q8ROWS, MANY, FAM_QWEN35, FMT_Q8E, FMT_Q8E, PC_ANY, p_x35_glub_n, 0, k_x_gs_q80, 240, 0x12000, 256, 1, a_x35_glubq8s, 0, 26, 0

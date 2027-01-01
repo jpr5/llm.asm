@@ -37,7 +37,9 @@
         .equ    E_SYSTEM, 0x80000000            // g_err: this bit and an errno, else a status of the driver's
 
 // --- the GPU's addresses (the CPU maps the same memory at the same address)
+        .ifndef VA_BASE                         // (a test that looks for addresses among a launch's numbers has them elsewhere)
         .equ    VA_BASE, 0x1000000000           // 64 GiB: under the 40 bits a semaphore's address has
+        .endif
         .equ    LOCAL_WINDOW_HI, 0x7293         // 0x7293_0000_0000 and 0x7294_0000_0000
         .equ    SHARED_WINDOW_HI, 0x7294
 
@@ -64,13 +66,20 @@
         .equ    HOW_ROUND, 16                   // (gpu/arm64: fast mode, which may round as it likes, in place of exact mode)
         .equ    HOW_OWN, 32                     // with both: what mem_new gives in pages of 2 MiB is the GPU's own (nvrm.s, "The GPU's own memory")
         .equ    HOW_ENGINE, HOW_FAST + HOW_OWN  // the engine's way
-        .equ    HOW_NEXT, 64                    // (gpu/arm64: in fast mode, a prompt's attention with att.asm's kernels, its delta rule 32 tokens at a time, without HOW_INT8)
+        .equ    HOW_NEXT, 64                    // (gpu/arm64: in fast mode, a prompt's attention with att.asm's kernels, its delta rule 32 tokens at a time, without HOW_INT8;
+                                                // Qwen's mixtures, under test: that attention, k_fx_q80, and Qwen4's other matrices in 8 bits, cards.s)
         .equ    HOW_INT8, 128                   // (gpu/arm64: in fast mode, a prompt's matrices in 8 bits, fast.s)
         .equ    HOW_BEFORE, 512                 // (gpu/arm64: the dense Qwens as before December 28, 2026: without HOW_NEXT, HOW_INT8 and k_x_attn_p, which they take by themselves; gpt-oss's fast mode without its own programs, moe.s)
         .equ    HOW_FEW6, 1024                  // (gpu/arm64: under test in fast mode, a prompt's Q6_K matrices of 1,024 rows or fewer in 16 bits, fast.s)
         .equ    HOW_AHEAD, 256                  // (gpu/arm64: under test, Nemotron's experts' rows fetched ahead into the L2 cache, moe.s)
-        .equ    HOW_KEEP, 4096                  // (gpu/arm64: under test, the Q8_0 rows of a mixture's Q5_K, Q6_K and IQ4_XS experts kept beside the model, moe.s)
+        .equ    HOW_KEEP, 4096                  // (gpu/arm64: the Q8_0 rows of a mixture's Q5_K, Q6_K and IQ4_XS experts kept beside the model: under test in exact mode, in fast mode by itself on a DGX Spark, moe.s)
         .equ    HOW_EXPERTS, 8192               // (gpu/arm64: under test in fast mode, own programs for a prompt's experts in Q4_K and Q5_K, of Gemma 4 and Qwen3.5 and 3.6, moe.s)
+        .equ    HOW_LONG, 16384                 // (gpu/arm64: under test, a mixture's prompt in chunks of up to 2,048 tokens, main.s)
+        .equ    HOW_FEW, 32768                  // (gpu/arm64: under test in fast mode, a mixture's own programs for prompts of 16 to 127 tokens too, cards.s)
+        .equ    HOW_ONE, 65536                  // (gpu/arm64: a written token of Qwen's mixtures, by itself on a DGX Spark: matrices in even shares of the rows, gate and up in one launch, cards.s)
+        .equ    HOW_LANES, 131072               // (gpu/arm64: two branches of a layer side by side for a written token of Qwen's mixtures, by itself on a DGX Spark, rec.s)
+        .equ    HOW_TILES, 262144               // (gpu/arm64: a prompt of Qwen's mixtures, by itself on a DGX Spark: the router, alpha, beta and the 8-bit rows by kernels that read a row once for many products, moe.s)
+        .equ    HOW_LOOK, 524288                // (gpu/arm64: under test, a prompt's rows are looked at before the last layer: is one not finite?  look_cards.inc, prog_nv.inc finite)
         .equ    HOW_LIGHT, 4                    // (gpu/arm64: between launches a barrier for the GPU alone)
         .equ    QMD_REL0_FLAGS, 0xa0880000      // release: two words, 64 bits, with a system barrier
 

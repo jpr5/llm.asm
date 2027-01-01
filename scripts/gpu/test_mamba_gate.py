@@ -7,7 +7,10 @@ Nemotron 3 Nano 4B's and Nemotron 3.5 Lightning's (Q4_0 experts) kernels have ru
 start there in both modes, and with 58 SMs of the A10G's kind, which no card has, in fast mode alone. The file with
 Q5_0 experts and Granite's start in neither mode, but for a test (TIE_FAST=t, TIE_EXACT=t).
 Then its prompts of every length up to 70 tokens and a few more, with a generated token: every op has a kernel.
+And a long answer to a prompt of one token, whose decode graph is recorded a second time on the way: no launch gets a 0 where its
+kernel gets an address elsewhere.
 """
+import bisect
 import os
 import struct
 import subprocess
@@ -29,6 +32,31 @@ def ada(prog, out):
     assert put == 1
     open(out, "wb").write(b)
     os.chmod(out, 0o755)
+
+
+def without_address(trace):
+    """a trace of trace_nvrm.asm: how many launches, and which have a 0 in an argument that is an address in another launch of the kernel"""
+    b = open(trace, "rb").read()
+    at, blocks, runs = 0, [], []
+    while at < len(b):
+        kind, x, y = b[at:at + 1], *struct.unpack_from("<QQ", b, at + 8)
+        if kind == b"L":
+            code = struct.unpack_from("<Q", b, at + 16 + 48 * 4)[0] & (1 << 49) - 1
+            runs.append((code, struct.unpack_from("<64I", b, at + 16 + 256 + 0x160)))
+            at += 16 + 1024
+            continue
+        if kind == b"A":
+            blocks.append((x, x + y))
+        at += 32 + (4 * x if kind == b"S" else 0)
+    blocks.sort()
+    starts = [x for x, _ in blocks]
+
+    def address(v):
+        i = bisect.bisect_right(starts, v) - 1
+        return i >= 0 and v < blocks[i][1]
+    words = [(code, [a[i] | a[i + 1] << 32 for i in range(63)]) for code, a in runs]
+    known = {(code, i) for code, w in words for i, v in enumerate(w) if v >> 32 and address(v)}
+    return len(runs), [(n, hex(code), hex(0x160 + 4 * i)) for n, (code, w) in enumerate(words) for i, v in enumerate(w) if not v and (code, i) in known]
 
 
 def main():
@@ -64,6 +92,13 @@ def main():
                 less.append(n)
         bad += bool(less)
         print("%s  %s, L4, %s: prompts of 1 to 530 tokens%s" % ("FAIL" if less else "ok  ", m, what, ", no kernel at %s" % less if less else ""), flush=True)
+    open(os.path.join(d, "gate.ids"), "w").write("30")
+    r = subprocess.run([l4, os.path.join(d, "synth-nm-v8.gguf"), "ids", "gate.ids", "300"], cwd=d, env=dict(base, TIE_FAST="t", TIE_MAX_SEQ="1024"), stdin=subprocess.DEVNULL, capture_output=True)
+    n, none = without_address(os.path.join(d, "trace.bin"))
+    ok = r.returncode == 0 and n > 300 and not none
+    bad += not ok
+    print("%s  synth-nm-v8, L4, fast mode: a prompt of one token, 300 generated: %d launches, %d of them without an address%s" %
+          ("ok  " if ok else "FAIL", n, len(none), "" if ok else "  %d: %s %s" % (r.returncode, none[:4], r.stderr[-200:])), flush=True)
     return bad != 0
 
 

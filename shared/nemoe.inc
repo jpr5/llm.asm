@@ -1310,11 +1310,11 @@ nme_bw:         resq 1                  ; nme_j_bb: the Q5_0 rows, K, out
 nme_bk:         resq 1
 nme_bo:         resq 1
 alignb 64
-nme_logit:      resd NME_MAX_E          ; the router's logits
-nme_prob:       resd NME_MAX_E          ; sigmoid of the router's logits
-nme_sc:         resd NME_MAX_E          ; the choice scores (plus exp_probs_b)
-nme_lv:         resd NME_MAX_K          ; the top-k list: scores, ids (rank order)
-nme_sel:        resd NME_MAX_K
+nme_logit:      resd NME_MAX_E          ; the router's logits (NR_: nme_prob is behind it)
+nme_prob:       resd NME_MAX_E          ; sigmoid of the router's logits (NR_: nme_sc is behind it)
+nme_sc:         resd NME_MAX_E          ; the choice scores (plus exp_probs_b; NR_: nme_lv is behind it)
+nme_lv:         resd NME_MAX_K          ; the top-k list: scores, ids (rank order; NR_: nme_sel is behind it)
+nme_sel:        resd NME_MAX_K          ; (NR_: nme_w is behind it)
 nme_w:          resd NME_MAX_K          ; weights (rank order)
 nme_ord:        resd NME_MAX_K          ; slots in ascending expert id
 alignb 64

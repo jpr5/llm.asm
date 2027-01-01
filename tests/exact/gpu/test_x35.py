@@ -125,7 +125,7 @@ def t_dot(rng):
 def t_norm16(rng):
     """a prompt's rows (k_x_norm_16)"""
     k, L, ok = kern(), ref(), True
-    for n, B in ((512, 3), (5120, 2)):
+    for n, B in ((512, 3), (5120, 2), (1024, 1), (1536, 2), (4608, 1)):
         x, g = noise(rng, (B, n)), rng.uniform(0.5, 1.5, n).astype(F)
         mem = xemu.Memory()
         Y = mem.zeros(4 * (B + 1) * n, 0xA5)
@@ -341,12 +341,14 @@ def t_attnb(rng):
     for nkv, start, B, g in ((1, 0, 4, 4), (2, 30, 3, 4), (1, 97, 5, 4), (1, 510, 4, 4), (1, 1040, 2, 4), (2, 0, 1, 4), (1, 70, 1, 4),
                              (1, 1130, 1, 4), (2, 30, 3, 8), (1, 510, 4, 8), (2, 40, 1, 8), (1, 1130, 1, 8),
                              (4, 3, 6, 6), (1, 510, 4, 6), (3, 40, 1, 6), (1, 1130, 1, 6), (2, 9, 2, 7),
-                             (1, 600, 1, 7), (1, 1700, 2, 6)):
+                             (1, 600, 1, 7), (1, 1700, 2, 6), (1, 16500, 1, 4)):
         late = start == 1700
         nh, ms = g * nkv, (start + B + 511) // 512 * 512
         n4 = (g + 3) // 4                       # CTAs a KV head; the last one takes the group's last four
         q, qg = noise(rng, (B, nh, HD), -2, 2), noise(rng, (B, nh, 2, HD), -3, 5)
         kc, vc = noise(rng, (nkv, ms, HD), -2, 2), noise(rng, (nkv, ms, HD), -4, 4)
+        if xtest.other():
+            continue
         mem, CH = xemu.Memory(), ms // 512
         O = mem.zeros(4 * B * nh * HD, 0xA5)
         p = (xemu.Params().q(0x160, O).q(0x168, mem.put(q)).q(0x170, mem.put(kc)).q(0x178, mem.put(vc))
@@ -373,11 +375,14 @@ def t_attnb(rng):
 def t_attnq(rng):
     """a warp eight queries, whatever the group (k_x_attn35_q)"""
     k, L, HD, ok = kern(), ref(), 256, True
-    for nkv, start, B, g in ((1, 0, 2, 4), (2, 0, 1, 6), (1, 5, 7, 6), (1, 97, 5, 4), (1, 26, 6, 8), (1, 510, 4, 6), (1, 1023, 2, 6), (1, 500, 5, 3), (2, 13, 3, 7), (1, 1530, 9, 2)):
+    for nkv, start, B, g in ((1, 0, 2, 4), (2, 0, 1, 6), (1, 5, 7, 6), (1, 97, 5, 4), (1, 26, 6, 8), (1, 510, 4, 6), (1, 1023, 2, 6), (1, 500, 5, 3), (2, 13, 3, 7), (1, 1530, 9, 2)) + tuple(
+            (1, s, b, g) for g in range(2, 9) for s, b in ((1 + g % 4, 3), (6 + g % 3, 5))) + tuple((1, s, 8, g) for g in (3, 5, 7) for s in range(4)):
         nh, ms = g * nkv, (start + B + 3) // 4 * 4
         q, qg = noise(rng, (B, nh, HD), -2, 2), noise(rng, (B, nh, 2, HD), -3, 5)
         kc, vc = noise(rng, (nkv, ms, HD), -2, 2), noise(rng, (nkv, ms, HD), -4, 4)
         kc[:, start + B:], vc[:, start + B:] = np.nan, np.nan
+        if xtest.other():
+            continue
         mem = xemu.Memory()
         O = mem.zeros(4 * B * nh * HD + 4096, 0xA5)
         p = (xemu.Params().q(0x160, O).q(0x168, mem.put(q)).q(0x170, mem.put(kc)).q(0x178, mem.put(vc))
@@ -399,13 +404,16 @@ def t_attnq(rng):
 def t_attnr(rng):
     """the same with K and V once for 32 queries (k_x_attn35_r); outputs of zero, tiny ones and gates of both ends"""
     k, L, HD, ok = kern(), ref(), 256, True
-    for nkv, start, B, g in ((1, 0, 2, 4), (2, 0, 1, 6), (1, 5, 7, 6), (1, 97, 9, 4), (1, 26, 6, 8), (1, 510, 4, 6), (1, 1023, 2, 6), (1, 500, 5, 3), (2, 13, 3, 7), (1, 1530, 9, 2)):
+    for nkv, start, B, g in ((1, 0, 2, 4), (2, 0, 1, 6), (1, 5, 7, 6), (1, 97, 9, 4), (1, 26, 6, 8), (1, 510, 4, 6), (1, 1023, 2, 6), (1, 500, 5, 3), (2, 13, 3, 7), (1, 1530, 9, 2), (1, 4600, 2, 3)) + tuple(
+            (1, s, b, g) for g in range(2, 9) for s, b in ((1 + g % 4, 3), (6 + g % 3, 5))) + tuple((1, s, 8, g) for g in (3, 5, 7) for s in range(4)):
         nh, ms = g * nkv, (start + B + 31) // 32 * 32
         q, qg = noise(rng, (B, nh, HD), -2, 2), noise(rng, (B, nh, 2, HD), -3, 5)
         qg[0, 0, 1, :8] = [0, -0.0, 120, -120, 88, -88, 1e-30, -1e-30]
         kc, vc = noise(rng, (nkv, ms, HD), -2, 2), noise(rng, (nkv, ms, HD), -4, 4)
         vc[:, :, 40:48], vc[:, :, 80:84] = 0, vc[:, :, 80:84] * F(1e-36)
         kc[:, start + B:], vc[:, start + B:] = np.nan, np.nan
+        if xtest.other():
+            continue
         mem = xemu.Memory()
         O = mem.zeros(4 * B * nh * HD + 4096, 0xA5)
         p = (xemu.Params().q(0x160, O).q(0x168, mem.put(q)).q(0x170, mem.put(kc)).q(0x178, mem.put(vc))
@@ -461,6 +469,7 @@ def t_attn(rng):
 
 GROUPS = {"cv": t_cv, "dot": t_dot, "dot4": t_dot4, "norm16": t_norm16, "conv": t_conv, "gate": t_gate, "delta": t_delta, "gnorm": t_gnorm,
           "rope": t_rope, "attn": t_attn, "attnb": t_attnb, "attnq": t_attnq, "attnr": t_attnr}
+SHARES = {"attnb": 3, "attnq": 3, "attnr": 8}      # (xtest.other)
 
 
 def main(names=()):

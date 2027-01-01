@@ -88,6 +88,83 @@ moe_row_bytes:
 ; ---------------------------------------------------------------------------
 ; Q8_0 (the planar copies, LAY_Q8PLANAR; the embedding: the file's blocks)
 ; ---------------------------------------------------------------------------
+; k_q8_planar (prepare_imma_weights): W = the copy, W1 the file's rows; in
+; place (W = W1): into the scratch (W2), then k_copy16 over the file's rows.
+; As many rows at a time as a grid takes of both kernels: a head has more, and so do 256 experts
+q_planar:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov rbx,rsi
+    mov r12d,[rbx+OPA_M]                ; rows left
+    xor r13d,r13d                       ; bytes done
+    mov eax,65535 * 4096
+    xor edx,edx
+    div dword [rbx+OPA_WSTRIDE]
+    mov r14d,65535
+    cmp eax,r14d
+    cmovb r14d,eax                      ; rows now
+    mov rax,rcx
+.l: mov r15,rax
+    lea rdi,[r15+256]
+    cmp r14d,r12d
+    cmova r14d,r12d
+    mov rcx,[rbx+OPA_W]
+    mov rdx,[rbx+OPA_W1]
+    cmp rcx,rdx
+    je .in
+    add rcx,r13
+    jmp .to
+.in:
+    mov rcx,[rbx+OPA_W2]
+.to:
+    add rdx,r13
+    mov [rdi+QA(0x00)],rcx
+    mov [rdi+QA(0x08)],rdx
+    A32 0x10, [rbx+OPA_K]
+    A32 0x14, [rbx+OPA_WSTRIDE]
+    mov eax,[rbx+OPA_K]
+    shr eax,8
+    mov rcx,r15
+    QGRID eax, r14d, 1
+    mov rax,[rbx+OPA_W]
+    cmp rax,[rbx+OPA_W1]
+    jne .n
+    QNEW k_copy16, 24, 0x400, 256, 9, 4096
+    test rax,rax
+    jz .r
+    lea rdi,[rax+256]
+    mov r15,rax
+    A64 0x00, [rbx+OPA_W2]
+    mov rax,[rbx+OPA_W]
+    add rax,r13
+    mov [rdi+QA(0x08)],rax
+    mov ecx,r14d
+    imul ecx,[rbx+OPA_WSTRIDE]
+    shr ecx,4
+    mov [rdi+QA(0x10)],ecx
+    add ecx,255
+    shr ecx,8
+    mov [r15+12*4],ecx
+    mov dword [r15+13*4],1
+    mov dword [r15+14*4],1
+.n: sub r12d,r14d
+    jz .r
+    mov eax,[rbx+OPA_WSTRIDE]
+    imul rax,r14
+    add r13,rax
+    QNEW q35_k_q8_planar, 32, 0x400, 256, 9, 4096
+    test rax,rax
+    jnz .l
+.r: pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
 ; emit_embed: k_embed_q8_fast, the ids from the state block in decode
 q_embed8:
     A64 0x00, [rsi+OPA_W]
@@ -105,12 +182,6 @@ q_embed8:
     mov edx,[rsi+OPA_ROWS]
     QGRID eax, edx, 1
     ret
-p_k256d:                                ; K % 256 == 0
-    xor eax,eax
-    test dword [rdi+OPA_K],255
-    setz al
-    ret
-
 ; emit_fast_gemv .q8_has_imma, batch 1, K % 1024 == 0: k_gemv_q8_dp4a on
 ; the Q8_1 row
 p_q8dp:
@@ -183,9 +254,21 @@ p_q8g:
     mov ecx,[rdi+OPA_K]
     test ecx,255
     jnz .r
-    cmp ecx,16384
+    cmp ecx,32768                       ; (the kernels go through a row 64 values at a time)
     ja .r
-    mov eax,1
+    jmp p_ldy_m                         ; (and write rows M apart)
+.r: ret
+; ... rows LDY apart, for 16 tokens or more: exact mode's GEMM, where the file's rows are made in its form (x_lists)
+p_ldy_q8e:
+    xor eax,eax
+    cmp dword [rdi+OPA_ROWS],16
+    jb .r
+    cmp qword [rel ops_ctx+OC_Q8E],0
+    je .r
+    call p_ldy_rows
+    test eax,eax
+    jz .r
+    jmp p_h_gs
 .r: ret
 q_q8g:
     mov r8,[rsi+OPA_W]
@@ -407,7 +490,7 @@ p_sgu_many:
     mov ecx,[rdi+OPA_K]
     test ecx,255
     jnz .r
-    cmp ecx,16384
+    cmp ecx,32768                       ; (the kernels go through a row 64 values at a time)
     ja .r
     mov eax,1
 .r: ret
@@ -935,16 +1018,67 @@ q_mg_small:
 %define MG_GU 2                         ; quarters of what the GPU runs at once: gate and up (two workgroups
 %define MG_DN 2                         ; an SM), down (four)
 %endif
-; ah_gpu() -> eax 1: Ada, or on Blackwell an RTX PRO 4500 (82 SMs): GPUs whose L2 cache holds such rows, and
-; that have run the kernels with them. Not GA10x (6 MB)
+; ah_ran() -> eax 1: this card has run the kernels that have the experts' rows of a later tile come into its L2 cache, with a file of this
+; architecture in this mode, and gained by it (cards.tsv, "ahead").  With the rows under test on any other Blackwell card, too, but where they
+; were slower.  Not GA10x: 6 MB don't hold such rows.  Keeps the others
+ah_ran:
+    push rcx
+    push rdx
+    lea rcx,[rel ran_ahead]
+.l: cmp dword [rcx+8],0
+    je .none
+    mov eax,[rcx+8]
+    cmp eax,[rel g_card]
+    jne .n
+    mov rdx,[rcx]
+    test rdx,rdx
+    jz .row
+    cmp rdx,[rel g_arch_buf]
+    je .row
+.n: add rcx,16
+    jmp .l
+.row:
+    mov edx,[rcx+12]
+    mov eax,1
+    test dword [rel ops_mode],PM_EXACT
+    jz .m
+    inc eax
+.m: test edx,eax
+    jnz .yes
+    test edx,4
+    jnz .no
+.none:
+%ifdef SASS_SM120
+%ifndef SASS_SM90
+    test dword [rel ops_mode],PM_FTEST
+    jnz .yes
+%endif
+%endif
+.no:
+    xor eax,eax
+    jmp .r
+.yes:
+    mov eax,1
+.r: pop rdx
+    pop rcx
+    ret
+section .data
+align 8
+%ifdef SASS_SM120
+ran_ahead:      RAN_AHEAD120
+%else
+ran_ahead:      RAN_AHEAD
+%endif
+section .text
+; ah_gpu() -> eax 1: Ada, or a Blackwell card of ah_ran's
 ah_gpu:
 %ifdef SASS_SM120
+%ifdef AH120_OFF                        ; (to compare them on a card)
     xor eax,eax
-%ifndef AH120_OFF                       ; (to compare them on a card)
-    cmp dword [rel ops_ctx+OC_SMS],SMS_4500
-    sete al
-%endif
     ret
+%else
+    jmp ah_ran
+%endif
 %else
     jmp kh_sm89
 %endif
@@ -1230,7 +1364,7 @@ p_q3_plain:
     mov ecx,[rdi+ATA_FLAGS]
     test ecx,ATF_F16KV
     jz .r
-    test ecx,ATF_BIAS | ATF_PAIRS | ATF_QGATE | ATF_GATE
+    test ecx,ATF_NOT_PLAIN
     setz al
 .r: ret
 p_q3_pair:                              ; the decode pair: RoPE + attention
@@ -1330,6 +1464,7 @@ q_gemv_rows:
     A32 0x1c, [rbx+OPA_K]
     A32 0x20, [rbx+OPA_WSTRIDE]
     A32 0x24, [rbx+OPA_ADD]
+    mov qword [rdi+QA(0x28)],0          ; (the planar rows' kernel: no second input)
     mov eax,[rbx+OPA_M]
     add eax,3
     shr eax,2
@@ -1356,6 +1491,10 @@ q_gemv_rows:
     pop r12
     pop rbx
     ret
+q_rows_q80:
+    lea r10,[rel q35_k_gemv_q8_planar]
+    mov r11d,64
+    jmp q_gemv_rows
 q_rows_q4k:
     lea r10,[rel q35_k_gemv_q4k_1w]
     mov r11d,48
@@ -1381,7 +1520,8 @@ q_rows_q6k:
 ; ---------------------------------------------------------------------------
 p_mg6:
     xor eax,eax
-    cmp dword [rdi+OPA_WT1],WT_Q4_K
+    mov ecx,[rdi+OPA_WT]                ; gate and up of one type, the row's
+    cmp [rdi+OPA_WT1],ecx
     jne .r
     cmp dword [rdi+OPA_WT2],WT_Q6_K
     jne .r
@@ -1707,7 +1847,7 @@ q_mg6_grp:
     mov r10d,[rbx+OPA_K]
     mov r11d,[rbx+OPA_WSTRIDE]
     mov edi,0
-    lea rax,[rel ma_k_grouped_q4k]
+    call .gu
     call mg6_proj
     test rax,rax
     jz .r
@@ -1720,7 +1860,7 @@ q_mg6_grp:
     mov r10d,[rbx+OPA_K]
     mov r11d,[rbx+OPA_WSTRIDE]
     mov edi,1
-    lea rax,[rel ma_k_grouped_q4k]
+    call .gu
     call mg6_proj
     test rax,rax
     jz .r
@@ -1746,6 +1886,13 @@ q_mg6_grp:
     pop r13
     pop r12
     pop rbx
+    ret
+.gu:                                    ; -> rax the GEMM of the gates' and ups' type
+    lea rax,[rel ma_k_grouped_q4k]
+    cmp dword [rbx+OPA_WT],WT_Q4_K
+    je .gur
+    lea rax,[rel ma_k_grouped_q6k]
+.gur:
     ret
 
 ; a chunk with q_mg_grp's Q4_K gate | up, one launch and not two, and its rows, which lie by expert; then

@@ -13,6 +13,7 @@
 ; the dense family's (family id 1) and mamba_rows.inc's.
 ; ============================================================================
 %include "opg.inc"
+%include "families/steered.inc"
 
 %ifdef NM_MOE
 family nemotronmoe 1
@@ -34,7 +35,7 @@ requires meta(@ssm.conv_kernel) == 4 && meta_or(@rope.scaling.finetuned, 0) == 0
 %endif
 
 u32 dim    = meta(@embedding_length)
-u32 nlayer = meta(@block_count)
+u32 nlayer = meta(@block_count) - meta_or(@nextn_predict_layers, 0)     ; (a layer for drafts behind them, bartowski's 3.5 Lightning: not run, as on the CPUs)
 u32 nh     = meta(@attention.head_count)
 u32 nkv    = metamax(@attention.head_count_kv)
 u32 hd     = meta_or(@attention.key_length, dim / nh)
@@ -96,8 +97,8 @@ ltensor wrouter  "blk.%d.ffn_gate_inp.weight" optional  types f32  shape k=dim m
 ltensor choice   "blk.%d.exp_probs_b.bias" optional  types f32  shape k=nexp
 ltensor wue      "blk.%d.ffn_up_exps.weight" optional  types q4_0 q5_0 q5_1 q8_0  shape k=dim m=eff * nexp
 ltensor wde      "blk.%d.ffn_down_exps.weight" optional  types q4_0 q5_0 q5_1 q8_0  shape k=eff m=dim * nexp
-ltensor wus      "blk.%d.ffn_up_shexp.weight" optional  types q5_0 q5_1 q8_0  shape k=dim m=ff
-ltensor wds      "blk.%d.ffn_down_shexp.weight" optional  types q5_0 q5_1 q8_0  shape k=ff m=dim
+ltensor wus      "blk.%d.ffn_up_shexp.weight" optional  types q5_0 q5_1 q8_0 metal_too(q4_k q5_k q6_k)  shape k=dim m=ff
+ltensor wds      "blk.%d.ffn_down_shexp.weight" optional  types q5_0 q5_1 q8_0 metal_too(q4_k q5_k q6_k)  shape k=ff m=dim
 %endif
 tensor  out_norm "output_norm.weight"  types f32  shape k=dim
 tensor  head     "output.weight" optional  types q5_0 q5_1 q8_0 q4_k q6_k  shape k=dim m=rows(emb)
@@ -128,6 +129,10 @@ act st     2 * sh rows            ; the steps and decays
 act rt     2 * nused rows         ; routes: expert ids | weights
 act ed     nused * slot rows      ; a chunk's experts' rows, by slot
 act eo     dim rows               ; the experts' sum
+%ifdef METAL
+act eh     nused * eff rows       ; the experts' relu(up)^2
+act mp     2 * nused + 4 rows     ; a prompt's expert map (entries by expert, tiles)
+%endif
 %endif
 act logits vocab
 
@@ -144,26 +149,52 @@ graph forward
   for L in nlayer
     norm in=x out=xn weight=in_norm[L] eps=eps k=dim m=dim
     if has(ssm_in[L])
-      matmul w=ssm_in[L] in=xn out=pr k=dim
+      matmul w=ssm_in[L] in=xn out=pr k=dim metal_too(xcv=3)   ; (the mixer reads Q6_K rows as Q8_0 ones in every graph: docs/EXACT.md's table)
       conv_ssm w=taps[L] w1=cbias[L] in=pr out=cx state=cs ldx=pw col=inner m=conv
       ssm_scan w=ssm_a[L] w1=dtbias[L] w2=ssm_d[L] in=cx in2=pr out=sy a3=st state=ss nh=sh hdim=sp n=sn groups=sg ldz=pw col=inner+conv m=conv
       ssm_norm in=pr in2=sy out=sz weight=snorm[L] eps=eps hdim=inner/sg ldx=pw m=inner
-      matmul w=ssm_out[L] in=sz out=x add=1 m=dim k=inner
+      into_x 3, xn, matmul w=ssm_out[L] in=sz m=dim k=inner metal_too(xcv=3)
     else
       if has(wq[L])
         matmul w=wq[L] w1=wk[L] w2=wv[L] in=xn out=qkv k=dim ldy=qkvd
         rope_kv in=qkv out=qkv qnorm=in_norm[L] knorm=in_norm[L] kcache=kc vcache=vc cos=rp sin=rp nh=nh nkv=nkv hdim=hd kvstride=MAXSEQ*hd*kvb scale=scale eps=eps flags=EXACT ? 34 : 2
         attention in=qkv out=att qnorm=in_norm[L] knorm=in_norm[L] kcache=kc vcache=vc cos=rp sin=rp nh=nh nkv=nkv hdim=hd kvstride=MAXSEQ*hd*kvb scale=scale eps=eps flags=2 k=qd
-        matmul w=wo[L] in=att out=x add=1 m=dim k=qd
+        into_x 3, xn, matmul w=wo[L] in=att m=dim k=qd
       else
 %ifdef NM_MOE
         moe_route in=xn out=rt w=wrouter[L] m=nexp k=dim used=nused flags=2+ews bias=choice[L] scale=ewsc
+%ifdef METAL                                    ; (fast mode adds both sums to x where they are made)
+%if STEERING
+        if EXACT || STEER / 2 % 2
+%else
+        if EXACT
+%endif
+%elif STEERING
+        if CHUNK || STEER / 2 % 2               ; (steered: the experts' sum has to be there on its own)
+%else
         if CHUNK
-          moe_glu in=xn in2=rt out=eo a4=ed w=wue[L] w2=wde[L] m=eff k=dim used=nused nexp=nexp act=3
+%endif
+          moe_glu in=xn in2=rt out=eo metal_too(a3=eh) a4=ed metal_too(a5=mp) w=wue[L] w2=wde[L] m=eff k=dim used=nused nexp=nexp act=3
           matmul w=wus[L] in=xn out=gu k=dim
           relu2 in=gu out=gu k=ff m=ff
           matmul w=wds[L] in=gu out=eo add=1 m=dim k=ff
+%if STEERING
+          if STEER / 2 % 2
+            steer in=eo out=x add=1 k=dim place=2
+          else
+            addto in=eo out=x k=dim
+          end
+%else
           addto in=eo out=x k=dim
+%endif
+%ifdef METAL
+        else
+          moe_glu in=xn in2=rt out=x a3=eh a4=ed a5=mp add=1 w=wue[L] w2=wde[L] m=eff k=dim used=nused nexp=nexp act=3
+          matmul w=wus[L] in=xn out=gu k=dim
+          relu2 in=gu out=gu k=ff m=ff
+          matmul w=wds[L] in=gu out=x add=1 m=dim k=ff
+        end
+%else
         else
           ; the same steps in fewer launches: relu2 with the experts' own, both sums in one
           matmul w=wus[L] in=xn out=gu k=dim
@@ -171,13 +202,15 @@ graph forward
           matmul w=wds[L] in=gu out=eo m=dim k=ff
           addto in=eo in2=rt a3=ed out=x m=nused k=dim
         end
+%endif
 %else
         matmul w=wup[L] in=xn out=gu k=dim
         relu2 in=gu out=gu k=ff m=ff
-        matmul w=wdown[L] in=gu out=x add=1 m=dim k=ff
+        into_x 2, xn, matmul w=wdown[L] in=gu m=dim k=ff
 %endif
       end
     end
+    after_layer
   end
 end
 

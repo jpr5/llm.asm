@@ -5,8 +5,9 @@
 
 The HTTP server writes the chat turns from the template kind and token ids in READY, so a
 wrong layout gives Qwen4 another family's prompt.  Generates gen_qwen4_gguf.py's files and
-checks the 64-byte payload: kind 18, then the ids of <|im_start|>, <|im_end|>, <think> and
-</think> from the file's own vocabulary, then two zeros.  Then the n-gram table (--ple):
+checks the payload's 64 fixed bytes: kind 18, then the ids of <|im_start|>, <|im_end|>, <think> and
+</think> from the file's own vocabulary, then two zeros; and what stands behind them: that the engine uses the
+table of --ple (shared/file_rules.inc).  Then the n-gram table (--ple):
 once the engine is ready, the file is in the page cache, all of it, when it wasn't before.
 """
 import argparse
@@ -14,6 +15,7 @@ import ctypes
 import glob
 import mmap
 import os
+import re
 import shlex
 import struct
 import subprocess
@@ -22,6 +24,10 @@ import tempfile
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+from worker_test import ready_more, ready_size  # noqa: E402
+
+RULES = dict((n, int(v)) for n, v in re.findall(r"^KP_RULE (\w+), +(\d+)$", open(os.path.join(HERE, "../../shared/file_rules.inc")).read(), re.M))
 WANT = ("<|im_start|>", "<|im_end|>", "<think>", "</think>")
 KIND = 18
 
@@ -108,13 +114,15 @@ def main():
         r = subprocess.run(shlex.split(a.run) + [os.path.abspath(a.bin), "-m", model, "--ple", ple, "-t", "2", "--worker"],
                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=300)
         n, _, _, _ = struct.unpack("<IBBH", r.stdout[:8]) if len(r.stdout) >= 8 else (0, 0, 0, 0)
-        got = struct.unpack("<7I", r.stdout[44:72]) if n == 64 else None
+        p = r.stdout[8:8 + n]
+        got = struct.unpack("<7I", p[36:64]) if n >= 64 and ready_size(n) == 64 else None
+        used = got is not None and ready_more(p)[1] // RULES["W_FEAT_TABLE"] % 16 == RULES["FR_USED"]
         want = (KIND, *vocab_ids(model), 0, 0)
-        ok = r.returncode == 0 and got == want
+        ok = r.returncode == 0 and got == want and used
         fails += not ok
-        print("%s %s: %d-byte READY, kind and ids %s" % ("ok  " if ok else "FAIL", os.path.basename(model), n, got))
+        print("%s %s: %d-byte READY, kind and ids %s, the table is %s" % ("ok  " if ok else "FAIL", os.path.basename(model), n, got, "used" if used else "NOT said to be used"))
         if not ok:
-            print("     want 64 bytes, %s; rc %d; %s" % (want, r.returncode, r.stderr.decode(errors="replace")[-300:]))
+            print("     want %s; rc %d; %s" % (want, r.returncode, r.stderr.decode(errors="replace")[-300:]))
     with tempfile.TemporaryDirectory(dir=a.dir) as t:
         fails += table_test(shlex.split(a.run) + [os.path.abspath(a.bin)], model, ple, t)
     if tmp:

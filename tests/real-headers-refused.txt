@@ -1,0 +1,46 @@
+# The files of tests/real-headers.json.xz that a GPU engine refuses at the start (scripts/test_real_headers.py --gpu NAME).
+#   engine, or several with commas | the file, a regular expression | mode, * for each | words that the engine says, a regular expression | why
+# A file that isn't here has to run.  A line whose file runs is an error, and so is one that no file needs.  `gap:` begins the reason where the engine
+# runs that family and lacks the kernels for this file: such a line is work to do, not a border of the engine.
+
+# The DGX Spark's engine (gpu/arm64/README.md says what it reads)
+spark | qwen2\.5-0\.5b-.* | * | does not serve architecture qwen2$ | it has no Qwen2.5
+spark | Mistral-7B-.* | * | does not serve architecture llama$ | it has no Llama or Mistral
+spark | microsoft_Phi-4-mini-.* | * | does not serve architecture phi3$ | it has no Phi
+spark | granite-(3\.1-2b|4\.1-3b|4\.2-3b)-.* | * | does not serve architecture granite$ | it has no Granite
+spark | granite-4\.0-h-micro-.* | * | does not serve architecture granitehybrid$ | it has no Granite with mixers
+spark | Qwen3-Next-80B-.* | * | does not serve architecture qwen3next$ | it has no Qwen3-Next
+spark | Muse-Glimmer-.* | * | does not serve architecture muse-glimmer$ | it has no Muse Glimmer
+spark | (?i:gemma-4-12b)-it-.* | * | no kernel for a call of the graph program$ | of Gemma 4 it has the 26B-A4B alone
+spark | gemma-4-31B-it-.* | * | no kernel for a call of the graph program$ | of Gemma 4 it has the 26B-A4B alone
+spark | gemma-4-E[24]B-it-.* | * | no kernels for the type of tensor per_layer_model_proj\.weight$ | of Gemma 4 it has the 26B-A4B alone
+spark | Nemotron-3-Nano-30B-A3B-.* | * | no kernel for a call of the graph program$ | of the Nemotrons it has 3 Nano 4B and 3.5 Lightning
+
+# A Mac's GPU (docs/METAL.md says what tie-metal runs)
+mac | granite-4\.0-h-micro-.* | * | does not serve architecture granitehybrid$ | it has no Granite with mixers
+mac | NVIDIA-Nemotron3-Nano-4B-.* | * | does not serve architecture nemotron_h$ | it has no Nemotron
+mac | (Nemotron-3-Nano-30B-A3B|NVIDIA-Nemotron-3\.5-Lightning-30B-A3B)-.* | * | does not serve architecture nemotron_h_moe$ | it has no Nemotron
+mac | Qwen3-Next-80B-.* | * | does not serve architecture qwen3next$ | it has no Qwen3-Next
+
+# NVIDIA's engine under x86-64 Linux: sm86's pack (an A10G, an L4, an L40S) and sm120's (Blackwell)
+nvidia, blackwell | Qwen3-Next-80B-.* | * | no graph program for this model's architecture | it has no Qwen3-Next
+# Blackwell alone (as an RTX PRO 4500; docs/GPU-OPS.md, "The sm120 build", says what has run there)
+blackwell | Muse-Glimmer-.* | * | no kernel for an op \(ops_err 0x00000402 | it has no Muse Glimmer
+
+# AMD's packs, gfx11 (the V710), gfx10 and gfx12: they have kernels for Qwen3 and Llama (gpu/bm/runtime/ops/families/programs.asm), and gfx11 for the
+# files of Qwen3.5, 3.6 and 3.8 (the V710's container refuses those until a card has run them: gpu/bm/amd/family.asm)
+amd, amd-gfx10, amd-gfx12 | Mistral-7B-.*-Q8_0\.gguf | exact | no kernel for an op \(ops_err 0x00000402 | gap: Llama's exact kernels are for Q4_K rows; fast mode runs it
+amd, amd-gfx10, amd-gfx12 | Qwen3-Next-80B-.* | * | no graph program for this model's architecture | they have no Qwen3-Next
+amd-gfx10, amd-gfx12 | Qwen3\.(5-[24]B|6-35B-A3B|8-27B)-(UD-)?Q(4_K_M|8_0)\.gguf | * | no kernel for an op \(ops_err 0x00000102 | they have no Qwen3.5, 3.6 or 3.8
+amd, amd-gfx10, amd-gfx12 | Qwen4-35B-A3B-.* | * | no layout for: blk\.0\.ffn_gate_exps\.weight | they have no Qwen4
+amd, amd-gfx10, amd-gfx12 | qwen2\.5-0\.5b-.* | * | no kernel for an op \(ops_err 0x00000402 | they have no Qwen2.5
+amd, amd-gfx10, amd-gfx12 | microsoft_Phi-4-mini-.* | exact | no kernel for an op \(ops_err 0x00000402 | gap: no exact kernel for RoPE on a part of each head; fast mode runs it, whose rows are Llama's
+amd, amd-gfx10, amd-gfx12 | granite-.* | * | no kernel for an op \(ops_err 0x00001102 | they have no Granite
+amd, amd-gfx10, amd-gfx12 | gpt-oss-20b-.* | * | no layout for: blk\.0\.ffn_gate_exps\.weight | they have no gpt-oss
+amd, amd-gfx10, amd-gfx12 | (NVIDIA-)?Nemotron-?3-Nano-.* | * | no layout for: token_embd\.weight | they have no Nemotron
+amd, amd-gfx10, amd-gfx12 | NVIDIA-Nemotron-3\.5-Lightning-.* | * | no layout for: blk\.1\.ffn_up_exps\.weight | they have no Nemotron
+amd, amd-gfx10, amd-gfx12 | gemma-4-(12[bB]|31B)-it-.* | * | no kernel for an op \(ops_err 0x00001102 | they have no Gemma 4
+amd, amd-gfx10, amd-gfx12 | gemma-4-26B-A4B-it-Q8_0\.gguf | * | no kernel for an op \(ops_err 0x00001102 | they have no Gemma 4
+amd, amd-gfx10, amd-gfx12 | gemma-4-26B-A4B-it-UD-Q4_K_M\.gguf | * | no layout for: blk\.0\.ffn_down_exps\.weight | they have no Gemma 4
+amd, amd-gfx10, amd-gfx12 | gemma-4-E[24]B-it-.* | * | no layout for: per_layer_model_proj\.weight | they have no Gemma 4
+amd, amd-gfx10, amd-gfx12 | Muse-Glimmer-.* | * | no kernel for an op \(ops_err 0x00001D02 | they have no Muse Glimmer

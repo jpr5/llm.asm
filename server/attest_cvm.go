@@ -7,6 +7,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -51,20 +52,31 @@ func provableCVM(cfg Config, m machine) (platform, why string) {
 	}
 	if m.has("sys/class/misc/tdx_guest") {
 		return "", "this is an Intel TDX confidential VM, but its quotes aren't within reach (" + noQuotes.Error() + ").  " +
-			"In a container it takes a report entry of the host's as a volume, and ATTEST_TSM (docs/ATTESTATION.md, Intel TDX)"
+			"In a container it takes a report entry of the host's as a volume, and TIE_ATTEST_TSM (docs/ATTESTATION.md, Intel TDX)"
 	}
 	if m.has("sys/class/misc/sev-guest") {
 		return "", "this is an AMD SEV-SNP confidential VM, but " + reach("/dev/sev-guest")
 	}
 	if vendor == vendorGoogle {
 		return "", "this Google Cloud machine is no confidential VM with AMD SEV-SNP or Intel TDX.  One with an NVIDIA GPU in confidential mode " +
-			"can prove something with ATTEST_PLATFORM=google-vtpm, which has to be asked for: that proof names your project"
+			"can prove something with TIE_ATTEST_PLATFORM=google-vtpm, which has to be asked for: that proof names your project"
 	}
 	return "", ""
 }
 
+// noTPM: the TPM was the last thing to try.  On a machine with a proof of another kind that this server can't reach, the
+// missing TPM isn't what whoever set TIE_ATTEST=1 has to look for.
+func noTPM(cfg Config, m machine, err error) error {
+	if cfg.AttestPlatform == "auto" {
+		if _, why := provableCVM(cfg, m); why != "" {
+			return errors.New(why)
+		}
+	}
+	return fmt.Errorf("open %s: %v", cfg.AttestTPM, err)
+}
+
 // openCVM finds the platform's evidence, any but NitroTPM's, and says which it is.
-func openCVM(cfg Config, opt attest.Options, platform string, log *slog.Logger) (*attest.Device, string, error) {
+func openCVM(cfg Config, opt attest.Options, platform string, log *slog.Logger) (_ *attest.Device, _ string, err error) {
 	opt.PlatformCerts = func() (string, string, error) { return attest.FetchAzureCerts(context.Background()) }
 	opt.TDQuote = func(r []byte) ([]byte, error) { return attest.FetchAzureTDQuote(context.Background(), r) }
 	var td attest.TDXGuest
@@ -87,6 +99,16 @@ func openCVM(cfg Config, opt attest.Options, platform string, log *slog.Logger) 
 			return nil, "", fmt.Errorf("no SEV-SNP guest device (/dev/sev-guest or configfs-tsm): %v", err)
 		default:
 			platform = "azure"
+		}
+	}
+	if platform != attest.PlatformGoogleVTPM { // which opens it itself: there is no proof there without it
+		if gpu := confidentialGPU(log); gpu != nil {
+			opt.GPU = gpuReports(gpu)
+			defer func() {
+				if err != nil {
+					gpu.Close()
+				}
+			}()
 		}
 	}
 	var d *attest.Device
@@ -113,7 +135,7 @@ func openCVM(cfg Config, opt attest.Options, platform string, log *slog.Logger) 
 	} else {
 		t, err := linuxtpm.Open(cfg.AttestTPM)
 		if err != nil {
-			return nil, "", fmt.Errorf("open %s: %v", cfg.AttestTPM, err)
+			return nil, "", noTPM(cfg, "/", err)
 		}
 		if d, err = attest.Open(t, opt); err != nil {
 			return nil, "", err

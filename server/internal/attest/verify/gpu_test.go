@@ -93,10 +93,10 @@ func hasLine(r *Result, status, substr string) bool {
 }
 
 func TestGPUReportSamples(t *testing.T) {
-	for _, s := range []struct{ file, gpu string }{
-		{"nvidia-hopper.json", "NVIDIA GH100, driver 590.12, VBIOS 96.00.A5.00.01"},
-		{"nvidia-blackwell.cmw.json", "NVIDIA GB100, driver 575.32, VBIOS 97.00.88.00.0F"},
-		{"google-g4-gpu.json", "NVIDIA GB20X, driver 595.112.07, VBIOS 98.02.C4.00.02"},
+	for _, s := range []struct{ file, gpu, old string }{
+		{"nvidia-hopper.json", "NVIDIA GH100, driver 590.12, VBIOS 96.00.A5.00.01", "driver 590.12 has published security holes, repaired in 590.48.01"},
+		{"nvidia-blackwell.cmw.json", "NVIDIA GB100, driver 575.32, VBIOS 97.00.88.00.0F", "driver 575.32 has published security holes"},
+		{"google-g4-gpu.json", "NVIDIA GB20X, driver 595.112.07, VBIOS 98.02.C4.00.02", "driver 595.112.07 has published security holes, repaired in 595."},
 	} {
 		rep, nonce := nvidiaSample(t, s.file)
 		r, ms := VerifyGPU(rep, Expect{Nonce: nonce})
@@ -106,7 +106,7 @@ func TestGPUReportSamples(t *testing.T) {
 		if !hasLine(r, "info", s.gpu) {
 			t.Errorf("%s: no line %q in %v", s.file, s.gpu, r.Checks)
 		}
-		for _, w := range []string{"NOT compared with the values NVIDIA publishes", "not checked for revocation", "or that it computed any answer"} {
+		for _, w := range []string{"NOT compared with the values NVIDIA publishes", "not checked for revocation", "or that it computed any answer", s.old} {
 			if !hasLine(r, "warn", w) {
 				t.Errorf("%s: no warning %q", s.file, w)
 			}
@@ -253,6 +253,11 @@ func (g *fakeGPU) report(nonce []byte) *attest.GPUReport {
 	op := append([]byte{gpuFWID, 0, 48, 0}, g.firmware...)
 	b = binary.LittleEndian.AppendUint16(b, uint16(len(op)))
 	b = append(b, op...)
+	return g.signed(b)
+}
+
+// signed is a report of these bytes, with the GPU's signature.
+func (g *fakeGPU) signed(b []byte) *attest.GPUReport {
 	h := sha512.Sum384(b)
 	r, s, err := ecdsa.Sign(rand.Reader, g.key, h[:])
 	if err != nil {
@@ -264,8 +269,8 @@ func (g *fakeGPU) report(nonce []byte) *attest.GPUReport {
 	return &attest.GPUReport{Report: append(b, sig...), Chain: g.chain}
 }
 
-// A GPU report inside a server's evidence: real SEV-SNP evidence, with a
-// report from a made-up GPU over the nonce the server would have asked it with.
+// A GPU's report put into genuine evidence of a server without one: a machine of AWS's with AMD SEV-SNP. Somebody
+// had it signed for the same request and the same measurements by a GPU of his own.
 func TestGPUReportInEvidence(t *testing.T) {
 	ev, nonce := load(t, "aws-snp")
 	gpu := newFakeGPU(t, "GB202 A01 GSP BROM")
@@ -275,26 +280,7 @@ func TestGPUReportInEvidence(t *testing.T) {
 	} else if hasLine(before, "ok", "GPU") || hasLine(before, "warn", "GPU") {
 		t.Fatal("a GPU line without a GPU report")
 	}
-	value, err := attest.Replay(make([]byte, 32), ev.Events)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ev.GPU = gpu.report(attest.GPUNonce(nonce, value))
-	r := Verify(ev, exp)
-	if !r.OK() || !hasLine(r, "ok", "made for this nonce and these measurements") || !hasLine(r, "warn", "or that it computed any answer") {
-		t.Fatalf("failed: %q, %v", failedChecks(r), r.Checks)
-	}
-	// later, for a receipt: with the evidence's own nonce
-	if r := Verify(ev, Expect{AnyNonce: true, Now: gpuTestNow, nvidiaRoots: gpu.roots}); !r.OK() {
-		t.Fatalf("any nonce: %q", failedChecks(r))
-	}
-	// made for the client's nonce, but not for these measurements
-	ev.GPU = gpu.report(attest.GPUNonce(nonce, make([]byte, 32)))
-	mustFailOnly(t, Verify(ev, exp), "these measurements")
-	ev.GPU = gpu.report(nonce)
-	mustFailOnly(t, Verify(ev, exp), "these measurements")
-	// NVIDIA's root, not the test's
-	ev.GPU = gpu.report(attest.GPUNonce(nonce, value))
-	exp.nvidiaRoots = nil
-	mustFailOnly(t, Verify(ev, exp), "certified by NVIDIA for a GPU")
+	ev.GPU = gpu.report(attest.GPUNonce(nonce, must(attest.Replay(make([]byte, 32), ev.Events))))
+	onlyFail(t, Verify(ev, exp), notThisMachines)
+	onlyFail(t, Verify(ev, Expect{AnyNonce: true, Now: gpuTestNow, nvidiaRoots: gpu.roots}), notThisMachines)
 }

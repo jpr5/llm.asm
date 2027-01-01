@@ -6,6 +6,7 @@ for byte: the GEMVs, the lists by expert, the GEMMs with and without a list,
 the Q6_K rows' conversion, the sum over a token's experts, the router.
 
   test_xmoe.py [gemv] [pair] [ip80] [gate] [bucket] [gemm] [whole] [cv] [sum] [rdots] [route]"""
+import functools
 import os
 import sys
 
@@ -135,9 +136,11 @@ def tiles(cnt, spare=0):
 
 def t_tiles(K, L, rng):
     ok = True
-    for E, most in [(8, 512), (8, 2048), (256, 2048), (6, 64), (128, 200), (256, 40), (32, 512), (100, 1), (3, 65)]:
+    for E, most in [(8, 512), (8, 2048), (256, 2048), (6, 64), (128, 200), (256, 40), (32, 512), (100, 1), (3, 65), (16, 2048)]:
         cnt = rng.integers(0, most + 1, E).astype(np.uint32)
         cnt[rng.integers(0, E, E // 3)] = 0
+        if E == 16:                                             # every list full
+            cnt[:] = most
         n = len(tiles(cnt)) + 1 + int(rng.integers(0, 70))
         mem = xemu.Memory()
         O = mem.zeros(4 * n + 64, 0xA5)
@@ -155,7 +158,7 @@ def t_gemv(K, L, rng):
     ok = True
     for typ, M, Kd, B, E, used, xmode, add in [
             ("q4", 9, 512, 1, 1, 1, 0, 0), ("q4", 18, 768, 3, 1, 1, 0, 1), ("q4", 5, 256, 2, 6, 3, 0, 0),
-            ("q4", 4, 512, 2, 4, 2, 1, 0), ("q5", 17, 768, 1, 1, 1, 0, 1), ("q5", 9, 512, 2, 5, 3, 1, 0), ("q6", 17, 768, 1, 1, 1, 0, 1), ("q6", 5, 512, 2, 5, 3, 1, 0)]:
+            ("q4", 4, 512, 2, 4, 2, 1, 0), ("q4", 3, 1280, 1, 1, 1, 0, 1), ("q4", 1, 1024, 1, 1, 1, 0, 0), ("q4", 2, 2816, 1, 3, 2, 0, 0), ("q5", 17, 768, 1, 1, 1, 0, 1), ("q5", 9, 512, 2, 5, 3, 1, 0), ("q6", 17, 768, 1, 1, 1, 0, 1), ("q6", 5, 512, 2, 5, 3, 1, 0)]:
         c = Case(L, rng, typ, M, Kd, B, E, used, xmode)
         mem = xemu.Memory()
         W, (Xq, Xs, Xu), R = mem.put(np.ascontiguousarray(c.g)), c.put_x(mem), mem.put(c.routes)
@@ -206,6 +209,31 @@ def t_pair(K, L, rng):
     return ok
 
 
+def t_embed(K, L, rng):
+    """a chunk's tokens, and the last one's id, as rows of a GGUF's Q6_K and Q8_0 embedding (its own blocks)"""
+    ok = True
+    for typ, V, Kd, B in (("q6kg", 7, 512, 3), ("q6kg", 5, 1280, 1), ("q80g", 6, 512, 3), ("q80g", 4, 768, 2)):
+        if typ == "q6kg":
+            g = XL.q6k_gguf(rng, V, Kd)
+            g.reshape(V, Kd // 256, 210)[0, 0, 192:208] = 0                     # a super-block of zeros
+            rows, w = g2a.q6k_rows(g.reshape(V, Kd // 256, 210)), np.ascontiguousarray(g).reshape(V, -1)
+            q, d = rows[:, :Kd].view(np.int8), rows[:, Kd:].copy().view("<f2")
+        else:
+            q, d = rng.integers(-128, 128, (V, Kd)).astype(np.int8), rng.uniform(1e-4, 1e-2, (V, Kd // 32)).astype(np.float16)
+            w = np.concatenate([d.view(np.uint8).reshape(V, -1, 2), q.view(np.uint8).reshape(V, -1, 32)], 2).reshape(V, -1)
+        want = (q.reshape(V, -1, 32).astype(np.float32) * d.astype(np.float32)[..., None]).astype(np.float32).reshape(V, Kd)
+        ids, mem = rng.integers(0, V, B).astype(np.uint32), xemu.Memory()
+        ids[0] = 0
+        W, Y, src = mem.put(w), mem.zeros(4 * (B + 1) * Kd, 0xA5), mem.put(np.concatenate([ids, np.zeros(16, np.uint32)]))
+        for mode in (1, 0):                                                     # (0: one token, its id the first of the state)
+            n = B if mode else 1
+            p = xemu.Params().q(0x160, W).q(0x168, Y).q(0x170, src).d(0x178, Kd).d(0x17c, w.shape[1]).d(0x180, mode)
+            K.launch("k_x_embed_" + typ, (Kd // 256, n, 1), 256, p.bytes(), mem)
+            ok &= xtest.report("embed %s K=%d, %d tokens, mode %d" % (typ, Kd, n, mode), mem.get(Y, np.float32, n * Kd), want[ids[:n]].ravel())
+            ok &= bool((mem.get(Y + 4 * B * Kd, np.uint8, 4 * Kd) == 0xA5).all())
+    return ok
+
+
 def t_ip80(K, L, rng):
     """GGUF Q8_0 rows into codes, then scales, where they are"""
     ok = True
@@ -246,7 +274,9 @@ def t_gemm(K, L, rng):
     ok = True
     for typ, M, Kd, B, E, used, xmode, add in [
             ("q4", 64, 256, 5, 1, 1, 0, 0), ("q4", 128, 768, 34, 1, 1, 0, 1), ("q4", 64, 512, 40, 3, 2, 0, 0),
-            ("q4", 64, 512, 18, 3, 2, 1, 0), ("q6", 64, 256, 5, 1, 1, 0, 1), ("q6", 64, 768, 40, 3, 2, 1, 0)]:
+            ("q4", 64, 512, 18, 3, 2, 1, 0), ("q6", 64, 256, 5, 1, 1, 0, 1), ("q6", 64, 768, 40, 3, 2, 1, 0),
+            ("q4", 128, 1280, 5, 1, 1, 0, 0), ("q4", 64, 1792, 35, 3, 2, 0, 1), ("q4", 128, 2560, 18, 1, 1, 0, 0), ("q4", 64, 1536, 9, 1, 1, 0, 0),
+            ("q4", 128, 2816, 3, 1, 1, 0, 0), ("q4", 128, 3840, 3, 1, 1, 0, 0), ("q4", 128, 4096, 3, 1, 1, 0, 0)]:
         c = Case(L, rng, typ, M, Kd, B, E, used, xmode)
         mem = xemu.Memory()
         w = c.g if typ == "q4" else q80_rows(c.g, Kd)
@@ -378,7 +408,7 @@ def t_whole(K, L, rng):
             ("q80", 64, 128, 5, 3, 1, 0, 0, 0), ("q80", 128, 192, 70, 2, 1, 1, 1, 0), ("q80", 192, 704, 150, 3, 2, 1, 0, 0),
             ("q80", 128, 512, 40, 4, 2, 0, 0, 0), ("q80", 64, 64, 33, 2, 1, 0, 0, 0), ("q80", 320, 320, 9, 2, 1, 1, 1, 0),
             ("q80", 192, 704, 70, 1, 1, 0, 0, 1), ("q80", 64, 192, 5, 1, 1, 0, 1, 1), ("q80", 128, 2112, 40, 1, 1, 0, 0, 1),
-            ("q80", 128, 256, 65, 1, 1, 0, 0, 1),
+            ("q80", 128, 256, 65, 1, 1, 0, 0, 1), ("q80", 128, 64, 9, 1, 1, 0, 0, 1), ("q80", 64, 2176, 64, 1, 1, 0, 1, 1), *[("q80", 64, 64 * i, 3, 1 + e, 1, 0, 0, 1 - e) for i in (3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 33, 35, 37, 39) for e in (0, 1)],
             ("q5", 64, 256, 5, 3, 1, 0, 0, 0), ("q5", 128, 512, 70, 2, 1, 0, 1, 0), ("q5", 192, 512, 150, 3, 2, 1, 0, 0), ("q5", 320, 768, 33, 2, 1, 0, 0, 0)]:
         if typ in ("q4", "q5"):
             c = Case(L, rng, typ, M, Kd, B, E, used, xmode)
@@ -391,6 +421,8 @@ def t_whole(K, L, rng):
         else:
             c = Case80(L, rng, M, Kd, B, E, used, xmode)
             w = c.w8
+        if xtest.other():
+            continue
         mem = Watched()
         W, (Xq, Xs, Xu) = mem.put(np.ascontiguousarray(w)), c.put_x(mem)
         ldy, rs = M + 8, w.shape[1]
@@ -548,7 +580,7 @@ def route_ref(L, l, used):
 
 def router_cases(L, rng):
     """(E, K, B, used, W, X, ldx, the logits)"""
-    for E, Kd, B, used in [(8, 256, 1, 3), (128, 512, 5, 8), (256, 256, 2, 8), (16, 768, 4, 4)]:
+    for E, Kd, B, used in [(8, 256, 1, 3), (128, 512, 5, 8), (256, 256, 2, 8), (16, 768, 4, 4), (64, 256, 2, 32)]:
         W = (rng.standard_normal((E, Kd)) / 8).astype(np.float32)
         W[5] = W[2]                                     # equal logits: the lower id first
         ldx = Kd + 32
@@ -600,13 +632,21 @@ def t_route(K, L, rng):
     return ok
 
 
-TESTS = {"gemv": t_gemv, "pair": t_pair, "ip80": t_ip80, "bucket": t_bucket, "tiles": t_tiles, "gemm": t_gemm, "q5s": t_q5s, "whole": t_whole, "cv": t_cv, "sum": t_sum,
+TESTS = {"embed": t_embed, "gemv": t_gemv, "pair": t_pair, "ip80": t_ip80, "bucket": t_bucket, "tiles": t_tiles, "gemm": t_gemm, "q5s": t_q5s, "whole": t_whole, "cv": t_cv, "sum": t_sum,
          "rdots": t_rdots, "gate": t_gate, "route": t_route}
+GROUPS = TESTS
 F64 = ("gate", "route")                                 # binary64 kernels
+SHARES = {"whole": 5}      # (xtest.other)
+
+
+@functools.lru_cache(None)
+def kern():
+    """the image, once: audit_exact.py makes it ahead of its processes, one for each group"""
+    return xtest.kernels(SRC)
 
 
 def main(names=()):
-    K, L = xtest.kernels(SRC), xtest.ref()
+    K, L = kern(), xtest.ref()
     ok = True
     for name in names or sys.argv[1:] or list(TESTS):
         ok &= TESTS[name](K, L, np.random.default_rng(7))

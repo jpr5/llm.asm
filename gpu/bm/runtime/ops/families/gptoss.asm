@@ -8,6 +8,7 @@
 ; scaling comes from the file (prog.asm rope_yarn). docs/EXACT.md "gpt-oss".
 ; ============================================================================
 %include "opg.inc"
+%include "families/steered.inc"
 
 family gptoss 1
 arch "gpt-oss"
@@ -21,7 +22,7 @@ u32 nlayer = meta(@block_count)
 u32 nh     = meta(@attention.head_count)
 u32 nkv    = meta_or(@attention.head_count_kv, nh)
 u32 hd     = meta_or(@attention.key_length, dim / nh)
-u32 win    = meta(@attention.sliding_window)
+u32 win    = min(meta(@attention.sliding_window), 1 << 20)     ; (longer than any context: the kernels count with 32 bits and a sign)
 f32 eps    = metaf(@attention.layer_norm_rms_epsilon)
 f32 theta  = metaf_or(@rope.freq_base, 10000.0)
 u32 nexp   = meta(@expert_count)
@@ -98,14 +99,15 @@ graph forward
     rope_kv in=qkv out=qkv qnorm=in_norm[L] knorm=in_norm[L] bq=bq[L] bk=bk[L] bv=bv[L] kcache=kc vcache=vc cos=rp sin=rp nh=nh nkv=nkv hdim=hd kvstride=MAXSEQ*hd*kvb scale=scale eps=eps flags=6
     attention in=qkv out=att qnorm=in_norm[L] knorm=in_norm[L] kcache=kc vcache=vc cos=rp sin=rp nh=nh nkv=nkv hdim=hd kvstride=MAXSEQ*hd*kvb scale=scale eps=eps flags=2 k=qd window=(L % 2) ? 0 : win sink=snk[L]
     matmul w=wo[L] in=att out=ao m=dim k=qd
-    add_bias in=ao out=x w=bo[L] k=dim add=1
+    into_x 3, xn, add_bias in=ao w=bo[L] k=dim
     norm in=x out=xn weight=ffn_norm[L]|pa_norm eps=eps k=dim m=dim
     moe_route in=xn out=rt w=wrouter[L] m=nexp k=dim used=nused flags=1 bias=brouter[L]
 %ifdef METAL
-    moe_glu in=xn in2=rt out=x a3=eh a4=ed a5=mp w=wge[L] w1=wue[L] w2=wde[L] m=eff k=dim used=nused nexp=nexp add=1 act=1 bg=bge[L] bu=bue[L] bd=bde[L]
+    into_x 2, ao, moe_glu in=xn in2=rt a3=eh a4=ed a5=mp w=wge[L] w1=wue[L] w2=wde[L] m=eff k=dim used=nused nexp=nexp act=1 bg=bge[L] bu=bue[L] bd=bde[L]
 %else
-    moe_glu in=xn in2=rt out=x a4=ed w=wge[L] w1=wue[L] w2=wde[L] m=eff k=dim used=nused nexp=nexp add=1 act=1 bg=bge[L] bu=bue[L] bd=bde[L]
+    into_x 2, ao, moe_glu in=xn in2=rt a4=ed w=wge[L] w1=wue[L] w2=wde[L] m=eff k=dim used=nused nexp=nexp act=1 bg=bge[L] bu=bue[L] bd=bde[L]
 %endif
+    after_layer
   end
 end
 

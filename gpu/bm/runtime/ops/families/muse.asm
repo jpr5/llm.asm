@@ -13,6 +13,7 @@
 ; kernels/sm86/muse_rows.inc.
 ; ============================================================================
 %include "opg.inc"
+%include "families/steered.inc"
 
 family muse 1
 arch "muse-glimmer"
@@ -26,7 +27,7 @@ u32 nlayer = meta(@block_count)
 u32 nh     = meta(@attention.head_count)
 u32 nkv    = meta(@attention.head_count_kv)
 u32 hd     = meta(@attention.key_length)
-u32 win    = meta(@attention.sliding_window)
+u32 win    = min(meta(@attention.sliding_window), 1 << 20)     ; (longer than any context: the kernels count with 32 bits and a sign)
 ; bit L: layer L has the window
 u32 swa    = meta(@attention.sliding_window_pattern)
 u32 ff     = meta(@feed_forward_length)
@@ -69,7 +70,7 @@ check meta_or(@attention.value_length, hd) == hd && meta_or(@rope.dimension_coun
       meta_or(@attention.value_length_swa, hd) == hd && meta_or(@rope.dimension_count_swa, hd) == hd && \
       meta_or(@attention.shared_kv_layers, 0) == 0 && meta_or(@embedding_length_per_layer_input, 0) == 0 && meta_or(@expert_count, 0) == 0 && \
       nh > 0 && nkv > 0 && nkv <= nh && nh % nkv == 0 && hd > 0 && hd % 2 == 0 && hd <= 512 && qd <= 32768 && dim > 0 && dim <= 32768 && \
-      ff > 0 && ff <= 65536 && nlayer <= 64 && count(@attention.sliding_window_pattern) == nlayer
+      ff > 0 && ff <= 65536 && win > 0 && nlayer <= 64 && count(@attention.sliding_window_pattern) == nlayer
 
 u32 vocab  = rows(emb)
 
@@ -89,29 +90,43 @@ state vc   kvd * kvb * (((swa >> L) % 2) ? ring(win) : MAXSEQ)
 rope  rs   static theta=theta dims=hd
 rope  r1   static theta=theta dims=hd rot=0
 
+; the gate on the attention's output: an op of its own, or on Metal the attention's
+%ifdef METAL
+%define MU_GATE in2=g
+%define MU_FLAGS 18
+%else
+%define MU_GATE
+%define MU_FLAGS 2
+%endif
+
 graph forward
-  embed w=emb out=y k=dim
+  embed w=emb out=y k=dim metal_too(xcv=1)
   norm_mul in=y out=x eps=eps c=1.0 k=dim m=dim
   for L in nlayer
     norm in=x out=xn weight=in_norm[L] eps=eps k=dim m=dim
-    matmul w=wq[L] w1=wk[L] w2=wv[L] in=xn out=qkv k=dim ldy=qkvd
-    matmul w=wg[L] in=xn out=g m=qd k=dim
+    ; (xcv=: exact mode's rows on Metal, which reads the file in place: docs/EXACT.md's table.  q, k, v and the gate are one
+    ; matrix: Q4_K rows when all four are Q4_K, else Q8_0 rows)
+    matmul w=wq[L] w1=wk[L] w2=wv[L] in=xn out=qkv k=dim ldy=qkvd metal_too(xcv=(typeof(wq[L]) == 12 && typeof(wk[L]) == 12 && typeof(wv[L]) == 12 && typeof(wg[L]) == 12) ? 1 : 7)
+    matmul w=wg[L] in=xn out=g m=qd k=dim metal_too(xcv=(typeof(wq[L]) == 12 && typeof(wk[L]) == 12 && typeof(wv[L]) == 12 && typeof(wg[L]) == 12) ? 1 : 7)
     ; flags: q and k normed (1), adjacent pairs (32), FP16 KV (2, fast)
     if (swa >> L) % 2
       rope_kv in=qkv out=qkv qnorm=q_norm[L] knorm=k_norm[L] kcache=kc vcache=vc cos=rs sin=rs nh=nh nkv=nkv hdim=hd kvstride=ring(win)*hd*kvb scale=scale eps=eps flags=35 window=win
-      attention in=qkv out=att kcache=kc vcache=vc nh=nh nkv=nkv hdim=hd kvstride=ring(win)*hd*kvb scale=scale eps=eps flags=2 k=qd window=win
+      attention in=qkv MU_GATE out=att kcache=kc vcache=vc nh=nh nkv=nkv hdim=hd kvstride=ring(win)*hd*kvb scale=scale eps=eps flags=MU_FLAGS k=qd window=win
     else
       rope_kv in=qkv out=qkv qnorm=q_norm[L] knorm=k_norm[L] kcache=kc vcache=vc cos=r1 sin=r1 nh=nh nkv=nkv hdim=hd kvstride=MAXSEQ*hd*kvb scale=scale eps=eps flags=35
-      attention in=qkv out=att kcache=kc vcache=vc nh=nh nkv=nkv hdim=hd kvstride=MAXSEQ*hd*kvb scale=scale eps=eps flags=2 k=qd
+      attention in=qkv MU_GATE out=att kcache=kc vcache=vc nh=nh nkv=nkv hdim=hd kvstride=MAXSEQ*hd*kvb scale=scale eps=eps flags=MU_FLAGS k=qd
     end
+%ifndef METAL
     sgate in=att in2=g out=att m=qd k=qd
-    matmul w=wo[L] in=att out=y m=dim k=qd
-    norm_add in=y out=x weight=pa_norm[L] eps=epsp k=dim m=dim
+%endif
+    matmul w=wo[L] in=att out=y m=dim k=qd metal_too(xcv=3)
+    norm_into_x 3, xn, in=y weight=pa_norm[L] eps=epsp k=dim m=dim
     norm in=x out=xn weight=ffn_norm[L] eps=eps k=dim m=dim
-    matmul w=wgate[L] w1=wup[L] in=xn out=gu k=dim
+    matmul w=wgate[L] w1=wup[L] in=xn out=gu k=dim metal_too(xcv=(typeof(wgate[L]) == 12 && typeof(wup[L]) == 12) ? 1 : 7)
     swiglu in=gu in2=up out=gu m=ff k=ff ldy=2*ff
-    matmul w=wdown[L] in=gu out=y m=dim k=ff
-    norm_add in=y out=x weight=pf_norm[L] eps=epsp k=dim m=dim
+    matmul w=wdown[L] in=gu out=y m=dim k=ff metal_too(xcv=CHUNK ? 3 : 1)
+    norm_into_x 2, xn, in=y weight=pf_norm[L] eps=epsp k=dim m=dim
+    after_layer
   end
 end
 

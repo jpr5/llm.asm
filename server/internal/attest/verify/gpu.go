@@ -32,6 +32,7 @@ import (
 	"time"
 
 	"llm-asm/server/internal/attest"
+	"llm-asm/server/internal/nvdriver"
 )
 
 // NVIDIA Device Identity CA, the root of every NVIDIA device's certificates
@@ -327,6 +328,9 @@ func checkGPU(r *Result, rep *attest.GPUReport, nonce []byte, nonceIs string, ex
 	good = r.add(bytes.Equal(g.nonce, nonce), "GPU report made for %s", nonceIs) && good
 	good = r.add(certNamesFirmware(leaf, g.opaque[gpuFWID]), "GPU report comes from the firmware the key was made for") && good
 	r.note("info", "GPU: NVIDIA %s, driver %s, VBIOS %s (as the report says)", chip, g.text(gpuDriverVersion), g.vbios())
+	if old := nvdriver.Old(g.text(gpuDriverVersion)); old != "" {
+		r.note("warn", "%s", old)
+	}
 	if exp.GPUReference != nil {
 		if good { // else what follows would be about somebody's bytes
 			r.Checks = append(r.Checks, exp.GPUReference.CheckGPU(gpuFacts(g, path, chip, exp.Now))...)
@@ -364,7 +368,15 @@ func verifyGPU(r *Result, ev *attest.Evidence, exp Expect) {
 		what = "this nonce and receipt, and these measurements"
 	}
 	checkGPU(r, ev.GPU, attest.GPUNonceOver(signed, value), what, exp)
+	if p := ev.Platform; p != nil && (p.HasTDQuote() || p.Type == "sev-snp" || p.Type == attest.PlatformAzureSNP) {
+		maker := "AMD"
+		if p.HasTDQuote() {
+			maker = "Intel"
+		}
+		r.note("info", "two makers' words for one server and one request: %s's for the VM, NVIDIA's for the GPU, whose report %s signed for", maker, maker)
+	}
 	if ev.Kind == attest.KindBareMetal || len(ev.GPU.Session) > 0 {
+		r.gpuJudged = true
 		r.add(checkGPUSession(ev, exp), "the GPU that signed the report has the other end of this start's session: "+
 			"it signed the key exchange that is measured in the VM's PCR %d", ev.PCR)
 		if path, _, err := gpuSigner(ev.GPU.Chain, exp.nvidiaRoots, exp.Now); err == nil {
@@ -414,4 +426,24 @@ func VerifyGPU(rep *attest.GPUReport, exp Expect) (*Result, []GPUMeasurement) {
 		return r, nil
 	}
 	return r, g.measurements
+}
+
+// checkSigned: the platform signed for this nonce (or receipt), and, if a GPU's report is in the evidence, for this
+// report. form says where, with a %s for what. The no-OS image isn't meant: there the GPU's session is measured, and
+// the report's key has to be the session's (checkGPUSession).
+func checkSigned(r *Result, got []byte, ev *attest.Evidence, exp Expect, form string) {
+	want, what := exp.signed()
+	if ev.GPU == nil || ev.Kind == attest.KindBareMetal {
+		if !bytes.Equal(got, want) && ev.Kind != attest.KindBareMetal {
+			what += " (it is for another request, or a GPU's report was taken out)"
+		}
+		r.add(bytes.Equal(got, want), form, what)
+		return
+	}
+	if bytes.Equal(got, want) { // the nonce alone: Verify says what that means for the GPU
+		r.add(true, form, what)
+		return
+	}
+	r.gpuJudged = true
+	r.add(bytes.Equal(got, attest.WithGPU(exp.Nonce, ev.GPU)), form, what+" and the GPU's report")
 }

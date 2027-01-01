@@ -15,6 +15,7 @@ the engine needs as, ld and python3, no NASM.  They are checked in:
 
     python3 gpu/arm64/gen.py            writes them (needs nasm)
     python3 gpu/arm64/gen.py --check    says whether they are what the sources give
+    python3 gpu/arm64/gen.py --names    says whether the engine has every function that rows120.s names (needs nothing built)
     python3 gpu/arm64/gen.py --unpack DIR    pack120.xz's files and chips.s, for a build
 """
 import hashlib
@@ -37,6 +38,16 @@ FAMILIES = (0, 1, 2)                    # rows of any family, and of the dense Q
 # are 256 wide; the experts have newer rows, moe120_rows.inc): pack.s has no writers for them
 OTHERS = {"a_xgm", "q_xgm6", "a_xwv", "x_mg", "a_x35_glu1q8", "a_x35_glubq8", "a_x_rope35", "a_x_attn35", "a_x4_mg",
           "a_x4_idx", "a_x4_att", "a_x4_att_c", "a_q4_att", "a_q4_att_p"}         # (Qwen4 past 2,048 positions)
+# rows that this engine has no use for: those that make Gemma 4 12B and 31B faster (gemma120_rows.inc: the same bytes without), steering's, and one token
+# after a long prompt with its positions shared out (long120_rows.inc, qwen35_rows.inc), which it has no writers for; and those for the heads of 64 of
+# Llama, Granite, Qwen2.5 and SmolLM2 (heads120_rows.inc), whose files it doesn't serve; and mixtures in more mixes of types than its moe.s reads
+# (mixes_rows.inc): it refuses those files
+NOT_HERE = ("p_gm_mix_120", "p_gm_mixn_120", "p_gm_mix_168", "p_gm_mixn_168", "p_gm_att1_512_16", "p_x_steer",
+            "p_hl_pair", "p_hl_pair_b", "p_gl_512", "p_hl_256_4", "p_hl_256_2",
+            # of files that it doesn't serve: Nemotron's Q8_0 experts, E2B's and E4B's per-layer inputs
+            "p_nh_ml_few", "p_nh_ml_glu", "a_gm_ple_in", "a_gm_ple_gate",
+            "p_h_rope_b_d", "p_h_rope_p_d", "p_h_att_b_d", "p_h_att_t_d", "p_h_att_c_d", "p_h_att_d64", "p_h_k128_d", "p_h_mm_d", "p_k256_d",
+            "p_mix", "p_mix_grp", "p_mix_ge")
 PROGRAMS = ["qwen3", "qwen35", "gptoss", "qwen35moe", "qwen4", "nemotronmoe", "nemotronh", "gemma4"]
 CHIP_FAMILIES = ["qwen3", "qwen35", "gptoss", "qwen35moe", "qwen4", "nemotronmoe", "nemotronh", "gemma4"]        # the bits of chips.s
 PM_FAST, PM_EXACT, PM_XTEST, ROW = 1, 2, 4, 96
@@ -85,6 +96,7 @@ MOE = ((14, 0, 1, 1, "k_x_rdots", 136, 0x400, 128, "a_xmr", "p_xmr", 1, 3),
        (9, 8, 0, 0, "k_x_ip_q80", 24, 0x2400, 256, "a_x35_ip", "p_x35_ip", 3, 1),
        (1, 8, 0, 1, "k_x_embed_q80", 72, 0x400, 256, "a_x_embed", "p_x_k256", 3, 3),
        (3, 8, 0x40, 1, "k_x_gr_q80", 88, 0x400, 128, "a_xwv", "p_x35_mv", 3, 1),
+       (3, 8, 0x40, 1, "k_fx_q80", 244, 0x8000, 128, "a_xgw", "p_fx_mm_q", 3, 2),
        (3, 8, 0x40, 1, "k_x_gs_q80", 240, 0x12000, 256, "a_xgs", "p_x35_mm", 3, 2),
        (13, 8, 0x40, 0x40, "k_x_gr_q80", 88, 0x400, 128, "a_x35_glu1q8r", "p_x35_glu1", 3, 1),
        (13, 8, 0x40, 0x40, "k_x_gs_q80", 240, 0x12000, 256, "a_x35_glubq8s", "p_x35_glub", 3, 2))
@@ -94,7 +106,8 @@ NEMO = ((2, ANY, 1, 1, "k_x_norm", 56, 0x400, 32, "a_x_norm", "p_nh_norm", ANY, 
         (9, ANY, 1, 0x40, "k_x_quant", 56, 0x400, 256, "a_x_quant", "p_nh", ANY, 3),
         (3, 8, 0x40, 1, "k_x_gd_q80", 254, 0x12000, 256, "a_xgs", "p_nh_gs", 0, 2),
         (5, ANY, 1, 1, "k_g_attn_128", 128, 0xC000, 256, "a_gm_attnf", "p_nh_attf", ANY, 2))
-# And for Gemma 4 26B-A4B in Unsloth's types: all but RoPE and attention, which are the x86-64 engine's on the FP16 cache.
+# And for Gemma 4 26B-A4B in Unsloth's types: all but RoPE and attention, which are the x86-64 engine's on the FP16 cache.  Its
+# Q4_K matrices, and the Q6_K ones that upstream's tiles of 128 rows don't fit, on exact mode's kernels too, as in gemma120_rows.inc
 # MINE's columns, the op that a row does as well; the last four rows of the attention: what takes a window, too (PM_WINDOW)
 GEMMA = (*((*r, 0, 1, 1) for r in (
              (1, 8, 0, 1, "k_x_embed_q80", 72, 0x400, 256, "a_x_embed", "p_gm_k256", 0, 3),
@@ -103,7 +116,9 @@ GEMMA = (*((*r, 0, 1, 1) for r in (
              (27, ANY, 1, 0x40, "k_x_geglu", 56, 0x400, 256, "a_x_swiglu", "p_gm_glu", ANY, 3),
              (3, 8, 0x40, 1, "k_x_gr_q80", 88, 0x400, 128, "a_xwv", "p_gr_few_g", 0, 3),
              (3, 8, 0x40, 1, "k_fx_q80", 244, 0x8000, 128, "a_xgw", "p_fx_mm_g", 0, 2),
-             (3, 8, 0x40, 1, "k_x_gs_q80", 240, 0x12000, 256, "a_xgs", "p_h_gs_g", 0, 2))),
+             (3, 8, 0x40, 1, "k_x_gs_q80", 240, 0x12000, 256, "a_xgs", "p_h_gs_g", 0, 2),
+             (3, 12, 0x40, 1, "k_x_gs_q4k", 240, 0x12000, 256, "a_xgs", "p_x_mm_g", 0, 2),
+             (3, 14, 0x40, 1, "k_x_gr_q6k", 96, 0x400, 128, "a_xwv", "p_x_mm_odd_g", 0, 2))),
          *((39, ANY, 1, 0x4100 if fuse else 0x41, "k_x_norm_mix%d" % n, 104, 0x6400, 512, "a_gm_mix", "p_gm_mix%s%d" % ("n" if fuse else "", n), ANY, 2, fuse, 1, 1)
            for fuse in (2, 0) for n in (2, 1)),
          *((*r, 0, 1, 0x101) for r in (
@@ -128,6 +143,22 @@ INT8 = ((9, ANY, 1, 0x18, "k_quant_q8_xs_batch", 48, 0x400, 256, "i_quant", 0, A
         *((3, wt, 0x10, 1, "k_kq%s_imma_128" % n, regs, shared, 256, "i_gemm", "pi_gemm", layout, 2, 0, fam) for wt, n, regs, shared, layout, fam in (
             (12, "4", 232, 0xD000, 0, 1), (14, "6", 248, 0xD400, 0, 1), (12, "4", 232, 0xD000, 5, 2), (14, "6", 248, 0xD400, 5, 2), (13, "5g", 248, 0xD000, 1, 2))),
         (5, ANY, 1, 1, "k_att128f", 154, 0x4400, 256, "i_att", "p_head_128", ANY, 2, 0, 1))
+# One written token of Qwen's mixtures in fast mode (g_one, moe.s: ONE_TOKEN), ahead of the others; exact mode's of these are the
+# x86-64 pack's (p_*_nw).  MINE's columns
+ONE = ((15, 23, 0x40, 1, "k_fx_ge_iq4xs", 108, 0x400, 128, "x_mgre", "p_x4_mg_gr_nw", 1, 3),
+       (15, 12, 0x40, 1, "k_x_ge_q4kg", 96, 0x400, 128, "x_mgre", "p_xmg_few_nw", 1, 3),
+       (14, 0, 1, 1, "k_x_rdots_1", 136, 0x400, 64, "a_gm_route_1", "p_xmr_1_nw", 1, 1),
+       (16, 0, 1, 1, "k_x_gate_add1", 192, 0x400, 256, "a_x35_ga", "p_x35_ga1_nw", 1, 1),
+       (3, 8, 0x40, 1, "k_x_ge_q80", 88, 0x400, 128, "a_xwv_ev", "p_x35_mv_nw", 3, 1),
+       (13, 8, 0x40, 0x40, "k_x_ge_q80", 88, 0x400, 128, "a_x35_glu1e", "p_x35_glu1_nw", 3, 1),
+       (3, 14, 0x40, 1, "k_x_ge_q6k", 96, 0x400, 128, "a_xwv_ev6", "p_q6_short_nw", 5, 1))
+# A prompt of Qwen's mixtures in fast mode (g_tiles, moe.s: IN_TILES): the router, F32 ssm_alpha and ssm_beta and the 8-bit rows
+# by kernels that read a row once for many products or have 32 values a lane; exact mode's rows are the x86-64 pack's (p_*_nb).  MINE's columns
+TILED = ((14, 0, 1, 1, "k_x_rdots_c", 240, 0x400, 128, "a_gm_route_c", "p_xmr_c_nb", 1, 2),
+         (3, 0, 1, 1, "k_x_rdots_c", 240, 0x400, 128, "a_x35_dotc", "p_x35_dotc_nb", 1, 2),
+         (9, ANY, 1, 0x40, "k_x_quant_l", 126, 0x400, 128, "a_xe_quant", "p_xe_quant_nb", ANY, 2))
+# What says that a program's branches run side by side (serves(lane); no launch is made with it), for both modes
+LANE = (40, ANY, 1, 1, "k_x_quant", 56, 0x400, 256, "a_x_quant", "p_lanes", ANY, 3, 0, 2, 3)
 NOT_FAST = ("q_rows_", "q_sgu_", "q4_") # those kernels' other writers: a file with experts, Qwen4
 FAST_ALSO = ("k_x_argmax_p1",)          # exact mode's, in fast rows too
 UNDER_TEST = ("k_x_attn_p",)       # kernels whose rows are taken along though they are only under test (new120_rows.inc)
@@ -268,7 +299,7 @@ def pack():
                         os.path.join(d, "kq_macros.inc")], check=True)
         inc = ["-I%s/" % d] + ["-I%s/" % p for p in (OPS, PACK, os.path.join(ROOT, "00-engine/kernels/sm86/dense"),
                                      os.path.join(ROOT, "00-engine/kernels/sm86/qwen35-moe"), os.path.join(ROOT, "gpu/upstream/shared"))]
-        subprocess.run([NASM, "-Werror", "-f", "elf64", "-DSASS_SM120", *inc, "-o", o, os.path.join(PACK, "ops_pack.asm")], check=True, cwd=d)
+        subprocess.run([NASM, "-Werror", "-f", "elf64", "-DSASS_SM120", "-DOPS_MTP", *inc, "-o", o, os.path.join(PACK, "ops_pack.asm")], check=True, cwd=d)
         x = Obj(o)
     (sec, a), (_, b) = x.index("pack_code_start"), x.index("pack_code_end")
     image = x.data(sec)[a:b]
@@ -288,16 +319,23 @@ def pack():
     end = x.index("pack_table_end")[1]
     table, rel = x.data(dsec), x.relocs(".data")
     first, rows, used, numbers = [], [], set(), {}
+    q5 = 0
     for r in range(t, end, ROW):
         f = struct.unpack_from("<6IQ4IQQQ6I", table, r)
         mode, fam = f[4], f[17]
         kernel, args, shape, pred = (rel.get(r + k) for k in (24, 48, 56, 64))
-        if (pred or "").endswith(("_nb", "_nb_g", "_nw")):     # for cards that have run them (x_newb, x_neww), and a Spark's GPU never takes them
+        if (pred, kernel) == ("p_mix", "k_x_gv_q5kg") and f[0] == 15:  # (mixes_rows.inc: OP_MOE_GLU in Q5_K, as many tokens as come; here for one)
+            f, pred, q5 = (*f[:16], 1, *f[17:]), "p_x5_mg", q5 + 1
+        if pred in NOT_HERE or args in NOT_HERE:
             continue
+        if (pred or "").endswith(("_nb", "_nb_g", "_g_nw", "p_gm_gr_nw", "p_lanes_nw")) and pred not in {r[9] for r in TILED}:     # for cards that have run them (x_newb), and a Spark's GPU never takes them
+            continue                        # (p_*_nw: g_one, TILED's: g_tiles)
         if (pred or "").endswith("_n"):     # for the GPUs that have run the kernel (x_new, exact_moe_args.inc): a Spark's has
             pred = pred[:-2]
         if kernel == "k_x_dot_f32g" and mode == PM_XTEST:       # f32 alpha and beta: the x86-64 pack's under test alone, as no
             mode = PM_EXACT | PM_XTEST                          # card of its has read such a file; here in exact mode
+        if pred == "p_x5_mg":                                   # experts in Q5_K, one token: the guessing layer of Unsloth's Qwen4 files.
+            mode, args = PM_EXACT, "x_mgr"                      # (a prompt's rows have no such kernel, so no model's own layers run by it)
         four = args not in OTHERS and ((args or "").startswith(("a_x4_", "q4_")) or (pred or "").startswith("p_x4_"))
         if mode & PM_EXACT and four:        # Qwen4's streams, table and experts: fast mode takes exact mode's kernels
             mode |= PM_FAST
@@ -317,11 +355,14 @@ def pack():
                         *f[:4], mode, f[5], kernel, *f[7:11], args, shape or 0, pred or 0, *f[14:20]))
         used |= {n for n in (args, shape, pred) if n}
         numbers.setdefault(kernel, f[7:10])
-    ahead = []
-    for op, wt, reads, writes, kernel, regs, shared, block, args, pred, layout, many, *more in INT8 + MINE + MOE + tuple((*r, 0, 1, 1) for r in NEMO) + GEMMA:
+    if q5 != 1:                             # (without it the guessing layer of Unsloth's Qwen4 files is left out, and a start says so in a line alone)
+        raise SystemExit("gen.py: %d rows for a token's experts in Q5_K (p_x5_mg), not one: what do mixes_rows.inc's rows name now?" % q5)
+    ahead, one = [], {r[8:10] for r in (*ONE, *TILED, LANE)}
+    numbers["k_fx_ge_q5kg"] = 100, 0x400, 128                   # (x_mgre's own launch)
+    for op, wt, reads, writes, kernel, regs, shared, block, args, pred, layout, many, *more in INT8 + (LANE,) + tuple((*r, 0, 2, 1) for r in ONE + TILED) + MINE + MOE + tuple((*r, 0, 1, 1) for r in NEMO) + GEMMA:
         fuse, fam, mode = (*more, FTEST)[:3] if more else (0, 2, 1)
         split = 17 if kernel.startswith("k_fx_") else 26 if kernel.startswith(("k_x_gs_", "k_x_gd_", "k_g_attn_", "k_g_attn1_512", "k_x_norm_mix")) else 0
-        (rows if mode == 1 and fam == 2 else first if mode & 1 else ahead).append("        .word   %d, 0x%x, 0x%x, 0x%x, 0x%x, 0\n        .quad   KO_%s\n        .word   %d, 0x%x, %d, 1\n"
+        (ahead if (args, pred) in one else rows if mode == 1 and fam == 2 else first if mode & 1 else ahead).append("        .word   %d, 0x%x, 0x%x, 0x%x, 0x%x, 0\n        .quad   KO_%s\n        .word   %d, 0x%x, %d, 1\n"
                     "        .quad   %s, 0, %s\n        .word   %d, 0x%x, 0x%x, %d, %d, 0" % (
                         op, wt, reads, writes, mode, kernel, regs, shared, block, args, pred, fuse, layout, many, fam, split))
     hsec, h = x.index("pack_hold_ops")
@@ -335,7 +376,7 @@ def pack():
         if rel[r + 24] == "cv_bf16q":       # Gemma 4 E2B's and E4B's alone, which this engine has no rows for
             continue
         o.append("        .word   %d, %d, %d, %d, %d, %d\n        .quad   %s" % (*struct.unpack_from("<6I", table, r), rel[r + 24]))
-    o += ["pack_layouts_end:", "pack_hold_ops:  .word 0x%x" % struct.unpack_from("<I", x.data(hsec), h)[0],
+    o += ["pack_layouts_end:", "        .balign 8\npack_hold_ops:  .quad 0x%x" % struct.unpack_from("<Q", x.data(hsec), h)[0], *cards(), *look_cards(),
           '        .section .note.GNU-stack, "", %progbits']
     k = ["// kernels120.inc -- written by gen.py; do not edit.  Where each kernel starts in the image."]
     k += ["        .equ    KO_%s, 0x%x" % (n, v) for n, v in sorted(kernels.items(), key=lambda p: p[1])]
@@ -343,11 +384,51 @@ def pack():
     for name in ("exact_args.inc", "exact_q35_args.inc", "exact_moe_args.inc", "moe_lists_args.inc", "heads_args.inc", "exact_q4_args.inc",
                  "mamba_args.inc", "nmoe_args.inc", "gemma_args.inc", "moe_fast_args.inc"):
         with open(os.path.join(PACK, name)) as f:
-            for n, *v in re.findall(r"^(?:\.\w+:)?\s*QNEW (k_(?:x|fx)_\w+), *(\d+), *(\w+), *(\d+), *\w+, *0", f.read(), re.M):
+            for n, *v in re.findall(r"^(?:\.\w+:)?\s*QNEW (k_(?:x|fx)_\w+|k_gm_tiles), *(\d+), *(\w+), *(\d+), *\w+, *0", f.read(), re.M):
                 numbers.setdefault(n, [int(x, 0) for x in v])
     k += ["// Their registers, shared memory and block"]
     k += ["        .equ    KR_%s, %d\n        .equ    KS_%s, 0x%x\n        .equ    KB_%s, %d" % (n, v[0], n, v[1], n, v[2]) for n, v in sorted(numbers.items())]
     return "\n".join(o) + "\n", "\n".join(k) + "\n", image
+
+
+def missing(rows):
+    """the functions that rows120.s names and no source of the engine has: with one, the engine doesn't link.  (Some come from a
+    macro that is given the name, or the name without its _nw or _nb)"""
+    words = set()
+    for name in os.listdir(HERE):
+        if name.endswith(".s") and name != "rows120.s":
+            with open(os.path.join(HERE, name)) as f:
+                words |= set(re.findall(r"\w+", re.sub(r"//.*", "", f.read())))
+    names = {n for line in re.findall(r"^\s*\.quad\s(.*)", rows, re.M) for n in re.findall(r"\b[a-zA-Z_]\w*", line) if not n.startswith("KO_")}
+    return sorted(n for n in names if n not in words and re.sub("_n[wb]$", "", n) not in words)
+
+
+def cards():
+    """cards120: runtime/ops/cards120.inc's rows; cards_known: cards.inc's, which say which card this is"""
+    with open(os.path.join(OPS, "cards120.inc")) as f:
+        rows = re.findall(r"^    dd (\d+), (\d+), (\w[\w |]*?) *(?:; (.*))?$", f.read(), re.M)
+    if not rows or rows[-1][:3] != ("0", "0", "0"):
+        raise SystemExit("gen.py: cards120.inc's rows don't end with zeros")
+    with open(os.path.join(OPS, "cards.inc")) as f:
+        text = f.read()
+    names = dict(re.findall(r"^%define (CARD_\w+) +(\d+)$", text, re.M))
+    known = [r for r in re.findall(r"^    %1 (CARD_\w+), +(0x\w+), (\d+), +(\d+)", text, re.M) if r[0] in names]       # (a V100's name isn't a plain number: no Blackwell)
+    if "CARD_SPARK" not in [r[0] for r in known]:
+        raise SystemExit("gen.py: cards.inc has no DGX Spark")
+    return ["// Blackwell's cards (cards120.inc): the card (cards.inc), tokens of a mixture's prompt at once, CARD_*", "        .include \"ops.inc\"", "        .balign 4", "        .globl  cards120", "cards120:"] + [
+        "        .word   %s, %s, %s%s" % (*r[:3], "          // " + r[3] if r[3] else "") for r in rows] + [
+        "// which card this is (cards.inc): its name, the chip, its SMs, MiB of memory at least", "        .globl  cards_known", "cards_known:"] + [
+        "        .word   %s, %s, %s, %s" % (names[r[0]], *r[1:]) for r in known] + ["        .word   0"]
+
+
+def look_cards():
+    """look_cards: runtime/ops/look_cards.inc's lines for Blackwell's cards that say 1"""
+    with open(os.path.join(OPS, "look_cards.inc")) as f:
+        rows = re.findall(r"^    dd '(....)', (\d+), ([01]) +; (.*)$", f.read(), re.M)
+    if len(rows) < 2 or not any(r[0] == "sm12" for r in rows):
+        raise SystemExit("gen.py: look_cards.inc has other lines than this reads")
+    return ["// Blackwell's cards that look at a prompt's rows (look_cards.inc, cards.inc)", "        .globl  look_cards", "look_cards:"] + [
+        "        .word   %s          // %s" % (n, name) for pack, n, on, name in rows if pack == "sm12" and on == "1"] + ["        .word   0"]
 
 
 def program(name):
@@ -395,15 +476,16 @@ def exact_version():
         return f.read().strip()
 
 
-def proofs(version):
-    """gpu/chips.tsv -> its chips; (chip, family) -> the kernels whose bytes today did not run right there, [] when all did"""
+def proofs(kernels):
+    """gpu/chips.tsv -> its chips; (chip, family) -> the kernels whose bytes today did not run right there, [] when all did.
+    kernels: sm120-exact-VERSION, or sm120-fast"""
     now, known, ran, blind = sums(), [], {}, set()
     with open(os.path.join(ROOT, "gpu", "chips.tsv")) as f:
         for l in f:
             c = l.rstrip("\n").split("\t")
             if c[0] == "chip":
                 known.append((c[1], int(c[2], 0), int(c[3], 0)))
-            elif c[0] == "ran" and c[1] == "sm120-exact-" + version:
+            elif c[0] == "ran" and c[1] == kernels:
                 k = ran.setdefault((c[3], c[2]), {})
                 if c[8] == "-":
                     blind.add((c[3], c[2]))
@@ -415,15 +497,16 @@ def proofs(version):
 
 def chips(version):
     """-> chips.s: the chips of gpu/chips.tsv, and for which families this pack's exact kernels ran right on each"""
-    known, state = proofs(version)
-    proven, other = {}, {}
-    for (chip, family), changed in state.items():
-        d = other if changed else proven
-        d[chip] = d.get(chip, 0) | 1 << CHIP_FAMILIES.index(family)
+    words = [{} for _ in range(4)]              # exact mode: proven, other bytes; fast mode: the same two
+    for i, kernels in enumerate(("sm120-exact-" + version, "sm120-fast")):
+        known, state = proofs(kernels)
+        for (chip, family), changed in state.items():
+            d = words[2 * i + bool(changed)]
+            d[chip] = d.get(chip, 0) | 1 << CHIP_FAMILIES.index(family)
     o = ["// chips.s -- written by gen.py from gpu/chips.tsv", "        .section .rodata", "        .balign 8", "        .globl  chips, chips_end, exact_version",
-         "// architecture, implementation; bit n: family n proven; bit n: it ran, some kernels in other bytes; name", "chips:"]
-    o += ["        .word   0x%x, 0x%x, %d, %d\n        .ascii  \"%s\"\n        .zero   %d" % (
-        a, i, proven.get(n, 0), other.get(n, 0), n, 16 - len(n)) for n, a, i in known]
+         "// architecture, implementation; exact mode, bit n: family n proven; bit n: it ran, some kernels in other bytes; the same two for fast mode; name", "chips:"]
+    o += ["        .word   0x%x, 0x%x, %s\n        .ascii  \"%s\"\n        .zero   %d" % (
+        a, i, ", ".join(str(w.get(n, 0)) for w in words), n, 16 - len(n)) for n, a, i in known]
     o += ["chips_end:", 'exact_version:  .asciz  "%s"' % version, '        .section .note.GNU-stack, "", %progbits']
     return "\n".join(o) + "\n"
 
@@ -433,8 +516,17 @@ def main():
         with open(os.path.join(sys.argv[2], "chips.s"), "w") as o:
             o.write(chips(exact_version()))
         return unpack(sys.argv[2])
+    if sys.argv[1:] == ["--names"]:
+        with open(os.path.join(HERE, "rows120.s")) as f:
+            gone = missing(f.read())
+        print("gpu/arm64/rows120.s: %s" % ("the engine has every function" if not gone else "not in the engine: " + " ".join(gone)))
+        return 1 if gone else 0
     check, bad = sys.argv[1:] == ["--check"], 0
-    for name, b in parts().items():
+    made = parts()
+    gone = missing(made["rows120.s"].decode() if isinstance(made["rows120.s"], bytes) else made["rows120.s"])
+    if gone:
+        raise SystemExit("gen.py: the engine has no function for these names in the pack's rows: %s (write them, or put the row's predicate into NOT_HERE)" % " ".join(gone))
+    for name, b in made.items():
         path = os.path.join(HERE, name)
         if check:
             with (lzma.open if name.endswith(".xz") else open)(path, "rb") as f:
@@ -444,8 +536,9 @@ def main():
         else:
             with open(path, "wb") as f:
                 f.write(lzma.compress(b, preset=9 | lzma.PRESET_EXTREME) if name.endswith(".xz") else b)
-    for (chip, family), changed in sorted(proofs(exact_version())[1].items()):     # said, no failure: a chip is not always at hand
-        print("gpu/chips.tsv: %s on %s: %s" % (family, chip, "every kernel that ran right there has the same bytes today" if not changed else
+    rows = [(k, mode, v) for mode, kernels in (("exact", "sm120-exact-" + exact_version()), ("fast", "sm120-fast")) for k, v in proofs(kernels)[1].items()]
+    for (chip, family), mode, changed in sorted(rows):          # said, no failure: a chip is not always at hand
+        print("gpu/chips.tsv: %s on %s, %s mode: %s" % (family, chip, mode, "every kernel that ran right there has the same bytes today" if not changed else
                                                "not proven with today's bytes: " + " ".join(changed)))
     return 1 if bad else 0
 

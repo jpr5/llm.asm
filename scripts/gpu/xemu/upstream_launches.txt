@@ -1,0 +1,28 @@
+# The launches of test_upstream_kernels.py: all of upstream's kernels that the NVIDIA engine is linked with.
+# card (3090, 4090: cards that the pack has no numbers of) | the row at its turn, or the predicates whose rows are out of the way | model | mode | tokens | context | launched there
+a10g | - | synth-ll-q8 | fast | 60 | 64 | k_gemm_imma_16x16_sk4_q8_0 k_swiglu_quant_q8_batch
+a10g | - | synth-nl-g4 | fast | 60 | 64 | k_causal_gqa_hmma_batch_f16
+a10g | - | synth-gm-a4b | test | 60 | 64 | k_embed_batch_q4_k k_embed_q4_k k_gemm_imma_q8_0 k_mv_q4k_c4
+a10g | - | synth-q2-g4 | fast | 60 | 64 | k_fused_qk_rope_gqa_bias_f16 k_gemm_kq6_imma_64x128 k_qk_norm_rope_kv_batch_bias_f16
+a10g | - | synth-gh-g6 | test | 250 | 257 | k_gemm_imma_64x128_q8_0
+a10g | - | synth-q3-tools | fast | 1 | 64 | k_matvec_q8_0_4w
+a10g | - | qwen4-draft | test | 60 | 64 | q35_k_attn_gate_256_half q35_k_conv4_l2_fused q35_k_delta128_fast q35_k_embed_q5k q35_k_gemm_imma_16x16_sk4_q8_0 q35_k_gemm_imma_64x128_q8_0 q35_k_gemm_imma_q8_0 q35_k_gemm_kq5g_imma_64x128 q35_k_gemm_kq6g_imma_64x128 q35_k_gemv_f32_4w q35_k_gemv_q8_dp4a q35_k_gemv_q8_planar q35_k_hc_broadcast q35_k_hc_gate_mean q35_k_hc_norm4 q35_k_kq_fixup q35_k_matvec_q6_k_q8_1 q35_k_moe_bucket_p1_cnt q35_k_moe_bucket_p2_scan q35_k_moe_bucket_p3_scatter q35_k_moe_down_q4k_accum q35_k_moe_gate_up_swiglu_iq4xs q35_k_moe_grouped_iq4xs_hmma q35_k_moe_grouped_q4k_down_hmma q35_k_moe_router_topk_256 q35_k_moe_scatter_add q35_k_mv_q5kg q35_k_ple_conv_add q35_k_ple_gate_bcast q35_k_q8_planar q35_k_qk_norm_rope_kv_half q35_k_quant_q8_1_vec q35_k_swiglu q35_k_vram_copy_128
+a10g | - | synth-phi3-g4 | fast | 60 | 64 | k_copy_last_x k_embed_batch_q6_k k_embed_q6_k k_fused_qk_rope_gqa_f16 k_gemm_kq4_imma_64x128 k_mv_q4k_v4 k_mv_q6k_w4 k_q8_sums_batch k_qk_norm_rope_kv_batch_f16 k_quant_q8_1_vec k_quant_q8_batch k_rmsnorm k_rmsnorm_q8_1 k_rmsnorm_quant_q8_batch k_swiglu_vec q35_k_quant_q8_xs_batch q35_k_rmsnorm_256
+a10g | - | synth-phi3-g4 | fast | 2 | 64 | k_causal_gqa_batch_f16 q35_k_gemv_q5k_b2
+a10g | - | synth-phi3-g4 | fast | 3 | 64 | q35_k_gemv_q5k_1w
+a10g | - | synth-phi3-g4 | fast | 4 | 64 | q35_k_gemv_q5k_b4
+a10g | - | synth-q3-q4km | fast | 2 | 64 | q35_k_attn_gate_128_half q35_k_gemv_q4k_1w q35_k_gemv_q6k_1w q35_k_gemv_q6k_b2
+a10g | - | synth-q3-q4km | fast | 4 | 64 | q35_k_gemv_q6k_b4
+a10g | - | synth-q36moe-f4 | fast | 60 | 64 | q35_k_embed_q8_fast q35_k_moe_down_q5k_accum q35_k_moe_grouped_q5k_hmma q35_k_router_gemv2048 q35_k_shared_gu_q8_dp4a
+l4 | - | synth-q3moe-f4 | test | 60 | 64 | ma_k_moe_down_q6k_a q35_k_moe_gate_up_dp4a_a
+3090 | - | synth-q35-g4 | fast | 1100 | 1200 | q35_k_attn_gate_256_stripes q35_k_attn_merge_stripes q35_k_delta128_prefill q35_k_delta_gates_precompute q35_k_embed_q6k q35_k_rmsnorm_swiglu_heads q35_k_swiglu_q8_1_vec q35_k_swiglu_quant_q8_xs_batch
+a10g | ma_k_causal_gqa_batch_f16_outf32 | synth-q3moe-f4 | fast | 60 | 64 | ma_k_causal_gqa_hmma_batch_f16_outf32
+a10g | ma_k_causal_gqa_batch_f16_outf32 | synth-q3moe-f4 | fast | 3 | 64 | ma_k_causal_gqa_batch_f16_outf32 q35_k_moe_gate_up_swiglu_q4k
+a10g | q35_k_flash256_half | synth-q35-g4 | fast | 60 | 64 | q35_k_attn_gate_256_prefill_half q35_k_flash256_half
+a10g | k_gemm_q4_k_hmma_sm86 | synth-g2-q4k | fast | 2000 | 2048 | k_causal_gqa_hmma_batch_f16_outf16 k_embed_batch k_embed_dequant k_gemm_q4_k_hmma_64x128 k_gemm_q4_k_hmma_sm86 k_matvec_q8_0 k_rmsnorm_batch_outf16 k_swiglu_batch_outf16
+a10g | k_gemm_q6_k_hmma_sm86 | synth-g3-q6k | fast | 2 | 64 | k_causal_gqa_batch_f16_outf16 k_gemm_q6_k_hmma_sm86 k_matvec_q6_k_q8_1_4w
+a10g | k_gemm_q6_k_hmma_sm86 | synth-g3-q6k | fast | 2000 | 2048 | k_gemm_q6_k_hmma_64x128
+a10g | -p_mg6_lists p_mg6_grp256 | synth-q3moe-f4 | fast | 60 | 512 | ma_k_bucket_slots ma_k_fused_qk_rope_gqa_f16 ma_k_grouped_q4k ma_k_grouped_q6k ma_k_moe_down_q6k ma_k_moe_scatter_add ma_k_qk_norm_rope_kv_batch_f16 q35_k_embed_q4k q35_k_gemm_f32_hmma_sm86 q35_k_gemm_kq4g_imma_64x128 q35_k_moe_gate_up_dp4a q35_k_moe_grouped_q4k_hmma q35_k_mv_q4kg q35_k_norm_quant256
+never | ma_k_gemv_f32_4w | no row and no writer has it: ops_pack.asm takes its address as the start of the experts' code
+never | q35_k_q8_sums_batch | iq4_gemm_tab has it in upstream's place for a kernel that writes the sums; ours come from the rows of OP_QUANT, and nothing reads the word
+never | q35_k_moe_grouped_q5k_gu_hmma | for gate and up matrices in Q5_K: no fast row of the pack takes them (OP_MOE_GLU, WT_Q5_K)

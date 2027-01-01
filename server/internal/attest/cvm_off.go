@@ -20,8 +20,8 @@ var (
 	GooglePCRs []int
 )
 
-func (d *Device) snpEvidence(nonce, build []byte) (*Evidence, error) { return nil, errNoCVM }
-func (d *Device) tdxEvidence(nonce, build []byte) (*Evidence, error) { return nil, errNoCVM }
-func (d *Device) azurePlatform(nonce []byte) (*Platform, error)      { return nil, errNoCVM }
-func (d *Device) googleEvidence(ev *Evidence, nonce []byte) error    { return errNoCVM }
-func (d *Device) openAzure() error                                   { return errNoCVM }
+func (d *Device) snpEvidence(nonce, signed, build []byte) (*Evidence, error) { return nil, errNoCVM }
+func (d *Device) tdxEvidence(nonce, signed, build []byte) (*Evidence, error) { return nil, errNoCVM }
+func (d *Device) azurePlatform(nonce []byte) (*Platform, error)              { return nil, errNoCVM }
+func (d *Device) googleEvidence(*Evidence)                                   {}
+func (d *Device) openAzure() error                                           { return errNoCVM }

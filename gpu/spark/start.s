@@ -22,6 +22,8 @@ g_limit:        .skip   32
         .globl  g_need_kib
 g_need_kib:     .quad   8 << 20                 // 8 GiB free: a full Spark can stop answering.  A program with a
                                                 // model adds what that takes
+        .globl  g_short
+g_short:        .word   3                       // the status then
         .section .rodata
 s_meminfo:      .asciz  "/proc/meminfo"
 s_avail:        .ascii  "MemAvailable:"
@@ -63,7 +65,7 @@ begin:
         lsr     x0, x0, #20
         bl      out_dec
         puts    " GiB of free memory; nothing was opened\n"
-        mov     w0, #3
+        ldg     w0, g_short
         b       quit
 
 3:      bl      gpu_open
@@ -101,7 +103,9 @@ stopped:
 2:      puts    "\n"
         bl      gpu_state
         mov     w0, #1
-quit:   os      SYS_exit_group
+quit:   cbnz    w0, 1f
+        ldg     w0, g_lost
+1:      os      SYS_exit_group
 
 // free_kib() -> x0 = MemAvailable in KiB, 0 when it can't be read
 free_kib:

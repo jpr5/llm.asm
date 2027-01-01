@@ -17,7 +17,7 @@ def kern():
     global K
     if K is None:
         K = xtest.kernels('%include "exact_kernels.inc"\n%include "exact_gemm.inc"\n%include "exact_attn.inc"\n%include "exact_cv.inc"\n%include "exact_cv5.inc"\n'
-                          '%include "exact_moe.inc"\n%include "exact_gemmg.inc"\n%include "exact_gemvg.inc"\n%include "exact_gemvr.inc"\n%include "exact_gemmt.inc"\n%include "exact_gemvt.inc"\n%include "exact_gptoss.inc"\n%include "exact_gemms.inc"\n%include "exact_gemmw.inc"\n%include "exact_gemml.inc"\n%include "exact_gemmf.inc"\n')
+                          '%include "exact_moe.inc"\n%include "exact_gemmg.inc"\n%include "exact_gemvg.inc"\n%include "exact_gemvr.inc"\n%include "exact_gemmt.inc"\n%include "exact_gemvt.inc"\n%include "exact_gptoss.inc"\n%include "exact_gemms.inc"\n%include "exact_gemmw.inc"\n%include "exact_gemml.inc"\n%include "exact_gemmf.inc"\n%include "exact_gemvn.inc"\n')
     return K
 
 
@@ -139,8 +139,8 @@ def t_gemv(rng):
     import xlayout as XL
     k, L = kern(), xtest.ref()
     ok = True
-    cases = [("q4k", 256, 5), ("q4k", 2560, 9), ("q4k", 4096, 3), ("q4k", 512, 37), ("q4k", 1024, 16),
-             ("q6k", 256, 4), ("q6k", 2560, 7), ("q6k", 9728, 2), ("q6k", 512, 35), ("q6k", 768, 16), ("q80", 32, 3), ("q80", 96, 2), ("q80", 128, 5), ("q80", 2560, 6), ("q80", 4000, 3),
+    cases = [("q4k", 256, 5), ("q4k", 2560, 9), ("q4k", 4096, 3), ("q4k", 512, 37), ("q4k", 1024, 16), ("q4k", 768, 2), ("q4k", 1280, 1),
+             ("q6k", 1280, 1), ("q6k", 256, 4), ("q6k", 2560, 7), ("q6k", 9728, 2), ("q6k", 512, 35), ("q6k", 768, 16), ("q80", 32, 3), ("q80", 96, 2), ("q80", 128, 5), ("q80", 2560, 6), ("q80", 4000, 3),
              ("q80", 4064, 2)]
     for typ, K_, M in cases:
         x = act_rows(rng, 1, K_)[0]
@@ -179,6 +179,10 @@ def t_gemv(rng):
                 p.q(0x160, Y)
                 k.launch(kn, ((M + rows - 1) // rows, 1, 1), 128, p.bytes(), mem)
                 ok &= xtest.report("%s K=%d M=%d%s" % (kn, K_, M, " add" if add else ""), mem.get(Y, np.float32, M), w)
+            for rows in (1, 3) if "k_x_ge_" + typ in k.syms and K_ % 256 == 0 else ():       # (a warp's rows from the launch)
+                Y = mem.put(y0) if add else mem.zeros(4 * M, 0xA5)
+                k.launch("k_x_ge_" + typ, ((M + 4 * rows - 1) // (4 * rows), 1, 1), 128, p.q(0x160, Y).d(0x1bc, rows).bytes(), mem)
+                ok &= xtest.report("k_x_ge_%s K=%d M=%d, %d rows a warp%s" % (typ, K_, M, rows, " add" if add else ""), mem.get(Y, np.float32, M), w)
     return ok
 
 
@@ -202,7 +206,7 @@ class Lines(xemu.Memory):
         return super().read(va, n)
 
 
-def gemm_case(rng, typ, K_, M, B, add, ldy_pad=0, kern2=""):
+def gemm_case(rng, typ, K_, M, B, add, ldy_pad=0, kern2="", rows=0):
     """Run the exact GEMM of typ on M rows x B tokens (kern2: exact_gemms.inc's); -> (got, want) [B, M]."""
     import xlayout as XL
     k, L = kern(), xtest.ref()
@@ -231,14 +235,18 @@ def gemm_case(rng, typ, K_, M, B, add, ldy_pad=0, kern2=""):
             row = np.ascontiguousarray(refrows[r])
             want[b, r] = L.ref_row_dot(wt, xtest.ptr(row), xtest.ptr(qb), xtest.ptr(sb), xtest.ptr(ub), K_)
     ldy = M + ldy_pad
-    mem = Lines() if kern2.startswith(("k_x_gl", "k_x_gf", "k_x_gf8")) else xemu.Memory()
+    mem = Lines() if kern2.startswith(("k_x_gl", "k_x_gf", "k_x_gf8", "k_x_g2", "k_x_g3", "k_x_g4")) else xemu.Memory()
     W = mem.put(np.ascontiguousarray(dev))
     Xq, Xs, Xu = mem.put(q), mem.put(s), mem.put(u)
     y0 = rng.standard_normal((B, ldy)).astype(np.float32)
     Y = mem.put(y0) if add else mem.zeros(4 * B * ldy, 0xA5)
     p = (xemu.Params().q(0x160, Y).q(0x168, W).q(0x170, Xq).q(0x178, Xs).q(0x180, Xu)
          .d(0x188, M).d(0x18c, K_).d(0x190, dev.shape[1]).d(0x194, add).d(0x198, ldy).d(0x19c, B).d(0x1a0, Bp))
-    if kern2.startswith(("k_x_gf", "k_x_gf8")):
+    if kern2.startswith(("k_x_g2", "k_x_g3", "k_x_g4")):            # (the bank: exact_gemvg.inc's)
+        p.d(0x198, Bp).d(0x19c, ldy).d(0x1bc, rows)
+        k.launch(kern2, ((M + 4 * rows - 1) // (4 * rows), 2 if "4y" in kern2 else 1, 1), 128, p.bytes(), mem, regs={"k_x_g2_q6k": 124, "k_x_g3_q6k": 146, "k_x_g4_q6k": 166, "k_x_g2_q4k": 126, 
+                                                                                             "k_x_g2_q80": 122, "k_x_g3_q80": 146, "k_x_g4_q80": 166, "k_x_g4y_q80": 166}[kern2])
+    elif kern2.startswith(("k_x_gf", "k_x_gf8")):
         shm, regs = {"q4k": (0xc800, 226), "q6k": (0xb000, 194), "q80": (0x7000, 202)}[typ]
         k.launch(kern2, ((B + 15) // 16, (M + 63) // 64, 1), 128, p.bytes(), mem, shmem=shm, regs=regs)
     elif kern2:
@@ -270,18 +278,18 @@ def t_gemms(rng):
     """the same with its operands in shared memory: warps without a token, more than one tile of 64, a last
     chunk of one to four super-blocks in the second pass"""
     ok = True
-    for K_, M, B, add, pad in [(256, 64, 5, 0, 0), (512, 64, 20, 1, 0), (1024, 128, 66, 0, 64), (1280, 64, 33, 0, 0), (2560, 64, 9, 0, 0)]:
+    for K_, M, B, add, pad in [(256, 64, 5, 0, 0), (512, 64, 20, 1, 0), (1024, 128, 66, 0, 64), (1280, 64, 33, 0, 0), (2560, 64, 9, 0, 0), (1792, 64, 64, 0, 0)] + [(256 * i, 64, 3, 0, 0) for i in range(1, 17)]:
         got, want = gemm_case(rng, "q4k", K_, M, B, add, pad, "k_x_gs_q4k")
         ok &= xtest.report("gemms q4k K=%d M=%d B=%d%s" % (K_, M, B, " add" if add else ""), got.ravel(), want.ravel())
     # ... and in tiles of 128 rows: one and a half of them, both
-    for K_, M, B, add, pad in [(256, 64, 5, 0, 0), (512, 192, 40, 1, 0), (1024, 128, 66, 0, 64), (1280, 64, 33, 0, 0), (2560, 128, 9, 0, 0)]:
+    for K_, M, B, add, pad in [(256, 64, 5, 0, 0), (512, 192, 40, 1, 0), (1024, 128, 66, 0, 64), (1280, 64, 33, 0, 0), (2560, 128, 9, 0, 0), (1792, 128, 64, 0, 0)] + [(256 * i, 128, 3, 0, 0) for i in range(1, 17)]:
         got, want = gemm_case(rng, "q4k", K_, M, B, add, pad, "k_x_gw_q4k")
         ok &= xtest.report("gemmw q4k K=%d M=%d B=%d%s" % (K_, M, B, " add" if add else ""), got.ravel(), want.ravel())
     # ... that load whole cache lines: one to nine super-blocks, tokens that end in each of a lane's eight
     for typ, K_, M, B, add, pad in [("q4k", 256, 64, 5, 0, 0), ("q4k", 512, 192, 40, 1, 0), ("q4k", 768, 128, 66, 0, 64), ("q4k", 1280, 64, 33, 0, 0),
                                     ("q4k", 2304, 128, 9, 0, 0), ("q4k", 1024, 128, 64, 1, 0), ("q80", 128, 64, 5, 0, 0), ("q80", 256, 192, 40, 1, 0),
-                                    ("q80", 384, 128, 66, 0, 64), ("q80", 1280, 64, 33, 0, 0), ("q80", 2560, 128, 9, 0, 0)]:
-        got, want = gemm_case(rng, typ, K_, M, B, add, pad, "k_x_gl_" + typ)
+                                    ("q80", 384, 128, 66, 0, 64), ("q80", 1280, 64, 33, 0, 0), ("q80", 2560, 128, 9, 0, 0)] + [("q80", 64 * i, 64, 3, i >> 1 & 1, 0) for i in range(1, 40, 2)]:
+        got, want = gemm_case(rng, typ, K_, M, B, add, pad, "k_x_gl_" + typ + "h" * (K_ // 64 & 1))      # (rows of 128 k + 64: a kernel of their own)
         ok &= xtest.report("gemml %s K=%d M=%d B=%d%s" % (typ, K_, M, B, " add" if add else ""), got.ravel(), want.ravel())
     return ok
 
@@ -292,11 +300,24 @@ def t_gemmf(rng):
     ok = True
     for typ in "q4k", "q6k", "q80":
         for K_, M, B, add, pad in [(256, 64, 5, 0, 0), (512, 64, 16, 1, 0), (768, 80, 2, 0, 48), (1280, 192, 9, 0, 0), (1024, 16, 31, 1, 0),
-                                   (2304, 128, 8, 0, 0), (2560, 64, 1, 0, 0)] + (typ == "q80") * [
+                                   (2304, 128, 8, 0, 0), (2560, 64, 1, 0, 0)] + [(512, 48 + 16 * (B & 1), B, B >> 1 & 1, 0) for B in range(1, 9)] + [(256, 16, 14, 0, 0), (768, 64, 12, 1, 0), (512, 64, 8, 1, 0), (1280, 64, 8, 1, 0)] + (typ == "q80") * [
                 (32, 64, 5, 0, 0), (64, 48, 16, 1, 0), (96, 64, 3, 0, 0), (128, 64, 9, 0, 0), (2880, 64, 8, 0, 0), (416, 32, 17, 0, 0), (608, 64, 2, 1, 0)]:
             for k in ("k_x_gf_", "k_x_gf8_")[:1 + (B <= 8)]:
                 got, want = gemm_case(rng, typ, K_, M, B, add, pad, k + typ)
                 ok &= xtest.report("gemmf %s K=%d M=%d B=%d%s" % (k + typ, K_, M, B, " add" if add else ""), got.ravel(), want.ravel())
+    return ok
+
+
+def t_gemvn(rng):
+    """whole rows for two, three and four tokens, and for eight in two parts (exact_gemvn.inc): one to 38 super-blocks, whole and partial chunks of four at a row's end, warps
+    with fewer rows than the others and without any, both ways to give the output"""
+    ok = True
+    for typ, B in ("q6k", 2), ("q6k", 3), ("q6k", 4), ("q4k", 2), ("q80", 2), ("q80", 3), ("q80", 4), ("q80", 8):
+        for K_, M, rows, add, pad in [(256, 5, 1, 0, 0), (512, 37, 3, 1, 0), (768, 16, 8, 0, 48), (1280, 9, 2, 0, 0), (1024, 33, 4, 1, 7), (2560, 7, 3, 0, 0),
+                                      (9728, 2, 1, 0, 0)] + (typ == "q80") * [(32, 5, 1, 0, 0), (64, 33, 4, 1, 0), (96, 9, 2, 0, 3), (2880, 6, 3, 0, 0), (1120, 5, 2, 1, 0),
+                                                                              (4000, 3, 1, 0, 0)]:         # (one to three blocks left over)
+            got, want = gemm_case(rng, typ, K_, M, B, add, pad, "k_x_g%s_%s" % ("4y" if B == 8 else B, typ), rows)
+            ok &= xtest.report("gemvn %s K=%d M=%d B=%d, %d rows a warp%s" % (typ, K_, M, B, rows, " add" if add else ""), got.ravel(), want.ravel())
     return ok
 
 
@@ -337,7 +358,7 @@ def t_tail(rng):
     return ok
 
 
-GROUPS = {"quant": t_quant, "norm": t_norm, "gemv": t_gemv, "gemm": t_gemm, "gemms": t_gemms, "gemmf": t_gemmf, "tail": t_tail}
+GROUPS = {"quant": t_quant, "norm": t_norm, "gemv": t_gemv, "gemm": t_gemm, "gemms": t_gemms, "gemmf": t_gemmf, "gemvn": t_gemvn, "tail": t_tail}
 
 
 def main():

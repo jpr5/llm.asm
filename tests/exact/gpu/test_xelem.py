@@ -28,6 +28,9 @@ def values(rng, n, odd):
     """n floats in blocks of 32: wide, narrow, tiny, zeros; odd: some infinities, NaNs, huge and tiny ones too"""
     x = (rng.standard_normal(n) * np.exp2(rng.integers(-6, 7, n // 32).repeat(32))).astype(F)
     b = x.reshape(-1, 32)
+    if odd == 2:                        # a divisor 1 + exp(-u) of 0x3fffffff in each eight: silu's u, and gelu's
+        b[:, ::8], b[:, 1::8] = F(1.2e-7), F(-7.5e-8)
+        return x
     for i in range(len(b)):
         w = rng.integers(0, 10)
         if w == 0:
@@ -96,7 +99,7 @@ def cases(rng, name, old, ref, shapes):
     return ok
 
 
-SHAPES = [(1, 64, 0, 0), (3, 96, 32, 0), (5, 512, 64, 0), (2, 2112, 0, 0), (33, 256, 0, 0), (4, 512, 0, 1), (3, 2048, 64, 1), (17, 96, 0, 1)]
+SHAPES = [(1, 64, 0, 0), (3, 96, 32, 0), (5, 512, 64, 0), (2, 2112, 0, 0), (33, 256, 0, 0), (4, 512, 0, 1), (3, 2048, 64, 1), (17, 96, 0, 1), (2, 128, 0, 2)]
 
 
 def t_quant(rng):

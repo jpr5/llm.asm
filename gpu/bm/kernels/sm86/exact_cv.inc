@@ -160,6 +160,46 @@ k_x_embed_q4k:
     S_END_KERNEL
 
 ; ----------------------------------------------------------------------------
+; k_x_fin: n groups of four f32: 1 + the number of one with an infinity or a NaN in it to out; nothing where all are finite.
+; And 1 to ran, by the first group
+;   grid = (ceil(n / 256)), block 256, regs 16
+;   c0[0x160] rows  [0x168] out  [0x170] u32 n  [0x178] ran
+; ----------------------------------------------------------------------------
+align 256
+k_x_fin:
+    X_ENTRY
+    S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
+    S_S2R               R1, SR_CTAID_X, CTRL_WR(1, 1)
+    S_MOV_C0            R2, 0x160, CTRL_ALU(1)
+    S_MOV_C0            R3, 0x164, CTRL_ALU(1)
+    S_MOV_C0            R4, 0x168, CTRL_ALU(1)
+    S_MOV_C0            R5, 0x16c, CTRL_ALU(1)
+    S_MOV_C0            R6, 0x170, CTRL_ALU(1)
+    S_MOV_C0            R12, 0x178, CTRL_ALU(1)
+    S_MOV_C0            R13, 0x17c, CTRL_ALU(1)
+    S_NOP               CTRL_WAIT(3, 6)
+    S_IMAD_I            R7, R1, 256, R0, CTRL_ALU(6)
+    S_ISETP_U32_R       CMP_GE, P0, R7, R6, CTRL_YLD(13)
+    S_EXIT              PRED_P0, CTRL_ALU(5)
+    S_IMAD_WIDE_U32_I   R2, R7, 16, R2, CTRL_ALU(6)
+    S_LDG_E_128         R8, R2, 0, CTRL_WR(0, 2)
+    S_FMUL_I            R8, R8, 0, CTRL_WAIT(1, 1)              ; 0, or a NaN of an infinity or a NaN
+    S_FMUL_I            R9, R9, 0, CTRL_ALU(1)
+    S_FMUL_I            R10, R10, 0, CTRL_ALU(1)
+    S_FMUL_I            R11, R11, 0, CTRL_ALU(6)
+    S_FADD_R            R8, R8, R9, CTRL_ALU(1)
+    S_FADD_R            R10, R10, R11, CTRL_ALU(6)
+    S_FADD_R            R8, R8, R10, CTRL_ALU(6)
+    S_FSETP_R           CMP_EQ, P1, R8, RZ, CTRL_YLD(13)        ; (false for a NaN)
+    S_ISETP_U32_I       CMP_EQ, P2, R7, 0, CTRL_YLD(13)
+    S_IADD3_I           R8, R7, 1, RZ, CTRL_ALU(6)          ; (16 registers are 14 that a kernel may name)
+    S_STG_E             R12, 0, R8, CTRL_ALU(6), PRED_P2
+    S_EXIT              PRED_P1, CTRL_ALU(5)
+    S_STG_E             R4, 0, R8, CTRL_ALU(6)
+    S_EXIT              PRED_PT, CTRL_ALU(5)
+    S_END_KERNEL
+
+; ----------------------------------------------------------------------------
 ; k_x_copy: n words from src to dst (a test harness's copy of an activation
 ; to host-visible memory: tieops TIE_DUMP_LOGITS).
 ;   grid = (ceil(n / 256)), block 256, regs 16

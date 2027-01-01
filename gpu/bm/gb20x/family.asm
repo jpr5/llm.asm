@@ -554,7 +554,6 @@ ms_cfg_rd:
 ; GetLocation(this, *segment, *bus, *device, *function)
 ms_location:
     MS_IN
-    mov qword [rdx],0
     push r8
     push r9
     mov rdi,[g_page]
@@ -562,7 +561,9 @@ ms_location:
     pop r9
     pop r8
     mov ecx,eax
-    shr ecx,8
+    shr ecx,16
+    mov [rdx],rcx
+    movzx ecx,ah
     mov [r8],rcx
     mov ecx,eax
     shr ecx,3
@@ -702,6 +703,16 @@ gb20x_vram_free:
     jmp [g_hal+HAL_FREE]
 gb20x_sm_count:
     jmp [g_hal+HAL_SMS]
+; GF_CARD: the chip by the PCI id (gpu_ids: 0x2bxx is a GB202, 0x2cxx a GB203), and the memory that is free at the start
+gb20x_card:
+    call [g_hal+HAL_FREE]
+    shr rax,20
+    shl rax,32
+    mov rcx,[g_page]
+    movzx ecx,byte [rcx+3]
+    add ecx,0x1b2 - 0x2b
+    or rax,rcx
+    ret
 %ifdef BM_CC
 cc_send:
     jmp [g_hal+HAL_SEND]
@@ -837,7 +848,7 @@ align 8
 gpu_family_gb20x:
     dq k_family, k_isa, ga10x_preload, gb20x_boot
     dq gb20x_alloc, gb20x_dma, gb20x_submit, gb20x_wait, gb20x_fill_qmd, gb20x_vram_free
-    dq gb20x_sm_count
+    dq gb20x_sm_count, 0, gb20x_card
 ; name, bytes (0: GSP.DAT), length
 files:
     dq f_elf, 0, 0

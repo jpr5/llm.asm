@@ -36,6 +36,38 @@ p_h_width:
     cmp esp,0                           ; (ZF clear)
     ret
 
+%ifdef SASS_SM120
+; P_DENSE p[, name]: name_d (p_d), the predicate p for a dense family on a Blackwell card that has run it (heads120_rows.inc)
+%macro P_DENSE 1-2
+%if %0 == 2
+%2:
+%else
+%1_d:
+%endif
+    call x_dense_h64
+    test eax,eax
+    jnz %1
+    ret
+%endmacro
+P_DENSE p_hl_pair_64
+P_DENSE p_hl_pair_64b
+P_DENSE p_h_pair
+P_DENSE p_h_pair_b
+P_DENSE p_h_rope
+P_DENSE p_h_rope_b
+P_DENSE p_h_rope_p
+P_DENSE p_h_att_k128
+P_DENSE p_h_att_2
+P_DENSE p_h_att_4
+P_DENSE p_h_att, p_h_att_d64            ; (p_h_att_d is a predicate of its own)
+P_DENSE p_h_att_b
+P_DENSE p_h_att_t
+P_DENSE p_h_att_c
+P_DENSE p_h_k128
+P_DENSE p_k256
+P_DENSE p_h_mm
+%endif
+
 ; the RoPE rows: halves (fast: llama's rows are permuted to them at upload),
 ; halves after the q, k, v biases, adjacent pairs; no q / k norm
 p_h_rope:
@@ -189,6 +221,18 @@ p_h_k128:
     sete al
 .r: ret
 
+; p_short's rows (shape_args.inc) that tiles take: of 128 or of 192 values, and 64 k output rows
+p_short128:
+    cmp dword [rdi+OPA_K],256
+    jb p_h_mm
+    xor eax,eax
+    ret
+p_short192:
+    cmp dword [rdi+OPA_K],256
+    jb p_h_mm64
+    xor eax,eax
+    ret
+
 ; Q8_0 rows of 128 k + 64 values; p_h_mm64: and 64 k output rows
 p_h_mm64:
     xor eax,eax
@@ -301,8 +345,8 @@ p_hw_q8:                                ; ... whose output rows are whole blocks
     xor eax,eax
     ret
 ; hw_early() -> ZF 0: a prompt's first 512 tokens on Ada, where k_atk_q8 (it writes the int8 rows itself) and
-; k_flash256_half_4w are as fast or faster. Not for the files of prog.asm's dn_ran: measured with the new ones throughout.
-; Keeps rdi, rdx
+; k_flash256_half_4w are as fast or faster. A chunk of more than 512 (runtime/ops/dense.inc) has the new ones from its first
+; position on. rdi = OPA; keeps rdi, rdx
 extern g_dn_big
 hw_early:
     xor eax,eax
@@ -310,8 +354,8 @@ hw_early:
     jae .r
     test dword [rel ops_mode],PM_FTEST
     jnz .n
-    cmp dword [rel g_dn_big],0
-    jne .n
+    cmp dword [rdi+OPA_ROWS],512
+    ja .n
     call kh_sm89
 .r: test eax,eax
     ret
@@ -372,9 +416,12 @@ p_hw_256:                               ; k_h_attn_q256: more than 16 rows, the 
     jne .r
     cmp dword [rdi+OPA_ROWS],17
     jb .r
+    cmp dword [rel g_dn_big],0          ; (dense.inc's: from the start, where Qwen3.5-4B's took two thirds of the time on an L4)
+    jne .new
     call hw_early
     mov eax,0                           ; (the flags stay)
     jnz .r
+.new:
     mov ecx,[rdi+ATA_NKV]
     shl ecx,3
     cmp ecx,[rdi+ATA_NH]
@@ -605,12 +652,18 @@ a_h_attn_c:
 %define HL_BYTES    (HL_HEADS * (HL_CTAS * (128 * 4 + 8) + 4))
 %endif
 %ifdef OPS_DRAFT
-HL_LANE     equ (HL_BYTES + 255) & ~255 ; the second of two tokens' that run side by side (draft_args.inc pack_lane)
+%define HL_SIDE
+%elifdef OPS_SLOTS
+%define HL_SIDE
+%endif
+%ifdef HL_SIDE
+HL_LANE     equ (HL_BYTES + 255) & ~255 ; the second of two tokens' that run side by side (draft_args.inc pack_lane), or a request's
 %else
 HL_LANE     equ 0
 %endif
 %define HL_ONE64    (4608 * 64)         ; HL_ONE, heads of 64
 %define HL_ONE      (1536 * 128)
+%define HL_TWO      512                 ; 16 heads a KV head, in two parts of 8 (Nemotron 3.5 Lightning on an L40S: 0.6% longer a token at 256, as fast at 512, 4% less at 2,048 and 17% at 8,192)
 %define HL_LONE     3072
 %define HL_LONE3    8192
 %define HL_TEST     256
@@ -634,10 +687,25 @@ hl_regime:
     setae al
     ret
 
+; hl_card() -> ZF clear: this card shares a token's positions out: every one of the older packs' (each kernel's own rule), Blackwell's by
+; cards120.inc, or under test.  Keeps the registers
+hl_card:
+%ifdef SASS_SM120
+    test dword [rel ops_mode],PM_FTEST
+    jnz .r
+    CARD CARD_SHARE
+.r: ret
+%else
+    test esp,esp                        ; (never 0)
+    ret
+%endif
+
 ; p_hl(rdi = the RoPE's OPA, rsi = OC) -> eax 1: this position, shape and GPU, and the memory
 p_hl:
     mov dword [rel hl_from],-1
     xor eax,eax
+    call hl_card
+    jz .r
     mov ecx,[rdi+ATA_NKV]
     test ecx,ecx
     jz .r
@@ -663,6 +731,9 @@ p_hl:
     mov r9d,HL_LONE3
     jmp .from
 .group:
+    mov r9d,HL_TWO
+    cmp r8d,2 * HL_GROUP - 1
+    je .from
     mov eax,HL_ONE
     mov r9d,HL_ONE64
     cmp dword [rdi+ATA_HDIM],64
@@ -679,6 +750,10 @@ p_hl:
     pop rdx
     test eax,eax                        ; (no whole group)
     jnz .no
+%ifndef SASS_SM120
+    cmp r8d,2 * HL_GROUP - 1            ; (Nemotron's 16: two parts of 8)
+    je .shape
+%endif
     cmp r8d,HL_GROUP
     jae .no
     test r8d,r8d
@@ -777,6 +852,8 @@ p_hl_256:
     test r8d,r9d
     jnz .r
 .g:
+    call hl_card
+    jz .r
     mov r9d,HL_GATE
     test dword [rel ops_mode],PM_FTEST
     jz .from
@@ -867,6 +944,12 @@ a_hl:
     add rax,[rel hl_join]
     mov [rdi+0x1a0],rax
     mov r8d,[rsi+ATA_NKV]
+    mov dword [rdi+0x19c],0
+    cmp dword [rdi+0x198],HL_GROUP
+    jbe hl_share
+    mov dword [rdi+0x198],HL_GROUP      ; a KV head's 16 heads: two parts of 8
+    mov dword [rdi+0x19c],1
+    add r8d,r8d
 hl_share:                               ; r8d parts, each S CTAs: a CTA an SM, HL_CTAS at most
     push rdx
     push r8

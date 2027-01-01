@@ -27,7 +27,19 @@
 
         .text
 // ------------------------------------------------------------------ streams --
-        .globl  a_x4_hcpre, a_x4_hcact, a_x4_hcmix, a_x4_hcadd, q4_hcbc
+        .globl  a_x4_hcpre, a_x4_hcact, a_x4_hcmix, a_x4_hcadd, q4_hcbc, q4_hccat
+q4_hccat:                                       // k_q4_hc_cat: a token's embedding beside each of its streams
+        CQ      0x160, OPA_OUT_VA
+        CQ      0x168, OPA_IN_VA
+        CQ      0x170, OPA_IN2_VA
+        CD      0x17c, HCA_HC
+        mov     w10, w9
+        CD      0x178, OPA_K
+        add     w9, w9, #255
+        lsr     w9, w9, #8
+        ldr     w11, [x1, #OPA_ROWS]
+        GRID    w9, w10, w11
+        ret
 a_x4_hcpre:                                     // the norm a stream (HCA_FLAGS 1: the chunk's last row)
         ldr     x9, [x1, #OPA_IN_VA]
         ldr     w10, [x1, #OPA_ROWS]
@@ -106,9 +118,13 @@ q4_hcbc:                                        // the same row in every stream
 
 // ------------------------------------------------------------- n-gram table --
         .globl  q4_plerows, a_x4_plemix, q4_qsa
-q4_plerows:                                     // the rows that ple_stage has written
+q4_plerows:                                     // the rows that ple_stage has written; in a pass each token has its own
         CQ      0x160, OPA_OUT_VA
         LDRG    x9, g_ple_buf
+        LDRG    x10, g_drlane
+        ldr     w11, [x1, #OPA_M]
+        lsl     w11, w11, #2
+        madd    x9, x10, x11, x9
         str     x9, [x0, #0x168]
         ldr     w9, [x1, #OPA_ROWS]
         ldr     w10, [x1, #OPA_M]
@@ -237,6 +253,10 @@ a_x4_delta:                                     // from [beta | alpha] rows; A6:
         CQ      0x170, OPA_W
         CQ      0x178, OPA_W2
         CD      0x184, DTA_NV
+        mov     w10, #0x7fffffff                // ceil(2^31 / value heads)
+        add     w10, w10, w9
+        udiv    w10, w10, w9
+        str     w10, [x0, #0x198]
         ldr     w10, [x1, #OPA_ROWS]
         mul     w20, w9, w10
         str     w20, [x0, #0x180]
@@ -368,7 +388,9 @@ p_x4_ple:
         ldr     w9, [x0, #(OPA_A3 + 4)]
         cmn     w9, #1
         b.eq    no
-        ldr     w9, [x0, #OPA_K]
+        ldr     w9, [x0, #OPA_K]                // (k_x_ple_gate loads two steps of 256 before it looks how many there are)
+        cmp     w9, #512
+        b.lo    no
         tst     w9, #255
         cset    w0, eq
         ret
@@ -388,15 +410,11 @@ p_x4_conv:
         ldr     w9, [x0, #CVA_LDX]
         cbz     w9, no
         b       p_x35_conv
-p_x4_delta:                                     // value heads: a power of two
+p_x4_delta:                                     // [beta | alpha] rows, A6 a scratch
         ldr     w9, [x0, #(OPA_A3 + 12)]
         cmn     w9, #1
         b.eq    no
-        ldr     w9, [x0, #DTA_NV]
-        sub     w10, w9, #1
-        tst     w9, w10
-        b.ne    no
-        b       p_x35_delta
+        b       x35_heads
 p_x4_gnorm:
         ldr     w9, [x0, #GNA_FLAGS]
         tbz     w9, #0, no
@@ -405,7 +423,9 @@ p_x4_ga:
         ldr     w9, [x0, #OPA_A3]
         cmn     w9, #1
         b.ne    no
-        ldr     w9, [x0, #OPA_K]
+        ldr     w9, [x0, #OPA_K]                // (its kernels load two steps of 256 before they look how many there are)
+        cmp     w9, #512
+        b.lo    no
         tst     w9, #255
         cset    w0, eq
         ret
@@ -643,6 +663,7 @@ ple_eos:        .skip   8
 ple_mult:       .skip   3 * 8
 ple_off:        .skip   HEADS * 8
 ple_voc:        .skip   HEADS * 8
-ple_prev:       .skip   8                       // the two tokens before the run, -1: none
+        .globl  ple_prev
+ple_prev:       .skip   8                       // the two tokens before the run, -1: none; copied with the states (gpu/metal/prog.s, prog_states)
 ple_heads:      .skip   4
         .section .note.GNU-stack, "", %progbits

@@ -1,0 +1,7 @@
+# Sizes of a family that a Radeon PRO V710 takes where it doesn't take them all, by the numbers that a file's header has (docs/GPU-AMD.md).  A family without
+# a line here starts in every size that server/internal/cards/cards.tsv lets start.  Mixtures of experts: the size that has run on a card.  The emulator's test
+# (scripts/gpu/test_amd_left.py, shape_of) has run others only up to context x experts a token x width x expert width = 2^30, less than a real file needs.
+# scripts/gpu/cards.py --write makes gpu/bm/amd/shapes_v710.inc of it
+# family	the matrices' types, all that it may have	its numbers (scripts/gpu/cards_amd.py, NUMBERS)	which file
+qwen35moe	BF16 Q4_K Q5_K Q6_K Q8_0	vocab=248320,layers=41,width=2048,heads=16,kv_heads=2,head=256,value_head=256,conv=4,state=128,key_groups=16,value_groups=32,inner=4096,every=4,rotated=64,mtp=1,experts=256,used=8,expert_ff=512,shared_ff=512	Qwen3.6-35B-A3B UD-Q4_K_M, with its guessing layer
+qwen35moe	BF16 Q4_K Q5_K Q6_K Q8_0	vocab=248320,layers=40,width=2048,heads=16,kv_heads=2,head=256,value_head=256,conv=4,state=128,key_groups=16,value_groups=32,inner=4096,every=4,rotated=64,mtp=0,experts=256,used=8,expert_ff=512,shared_ff=512	Qwen3.5-35B-A3B, Qwen3.6-35B-A3B without its guessing layer: the same launches less the layer's

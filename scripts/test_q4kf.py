@@ -3,8 +3,8 @@
 
 For random Q4_K rows (asm layout), token counts, q4kf token counts nf and
 row splits, the driver runs the batched call with q4kf on: tokens below nf
-through q4kf (one activation scale per 256 values, integer sums, as
-aarch64/q4kb.inc), the rest through the exact kernel. Tokens below nf must
+through q4kf (one activation scale per 256 values, of it 1 to 8 eighths for
+each 32; integer sums, as aarch64/q4kb.inc), the rest through the exact kernel. Tokens below nf must
 equal this script's reference of that arithmetic (the float steps rounded
 exactly as the kernel's: products and fused operations in exact rationals,
 one rounding each); the rest must equal the exact 1-token kernel's bytes.
@@ -73,14 +73,27 @@ def fma32(a, b, c):
 
 
 def quant256(xt):
-    """q4kf_quant: codes (int), xs per super-block, S per sub-block."""
+    """q4kf_quant: codes (int, in steps), xs per super-block, S per sub-block.  Each 32 values' scale is 1 to 8 eighths
+    of their 256 values'."""
     b = xt.reshape(-1, 256).astype(F32)
     m = np.abs(b).max(axis=1)
     idv = np.where(m > 0, F32(127) / np.where(m > 0, m, F32(1)), F32(0)).astype(F32)
-    c = np.clip(np.rint((b * idv[:, None]).astype(F32)), -127, 127).astype(np.int64)
-    xs = (m * INV127).astype(F32)
+    mj = np.abs(b).reshape(-1, 8, 32).max(axis=2)
+    r = 1 + sum(((mj * F32(8)).astype(F32) > (m * F32(i)).astype(F32)[:, None]).astype(np.int64) for i in range(1, 8))
+    f = np.repeat((idv[:, None] * (F32(8) / r.astype(F32)).astype(F32)).astype(F32), 32, axis=1)
+    c = np.clip(np.rint((b * f).astype(F32)), -127, 127).astype(np.int64) * np.repeat(r, 32, axis=1)
+    xs = ((m * INV127).astype(F32) * F32(0.125)).astype(F32)
     S = c.reshape(-1, 8, 32).sum(axis=2)
     return c.reshape(-1), xs, S
+
+
+def quant_amx(xt):
+    """what AMX reads: v (15 bits) in steps, 16 of them, (S + 8) >> 4 per sub-block"""
+    b = xt.reshape(-1, 256).astype(F32)
+    m = np.abs(b).max(axis=1)
+    f = (np.where(m > 0, F32(127) / np.where(m > 0, m, F32(1)), F32(0)).astype(F32) * F32(128)).astype(F32)
+    v = np.clip(np.rint((b * f[:, None]).astype(F32)), -16256, 16256).astype(np.int64)
+    return v.reshape(-1), ((m * INV127).astype(F32) * F32(0.125)).astype(F32), (v.reshape(-1, 8, 32).sum(axis=2) + 8) >> 4
 
 
 def decode_rows(w, M, K):
@@ -109,12 +122,16 @@ def decode_rows(w, M, K):
     return codes, sc, mn, d, dm
 
 
-def ref_q4kf(x, w, M, K, nf):
+def ref_q4kf(x, w, M, K, nf, amx=False):
     codes, sc, mn, d, dm = decode_rows(w, M, K)
     nsb = K // 256
+    if amx:                                      # sc_j * code to 8 bits, in the codes' place
+        codes = (codes * np.repeat(sc, 32, axis=2).reshape(M, K) * 34 + 64) >> 7
+        sc = np.ones_like(sc)
+        d = (d * F32(4 / 17)).astype(F32)
     out = np.zeros((nf, M), F32)
     for t in range(nf):
-        c, xs, S = quant256(x[t])
+        c, xs, S = (quant_amx if amx else quant256)(x[t])
         prod = (codes * c[None, :]).reshape(M, nsb, 8, 32).sum(axis=3)   # T_j
         I = (prod * sc).sum(axis=2)                                       # (M, nsb)
         Mn = (mn * S[None, :, :]).sum(axis=2)
@@ -138,6 +155,7 @@ def main():
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--cases", type=int, default=24)
     ap.add_argument("--bench", action="store_true")
+    ap.add_argument("--uneven", action="store_true", help="--bench where halves of 256 values differ much, which AMX sums apart")
     ap.add_argument("--reps", type=int, default=10)
     ap.add_argument("--need-vnni", action="store_true")
     args = ap.parse_args()
@@ -146,15 +164,17 @@ def main():
     if args.bench:
         print("Q4_K shape (rows x K), tokens: exact batched ms / q4kf ms, VNNI kernels, default (AMX where present) and AVX2 (q4kf2) (fastest of --reps calls, one thread)")
         for M, K in ((2048, 1024), (1024, 3072), (2048, 2048)):
-            for n in (128, 32, 16):
+            for n in (128, 64, 48, 32, 16):
                 if n * M > (1 << 18):
                     continue
                 x = make_x(rng, n, K)
+                if args.uneven:
+                    x *= np.repeat(rng.choice(np.array([1, .2], F32), (n, K // 128)), 128, axis=1)
                 w = make_rows(rng, M, K)
                 on, a, c, tm = run(args.bin, M, K, n, n, M // 2, args.reps, x, w)
-                _, a2, _, tm2 = run(args.bin, M, K, n, n | (1 << 32), M // 2, args.reps, x, w)
+                on2, a2, _, tm2 = run(args.bin, M, K, n, n | (1 << 32), M // 2, args.reps, x, w)
                 _, a3, _, tm3 = run(args.bin, M, K, n, n | (2 << 32), M // 2, args.reps, x, w)
-                same = a.tobytes() == a2.tobytes() == a3.tobytes()
+                same = a.tobytes() == a3.tobytes() and (on2 == 3 or a.tobytes() == a2.tobytes())
                 print(f"{M:5d} x {K:5d}, {n:3d}: VNNI {tm[0]/1e6:8.3f} / {tm[1]/1e6:8.3f}  "
                       f"default {tm2[0]/1e6:8.3f} / {tm2[1]/1e6:8.3f}  "
                       f"AVX2 {tm3[0]/1e6:8.3f} / {tm3[1]/1e6:8.3f}  on={on} same={same}")
@@ -172,6 +192,9 @@ def main():
         x = make_x(rng, n, K, zero_tok=(i % 5 == 0), big=(i % 11 == 7))
         if i % 7 == 3:
             x[:, :256] = 0                       # an all-zero super-block
+        if i % 3:                                # blocks of one size, or halves, that differ: scales of their own
+            g = 32 if i % 3 == 1 else 128
+            x *= np.repeat(rng.choice(np.array([1, 1, .4, .2, .1, .01], F32), (n, K // g)), g, axis=1)
         w = make_rows(rng, M, K)
         for amx in (0, 1 << 32, 2 << 32):
             bad = check(args, M, K, n, nf, split, x, w, amx)
@@ -192,7 +215,7 @@ def check(args, M, K, n, nf, split, x, w, amx):
         return None
     bad = []
     if nf:
-        r = ref_q4kf(x, w, M, K, nf)
+        r = ref_q4kf(x, w, M, K, nf, bool(on & 2))
         ok = same(a[:nf], r)
         if not ok.all():
             t, rr = map(int, np.argwhere(~ok)[0])

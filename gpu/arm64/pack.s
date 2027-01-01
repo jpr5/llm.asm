@@ -386,6 +386,50 @@ a_x_copy:
         str     w9, [x0, #0x170]
         b       by256
 
+        .globl  q_copy
+q_copy:                                         // k_vram_copy_128: 1,024 words a CTA
+        CQ      0x160, OPA_OUT_VA
+        CQ      0x168, OPA_IN_VA
+        ldr     w9, [x1, #OPA_K]
+        str     w9, [x0, #0x170]
+        add     w9, w9, #1023
+        lsr     w9, w9, #10
+        mov     w10, #1
+        GRID    w9, w10, w10
+        ret
+
+        .globl  a_x_fin, p_x_fin
+a_x_fin:                                        // (prog_nv.inc finite)
+        ldr     w9, [x1, #OPA_K]
+        ldr     w10, [x1, #FNA_ROW]
+        umull   x10, w9, w10
+        ldr     x11, [x1, #OPA_IN_VA]
+        add     x11, x11, x10, lsl #2
+        str     x11, [x0, #0x160]
+        ldr     x11, [x2, #OC_STATE]
+        add     x12, x11, #ST_FIN
+        str     x12, [x0, #0x168]
+        ldr     w10, [x1, #FNA_LOOK]
+        add     x11, x11, #ST_LOOKS
+        add     x11, x11, x10, lsl #2
+        str     x11, [x0, #0x178]
+        ldr     w10, [x1, #OPA_ROWS]
+        mul     w9, w9, w10
+        lsr     w9, w9, #2                      // groups of four values
+        str     w9, [x0, #0x170]
+        b       by256
+p_x_fin:                                        // K a multiple of four; a grid's side has 16 bits
+        ldr     w9, [x0, #OPA_K]
+        ldr     w10, [x0, #OPA_ROWS]
+        mov     w0, #0
+        tst     w9, #3
+        b.ne    1f
+        umull   x9, w9, w10
+        mov     x10, #(65535 * 4) << 8
+        cmp     x9, x10
+        cset    w0, ls
+1:      ret
+
         .globl  a_last_row
 a_last_row:
         CQ      0x160, OPA_OUT_VA
@@ -733,6 +777,7 @@ glu_second:
         ldr     x9, [x19, #OPA_W1]
         ldr     w10, [x19, #OPA_M]
         bl      glu_one
+glu_mul:
         QNEW    k_x_swiglu
         cbz     x0, 9f
         mov     x3, x0
@@ -759,6 +804,34 @@ glu_second:
         mov     w10, #1
         GRID    w9, w11, w10
 9:      LEAVE
+// one token's gate and up in one launch, in even shares of the rows (k_x_ge_q80)
+        .globl  a_x35_glu1e
+a_x35_glu1e:
+        ENTER
+        mov     x19, x1
+        mov     x20, x2
+        mov     w21, #0
+        ldr     x9, [x19, #OPA_W]
+        mov     x10, #0
+        bl      glu_one
+        mov     w9, #1
+        str     w9, [x0, #0x1a8]
+        ldr     x9, [x19, #OPA_W1]              // up: the rows from M on
+        str     x9, [x0, #0x1c0]
+        ldr     w10, [x19, #OPA_M]
+        str     w10, [x0, #0x1b8]
+        lsl     w10, w10, #1
+        str     w10, [x0, #0x188]
+        mov     w22, w10
+        bl      xge_rows
+        str     w9, [x0, #0x1bc]
+        lsl     w9, w9, #2
+        add     w10, w22, w9
+        sub     w10, w10, #1
+        udiv    w10, w10, w9
+        mov     w9, #1
+        GRID    w10, w9, w9
+        b       glu_mul
 // one product: x0 its bank, x3 its slot, x9 the matrix, x10 its column in A3,
 // x19 the call, x20 the context, w21: a chunk's tokens a tile (0: one token)
 glu_one:
@@ -1026,7 +1099,12 @@ p_x35_conv:
         cmp     w10, w9, lsl #7
         cset    w0, eq
         ret
-p_x35_delta:
+p_x35_delta:                                    // (rows with A6 are Qwen4's: p_x4_delta)
+        ldr     w9, [x0, #(OPA_A3 + 12)]
+        cmn     w9, #1
+        b.ne    no
+        .globl  x35_heads
+x35_heads:
         ldr     w9, [x0, #DTA_NV]
         cbz     w9, no
         ldr     w9, [x0, #DTA_NQK]
@@ -1143,7 +1221,15 @@ p_x35_glu1:                                     // gate and up of one type and s
 
 // ------------------------------------------------------------------ weights --
 // Converters (PL_CONVERT): x0 = the device's row, x1 = the file's, x2 = columns
-        .globl  cv_copy, cv_q4k, cv_q6k, cv_q5k, cv_q8
+        .globl  cv_copy, cv_q4k, cv_q6k, cv_q5k, cv_q8, cv_bf16f
+cv_bf16f:                                       // BF16 rows as f32: a BF16 is an f32's upper half
+        cbz     x2, 2f
+1:      ldrh    w9, [x1], #2
+        lsl     w9, w9, #16
+        str     w9, [x0], #4
+        subs    x2, x2, #1
+        b.ne    1b
+2:      ret
 cv_q5k: lsr     x2, x2, #8                      // the blocks as they are
         mov     x9, #176
         mul     x2, x2, x9

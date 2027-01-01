@@ -3,6 +3,7 @@
 emulator against the contract's reference (tests/exact/ref/model.py, Inkling), byte for byte: a
 row's states and their mixes, a later pass's control, the convolutions, the heads' clips.
 test_xink.py [GROUP ...]  (default: all)"""
+import functools
 import ctypes
 import os
 import sys
@@ -40,7 +41,7 @@ def t_mix(K, rng):
     """the row's new state (or the ones that are there), up to four queries at once, or the state alone"""
     ok = True
     for dim, n, B, extra, new, nq in ((256, 1, 2, 0, 0, 1), (256, 5, 3, 1, 1, 4), (2304, 5, 1, 0, 1, 3), (128, 40, 2, 3, 0, 2), (384, 3, 4, 2, 1, 1),
-                                      (640, 7, 1, 0, 1, 2), (2304, 2, 2, 1, 0, 4), (2304, 4, 2, 2, 1, 0), (128, 1, 3, 1, 1, 1)):
+                                      (640, 7, 1, 0, 1, 2), (2304, 2, 2, 1, 0, 4), (2304, 4, 2, 2, 1, 0), (128, 1, 3, 1, 1, 1), (4608, 3, 1, 0, 1, 4), (8192, 6, 1, 0, 1, 1), (6144, 2, 1, 0, 0, 2), (1536, 6, 2, 0, 1, 2), (2304, 6, 1, 0, 1, 3), (2304, 6, 1, 0, 0, 0)):
         ink = Ink(dim)
         S = rng.standard_normal((B, n + extra, dim)).astype(F)
         q = (rng.standard_normal((max(nq, 1), dim)) * 2).astype(F)
@@ -170,7 +171,7 @@ def t_attn(K, rng):
     """k_x_attn_i: the bias, the sinks, a window and a ring of its positions; past one chunk of 512."""
     ok, hd = True, 128
     for kvh, group, first, B, win, ring, ext in ((2, 2, 5, 3, 0, 64, 1024), (1, 3, 40, 5, 24, 64, 20), (1, 3, 700, 1, 0, 1024, 600), (2, 3, 1020, 6, 520, 1024, 1024),
-                                                 (1, 4, 510, 9, 0, 1024, 100), (1, 1, 1500, 2, 1100, 2048, 1024), (1, 3, 490, 30, 0, 1024, 400)):
+                                                 (1, 4, 510, 9, 0, 1024, 100), (1, 1, 1500, 2, 1100, 2048, 1024), (1, 3, 490, 30, 0, 1024, 400), (1, 2, 4600, 2, 0, 8192, 400)):
         nh, n = kvh * group, first + B
         q = (rng.standard_normal((B, nh, hd)) * 1.5).astype(F)
         k, v = (rng.standard_normal((2, kvh, n, hd)) * 0.7).astype(F)
@@ -191,6 +192,8 @@ def t_attn(K, rng):
         C = np.full((2, kvh, ring, hd), 7, F)
         for t in range(max(0, n - ring), n):
             C[0, :, t % ring], C[1, :, t % ring] = k[:, t], v[:, t]
+        if xtest.other():
+            continue
         mem = xemu.Memory()
         st = np.zeros(16, np.uint32)
         st[5] = first
@@ -202,9 +205,9 @@ def t_attn(K, rng):
         tag = "attn kvh=%d group=%d pos=%d B=%d win=%d ext=%d" % (kvh, group, first, B, win, ext)
         ok &= xtest.report(tag, mem.get(O, F, B * nh * hd), want.ravel())
         p.d(0x19c, B).d(0x1a4, win or 0x7fffffff).d(0x1a8, ring - 1).d(0x1d0, nh)
-        for how, sms in (("", 0), (", kept", 64)):              # the same by k_x_attn_ic, 32 queries a CTA: in two passes, in one
+        for how, sms in (("", 0), (", kept", 64), (", some places taken", 5)):      # the same by k_x_attn_ic, 32 queries a CTA: in two passes, in one
             size = -(-n // 512) * 128 * hd
-            at, words = places(mem, size, sms, []) if sms else (0, None)
+            at, words = places(mem, size, sms, [0, 1, 4] if sms == 5 else []) if sms else (0, None)
             O = mem.zeros(4 * (B + 1) * nh * hd, 0xA5)
             p.q(0x160, O).d(0x1ac, ext).d(0x1b4, group | (32767 + group) // group << 16).q(0x1c8, mem.put(sink)).q(0x1d0, at).d(0x1d8, size).d(0x1dc, sms)
             K.launch("k_x_attn_ic", (kvh, (B * group + 31) // 32, 1), 128, p.bytes(), mem, shmem=0x18000)
@@ -281,8 +284,8 @@ def t_gemv(K, rng):
 def t_gemm(K, rng):
     """the prompt tile: more than one, warps without a token, every number of groups of 64 past a chunk of 256"""
     ok = True
-    for M, Kd, B, E, used, xmode, add in ((32, 128, 5, 1, 1, 0, 0), (64, 64, 3, 1, 1, 0, 1), (32, 192, 20, 1, 1, 0, 1), (96, 448, 34, 1, 1, 0, 0),
-                                          (32, 256, 66, 1, 1, 0, 0), (32, 512, 20, 1, 1, 0, 1), (64, 576, 9, 5, 4, 0, 0), (64, 320, 11, 3, 2, 1, 0), (32, 2304, 17, 2, 1, 0, 0), (32, 64, 131, 1, 1, 0, 0)):
+    for M, Kd, B, E, used, xmode, add in *((64, 64 * i, 3, 1, 1, 0, i & 1) for i in range(2, 21)), *((32, 128, 5, 1, 1, 0, 0), (64, 64, 3, 1, 1, 0, 1), (32, 192, 20, 1, 1, 0, 1), (96, 448, 34, 1, 1, 0, 0),
+                                          (32, 256, 66, 1, 1, 0, 0), (32, 512, 20, 1, 1, 0, 1), (64, 576, 9, 5, 4, 0, 0), (64, 640, 64, 1, 1, 0, 1), (64, 832, 64, 3, 2, 0, 0), (64, 1088, 40, 1, 1, 0, 0), (64, 320, 11, 3, 2, 1, 0), (32, 2304, 17, 2, 1, 0, 0), (32, 64, 131, 1, 1, 0, 0)):
         c = Case(xtest.ref(), rng, M, Kd, B, E, used, xmode, nv_rows, R.NVFP4)
         ok &= run_gemm(K, c, "k_x_gl_nv", "gemm nv", add, tile=64, block=256, shmem=0x13000, rtile=64, memory=Watched)
     return ok
@@ -322,7 +325,7 @@ def t_tile(K, rng):
 
 def t_route(K, rng):
     ok = True
-    for E, used, B, scale, ds in ((128, 8, 3, 8.0, 1), (8, 3, 2, 3.0, 0), (40, 32, 1, 0.75, 1)):
+    for E, used, B, scale, ds in ((128, 8, 3, 8.0, 1), (8, 3, 2, 3.0, 0), (40, 32, 1, 0.75, 1), (256, 16, 2, 2.0, 1), (200, 5, 2, 1.0, 0), (40, 32, 2, 0.75, 1)) + tuple((40, u, 2, 1.0, 1) for u in range(1, 32)):
         l, b, d = (rng.standard_normal((B, E)) * 4).astype(F), (rng.standard_normal(E) * 0.1).astype(F), (rng.random(E) + 0.5).astype(F)
         l[-1] = -100                                            # every p 0
         want = np.zeros((B, 2, used), np.uint32)
@@ -389,11 +392,18 @@ def t_act(K, rng):
 
 F64 = ("mix", "route")                               # binary64 kernels (xemu alone runs them)
 GROUPS = {"mix": t_mix, "ctl": t_ctl, "conv": t_conv, "heads": t_heads, "attn": t_attn, "fattn": t_fattn, "gemv": t_gemv, "gemm": t_gemm, "tile": t_tile, "route": t_route, "act": t_act}
+SHARES = {"attn": 6}      # (xtest.other)
+
+
+@functools.lru_cache(None)
+def kern():
+    """the image, once: audit_exact.py makes it ahead of its processes, one for each group"""
+    return xtest.kernels("".join('%%include "%s.inc"\n' % m for m in MODS.split()))
 
 
 def main(names=()):
     R.load(build_dir=xtest.BUILD)
-    K = xtest.kernels("".join('%%include "%s.inc"\n' % m for m in MODS.split()))
+    K = kern()
     ok = True
     for n in names or GROUPS:
         with np.errstate(all="ignore"):

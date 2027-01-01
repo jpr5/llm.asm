@@ -656,3 +656,21 @@
     dq (0x0381 | (((%5) & 15) << 12) | (((%1) & 255) << 16) | (((%2) & 255) << 24) | (((%3) & 0xffffff) << 40))
     dq (0x00000000001e6d00 | (%4))
 %endmacro
+
+; Q8_CODE_SUM n, tmp, d, s, first: s = d * (the 32 codes' sum) / 8 on every lane, n this lane's
+; own code or codes (s32; gone), the lanes that share a block being first, first / 2 .. 1 apart.
+; Whole numbers, so in any order the same. Uses barrier 1.
+%macro Q8_CODE_SUM 5
+    %assign _d %5
+    %rep 5
+    %if _d > 0
+        S_SHFL_BFLY     %2, %1, _d, CTRL_WR(1, 4)
+        S_IADD3_R       %1, %1, %2, RZ, CTRL_WAIT(2, 6)
+        %assign _d (_d >> 1)
+    %endif
+    %endrep
+    S_IADD3_I           %1, %1, 0x4b400000, RZ, CTRL_ALU(6)
+    S_FADD_I            %1, %1, 0xcb400000, CTRL_ALU(6)
+    S_FMUL_R            %4, %1, %3, CTRL_ALU(6)
+    S_FMUL_I            %4, %4, 0x3e000000, CTRL_ALU(6)
+%endmacro

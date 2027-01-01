@@ -4,6 +4,7 @@
 token's GEMV and the embedding row, on the SASS emulator against the contract's reference, byte for byte.
 
   test_xk64.py [gemm] [gemv] [embed]"""
+import functools
 import sys
 
 import numpy as np
@@ -73,7 +74,7 @@ class Case:
 
 GEMV_CASES = [  # M, K, B, experts, routes a token, an input row a slot, add: K / 64 mod 4 is 0 .. 3
     (17, 512, 1, 1, 1, 0, 1), (9, 2880, 1, 1, 1, 0, 0), (5, 128, 1, 1, 1, 0, 0), (16, 192, 3, 1, 1, 0, 0), (20, 384, 2, 5, 3, 0, 0),
-    (7, 448, 2, 4, 2, 1, 0), (3, 3136, 1, 2, 2, 1, 0), (6, 4096, 1, 1, 1, 0, 0)]
+    (7, 448, 2, 4, 2, 1, 0), (3, 3136, 1, 2, 2, 1, 0), (6, 4096, 1, 1, 1, 0, 0)] + [(1 + i % 5, 64 * i, 1, 1, 1, 0, i & 1) for i in range(2, 14)]
 
 
 def run_gemv(K, c, kname, tag, add, rows=0, ahead=0, memory=xemu.Memory):
@@ -139,7 +140,7 @@ def t_gemm(K, L, rng):
     ok = True
     for M, Kd, B, E, used, xmode, add in [
             (64, 128, 2, 1, 1, 0, 0), (64, 192, 5, 1, 1, 0, 1), (128, 704, 33, 1, 1, 0, 0), (64, 320, 7, 3, 2, 1, 0),
-            (64, 2880, 2, 1, 1, 0, 0), (64, 3136, 3, 1, 1, 0, 1)]:
+            (64, 2880, 2, 1, 1, 0, 0), (64, 3136, 3, 1, 1, 0, 1), (64, 320, 30, 2, 1, 0, 0)]:
         ok &= run_gemm(K, Case(L, rng, M, Kd, B, E, used, xmode), "k_x_gt_q80", "gemm q80", add)
     return ok
 
@@ -193,8 +194,14 @@ def t_embed(K, L, rng):
 GROUPS = {"gemm": t_gemm, "gemv": t_gemv, "embed": t_embed}
 
 
+@functools.lru_cache(None)
+def kern():
+    """the image, once: audit_exact.py makes it ahead of its processes, one for each group"""
+    return xtest.kernels(SRC)
+
+
 def main():
-    K, L, ok = xtest.kernels(SRC), xtest.ref(), True
+    K, L, ok = kern(), xtest.ref(), True
     for g in sys.argv[1:] or list(GROUPS):
         ok &= GROUPS[g](K, L, np.random.default_rng(5))
     print("xk64: %s" % ("ok" if ok else "FAILED"))

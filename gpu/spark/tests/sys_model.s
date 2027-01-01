@@ -1,13 +1,33 @@
 // sys_model.s -- sys.s for the tests: what goes to NVIDIA's driver goes to
-// model.py instead, over two pipes (files 198 and 199), and the memory it
+// spark_model.py instead, over two pipes (files 198 and 199), and the memory it
 // gives is a part of file 200.  Everything else goes to the system.
 //   to the model    number, x0-x5, count, then each buffer: bytes, contents
 //   back            result, offset in file 200, then each buffer's contents (a path's not)
+// At its end the engine writes its two tables of the model's tensors (gpu/metal/gguf.s g_t, gpu/arm64/prog_nv.inc g_nvt) to file 197,
+// if somebody gave it one (scripts/gpu/test_launch_types.py).
         .include "spark.inc"
         .text
         .globl  sys_call
+        .weak   g_t, g_nvt                      // (the other tests' programs have none)
+        .equ    TENSORS, 8192                   // (gguf.s MAXT)
 sys_call:
-        cmp     x8, #SYS_setitimer              // the tests have their own time limit
+        cmp     x8, #SYS_exit_group
+        b.ne    5f
+        mov     x9, x0
+        mov     x0, #197
+        ldr     x1, =g_t
+        cbz     x1, 6f
+        mov     x2, #TENSORS * 48
+        mov     x8, #SYS_write
+        svc     #0
+        mov     x0, #197
+        ldr     x1, =g_nvt
+        mov     x2, #TENSORS * 64
+        svc     #0
+6:      mov     x0, x9
+        mov     x8, #SYS_exit_group
+        svc     #0
+5:      cmp     x8, #SYS_setitimer              // the tests have their own time limit
         b.ne    4f
         mov     x0, #0
         ret

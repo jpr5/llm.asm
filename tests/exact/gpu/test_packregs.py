@@ -13,7 +13,12 @@ The kernel: up to Ada the two top registers of what a launch asks for are the ca
 name is count - 3 (test_xregs.py); Blackwell's two come on top, and k_h_attn_1bw has run there with R125 of 126.
 
 TIEOPS: build/gpu/ops/tieops, build/gpu/ops_sm120/tieops and build/gpu/ops_sm70/tieops (scripts/gpu/ops*.sh) if none is
-given.  Hopper's, build/gpu/ops_sm90/tieops, has Blackwell's limits: make test-gpu-hopper gives it.  The kernels are read in their sm86 form, a V100's (sm70) in theirs, by a run of this file for that pack alone."""
+given.  Hopper's, build/gpu/ops_sm90/tieops, has Blackwell's limits: make test-gpu-hopper gives it.
+
+Each pack's kernels are read in its own machine code, a V100's (sm70) by a run of this file for that pack alone.  Blackwell's were read in their sm86 form
+until December 29, 2026.  Some have other steps there: the attention for a written token goes through four positions at a time, up to R91, and only one of
+its two rows asked for 96 registers.  Qwen2.5, whose q, k and v have biases, took the other, and an RTX PRO 4500 stopped at its first written token
+(Xid 13, Out Of Range Register).  That row is planted here."""
 import glob
 import os
 import re
@@ -25,7 +30,7 @@ import tempfile
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 sys.path.insert(0, os.path.join(ROOT, "scripts", "gpu", "xemu"))
 SM86 = os.path.join(ROOT, "build", "gpu", "ops", "tieops")
-PE_SIZE, PE_KERNEL, PE_REGS = 96, 24, 32        # ops.inc
+PE_SIZE, PE_KERNEL, PE_REGS, PE_FAM, OP_FINITE = 96, 24, 32, 84, 48        # ops.inc
 
 
 class Program:
@@ -60,6 +65,15 @@ class Program:
             k, regs, _, threads = struct.unpack_from("<Q3I", self.b, r + PE_KERNEL)
             yield names.get(k, []), regs, threads
 
+    def looks(self):
+        """has it a row for a look at a prompt's rows (runtime/ops/finite.inc) that every file takes, in both modes?  The runtime goes on
+        without a word where a pack has none"""
+        for r in range(self.at(self.syms["pack_table"]), self.at(self.syms["pack_table_end"]), PE_SIZE):
+            op, _, _, _, mode = struct.unpack_from("<5I", self.b, r)
+            if op == OP_FINITE and mode & 3 == 3 and struct.unpack_from("<I", self.b, r + PE_FAM)[0] == 0:
+                return True
+        return False
+
     def body(self, sym):
         a = self.syms[sym]
         b = min([x for x in self.starts if x > a] + [a + (1 << 20)])
@@ -83,6 +97,18 @@ class Arm:
         return self.image[a:min([x for x in self.syms.values() if x > a] + [len(self.image)])]
 
 
+def blackwell(w):
+    """An instruction that Blackwell has in a form of its own (sass_sm86.inc, SASS_SM120): the registers that it names, as (first, how many); None: not one"""
+    op, d, a = w & 0xFFF, w >> 16 & 255, w >> 24 & 255
+    if op == 0xB1D:                     # BAR.SYNC
+        return []
+    if op == 0xB82:                     # LDC, which stands for a MOV from the constant bank
+        return [(d, 1)]
+    if op == 0x981:                     # LDG: the address, and 1, 2 or 4 registers
+        return [(a, 2), (d, {5: 2, 6: 4}.get(w >> 73 & 7, 1))]
+    return None
+
+
 def highest(xemu, table, code):
     """-> (the highest register that the code names, its instructions that no macro of ours fits)"""
     top, odd = -1, 0
@@ -92,7 +118,11 @@ def highest(xemu, table, code):
             continue
         ins = table.decode(w, pc)
         if ins.name == "?":
-            odd += 1
+            named = blackwell(w)
+            if named is None:
+                odd += 1
+            else:
+                top = max([top] + list(xemu.Cta.expand(named)))
             continue
         try:
             d, s, _, _ = xemu.Cta.regs_of(None, ins)
@@ -231,20 +261,28 @@ def planted():
 
 ASK = """#include <stdio.h>
 extern unsigned ops_short;
-static void ask(void *slot, unsigned regs, unsigned threads)     /* ops_qmd_x; r10d: how much is fetched ahead */
+extern void enc_begin(void *graph, int kind, int dynamic);
+extern void *enc_slot(int);
+char image[4096], graph[4096];                                   /* a kernel of this image is one that the pack has */
+__asm__(".data; .balign 8; .globl pack_images, pack_images_end; pack_images: .quad image, image + 4096; pack_images_end: .quad 0; .text");
+static int ask(void *slot, unsigned regs, unsigned threads)      /* ops_qmd_x; r10d: how much is fetched ahead -> 1: it took the launch */
 {
     register unsigned long r8 __asm__("r8") = threads, r9 __asm__("r9") = 9, r10 __asm__("r10") = 4096;
-    void *di = slot, *si = slot;
-    unsigned long dx = regs, cx = 0x400;
-    __asm__ volatile("call ops_qmd_x" : "+D"(di), "+S"(si), "+d"(dx), "+c"(cx), "+r"(r8), "+r"(r9), "+r"(r10) : : "rax", "r11", "memory", "cc");
+    void *di = slot, *si = image + 64;
+    unsigned long dx = regs, cx = 0x400, ax;
+    __asm__ volatile("call ops_qmd_x" : "=a"(ax), "+D"(di), "+S"(si), "+d"(dx), "+c"(cx), "+r"(r8), "+r"(r9), "+r"(r10) : : "r11", "memory", "cc");
+    return !ax;
 }
 int main(void)
 {
-    static char slot[4096];
+    void *slot;
     unsigned a[][2] = {{126, 512}, {127, 512}, {128, 512}, {129, 512}, {250, 256}, {56, 512}}, i;
+    enc_begin(graph, 0, 0);
+    slot = enc_slot(1);
     for (i = 0; i < 6; i++) {
         ops_short = 0;
-        ask(slot, a[i][0], a[i][1]);        /* (no image has this kernel: -1 for every one) */
+        if (ask(slot, a[i][0], a[i][1]) != !ops_short)          /* (a launch that it doesn't take says why, the others say nothing) */
+            printf("unsaid ");
         printf("%u ", ops_short);
     }
     return 0;
@@ -262,7 +300,7 @@ def encoder(path):
         c, rest, x = (os.path.join(d, n) for n in ("ask.c", "rest.c", "ask"))
         undefined = subprocess.run(["nm", "-u", o], capture_output=True, text=True, check=True).stdout.split()[1::2]
         open(c, "w").write(ASK)
-        open(rest, "w").write("".join("char %s[4096];\n" % s for s in undefined))
+        open(rest, "w").write("".join(("int %s(void) { return 0; }\n" if s.startswith("fam_") else "char %s[4096];\n") % s for s in undefined if not s.startswith("pack_images")))
         subprocess.run(["gcc", "-w", "-O1", "-mno-red-zone", "-no-pie", "-z", "noexecstack", "-o", x, c, rest, o], check=True)
         said = subprocess.run([x], capture_output=True, text=True).stdout.split()
     want = ["0", "14", "14", "14", "0", "0"] if sm120 else ["0", "0", "0", "14", "0", "0"]
@@ -276,6 +314,10 @@ def end(bad, checked, odd, tops, unread):
         for n, x in sorted(odd.items()):
             print("  %s: %d instructions not read" % (n, x))
     print("packregs: %d launches, %d kernels read; not read: %s" % (checked, len(tops), ", ".join(sorted(unread)) or "none"))
+    for n, x in sorted(odd.items()):
+        if n.startswith("sm120 "):
+            print("FAIL %s: %d instructions that nobody reads here" % (n, x))
+            bad += 1
     bad += len(unread)
     print("packregs:", "FAIL" if bad else "ok")
     return 1 if bad else 0
@@ -292,29 +334,33 @@ def main():
     import xemu
     import sassdec
     table = sassdec.MacroTable(xemu.MACRO_FILES)
+    own_code = sassdec.MacroTable(xemu.MACRO_FILES, ("SASS_SM120",))
     ref = Program(volta[0] if alone else SM86)
     odd, unread, tops = {}, set(), {}
 
-    def top(names, own):
-        for n in names:
-            if n in tops:
-                return tops[n]
-        for q in (ref, own):                # (a kernel that one pack alone has: in its own form)
+    def top(names, own, pack):
+        new = pack.startswith("sm120")      # (Blackwell's: in its own machine code)
+        for q in (own, bw) if new else (ref, own):
             for n in names:
                 if q and n in q.syms:
-                    tops[n], x = highest(xemu, table, q.body(n))
-                    if x:
-                        odd[n] = x
-                    return tops[n]
+                    if (q, n) not in tops:
+                        tops[q, n], x = highest(xemu, own_code if new else table, q.body(n))
+                        if x:
+                            odd[pack[:5] + " " + n] = x
+                    return tops[q, n]
         return None
+
+    absent = set(re.findall(r"^%define SM86ONLY_(\w+)", open(os.path.join(ROOT, "gpu", "bm", "kernels", "sm86", "sm120_absent.inc")).read(), re.M))
 
     def look(pack, what, names, regs, threads, own=None):
         nonlocal bad, checked
+        if pack == "sm120" and bw and not any(n in bw.syms and n not in absent for n in names):     # (an older card's alone: its launch fails there)
+            return
         checked += 1
         if not fits(pack, regs, threads):
             print("FAIL %s, %s: %d threads of %d registers: a card doesn't start it" % (pack, what, threads, regs))
             bad += 1
-        t = top(names, own)
+        t = top(names, own, pack)
         if t is None:
             unread.add(what)
         elif t > regs - 1 - spare(pack):
@@ -356,6 +402,11 @@ def main():
         bad += not encoder(path)
         bw = p if p.name() in ("sm120", "sm90") else bw
         pack, n = p.name(), 0
+        if pack == "sm120":              # (the row that Qwen2.5 took on December 29, 2026: 48 registers)
+            t = top(["k_fused_qk_rope_gqa_bias_f16"], p, pack)
+            if t is None or t < 48:
+                print("FAIL a row with too few registers for Blackwell's own form of its kernel isn't found: R%s" % t)
+                bad += 1
         for names, regs, threads in p.rows():
             if not names or any(x.startswith("pack_absent") for x in names):
                 continue
@@ -364,6 +415,9 @@ def main():
             look(pack, what, names, regs, threads, p)
         print("%s: %d rows" % (pack, n))
         bad += not n
+        if not p.looks():
+            print("FAIL %s: no row that looks whether a prompt's rows are finite" % pack)
+            bad += 1
     n = 0
     for where, k, regs, threads in () if alone else launches():
         n += 1
@@ -371,7 +425,7 @@ def main():
             print("FAIL %s: %s's numbers can't be read" % (where, k))
             bad += 1
             continue
-        for pack in ("sm120",) if where.startswith("read120_") or k.startswith("k_fx_") else ("sm86", "sm120"):       # (the Blackwell build's alone)
+        for pack in ("sm120",) if where.startswith("read120_") or k.startswith(("k_fx_", "k_fg_")) else ("sm86", "sm120"):       # (the Blackwell build's alone)
             look(pack, "%s (%s)" % (k, where), [k], regs, threads, bw)
     d = os.path.join(ROOT, "gpu", "bm", "kernels")
     if alone:
@@ -387,6 +441,7 @@ def main():
         look("sm120, the ARM64 engine", k, [k, "q35_" + k], int(regs), int(threads), own)
     inc = open(os.path.join(ROOT, "gpu", "arm64", "kernels120.inc")).read()
     regs, threads = (dict(re.findall(r"\b%s_(\w+), (\d+)" % x, inc)) for x in ("KR", "KB"))     # what its writers start themselves
+    regs = {k: n for k, n in regs.items() if k in own.syms or "q35_" + k in own.syms}           # (the others are not in its image)
     for k in regs:
         look("sm120, the ARM64 engine's own launch", k, [k, "q35_" + k], int(regs[k]), int(threads[k]), own)
     out = list(arm_written())

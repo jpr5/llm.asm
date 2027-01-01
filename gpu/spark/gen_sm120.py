@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""gen.py -- writes sm120.s, the parts of the DGX Spark's programs that come
+"""gen_sm120.py -- writes sm120.s, the parts of the DGX Spark's programs that come
 from the repository's x86-64 sources: kernels as bytes (NASM's output, sm_120)
 and the table that turns a launch descriptor of version 3 into one of version 5.
 A Spark has no NASM, so the file is checked in.
 
-    python3 gpu/spark/gen.py            writes it (needs nasm)
-    python3 gpu/spark/gen.py --check    says whether it is what the sources give
+    python3 gpu/spark/gen_sm120.py            writes it (needs nasm)
+    python3 gpu/spark/gen_sm120.py --check    says whether it is what the sources give
 """
 import os
 import re
@@ -49,18 +49,18 @@ def rows():
         t = f.read()
     got = re.findall(r"^\s*dw\s+(\d+),\s*(\d+)\s*\n\s*db\s+(\d+),\s*(\d+)\s*;\s*(.*)$", t, re.M)
     if len(got) != int(re.search(r"QMD5_ROWS\s+(\d+)", t).group(1)):
-        sys.exit("gen.py: qmd_v5_table.inc has another form")
+        sys.exit("gen_sm120.py: qmd_v5_table.inc has another form")
     return got
 
 
 def text():
-    o = ["// sm120.s -- written by gen.py; do not edit.  Kernels for sm_120 as bytes, and",
+    o = ["// sm120.s -- written by gen_sm120.py; do not edit.  Kernels for sm_120 as bytes, and",
          "// the launch descriptor's fields, from 00-engine/kernels/sm86/dense.",
          '        .section .rodata', '']
     for name, src, about in KERNELS:
         b = nasm(src() if callable(src) else src)
         if len(b) % 16:
-            sys.exit("gen.py: %s is not whole instructions" % name)
+            sys.exit("gen_sm120.py: %s is not whole instructions" % name)
         o += ["// " + about, "        .balign 256", "        .globl  %s, %s_end" % (name, name), name + ":"]
         for i in range(0, len(b), 16):
             o.append("        .quad   0x%016x, 0x%016x" % (int.from_bytes(b[i:i + 8], "little"), int.from_bytes(b[i + 8:i + 16], "little")))
@@ -77,7 +77,7 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["--check"]:
         with open(OUT) as f:
             same = f.read() == new
-        print("gpu/spark/sm120.s: " + ("what the sources give" if same else "NOT what the sources give: python3 gpu/spark/gen.py"))
+        print("gpu/spark/sm120.s: " + ("what the sources give" if same else "NOT what the sources give: python3 gpu/spark/gen_sm120.py"))
         sys.exit(not same)
     with open(OUT, "w") as f:
         f.write(new)

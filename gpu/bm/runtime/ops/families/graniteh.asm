@@ -8,6 +8,7 @@
 ; the dense kernels' RoPE turns by the angle 0 (nemotronh.asm).
 ; ============================================================================
 %include "opg.inc"
+%include "families/steered.inc"
 
 family graniteh 1
 arch granitehybrid
@@ -106,17 +107,18 @@ graph forward
       conv_ssm w=taps[L] w1=cbias[L] in=pr out=cx state=cs ldx=pw col=inner m=conv
       ssm_scan w=ssm_a[L] w1=dtbias[L] w2=ssm_d[L] in=cx in2=pr out=sy a3=st state=ss nh=sh hdim=sp n=sn groups=sg ldz=pw col=inner+conv m=conv
       ssm_norm in=pr in2=sy out=sz weight=snorm[L] eps=feps hdim=inner/sg ldx=pw m=inner
-      matmul w=ssm_out[L] in=sz out=x add=1 m=dim k=inner
+      into_x 3, xn, matmul w=ssm_out[L] in=sz m=dim k=inner
     else
       matmul w=wq[L] w1=wk[L] w2=wv[L] in=xn out=qkv k=dim ldy=qkvd
       rope_kv in=qkv out=qkv qnorm=in_norm[L] knorm=in_norm[L] kcache=kc vcache=vc cos=rp sin=rp nh=nh nkv=nkv hdim=hd kvstride=MAXSEQ*hd*kvb scale=scale eps=eps flags=EXACT ? 34 : 2
       attention in=qkv out=att qnorm=in_norm[L] knorm=in_norm[L] kcache=kc vcache=vc cos=rp sin=rp nh=nh nkv=nkv hdim=hd kvstride=MAXSEQ*hd*kvb scale=scale eps=eps flags=2 k=qd
-      matmul w=wo[L] in=att out=x add=1 m=dim k=qd
+      into_x 3, xn, matmul w=wo[L] in=att m=dim k=qd
     end
     norm in=x out=xn weight=ffn_norm[L] eps=eps k=dim m=dim
     matmul w=wgate[L] w1=wup[L] in=xn out=gu k=dim
     swiglu in=gu in2=up out=gu m=ff k=ff ldy=2*ff
-    matmul w=wdown[L] in=gu out=x add=1 m=dim k=ff
+    into_x 2, xn, matmul w=wdown[L] in=gu m=dim k=ff
+    after_layer
   end
 end
 

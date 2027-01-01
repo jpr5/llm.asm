@@ -12,8 +12,9 @@
 set -eu
 top=$(cd "$(dirname "$0")/../.." && pwd)
 if [ "${1:-}" = requests ]; then
-	sh "$top/scripts/gpu/vfio.sh" nvidia-linux > /dev/null
-	for x in 86 70 120; do TRACE_DATA=1 sh "$top/scripts/gpu/trace/link.sh" "gpu$x" "$top/build/tie-gpu$x-state"; done
+	# (always two tokens a pass with drafts: otherwise the clock has a say in how many passes there are)
+	DRAFT_ROWS=2 OPS_TEST=-DDRAFT_ROWS=2 sh "$top/scripts/gpu/vfio.sh" nvidia-linux > /dev/null
+	for x in 86 70 120; do TRACE_DATA=1 TRACE_SMS=$([ $x = 120 ] && echo 82 || echo 80) sh "$top/scripts/gpu/trace/link.sh" "gpu$x" "$top/build/tie-gpu$x-state"; done
 	exec python3 "$top/gpu/vfio/state_test.py" --gpu "$top/build/tie-gpu86-state" --volta "$top/build/tie-gpu70-state" --blackwell "$top/build/tie-gpu120-state"
 fi
 out=$top/build/gpu/state
@@ -36,7 +37,7 @@ one() {
 	d=$out/$1-$2-$3; rm -rf "$d"; mkdir "$d"
 	ids=ids ple=; [ $1 != qwen4-ud ] || { ids=ids3; ple=$out/$1.gguf.ple; [ -f "$ple" ] || ple=; }     # (its context is short, and it takes long)
 	mode=TIE_EXACT=t; [ $2 != fast ] || mode=TIE_FAST=t
-	(cd "$d" && env $mode TIE_MAX_SEQ=128 ${ple:+TIE_PLE="$ple"} "$out/tieops-$3" "$out/$1.gguf" ids "$out/$ids" 2 > run.log 2>&1) || return 0
+	(cd "$d" && env $mode TIE_MAX_SEQ=128 ${ple:+TIE_PLE_PATH="$ple"} "$out/tieops-$3" "$out/$1.gguf" ids "$out/$ids" 2 > run.log 2>&1) || return 0
 	python3 "$top/scripts/gpu/xemu/replay.py" "$out/tieops-$3" "$d/trace.bin" --stop-at-argmax 2 --head-ctas 16 --host-reads \
 		--logits "$d/logits" > "$d/replay.log" 2>&1 || echo "replay.py: status $?" >> "$d/replay.log"
 	python3 "$top/scripts/gpu/xemu/replay.py" "$out/tieops-$3" "$d/trace.bin" --names --host-reads --stop-at-argmax 3 > "$d/names" || :

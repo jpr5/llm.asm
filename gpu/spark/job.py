@@ -58,16 +58,21 @@ def attempt(cmd, limit, keep=None):
     status, lines = run(cmd, limit)
     if keep is not None:
         keep += lines
+    told(lines, status, keep is not None and status == 0, limit)
+    return status
+
+
+def told(lines, status, well, limit):
+    """What a run said, into the summary or, where it went well and somebody else sums it up, only into the log"""
     steps = [l[2:] for l in lines if l.startswith("# ")]
     for l in lines:
         m = re.match(r"error: Xid (\d+)", l)
         if m:
             l += ": " + XID.get(int(m.group(1)), "see NVIDIA's list of Xid errors")
-        (note if l.startswith("#") or (status == 0 and (keep is not None or re.match("queue:|error:|free:", l))) else say)(l.lstrip("# "))
+        (note if l.startswith("#") or well or (status == 0 and re.match("queue:|error:|free:", l)) else say)(l.lstrip("# "))
     if status is None or status < 0:
         say("stopped: no end within %d seconds, at: %s" % (limit, steps[-1] if steps else "the start"))
     note("status %s" % status)
-    return status
 
 
 def main(title, log, about, play, words, file=None, options=None):
@@ -94,9 +99,12 @@ def main(title, log, about, play, words, file=None, options=None):
         return 2
     look.driver()
     ml = look.apart("nvml")
-    if ml.get("programs"):
-        say("in use", "%d program(s) compute on the GPU now" % ml["programs"][0])
-    if file and ml.get("programs", [0])[0]:
+    n, why = look.computing(ml)
+    say("in use", "%d program(s) compute on the GPU now" % n if not why else "not said: " + why)
+    if file and why:
+        say("NVIDIA's library doesn't say whether another program computes on the GPU, so nothing is started.  Does nvidia-smi answer?")
+        return 2
+    if file and n:
         say("Another program computes on the GPU.  Stop it first (llama.cpp, vLLM; nvidia-smi lists it), then start this again.")
         return 2
     try:

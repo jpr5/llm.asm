@@ -1,0 +1,11 @@
+# test_code_sums.py: engine | tieops with the tracing NVRM, and the build whose kernels in sm86 form the emulator runs (or: source) | a small file (gen_fam_gguf.py; source: the engine's own place for the sum, and the test that holds its bytes) | the kernels that give a written token's rows, with ? one that some launches ask for no such row (source: lines that have to be there, ' | ' between) | the kernels of the packs' rows whose writer starts one of those behind its own, and Gemma's norms for other widths, which are the same macro
+sm86	build/gpu/code_sums/tieops86	synth-ll-g4	k_quant_q8_1_vec k_rmsnorm_q8_1
+sm86	build/gpu/code_sums/tieops86	synth-q35-g4	q35_k_norm_quant256 q35_k_swiglu_q8_1_vec q35_k_quant_q8_1_vec	q35_k_mv_q4kg q35_k_mv_q5kg q35_k_matvec_q6_k_q8_1 k_iq4xs_mv k_iq4nl_mv
+sm86	build/gpu/code_sums/tieops86	synth-gm-g16	k_x_norm_mix1? k_quant_q8_1_vec k_rmsnorm_q8_1	k_x_norm_mix1_120 k_x_norm_mix1_168 k_x_norm_mix2
+sm120	build/gpu/code_sums/tieops120 build/gpu/ops/tieops	synth-ll-g4	k_quant_q8_1_vec k_rmsnorm_q8_1
+sm120	build/gpu/code_sums/tieops120 build/gpu/ops/tieops	synth-q35-g4	k_fg_norm k_fg_swiglu q35_k_quant_q8_1_vec	k_fg_q4kp
+sm70	build/gpu/code_sums/tieops70	synth-ll-g4	k_quant_q8_1_vec k_rmsnorm_q8_1 k_fused_qk_rope_gqa_f16
+x86-64	source	shared/matmul.asm tests/exact/run_exact.py	vpmaddubsw ymm1, ymm9, ymm0         ; u8 ones x s8 codes | vmulss     xmm1, xmm1, xmm5
+ARM64	source	aarch64/matmul.s tests/exact/run_exact.py	saddlv  h0, v4.16b                      // block sum of the int8 codes | fmul    s0, s0, s1                      // q8_xsum[b] = float(sum) * scale_x
+AMD gfx11	source	gpu/bm/kernels/gfx11/kmath.inc gpu/bm/kernels/gfx11/tests/test_kernels.py	XISUM               %13, %12, %14, %17, %18 | v_mul_f32           %13, %13, %8                        ; xsum
+Metal	source	gpu/metal/kernels_exact.metal tests/exact/drv/kx_metal.m	const int sum = simd_sum(c); | *xsum = float(sum) * s;

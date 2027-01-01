@@ -1,7 +1,7 @@
 ; ============================================================================
 ; kernels_mv_gguf_sm86.inc - decode GEMVs (one token) on raw GGUF Q4_K / Q5_K
 ; blocks with the Q8_1 decode activations (k_quant_q8_1_vec: xq[K] s8 and
-; xds[K/32] {f32 d, f32 s_x8 = sum(x) / 8}), dp4a, 128-bit loads, as llama.cpp's
+; xds[K/32] {f32 d, f32 s_x8 = d * sum(codes) / 8}), dp4a, 128-bit loads, as llama.cpp's
 ; mul_mat_vec_q reads them (vec_dot_q4_K_q8_1 / vec_dot_q5_K_q8_1). No weight
 ; copies. Include after kernels_kq_gguf_sm86.inc.
 ;

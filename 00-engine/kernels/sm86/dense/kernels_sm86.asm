@@ -1711,35 +1711,6 @@ k_fused_qk_rope_gqa:
     S_IMAD_WIDE_U32_I   R44, R42, 1, R44, CTRL_ALU(1)
     S_IMAD_WIDE_U32_I   R46, R43, 8, R46, CTRL_ALU(1)
     S_ISETP_U32_I       CMP_EQ, P1, R48, 0, CTRL_ALU(1)  ; first lane of the block
-    ; Block sum in k_quant_q8_1_vec's butterfly order: value i pairs with i^16,
-    ; i^8, i^4 (lanes ^4, ^2, ^1), then i^2 and i^1 (within the lane).
-    S_SHFL_BFLY         R60, R24, 4, CTRL_WR(0, 1)
-    S_SHFL_BFLY         R61, R25, 4, CTRL_WR(1, 1)
-    S_SHFL_BFLY         R62, R26, 4, CTRL_WR(3, 1)
-    S_SHFL_BFLY         R63, R27, 4, CTRL_WR(4, 1)
-    S_FADD_R            R56, R24, R60, CTRL_WAIT(1, 1)
-    S_FADD_R            R57, R25, R61, CTRL_WAIT(2, 1)
-    S_FADD_R            R58, R26, R62, CTRL_WAIT(8, 1)
-    S_FADD_R            R59, R27, R63, CTRL_WAIT(16, 6)
-    S_SHFL_BFLY         R60, R56, 2, CTRL_WR(0, 1)
-    S_SHFL_BFLY         R61, R57, 2, CTRL_WR(1, 1)
-    S_SHFL_BFLY         R62, R58, 2, CTRL_WR(3, 1)
-    S_SHFL_BFLY         R63, R59, 2, CTRL_WR(4, 1)
-    S_FADD_R            R56, R56, R60, CTRL_WAIT(1, 1)
-    S_FADD_R            R57, R57, R61, CTRL_WAIT(2, 1)
-    S_FADD_R            R58, R58, R62, CTRL_WAIT(8, 1)
-    S_FADD_R            R59, R59, R63, CTRL_WAIT(16, 6)
-    S_SHFL_BFLY         R60, R56, 1, CTRL_WR(0, 1)
-    S_SHFL_BFLY         R61, R57, 1, CTRL_WR(1, 1)
-    S_SHFL_BFLY         R62, R58, 1, CTRL_WR(3, 1)
-    S_SHFL_BFLY         R63, R59, 1, CTRL_WR(4, 1)
-    S_FADD_R            R56, R56, R60, CTRL_WAIT(1, 1)
-    S_FADD_R            R57, R57, R61, CTRL_WAIT(2, 1)
-    S_FADD_R            R58, R58, R62, CTRL_WAIT(8, 1)
-    S_FADD_R            R59, R59, R63, CTRL_WAIT(16, 6)
-    S_FADD_R            R54, R56, R58, CTRL_ALU(1)
-    S_FADD_R            R55, R57, R59, CTRL_ALU(4)
-    S_FADD_R            R54, R54, R55, CTRL_ALU(1)
     S_FMAX_ABS_R        R50, RZ, R24, CTRL_ALU(1)
     S_FMAX_ABS_R        R51, RZ, R25, CTRL_ALU(1)
     S_FMAX_ABS_R        R52, RZ, R26, CTRL_ALU(1)
@@ -1753,14 +1724,9 @@ k_fused_qk_rope_gqa:
     S_FMAX_R            R50, R50, R51, CTRL_WAIT(1, 6)
 %assign _d (_d >> 1)
 %endrep
-    S_FMUL_I            R40, R50, 0x3c010204, CTRL_ALU(6) ; d = amax / 127
-    S_F32_TO_F16_PACK   R41, R54, R40, CTRL_ALU(6)
-    S_F16_TO_F32_H0     R42, R41, CTRL_ALU(1)
-    S_F16_TO_F32_H1     R43, R41, CTRL_ALU(6)
-    S_FMUL_I            R43, R43, 0x3e000000, CTRL_ALU(6) ; s_x8 = sum / 8
+    S_FMUL_I            R42, R50, 0x3c010204, CTRL_ALU(1) ; d = amax / 127
     S_MUFU              MUFU_RCP, R51, R50, CTRL_WR(2, 1)
-    S_FSETP_R           CMP_GT, P2, R50, RZ, CTRL_ALU(4)
-    S_STG_E_64          R46, 0, R42, CTRL_ALU(1), PRED_P1
+    S_FSETP_R           CMP_GT, P2, R50, RZ, CTRL_ALU(7)
     S_FMUL_I            R51, R51, 0x42fe0000, CTRL_WAIT(4, 6) ; 127 / amax
     S_FSEL_R            R51, R51, RZ, P2, CTRL_ALU(6)
     S_FMUL_R            R52, R24, R51, CTRL_ALU(1)
@@ -1778,11 +1744,25 @@ k_fused_qk_rope_gqa:
     S_IMAX_S32_I        R52, R52, -127, CTRL_ALU(1)
     S_IMAX_S32_I        R53, R53, -127, CTRL_ALU(1)
     S_IMAX_S32_I        R54, R54, -127, CTRL_ALU(1)
-    S_IMAX_S32_I        R55, R55, -127, CTRL_ALU(5)
+    S_IMAX_S32_I        R55, R55, -127, CTRL_ALU(6)
     S_STG_E_U8          R44, 0, R52, CTRL_ALU(1)
     S_STG_E_U8          R44, 1, R53, CTRL_ALU(1)
     S_STG_E_U8          R44, 2, R54, CTRL_ALU(1)
     S_STG_E_U8          R44, 3, R55, CTRL_ALU(1)
+    ; s_x8 = d * (the block's 32 codes' sum) / 8, as k_quant_q8_1_vec (Q8_CODE_SUM)
+    S_IADD3_R           R56, R52, R53, R54, CTRL_ALU(6)
+    S_IADD3_R           R56, R56, R55, RZ, CTRL_ALU(6)
+%assign _d 4
+%rep 3
+    S_SHFL_BFLY         R57, R56, _d, CTRL_WR(0, 4)
+    S_IADD3_R           R56, R56, R57, RZ, CTRL_WAIT(1, 6)
+%assign _d (_d >> 1)
+%endrep
+    S_IADD3_I           R56, R56, 0x4b400000, RZ, CTRL_ALU(6)
+    S_FADD_I            R56, R56, 0xcb400000, CTRL_ALU(6)
+    S_FMUL_R            R43, R56, R42, CTRL_ALU(6)
+    S_FMUL_I            R43, R43, 0x3e000000, CTRL_ALU(6)
+    S_STG_E_64          R46, 0, R42, CTRL_ALU(1), PRED_P1
 %endif
     S_EXIT              PRED_PT, CTRL_ALU(5)
     S_END_KERNEL

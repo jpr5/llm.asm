@@ -149,19 +149,23 @@ k_x_quant:
     S_IMAD_WIDE_U32_I   R2, R29, 4, R2, CTRL_ALU(6)            ; &y[row][lane]
     S_IMAD_WIDE_U32_I   R6, R0, 4, R6, CTRL_ALU(6)             ; &g[lane]
 %endmacro
-%macro XNORM_TREE 0
+; XSUM32 s, T: the sum of the 32 lanes' s in every lane, by the contract's tree (scoreboard 0)
+%macro XSUM32 2
     %assign _d 8
     %rep 2
-    S_SHFL_BFLY         R10, R20, _d, CTRL_WR(0, 2)
-    S_FADD_R            R20, R20, R10, CTRL_WAIT(1, 6)
+    S_SHFL_BFLY         %2, %1, _d, CTRL_WR(0, 2)
+    S_FADD_R            %1, %1, %2, CTRL_WAIT(1, 6)
     %assign _d (_d * 2)
     %endrep
-    S_SHFL_BFLY         R10, R20, 4, CTRL_WR(0, 2)
-    S_FADD_R            R20, R20, R10, CTRL_WAIT(1, 6)
-    S_SHFL_BFLY         R10, R20, 1, CTRL_WR(0, 2)
-    S_FADD_R            R20, R20, R10, CTRL_WAIT(1, 6)
-    S_SHFL_BFLY         R10, R20, 2, CTRL_WR(0, 2)
-    S_FADD_R            R20, R20, R10, CTRL_WAIT(1, 6)        ; ss
+    S_SHFL_BFLY         %2, %1, 4, CTRL_WR(0, 2)
+    S_FADD_R            %1, %1, %2, CTRL_WAIT(1, 6)
+    S_SHFL_BFLY         %2, %1, 1, CTRL_WR(0, 2)
+    S_FADD_R            %1, %1, %2, CTRL_WAIT(1, 6)
+    S_SHFL_BFLY         %2, %1, 2, CTRL_WR(0, 2)
+    S_FADD_R            %1, %1, %2, CTRL_WAIT(1, 6)
+%endmacro
+%macro XNORM_TREE 0
+    XSUM32              R20, R10                               ; ss
     ; inv = fl(1 / fl(sqrt(fl(fl(ss / n) + eps))))
     S_I2F_S32           R21, R24, CTRL_ALU(6)
     XDIV                R22, R20, R21, R32

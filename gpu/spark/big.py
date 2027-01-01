@@ -61,6 +61,9 @@ def play(folder, a):
         for l in lines:
             if l.startswith(("a buffer", "  read")):
                 say(l)
+        if sum(l.startswith("  read by the GPU: ") for l in lines) != len(sizes):
+            say("the program ended well without a word on each buffer")
+            return 1
     return status
 
 

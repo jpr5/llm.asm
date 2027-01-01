@@ -51,6 +51,8 @@ pack_code_start:
 %include "gemma_attn.inc"
 %include "gemma_attnb.inc"
 %include "gemma_fast.inc"
+%include "gemma_wide.inc"
+%include "gemma_long.inc"
 %include "gemma_moe.inc"
 %include "exact_gptoss.inc"             ; gpt-oss (gptoss_rows.inc)
 %include "gemma_mix.inc"                ; Gemma 4's norms in one launch, and its router
@@ -62,6 +64,7 @@ pack_code_start:
 %include "exact_gemml.inc"              ; ... that load whole cache lines
 %include "exact_gemmn.inc"              ; ... of NVFP4 rows
 %include "exact_gemmf.inc"              ; ... for a few tokens
+%include "exact_gemvn.inc"              ; ... whole rows for two to four of them
 %include "gemma_tile.inc"               ; ... in one pass, for fast mode
 %include "muse_kernels.inc"             ; Muse Glimmer (muse_rows.inc)
 %include "exact_attn35q.inc"            ; Qwen3.5's prompt attention (exact_q35_rows.inc)
@@ -89,25 +92,35 @@ pack_code_start:
 %include "gemma_moe.inc"
 %include "gemma_mix.inc"
 %include "gemma_fast.inc"
+%include "gemma_wide.inc"
 %include "muse_kernels.inc"
 %include "gemma_route.inc"              ; ... its router
 %include "exact_delta35.inc"            ; a prompt in exact mode (x_newb, exact_moe_args.inc): the delta rule
 %include "exact_gemml.inc"              ; ... tiles that load whole cache lines
+%ifdef OPS_SLOTS
+%include "exact_gemmf.inc"              ; ... for a few tokens (slots120_rows.inc)
+%include "exact_gemvn.inc"              ; ... whole rows for two to four of them
+%endif
 %include "exact_attnc.inc"              ; ... attention with heads of 256 and 512
 %include "exact_q4i.inc"                ; Qwen4's indexer
 %include "heads_long.inc"               ; ... and fast mode's attention over the cells that it chose
 %include "heads_long256.inc"
+%include "gemma_long.inc"
 %include "q4_attn.inc"
 %include "exact_elem.inc"               ; ... the quantizer and the gates
 %include "gate120.inc"                  ; ... the shared expert's gate for one token
 %include "moe_fast.inc"                 ; fast mode's own products for gpt-oss (moe_fast_rows.inc)
+%include "gemv120.inc"                 ; ... and its GEMV on Q4_K rows
 align 256
 %include "../../../arm64/f16p.asm"     ; ... rows into packed f16
 %endif
 %include "moe_kernels.inc"
 %include "qwen4_kernels.inc"
-%ifdef OPS_DRAFT
+%ifdef OPS_MTP
 %include "draft_kernels.inc"
+%endif
+%if STEERING
+%include "exact_steer.inc"
 %endif
 align 256
 pack_code_end:

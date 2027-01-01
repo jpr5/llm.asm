@@ -8,6 +8,8 @@
 ; engine for those (gpu/bm/engine.asm).
 ; ============================================================================
 %include "opg.inc"
+%include "families/steered.inc"
+%include "families/drafts35.inc"
 
 family qwen35moe 2
 arch qwen35moe
@@ -17,7 +19,7 @@ flags 1
 shortname "Qwen3.5 MoE"
 
 u32 dim     = meta(@embedding_length)
-u32 nlayer  = meta(@block_count) - meta_or(@nextn_predict_layers, 0) ; (the MTP blocks after them: not run)
+u32 nlayer  = meta(@block_count) - meta_or(@nextn_predict_layers, 0) ; (the MTP block after them: "if DRAFT" below)
 u32 interval = meta_or(@full_attention_interval, 4)
 u32 nh      = meta(@attention.head_count)
 u32 nkv     = meta(@attention.head_count_kv)
@@ -44,7 +46,7 @@ scratch max(max(dim, ff), max(vd, qd))
 
 ; 2048 .. 65536 positions of KV, as many as fit beside the weights and
 ; the engine's 610 MiB of activations, DeltaNet state and planar copies
-context cap=min(meta_or(@context_length,65536),65536) per_pos=nfull*2*kvb*kvd reserve=WTS+639631360
+context cap=min(meta_or(@context_length,65536),65536) per_pos=nfull*2*kvb*kvd+DRAFT*8*kvd reserve=WTS+639631360
 
 ; the types the sm86 rows serve (others: the file is not served here); Q8_0
 ; only where the pack derives its planar rows (ssm_alpha / ssm_beta), the FFN's
@@ -70,13 +72,14 @@ ltensor q_norm    "blk.%d.attn_q_norm.weight" optional  types f32  shape k=hd
 ltensor k_norm    "blk.%d.attn_k_norm.weight" optional  types f32  shape k=hd
 ltensor wo        "blk.%d.attn_output.weight" optional  types q8_0 q4_k q5_k q6_k  shape k=qd m=dim
 ltensor wrouter   "blk.%d.ffn_gate_inp.weight"  types f32  shape k=dim m=nexp
-ltensor wge       "blk.%d.ffn_gate_exps.weight"  types q8_0 q4_k q5_k q6_k  shape k=dim m=nexp * eff
-ltensor wue       "blk.%d.ffn_up_exps.weight"  types q8_0 q4_k q5_k q6_k  shape k=dim m=nexp * eff
-ltensor wde       "blk.%d.ffn_down_exps.weight"  types q8_0 q4_k q5_k q6_k  shape k=eff m=nexp * dim
+ltensor wge       "blk.%d.ffn_gate_exps.weight"  types q8_0 q4_k q5_k q6_k perm experts  shape k=dim m=nexp * eff
+ltensor wue       "blk.%d.ffn_up_exps.weight"  types q8_0 q4_k q5_k q6_k perm experts  shape k=dim m=nexp * eff
+ltensor wde       "blk.%d.ffn_down_exps.weight"  types q8_0 q4_k q5_k q6_k perm experts  shape k=eff m=nexp * dim
 ltensor wgs       "blk.%d.ffn_gate_shexp.weight"  types q8_0 q4_k q5_k q6_k  shape k=dim m=sff
 ltensor wus       "blk.%d.ffn_up_shexp.weight"  types q8_0 q4_k q5_k q6_k  shape k=dim m=sff
 ltensor wds       "blk.%d.ffn_down_shexp.weight"  types q8_0 q4_k q5_k q6_k  shape k=sff m=dim
 ltensor wsg       "blk.%d.ffn_gate_inp_shexp.weight"  types f32  shape k=dim
+DRAFT35_TENSORS
 
 ; what the kernels and the buffers below take
 check meta_or(@ssm.conv_kernel, 4) == 4 && meta_or(@ssm.state_size, 128) == 128 && meta_or(@ssm.inner_size, vd) == vd && \
@@ -86,8 +89,9 @@ check meta_or(@ssm.conv_kernel, 4) == 4 && meta_or(@ssm.state_size, 128) == 128 
       eff > 0 && eff <= 32768
 
 u32 vocab   = rows(emb)
+u32 dshort  = min(vocab, 98304)   ; DRAFT 2: the draft block chooses among the vocabulary's first rows
 
-act x      dim rows
+act x      dim rows                ; (the first: the runtime hands it to the draft block)
 act xn     dim rows
 act qkv    max(convd, 2 * qd) rows ; q|k|v (DeltaNet), q|gate per head (attention)
 act z      vd rows
@@ -108,14 +112,31 @@ act eh     nused * eff rows       ; the experts' silu(gate) * up
 act ed     nused * dim rows       ; a prompt's experts' outputs, grouped by expert
 act mp     2 * nused + 4 rows     ; a prompt's expert map (entries by expert, tiles)
 act logits vocab
+DRAFT35_ACTS
 
-state cs   convd * 12 when (L + 1) % interval != 0 zero
-state ss   vd * 512 when (L + 1) % interval != 0 zero
-state kc   kvd * MAXSEQ * kvb when (L + 1) % interval == 0
-state vc   kvd * MAXSEQ * kvb when (L + 1) % interval == 0
+state cs   convd * 12 when L < nlayer && (L + 1) % interval != 0 zero
+state ss   vd * 512 when L < nlayer && (L + 1) % interval != 0 zero
+state kc   kvd * MAXSEQ * kvb when L < nlayer && (L + 1) % interval == 0
+state vc   kvd * MAXSEQ * kvb when L < nlayer && (L + 1) % interval == 0
+DRAFT35_STATES
 rope  ra   angles theta=theta dims=rot
 
 graph forward
+  if DRAFT
+    for L in nlayer + 1
+      if L == nlayer
+        DRAFT35_ATTENTION
+        if !CHUNK
+          moe_route in=xn out=rt w=wrouter[L] m=nexp k=dim used=nused flags=1
+          moe_glu in=xn in2=rt out=o a3=eh a4=ed a5=mp w=wge[L] w1=wue[L] w2=wde[L] m=eff k=dim used=nused nexp=nexp
+          ffn_glu w=wgs[L] w1=wus[L] in=xn out=sw a3=gu m=sff k=dim
+          matmul w=wds[L] in=sw out=og
+          gate_add in=og in2=xn a3=o out=x w=wsg[L] k=dim
+          DRAFT35_HEAD
+        end
+      end
+    end
+  else
   embed w=emb out=x k=dim
   for L in nlayer
     norm in=x out=xn weight=attn_norm[L] eps=eps k=dim
@@ -142,7 +163,7 @@ graph forward
         delta in=q in2=k a3=v a4=a a5=b out=o w=ssm_a[L] w2=dt_bias[L] state=ss nqk=hk nv=hv dk=128 dv=128 m=vd
       end
       gated_norm in=o in2=z out=og w=ssm_norm[L] eps=eps hdim=128 m=vd
-      matmul w=ssm_out[L] in=og out=x add=1
+      into_x 3, xn, matmul w=ssm_out[L] in=og
     else
       if serves(lane)
         lane m=3
@@ -158,23 +179,39 @@ graph forward
       end
       rope_kv in=qkv in2=k a3=v out=q qnorm=q_norm[L] knorm=k_norm[L] kcache=kc vcache=vc cos=ra sin=ra nh=nh nkv=nkv hdim=hd rot=rot kvstride=MAXSEQ*hd*kvb eps=eps flags=27
       attention in=q in2=qkv a3=asc out=og kcache=kc vcache=vc nh=nh nkv=nkv hdim=hd kvstride=MAXSEQ*hd*kvb flags=26
-      matmul w=wo[L] in=og out=x add=1
+      into_x 3, xn, matmul w=wo[L] in=og
     end
     norm in=x out=xn weight=post_norm[L] eps=eps k=dim
     if serves(lane)
       lane m=3
     end
     moe_route in=xn out=rt w=wrouter[L] m=nexp k=dim used=nused flags=1
+%ifdef METAL                                    ; (the shared expert's gate and up beside the choice, its down beside the others')
+    ffn_glu w=wgs[L] w1=wus[L] in=xn out=sw a3=gu m=sff k=dim
+%endif
     moe_glu in=xn in2=rt out=o a3=eh a4=ed a5=mp w=wge[L] w1=wue[L] w2=wde[L] m=eff k=dim used=nused nexp=nexp
     if serves(lane)
       lane m=4
     end
+%ifndef METAL
     ffn_glu w=wgs[L] w1=wus[L] in=xn out=sw a3=gu m=sff k=dim
+%endif
     matmul w=wds[L] in=sw out=og
     if serves(lane)
       lane m=0
     end
-    gate_add in=og in2=xn a3=o out=x w=wsg[L] k=dim   ; every read of xn before x moves
+%if STEERING
+    if STEER / 2 % 2
+      gate_add in=og in2=xn out=o w=wsg[L] k=dim
+      steer in=o out=x add=1 k=dim place=2
+    else
+      gate_add in=og in2=xn a3=o out=x w=wsg[L] k=dim   ; every read of xn before x moves
+    end
+%else
+    gate_add in=og in2=xn a3=o out=x w=wsg[L] k=dim
+%endif
+    after_layer
+  end
   end
 end
 

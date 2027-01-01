@@ -139,6 +139,8 @@ p_x4_ple:
     test eax,eax
     jz .r
     xor eax,eax
+    cmp dword [rdi+OPA_K],512           ; (k_x_ple_gate loads two steps of 256 before it looks how many there are)
+    jb .r
     test dword [rdi+OPA_K],255
     setz al
 .r: ret
@@ -274,12 +276,8 @@ a_x4_conv:
 p_x4_delta:                             ; [beta | alpha] rows, A6 a scratch
     xor eax,eax
     cmp dword [rdi+OPA_A3+12],NO_ACT
-    je .r
-    mov ecx,[rdi+DTA_NV]
-    lea r8d,[rcx-1]
-    test ecx,r8d                        ; (k_x_gate4: a power of two)
-    jz p_x35_delta
-.r: ret
+    jne p_x35_delta.any
+    ret
 
 a_x4_delta:
     push rbx
@@ -292,8 +290,13 @@ a_x4_delta:
     mov [rdi+0x170],rax
     mov rax,[rbx+OPA_W2]
     mov [rdi+0x178],rax
-    mov eax,[rbx+DTA_NV]
-    mov [rdi+0x184],eax
+    push rcx
+    mov ecx,[rbx+DTA_NV]
+    mov [rdi+0x184],ecx
+    call x35_nth
+    mov [rdi+0x198],eax
+    mov eax,ecx
+    pop rcx
     imul eax,[rbx+OPA_ROWS]
     mov [rdi+0x180],eax
     mov r8,[rbx+OPA_A3_VA+24]           ; A6: decays, then write strengths
@@ -356,6 +359,8 @@ p_x4_ga:
     xor eax,eax
     cmp dword [rdi+OPA_A3],NO_ACT
     jne .r
+    cmp dword [rdi+OPA_K],512           ; (its kernels load two steps of 256 before they look how many there are)
+    jb .r
     test dword [rdi+OPA_K],255
     setz al
 .r: ret
@@ -430,9 +435,9 @@ a_x4_tail4:
     pop rbx
     ret
 
-; ---- IQ4_XS experts: x4_gu(rbx = OPA, r12 = ctx, rax = the gate or up matrix, ecx =
+; ---- experts in other types than Q4_K: x4_gu(rbx = OPA, r12 = ctx, rax = the gate or up matrix, ecx =
 ; its place in a slot of A4, r8d = lists, r9 = the lists that name an expert each or
-; 0: list e is expert e's) -> rax the last launch or 0 (clobbers r15, rbp): as many
+; 0 (IQ4_XS alone has any): list e is expert e's) -> rax the last launch or 0 (clobbers r15, rbp): as many
 ; lists' rows at a time as the scratch holds, made as Q8_0 rows, then the GEMMs
 x4_gu:
     push r13
@@ -448,27 +453,33 @@ x4_gu:
     imul eax,[rbx+OPA_M]
     mov [rsp+28],eax                    ; a list's
     mov ecx,eax
-    mov eax,XM_CV
+    mov eax,XM_PASS
     xor edx,edx
     div ecx
     mov [rsp+32],eax                    ; lists a pass
-    mov eax,[rbx+OPA_K]
-    shr eax,8
-    imul eax,eax,136
+    mov edi,[rbx+OPA_WT]
+    mov esi,[rbx+OPA_K]
+    call x_row_bytes
     mov [rsp+36],eax                    ; the file's row
     mov qword [rsp+40],0                ; the rows kept (x_rkept): every list in one pass
+    mov rax,[rsp]
+    cmp dword [rbx+OPA_WT],WT_Q8_0
+    je .whole
 %ifdef OPS_DRAFT
     cmp qword [rsp+16],0
     jne .nk
     mov rax,[rsp]
     call x_rkept
-    mov [rsp+40],rax
     test rax,rax
     jz .nk
+%else
+    jmp .nk
+%endif
+.whole:
+    mov [rsp+40],rax
     mov eax,[rsp+12]
     mov [rsp+32],eax
 .nk:
-%endif
     xor r13d,r13d                       ; the pass's first list
     xor r15d,r15d
 .pass:
@@ -481,6 +492,8 @@ x4_gu:
 .n: ; the rows
     cmp qword [rsp+40],0
     jne .mm
+    cmp dword [rbx+OPA_WT],WT_IQ4_XS
+    jne .cvk
     call x_newe                         ; (else the older one)
     jz .cvo
     QNEW k_x_cvg_iq4xs, 120, 0x400, 128, 0, 0
@@ -528,6 +541,29 @@ x4_gu:
     add ecx,15
     shr ecx,4
     QG rax, ecx, edx, 1
+    jmp .mm
+.cvk:                                   ; Q5_K, Q6_K: a pass's experts as one matrix
+    cmp dword [rbx+OPA_WT],WT_Q5_K
+    je .cv5
+    QNEW k_x_cvf_q6kg, 136, 0x400, 128, 0, 0
+    jmp .cvq
+.cv5:
+    QNEW k_x_cvf_q5kg, 136, 0x400, 128, 0, 0
+.cvq:
+    test rax,rax
+    jz .r
+    mov rcx,rax
+    lea rdi,[rax+256]
+    mov r11d,[rsp+36]
+    mov eax,r13d
+    imul eax,[rbx+OPA_M]
+    imul rax,r11
+    add rax,[rsp]
+    mov r10,rax
+    mov r9d,ebp
+    imul r9d,[rbx+OPA_M]
+    mov eax,[rbx+OPA_K]
+    call x_cvq
 .mm:
     ; the products
     cmp qword [rsp+16],0
@@ -751,19 +787,20 @@ a_x4_mg:
 
 ; ---- the indexer (exact_q4i.inc): four heads of 128, blocks of four cells
 extern g_angles_va
-%ifdef OPS_DRAFT
-extern dr_lane
+%ifdef OPS_MTP
+extern dr_lane, dr_wide
 %endif
 ; q4_angles() -> rax: the angles of the call's rows, then of the block that they find begun: of two tokens side by
 ; side each has rows of its own (prog.asm rope_angles)
 q4_angles:
     mov rax,[rel g_angles_va]
-%ifdef OPS_DRAFT
+%ifdef OPS_MTP
     cmp dword [rel dr_lane],0
     je .r
     push rcx
     mov ecx,[rel dr_lane]
-    lea ecx,[rcx*2+1]                   ; rows 3 and 4, 5 and 6
+    lea ecx,[rcx*2-1]                   ; behind the tokens' rows and one more: two a lane
+    add ecx,[rel dr_wide]
     shl ecx,8                           ; (64 values: p_x4_idx)
     add rax,rcx
     pop rcx
@@ -957,7 +994,7 @@ a_x4_att:
 ; one CTA a KV head took as long as nearly all the rest of a step, an L40S (docs/GPU-OPS.md), and on Blackwell.  The outputs of the chunks fit FMT_Q8E's int8 rows (p_x35_att_c)
 p_x4_att_c:
 %ifndef SASS_SM120
-    cmp dword [rel ops_ctx+OC_SMS],142
+    cmp dword [rel g_card],CARD_L40S
     jne .no
 %endif
     call p_x4_att

@@ -65,12 +65,16 @@ align 8
 gpu_family_cc:
     dq k_family, k_isa, cc_none, cc_boot
     dq cc_alloc, cc_dma, cc_submit, cc_wait, gpu_fill_qmd_base, cc_vram
-    dq cc_sms, cc_none
+    dq cc_sms, cc_none, cc_none             ; (which card it is, the server doesn't say: none that a table names)
 section .bss
 g_sms:      resd 1
 section .rodata
 k_family:   db "nvidia-cc", 0
+%ifdef WITH_SM90
+k_isa:      db "sm90", 0
+%else
 k_isa:      db "sm120", 0
+%endif
 k_env:      db "TIE_CC_FD=", 0
 k_ready:    db "gpu: a card in confidential mode, behind the program that owns it, ", 0
 k_free:     db " SMs, ", 0

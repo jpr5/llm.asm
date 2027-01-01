@@ -3,7 +3,7 @@
 ; Q8_0 prompt rows (pack_derive_alt), the scratch forms of the exact and the
 ; Qwen3.5 rows (pack_forms_alloc), and the pack hooks' exact-mode answers
 ; ============================================================================
-extern ops_mode, ops_many, t_find
+extern ops_mode, ops_many, t_find, beside_q6
 ; the QMD version byte the writers that set a launch's block (DW18) keep:
 ; v03_00's here, a pack on another QMD defines its own first (kernels/sm70:
 ; v02_02's 0x22)
@@ -82,10 +82,7 @@ pack_forms_alloc:
     call moe_alloc                      ; a file with experts: their scratch
     test rax,rax
     jnz .oom
-%ifndef SASS_SM120                      ; (Blackwell: Q6_K experts, x_lists)
-    jmp .fok
-%endif
-.fast:
+.fast:                                  ; (x_lists: experts in Q8_0; on Blackwell in Q6_K, too)
     call x_lists
     test eax,eax
     jnz .q8e
@@ -99,7 +96,7 @@ pack_forms_alloc:
     ; FMT_Q8E: int8 [OC_MAX_CHUNK][max K], xs and xsum [max K / 32][OC_MAX_CHUNK]; Gemma's
     ; and Inkling's twice (a branch has the second half: runtime/ops/graph.asm "Lanes")
 %ifdef OPS_LANES                        ; (Blackwell's build: Qwen's mixtures too; a DGX Spark's GPU has no branches)
-    cmp dword [rel ops_ctx+OC_SMS],SMS_SPARK
+    cmp dword [rel g_card],CARD_SPARK
     je .q8e1
     cmp dword [rel g_arch_buf],'gemm'
     je .q8e2
@@ -252,6 +249,13 @@ a_x_norm_f:
 %define X_NORM_QF
 %elifdef SASS_SM120
 %define X_NORM_QF                       ; (a written token's: new120_rows.inc)
+%endif
+%ifndef X_NO_KEEP
+a_x_norm_qf22:
+    call a_x_norm_qf
+    mov dword [rdi+0x1ac],22
+    mov dword [rcx+18*4],(22 << (5+16)) | X_QMD_VERSION     ; block = 32 W
+    ret
 %endif
 %ifdef X_NORM_QF
 a_x_norm_qf:
@@ -739,6 +743,37 @@ a_x_cv:
     GRID eax,r8w,1
     ret
 
+a_x_fin:
+    mov eax,[rsi+OPA_K]
+    imul eax,[rsi+FNA_ROW]
+    shl rax,2
+    add rax,[rsi+OPA_IN_VA]
+    mov [rdi+0x160],rax
+    mov rax,[rdx+OC_STATE]
+    add rax,ST_FIN
+    mov [rdi+0x168],rax
+    mov r8d,[rsi+FNA_LOOK]
+    lea rax,[rax+r8*4+ST_LOOKS-ST_FIN]
+    mov [rdi+0x178],rax
+    mov eax,[rsi+OPA_K]
+    imul eax,[rsi+OPA_ROWS]
+    shr eax,2
+    mov [rdi+0x170],eax
+    add eax,255
+    shr eax,8
+    GRID eax,1,1
+    ret
+p_x_fin:                                ; (K a multiple of four; a grid's side has 16 bits: 16,777,215 groups)
+    xor eax,eax
+    test dword [rdi+OPA_K],3
+    jnz .r
+    mov ecx,[rdi+OPA_K]
+    imul rcx,[rdi+OPA_ROWS]
+    shr rcx,2
+    cmp rcx,65535 * 256
+    ja .r
+    inc eax
+.r: ret
 a_x_copy:
     mov rax,[rsi+OPA_OUT_VA]
     mov [rdi+0x160],rax
@@ -759,8 +794,7 @@ p_x_dump:
 
 ; Every file's embedding row has this one, so on SM120 (Blackwell) it is where
 ; exact mode refuses an architecture that has not run in it on such a card:
-; all but qwen3 and qwen35 and the mixtures of experts on the cards of x_ran120
-; (exact_moe_args.inc; TIE_EXACT=t takes them all)
+; all but those of runtime/ops/ran.inc (TIE_EXACT=t takes them all)
 p_x_k256:
     xor eax,eax
 %ifdef SASS_SM120
@@ -772,15 +806,10 @@ p_x_k256:
     test eax,eax
     mov eax,0
     jnz .k
-    cmp dword [rel g_arch_buf],'qwen'
-    jne .no
-    movzx ecx,word [rel g_arch_buf+4]
-    cmp ecx,'3'                         ; "qwen3", its end after it
-    je .k
-    cmp ecx,'35'                        ; "qwen35"
-    jne .no
-    cmp byte [rel g_arch_buf+6],0
-    jne .no
+    call x_dense_ran
+    test eax,eax
+    mov eax,0
+    jz .no
 .k:
 %endif
     test dword [rdi+OPA_K],255
@@ -791,6 +820,52 @@ p_x_k256:
     lea rcx,[rel x_not_ran]
     mov [rel ops_why],rcx
     ret
+
+; x_dense_ran() -> eax 1: this Blackwell card has run this dense family in the mode asked for (ran.inc: every card, or this one),
+; or rows under test were asked for.  x_dense_h64(): ... with heads of 64.  Clobber rcx and r8 alone
+x_dense_h64:
+    mov r8d,RAN_H64
+    jmp x_dense_ran.in
+x_dense_ran:
+    xor r8d,r8d
+.in:
+    mov eax,1
+    test dword [rel ops_mode],PM_XTEST | PM_FTEST
+    jnz .r
+    push rbx
+    lea ecx,[r8+RAN_FAST]
+    test dword [rel ops_mode],PM_EXACT
+    jz .m
+    lea ecx,[r8+RAN_EXACT]
+.m: mov r8d,ecx                         ; the bits that a row needs
+    lea rbx,[rel x_ran]
+.l: cmp byte [rbx],0
+    je .no
+    mov rcx,[rel g_arch_buf]
+    cmp rcx,[rbx]
+    jne .n
+    mov rcx,[rel g_arch_buf+8]
+    cmp rcx,[rbx+8]
+    jne .n
+    mov ecx,[rbx+RAN_MODES]
+    and ecx,r8d
+    cmp ecx,r8d
+    jne .n
+    mov ecx,[rbx+RAN_SMS]
+    test ecx,ecx                        ; (every card, in confidential mode too)
+    jz .y
+    cmp ecx,[rel ops_ctx+OC_SMS]        ; (what may start: cards.inc)
+    jne .n
+    test dword [rbx+RAN_MODES],RAN_OPEN
+    jz .y
+    cmp qword [rel g_fam_send],0
+    je .y
+.n: add rbx,RAN_ROW
+    jmp .l
+.no:
+    xor eax,eax
+.y: pop rbx
+.r: ret
 %endif
 
 p_x_cv:
@@ -820,7 +895,7 @@ x35_new:
     test eax,eax
     jz .r
     xor eax,eax
-    cmp dword [rel ops_ctx+OC_SMS],142
+    cmp dword [rel g_card],CARD_L40S
     sete al
     test eax,eax
 .r: ret
@@ -839,6 +914,19 @@ p_x_norm_f:                             ; k_x_norm_f, _qf: 96 blocks of 32 at mo
     xor eax,eax
     cmp dword [rdi+OPA_K],3072
     jbe p_x_norm
+    ret
+%endif
+%ifndef X_NO_KEEP
+; a row of 97 to 132 32-blocks, on the cards that have run k_x_norm_qf22 (x_norm22_ran)
+p_x_norm_f22:
+    mov eax,[rdi+OPA_K]
+    sub eax,3104
+    cmp eax,4224 - 3104
+    ja .no
+    call x_norm22
+    jnz p_x_norm
+.no:
+    xor eax,eax
     ret
 %endif
 p_x_norm:
@@ -1034,7 +1122,7 @@ p_x_att:
     cmp ecx,128
     jne .r
 .rot:
-    test dword [rdi+ATA_FLAGS],ATF_BIAS | ATF_QGATE | ATF_GATE | ATF_PAIRS
+    test dword [rdi+ATA_FLAGS],ATF_NOT_PLAIN
     jnz .r
     mov ecx,[rdi+ATA_NKV]
     test ecx,ecx
@@ -1071,11 +1159,16 @@ pack_derive_alt:
     jnz .got
 %endif
     push rbx
-    push r12
     mov rbx,rdi
+%ifdef OPS_MTP
+    call of_drafts                      ; (the layer for drafts reads exact mode's rows in either)
+    jnc .exact
+%endif
     xor eax,eax
     test dword [rel ops_mode],PM_EXACT | PM_XTEST
     jz .fast
+.exact:
+    xor eax,eax
     cmp esi,FAM_QWEN35
     je .q35
     cmp esi,FAM_QWEN3
@@ -1097,37 +1190,10 @@ pack_derive_alt:
     jne .r
     cmp dword [rbx+TR_ONLY2],0          ; a group of mixed types (prog.asm mark_groups)
     jne .yes
-    ; "....attn_q.weight" / "....attn_k.weight": is attn_v Q6_K?
-    mov r12d,[rbx+TR_NLEN]
-    cmp r12d,14
-    jb .r
-    cmp r12d,120
-    ja .r
-    mov rsi,[rbx+TR_NAME]
-    lea rdi,[rel g_dname]
-    mov ecx,r12d
-    rep movsb
-    lea rdi,[rel g_dname]
-    lea rsi,[rdi+r12-14]
-    cmp dword [rsi],'.att'
-    jne .r0
-    cmp word [rsi+4],'n_'
-    jne .r0
-    mov al,[rsi+6]
-    cmp al,'q'
-    je .qk
-    cmp al,'k'
-    jne .r0
-.qk:
-    cmp dword [rsi+7],'.wei'
-    jne .r0
-    mov byte [rsi+6],'v'
-    mov esi,r12d
-    call t_find
-    test rax,rax
-    jz .r0
-    cmp dword [rax+TR_TYPE],WT_Q6_K
-    jne .r0
+    mov rdi,rbx
+    call beside_q6                      ; attn_q or attn_k, and attn_v is Q6_K?
+    test eax,eax
+    jz .r
 .yes:
     mov rcx,[rbx+TR_NE0]
     mov rax,rcx
@@ -1138,11 +1204,7 @@ pack_derive_alt:
     mov rdx,rcx
     imul rdx,[rbx+TR_NE1]
     mov eax,LAY_Q8ROWS
-    jmp .r
-.r0:
-    xor eax,eax
-.r: pop r12
-    pop rbx
+.r: pop rbx
     ret
 .fast:                                  ; fast mode: Qwen4's BF16 matrices as Q8_0 rows
 %ifndef X_NO_Q35
@@ -1172,7 +1234,6 @@ pack_derive_alt:
     ret
 
 section .bss
-g_dname:        resb 128
 alignb 4
 global x_q8e_n                          ; (graph.asm: lane 2's half)
 x_q8e_n:        resd 1                  ; bytes of FMT_Q8E's int8 rows

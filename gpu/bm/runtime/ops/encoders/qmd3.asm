@@ -86,11 +86,28 @@ default rel
 ; two graphs of a decode step stay recorded below DYN_SLOT0 (Qwen4-35B-A3B in exact
 ; mode: 1,705 launches each, and 2,543 for a chunk of 512)
 %ifdef SASS_SM120
-%define MAX_SLOTS       8192
+%define DYN_SLOTS       4096
+%ifndef OPS_MTP
 %define DYN_SLOT0       4096            ; dynamic graphs start here
 %else
-%define MAX_SLOTS       16384
+%define DYN_SLOT0       16384           ; ... or here, in a run that drafts: the passes of two tokens and of four (draft.inc)
+%define SLOTS_AT_RUN
+%endif
+%define MAX_SLOTS       (DYN_SLOT0 + DYN_SLOTS)
+%else
+%ifdef OPS_DRAFT                        ; (and there, one of two tokens and one of four, draft.inc)
+%define DYN_SLOT0       16384
+%else
 %define DYN_SLOT0       8192
+%endif
+%define MAX_SLOTS       (DYN_SLOT0 + 8192)
+%endif
+%ifndef SLOTS_AT_RUN
+%define DYN_AT          DYN_SLOT0
+%define SLOTS_AT        MAX_SLOTS
+%else
+%define DYN_AT          dword [rel g_dyn_at]    ; (enc_init)
+%define SLOTS_AT        dword [rel g_slots_at]
 %endif
 %define PF_DECODE       8192            ; default program prefetch per launch
 %define PF_BATCH        16384           ; (the most: ops_qmd_x)
@@ -137,13 +154,17 @@ default rel
 
 %define MAX_IMAGES      8
 
+extern ops_lost, ops_err, ops_while
+%ifdef SLOTS_AT_RUN
+extern dr_on
+%endif
 extern pack_images, pack_images_end
 extern fam_alloc, fam_dma, fam_submit, fam_wait, fam_qmd, fam_send, ops_ctx, ops_short
 
 global g_fam_arm, g_fam_turn
 global enc_init, enc_upload_code, enc_kernel_va, enc_reset, enc_begin, enc_slot
 global ops_qmd, ops_qmd_x, enc_end, enc_run, enc_flush, enc_cur_graph
-global enc_row_cfg, enc_row_pf, enc_split_at, enc_maybe_split, enc_submit
+global enc_row_cfg, enc_row_pf, enc_forget, enc_split_at, enc_maybe_split, enc_submit, enc_quiet
 global enc_row_op, enc_prof_buf, enc_prof_cap, enc_prof_n, enc_prof_meta
 
 section .text
@@ -159,7 +180,19 @@ enc_init:
     test rax,rax
     jz .fail
     mov [rel g_ctrl],rax
+%ifdef SLOTS_AT_RUN
+    mov eax,4096
+    mov ecx,DYN_SLOT0
+    cmp dword [rel dr_on],0
+    cmovne eax,ecx
+    mov [rel g_dyn_at],eax
+    add eax,DYN_SLOTS
+    mov [rel g_slots_at],eax
+    shl eax,SLOT_SHIFT
+    mov edi,eax
+%else
     mov edi,MAX_SLOTS * SLOT_BYTES
+%endif
     mov esi,ALLOC_BARVRAM
     call fam_alloc
     test rax,rax
@@ -309,7 +342,7 @@ enc_begin:
     mov dword [rel enc_lane],0
     mov dword [rel enc_forks],0
 %endif
-    mov eax,DYN_SLOT0
+    mov eax,DYN_AT
     test edx,edx
     jnz .s
     mov eax,[rel g_next]
@@ -325,11 +358,11 @@ enc_slot:
     lea edx,[rax+rdi]
     cmp dword [rcx+GRA_DYN],0
     jne .dyn
-    cmp edx,DYN_SLOT0
+    cmp edx,DYN_AT
     ja .full
     jmp .ok
 .dyn:
-    cmp edx,MAX_SLOTS
+    cmp edx,SLOTS_AT
     ja .full
 .ok:
     mov [rel g_cur_next],edx
@@ -354,8 +387,8 @@ enc_slot:
     ret
 
 ; ops_qmd(rdi = host QMD, rsi = kernel CPU address, edx = regs, ecx = shared
-; bytes, r8d = threads) -> rax 0 | -1 (also a kernel that no image has, or more
-; registers than an SM's: ops_short 14 fails the call): a launch descriptor with the current
+; bytes, r8d = threads) -> rax 0 | -1 (a kernel that no image has, or more registers
+; than an SM's: ops_short 6, 14 fail the call, also where a row's further launch is asked for): a launch descriptor with the current
 ; row's carveout and prefetch (enc_row_cfg / enc_row_pf, 0: the graph's
 ; defaults). ops_qmd_x takes them in r9d / r10d. Grid (1, 1, 1).
 ops_qmd:
@@ -432,7 +465,7 @@ ops_qmd_x:
     or eax,ecx
     mov [rbx+20*4],eax
 .cfg_done:
-%ifdef OPS_DRAFT
+%ifdef OPS_MTP
     mov rcx,rbx                         ; the slot's op (qmd3_lanes.inc)
     lea rdx,[rel g_host]
     sub rcx,rdx
@@ -484,7 +517,10 @@ ops_qmd_x:
     jmp .ret
 .many:
     mov dword [rel ops_short],14
+    jmp .no
 .bad:
+    mov dword [rel ops_short],6
+.no:
     mov rax,-1
 .ret:
     add rsp,8
@@ -504,13 +540,47 @@ dev_of:
     add rax,[rel g_pool]
     ret
 
+; grids(rbx = the graph being recorded) -> CF set: a launch of it has more workgroups in y or z than the 16 bits that a card reads
+; of each (x has 32): it would run the rest of a division by 65,536 of them, or none, and say nothing (ops_err 16).  Whoever has more rows
+; puts them into x, or starts several launches.  Keeps all but rax, rcx, rdx
+grids:
+    mov ecx,[rbx+GRA_N]
+    mov eax,[rbx+GRA_SLOT0]
+    imul rax,rax,SLOT_BYTES
+    lea rdx,[rel g_host]
+    add rdx,rax
+.l: sub ecx,1
+    jb .ok
+    mov eax,[rdx+13*4]
+    cmp eax,[rel enc_grid_max]
+    ja .no
+    mov eax,[rdx+14*4]
+    add rdx,SLOT_BYTES
+    cmp eax,[rel enc_grid_max]
+    jbe .l
+.no:
+    mov dword [rel ops_err],16
+    stc
+    ret
+.ok:
+    clc
+    ret
+
 ; enc_end() -> rax 0 | -1: the chain linked, its tail releasing the
 ; semaphore, the slots copied to the device pool
 enc_end:
+    cmp dword [rel ops_lost],0          ; (the GPU may still read that memory: enc_submit, too)
+    je .go
+    mov rax,-1
+    ret
+.go:
     push rbx
     push r12
     push r13
     mov rbx,[rel g_cur]
+    call grids
+    mov rax,-1
+    jc .r
     mov eax,[rbx+GRA_N]
     test eax,eax
     jz .ok
@@ -633,8 +703,8 @@ stream:
     sfence
     ret
 
-; enc_run(rdi = graph) -> eax 1 done | 0 timeout: enc_submit, then the wait
-; for its tail (and so for every segment before it)
+; enc_run(rdi = graph) -> eax 1 done | 0 timeout: enc_submit, what the host has to do meanwhile (ops_while), then the
+; wait for its tail (and so for every segment before it)
 enc_run:
     cmp qword [rel g_stamps],0
 %ifdef ENC_FORKS
@@ -655,16 +725,24 @@ enc_run:
 .own:
 %endif
     call enc_submit
+    call .while
     mov rdi,[rel g_ctrl]
     add rdi,0x2000
     mov rsi,[rel g_seq]
     jmp fam_wait
+.while:
+    cmp qword [rel ops_while],0
+    je .none
+    jmp [rel ops_while]
+.none:
+    ret
 .prof:
     push rbx
     push r12
     sub rsp,8
     mov rbx,rdi
     call enc_submit
+    call .while
     mov rdi,[rel g_ctrl]
     add rdi,0x2000
     mov rsi,[rel g_seq]
@@ -696,7 +774,7 @@ prof_collect:
     mov r14d,r12d                       ; the graph's first slot
     cmp dword [rbx+GRA_DYN],0
     je .first
-    mov r14d,DYN_SLOT0
+    mov r14d,DYN_AT
 .first:
     mov r15,[rel g_stamps]
     ; the tail's own stamp may land after the done semaphore
@@ -773,17 +851,23 @@ prof_collect:
 ; global data), the scheduler's QMD cache, the root. Does not wait. Nothing for
 ; a graph whose last launch was the one that enc_maybe_split sent.
 enc_submit:
+    cmp dword [rel ops_lost],0
+    je .go
+    ret
+.go:
     cmp dword [rdi+GRA_N],0
     je .empty
-%ifdef OPS_DRAFT
-    cmp dword [rdi+GRA_LANES],1
-    je ln_submit
 %ifdef OPS_SLOTS
     cmp dword [rdi+GRA_LANES],3
     je side_submit
 %endif
+%ifdef OPS_MTP
+    cmp dword [rdi+GRA_LANES],1
+    je ln_submit
+%ifdef OPS_DRAFT
     cmp dword [rdi+GRA_LANES],1
     ja fk_submit
+%endif
 %endif
     push rbx
     push r12
@@ -987,10 +1071,31 @@ qmd_to_v5:
     ret
 %endif
 
+; enc_forget(): the slots as they were at the start: a launch has only as many arguments as its kernel takes, and behind them stands what
+; the graph before had there (prompt_check.inc records many that never run).  When none is recorded that still counts
+enc_forget:
+    lea rdi,[rel g_host]
+    mov ecx,MAX_SLOTS * SLOT_BYTES / 8
+    xor eax,eax
+    rep stosq
+    ret
+
+; enc_quiet() -> eax 1 | 0: everything that was submitted has ended (a segment of a graph that could not be made whole, too)
+enc_quiet:
+    mov rdi,[rel g_ctrl]
+    test rdi,rdi
+    jz .y
+    add rdi,0x2000
+    mov rsi,[rel g_seq]
+    cmp [rdi],rsi
+    jb fam_wait
+.y: mov eax,1
+    ret
+
 ; enc_maybe_split(): when the dynamic graph being recorded holds
 ; enc_split_at launches and was not split yet, its launches so far go to the
 ; GPU as one segment and recording goes on into a second one, which waits
-; for the first: the GPU runs while the host records the rest
+; for the first: the GPU runs while the host records the rest.  -> eax 0 | -1: there was no room to lay it out
 enc_maybe_split:
     mov eax,[rel enc_split_at]
     test eax,eax
@@ -1016,6 +1121,8 @@ enc_maybe_split:
     mov [rel g_seam_dw],ecx
 %endif
     call enc_end
+    test rax,rax
+    jnz .no
     mov rdi,rbx
     call enc_submit
     mov eax,[rel g_cur_next]
@@ -1023,7 +1130,12 @@ enc_maybe_split:
     mov dword [rbx+GRA_N],0
     mov word [rbx+GRA_WFI],1
     pop rbx
-.r: ret
+.r: xor eax,eax
+    ret
+.no:                                    ; (it isn't laid out: not submitted)
+    pop rbx
+    mov eax,-1
+    ret
 
 %ifdef OPS_SLOTS
 ; enc_again(rdi = a dynamic graph that has run, and no other was recorded since) -> rax 0 | -1: made one
@@ -1044,9 +1156,14 @@ enc_again:
     mov [rel enc_forks],eax
     mov eax,[rbx+GRA_SLOT0]
     add eax,[rbx+GRA_N]
-    sub eax,DYN_SLOT0
+    sub eax,DYN_AT
     mov [rbx+GRA_N],eax
+%ifdef SLOTS_AT_RUN
+    mov eax,DYN_AT
+    mov [rbx+GRA_SLOT0],eax
+%else
     mov dword [rbx+GRA_SLOT0],DYN_SLOT0
+%endif
     mov rcx,[rel g_seam]                ; the first segment's end is a launch like the others again
     mov eax,[rel g_seam_dw]
     mov [rcx+11*4],eax
@@ -1104,14 +1221,16 @@ enc_flush:
     pop rbx
     ret
 
-%ifdef OPS_DRAFT
+%ifdef OPS_MTP
 %include "encoders/qmd3_lanes.inc"
-%include "encoders/qmd3_forks.inc"
-%ifdef OPS_SLOTS
-%include "encoders/qmd3_side.inc"
 %endif
+%ifdef OPS_DRAFT
+%include "encoders/qmd3_forks.inc"
 %elifdef ENC_FORKS
 %include "encoders/qmd3_dag.inc"
+%endif
+%ifdef OPS_SLOTS
+%include "encoders/qmd3_side.inc"
 %endif
 
 enc_cur_graph:
@@ -1119,7 +1238,13 @@ enc_cur_graph:
     ret
 
 section .data
+%ifdef SLOTS_AT_RUN
+align 4, db 0
+g_dyn_at:       dd DYN_SLOT0            ; a run that drafts; enc_init sets them
+g_slots_at:     dd MAX_SLOTS
+%endif
 align 4
+enc_grid_max:   dd 65535                ; (test_weights_apart.py writes another into a copy of the program)
 enc_split_at:   dd 24                   ; launches of a dynamic graph's first segment (0: none)
 enc_row_cfg:    dd 0
 enc_row_pf:     dd 0
@@ -1142,8 +1267,12 @@ alignb 8
 enc_prof_buf:   resq 1                  ; the host's profile buffer (0: no profiling)
 enc_prof_cap:   resq 1                  ; its records
 enc_prof_n:     resq 1                  ; records written
-g_fam_arm:      resq 1                  ; gpu/bm/cc: cc_arm, cc_turn (else 0)
-g_fam_turn:     resq 1
+section .data                           ; what is called through lies in front of every buffer
+align 8
+g_fam_arm:      dq 0                    ; gpu/bm/cc: cc_arm, cc_turn (else 0)
+g_fam_turn:     dq 0
+section .bss
+alignb 8
 g_stamps:       resq 1
 g_prof_run:     resd 1
 %ifdef OPS_SLOTS

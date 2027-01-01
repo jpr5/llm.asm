@@ -1,0 +1,38 @@
+# The switches by which tests make an engine go a second way, and what shows that it is one (tests/exact/ways.py).
+# SWITCHES => SWITCHES | engines | cases of models_test.py | what goes (-) or comes (+) with the second: functions | who compares by it
+
+# --- a prompt in chunks, and one token at a time.  Exact mode's promise is that both write the same bytes
+--exact => --exact --no-batch | x86 a64 | qwen3 load-q4km granite4h nemotron-moe | -bb_matmul|mf_q8b_quant | models_test.py, finite_test.py, gguf_test.py, together_test.py
+--exact => --exact --no-batch | x86 a64 | gemma4-moe | -gemma_chunk | models_test.py
+--exact => --exact --no-batch | x86 a64 | gpt-oss | -gptoss_chunk|go_moe_chunk | models_test.py
+--exact => --exact --no-batch | x86 | qwen35 qwen35-moe qwen3-next qwen3-moe qwen4 | -q35b_chunk|moe_chunk | models_test.py
+--exact => --exact --no-batch | a64 | qwen35 qwen35-moe qwen3-next qwen3-moe qwen4 | -mf_q8b_quant | models_test.py
+--exact => --exact --no-batch-prompt | x86 a64 | qwen3 load-q4km granite4h nemotron-moe phi3 | -bb_matmul|mf_q8b_quant | gguf_test.py, granite_test.py, nemotron_test.py, phi3_test.py, muse_test.py, inkling_test.py
+--exact => --exact --no-batch-prompt | x86 | qwen35 qwen4 | -q35b_chunk|moe_chunk | the same switch under its other name
+--exact => --exact --no-batch-prompt | a64 | qwen35 qwen4 | -mf_q8b_quant | gguf_test.py, moe_test.py
+--exact => --exact --no-batch-prompt | x86 a64 | gemma4 | -gemma_chunk | gemma_test.py
+--exact => --exact --no-batch-prompt | x86 a64 | gpt-oss | -gptoss_chunk|go_moe_chunk | gptoss_test.py
+--fast => --fast --no-batch-prompt | x86 a64 | qwen3 load-q4km | -bb_matmul|mf_q8b_quant | gguf_test.py, batch_test.py, each family's test
+--fast => --fast --no-batch-prompt | x86 a64 | gemma4 | -gemma_chunk | gemma_test.py
+--fast --no-q4k-batch => --fast --no-q4k-batch --no-batch-prompt | x86 a64 | load-q4km | -bb_matmul|mf_q8b_quant | gguf_test.py, moe_test.py
+
+# --- how many threads, how many requests, and tokens that are guessed
+--exact -t 1 => --exact -t 3 | x86 a64 | qwen3 gemma4 gpt-oss qwen35 qwen4 | threads=1,3 +tp_work | models_test.py and the families' tests: the same bytes at any number of threads
+--exact => --exact --slots 2 | x86 a64 | qwen3 llama-q8 granite qwen2 | +gr_pass | slots_test.py, together_test.py, models_test.py
+--exact --guess off => --exact --guess 4 | x86 a64 | qwen3 qwen35 qwen4 gemma4 | +gs_ask | tests/guess/test_engine.py, test_same.py
+--exact --guess auto --guess-layer off => --exact --guess auto --guess-layer 2 | x86 a64 | qwen35-layer qwen4-layer | +mtp_saw | tests/guess/test_engine.py with a layer's guesses
+
+# --- the Q4_K kernels for several tokens, and the rows as Q8_0
+--fast => --fast --no-q4k-batch | a64 | load-q4km load-q4ks qwen35-mix gemma4-moe-mix | -mf_q4kb_range +q4cm_range | gguf_test.py, batch_test.py
+--fast-prompt --kv f32 => --fast-prompt --kv f32 --no-q4k-batch | a64 | load-q4km load-q4ks | -mf_q4kb_range +q4cm_range | builds_test.py, gguf_test.py
+--fast => --fast --no-q4k-batch | x86 | load-q4km load-q4ks gemma4-moe-mix | -q4kf2_batch_range|q4kf_batch_range | fast mode's prompt against one token at a time
+--fast-prompt --kv f32 => --fast-prompt --kv f32 --no-q4k-batch | x86 | load-q4km load-q4ks | -q4kf2_batch_range|q4kf_batch_range | builds_test.py, gguf_test.py
+--fast => --fast --no-q4k-batch | x86 | qwen35-mix | same | the Qwen3.5 build reads Q4_K in chunks with exact mode's kernels in every mode: only transformer_prefill turns the fast ones on
+--exact => --exact --no-q4k-batch | x86 a64 | load-q4km qwen35-mix | same | exact mode reads Q4_K as rows of Q8_0 in every call, so there are no such kernels to leave out
+
+# --- kernels by name
+--exact => --exact --kernel il16sdot | a64 | qwen3 | -q8b_range +q8b_plain | batch_test.py, gguf_test.py, rt_sel.py
+--fast --q4-kernel q4il => --fast --q4-kernel q4r1 | a64 | load-q4km | -mf_q4kb_range +mf_matmul_q4k_range | batch_test.py, gguf_test.py, rt_sel.py
+
+# --- a text cut into pieces by the table, and by the slow rules
+--exact => --exact --no-pretok | x86 a64 | llama-q8 qwen2 | -pretok_next | pretok tests of both engines: the same tokens

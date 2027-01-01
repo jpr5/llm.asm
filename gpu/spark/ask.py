@@ -43,10 +43,10 @@ in ~/tie-spark/build until the end.  With --how 115 none of a prompt's matrices 
 1075 all but the Q6_K ones of 1,024 rows (gpu/spark/spark.inc, HOW_NEXT and HOW_FEW6).  With Nemotron 3.5 Lightning --how 291: its
 experts' rows fetched ahead into the L2 cache, under test (HOW_AHEAD), in both modes.  With
 gpt-oss-20b --how 563: fast mode without its own programs for a prompt's experts.
-Qwen's 35Bs --how 4131, and with --fast 4147: the experts' converted rows kept beside the
-model, under test (HOW_KEEP): up to 11 GiB more with Qwen3.6, where 16 GiB stay free.
-Gemma 4 26B-A4B, Qwen3.5 and 3.6 --how 8243 with --fast: fast mode with its own programs for a prompt's
-experts, under test (HOW_EXPERTS).
+A mixture of experts has more under test: --how 4131, the experts' converted rows kept beside the model (HOW_KEEP; fast mode keeps its few by itself), for Qwen's 35Bs in
+exact mode, up to 22 GiB more, where 16 GiB stay free; with --fast --how 32819 fast mode's
+own programs for prompts of 16 tokens on, not of 128 (HOW_FEW; Qwen4 has them by itself), and 16435 chunks of 2,048 tokens (HOW_LONG) for
+Lightning, which reads 512 at once by itself; for any file 524323, with --fast 524339: a prompt's rows are looked at before the last layer, and one that isn't finite ends the run (HOW_LOOK).  parts() has them all and together() their sum.
 
 Like hello.py it needs no root, installs nothing, changes no setting and uses no
 network.  With a file of 2.5 GB it takes 5 to 7 GiB of memory and does not start with less
@@ -57,9 +57,11 @@ number in it.
 
 Exit status: 0 every token is right, 1 not, 2 this can't run here.
 """
+import argparse
 import array
 import hashlib
 import heapq
+import importlib.util
 import json
 import math
 import os
@@ -82,13 +84,15 @@ QUESTIONS = "capital", "turns", "code", "long"
 LIMIT = 330         # seconds for the engine (it ends itself after 300)
 CONTEXT, ROUNDS = 4096, 2
 EXACT, FAST = 35, 51                    # tie-nv's HOW (gpu/spark/spark.inc)
-# Fast mode after a prompt: at most this KL divergence from exact mode.  Rounding moves a score by 0.1 to 0.3 on any
-# hardware, and where two choices are as good as equal that alone gives up to 0.05: after the long prompt they are 0.1
-# apart, and there x86's fast mode is 0.018 from exact mode, an engine that shares no program with this one
+LONG, KEEP, FEW, LOOK = 16384, 4096, 32768, 524288    # ... HOW_LONG, HOW_KEEP, HOW_FEW, HOW_LOOK
+BEFORE = 512 | 8                        # ... HOW_BEFORE, HOW_NEW: none of what a card takes by itself
+# Fast mode's limit, the one that the other cards are held to (docs/GPU-OPS.md): right after a prompt in the chat format at most this KL
+# divergence from exact mode, and the same first choice.  While it writes there is no limit: from some word on it may choose others
 NEAR = 0.05
-# Qwen4 turns small roundings into larger differences than the others do, in every engine: 3.5 at one position is the
-# largest that docs/QWEN4.md has, for llama.cpp on a CPU.  Its fast mode is measured here, and has to stay below that
-NEAR4 = 3.5
+# Qwen4's experts are nearly tied, so that any rounding chooses others, on every card: after 60 chats its fast mode was further than that at 34 to 38
+# of them on an A10G, an L4 and an L40S, with a median of 0.06 to 0.08 and 1.1 to 4.1 at most.  It has to be as near here, and to
+# choose exact mode's word where exact mode is surer than SURE
+TIED, SURE = (0.08, 4.1), 0.8
 
 
 def recorded(which="qwen3-4b-q4_k_m"):
@@ -158,8 +162,29 @@ def rest(path, *profile):
     return [*(profile or "-"), two] if two else [*profile]
 
 
+def ran():
+    """What a DGX Spark has run right: kernels with the sums of their bytes (gpu/chips.tsv)"""
+    with open(os.path.join(ROOT, "gpu", "chips.tsv")) as f:
+        return {k for c in (l.rstrip("\n").split("\t") for l in f) if c[0] == "ran" and c[3] == "GB20B" for k in c[8].split()}
+
+
+def started(profile, words):
+    """Which kernels a run started, by its profile, and which of them no DGX Spark has run right with today's bytes (ran).  The log has
+    all of them with their sums, as a row there wants them"""
+    import pace
+    spec = importlib.util.spec_from_file_location("gen", os.path.join(ROOT, "gpu", "arm64", "gen.py"))
+    gen = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gen)
+    sums, known = gen.sums(), ran()
+    here = ["%s=%s" % (k, sums.get(k)) for k in sorted({l[0] for g in pace.graphs(profile) for l in g["launches"]})]
+    new = [k.split("=")[0] for k in here if k not in known]
+    say("kernels", "%s started %d, %s" % (words, len(here), "%d of them for the first time on a DGX Spark with these bytes: %s" % (len(new), " ".join(new)) if new else
+                                          "and a DGX Spark has run each of them with these bytes"))
+    note("kernels, %s: %s" % (words, " ".join(here)))
+
+
 def culprit(lines):
-    """The engine has a clock on every launch here (its profile goes nowhere), so that it can say which one did not end: its name"""
+    """The engine has a clock on every launch here, so that it can say which one did not end: its name"""
     import pace
     m = re.search(r"^the launch that did not end: .*, kernel 0x([0-9a-f]+)", "\n".join(lines), re.M)
     if m:
@@ -231,18 +256,34 @@ def apart(a, b):
             max(abs(p[i] - q[i] - off) for i in heapq.nlargest(10, range(len(p)), p.__getitem__)))
 
 
-def beside(engine, path, folder, questions, fast, near=NEAR):
+def sure(a):
+    """A row of scores (f32) -> the probability of its first choice"""
+    p = array.array("f", a)
+    m = max(p)
+    return 1 / math.fsum(math.exp(v - m) for v in p)
+
+
+def further(after, tied):
+    """after: for each prompt, right after it, (the KL divergence, the same first choice?, how sure exact mode was) -> is fast mode further from exact mode than on the other cards?"""
+    far = [kl for kl, _, _ in after]
+    if not tied:
+        return any(not kl <= NEAR or not same for kl, same, _ in after)
+    return not (sorted(far)[len(far) // 2] <= TIED[0] and max(far) <= TIED[1]) or any(not same and p > SURE for _, same, p in after)
+
+
+def beside(engine, path, folder, questions, fast, model=None):
     """Exact mode, then fast mode: each question once, and the scores of both"""
     prompts, files, got = os.path.join(folder, "prompts"), [os.path.join(folder, n) for n in ("scores-exact", "scores-fast")], []
+    profiles = [f + ".launches" for f in files]
     try:
         with open(prompts, "w") as f:
             for q in questions:
                 f.write(" ".join(map(str, [len(q["want"])] + q["ids"])) + "\n")
-        for how, words, file in ((EXACT, "exact mode", files[0]), (fast, "fast mode" + ("" if fast == FAST else ", --how %d" % fast), files[1])):
+        for how, words, file, profile in ((EXACT, "exact mode", files[0], profiles[0]), (fast, "fast mode" + ("" if fast == FAST else ", --how %d" % fast), files[1], profiles[1])):
             say("")
             say(words + ":")
             lines = []
-            status = job.attempt([engine, path, prompts, str(CONTEXT), str(LIMIT - 30), file, "-", str(how), *rest(path, os.devnull)], LIMIT, lines)
+            status = job.attempt([engine, path, prompts, str(CONTEXT), str(LIMIT - 30), file, "-", str(how), *rest(path, profile)], LIMIT, lines)
             if status:
                 culprit(lines)
                 return status
@@ -251,13 +292,16 @@ def beside(engine, path, folder, questions, fast, near=NEAR):
                 if worst:
                     return worst
             got.append(answers(lines))
+            started(profile, words)
+            if not looked(lines, questions, model, how):
+                return 9
         reads, wrote = got[1]
         rows = sum(len(q["want"]) for q in questions)
         size = os.path.getsize(files[0]) // rows
         if len(wrote) != len(questions) or os.path.getsize(files[1]) != size * rows or size < 4:
             say("  fast mode answered %d of %d questions" % (len(wrote), len(questions)))
             return 1
-        far = 0
+        after = []
         with open(files[0], "rb") as x, open(files[1], "rb") as y:
             for q, (_, _, tokens, _) in zip(questions, wrote):
                 mine, same, first, worst, wide = [int(t) for t in tokens.split()], True, None, [], []
@@ -268,13 +312,13 @@ def beside(engine, path, folder, questions, fast, near=NEAR):
                     kl, one, two, ten = apart(a, b)
                     note("  %s, %d written: KL %.2e, first choice %d, exact mode's %d; the first ten at most %.3f apart" % (q["name"], k, kl, two, one, ten))
                     wide.append(ten)
-                    first = first or (kl, one == two)
+                    first = first or (kl, one == two, sure(a))
                     worst.append(kl)
                     same = mine[k] == want
-                far += first[0] > near or near == NEAR and not first[1]
+                after.append(first)
                 at = next((i for i, (a, b) in enumerate(zip(mine, q["want"])) if a != b), None)
-                say("%s: after the prompt KL %.1e, %s first choice; %s; KL at most %.1e over %d tokens, the first ten scores %.2f apart" % (
-                    q["name"], first[0], "the same" if first[1] else "ANOTHER", "every token exact mode's" if at is None else
+                say("%s: after the prompt KL %.1e, %s first choice%s; %s; KL at most %.1e over %d tokens, the first ten scores %.2f apart" % (
+                    q["name"], first[0], "the same" if first[1] else "ANOTHER", " (exact mode %.0f%% sure)" % (100 * first[2]) if "ple" in (model or {}) else "", "every token exact mode's" if at is None else
                     "another token from the %s on" % ("first" if not at else "%d." % (at + 1)), max(worst), len(worst), max(wide)))
         say("")
         pace = []
@@ -283,11 +327,21 @@ def beside(engine, path, folder, questions, fast, near=NEAR):
             pace += [n * 1e6 / max(us, 1), sum(int(w[0]) for w in wrote) * 1e6 / max(sum(int(w[1]) for w in wrote), 1)]
         say("speed", "a prompt of %d tokens: exact %.0f, fast %.0f tokens/s; answers: exact %.1f, fast %.1f (one run: pace.py --fast measures)" % (
             n, pace[0], pace[2], pace[1], pace[3]))
-        return 7 if far else 0
+        return 7 if further(after, "ple" in (model or {})) else 0
     finally:
-        for f in [prompts] + files:
+        for f in [prompts] + files + profiles:
             if os.path.exists(f):
                 os.remove(f)
+
+
+def looked(lines, questions, model, how, rounds=1):
+    """With HOW_LOOK: were the rows of every chunk looked at?  -> True, or it says that they weren't"""
+    if not how & LOOK:
+        return True
+    m = re.search(r"^looked at: (\d+) chunks of prompts, every row finite", "\n".join(lines), re.M)
+    n, want = int(m[1]) if m else 0, rounds * sum(-(-len(q["ids"]) // chunk(model, how)) for q in questions)
+    say("a prompt's rows", "%d of %d chunks looked at before the last layer%s" % (n, want, ", every row finite" if n == want else ""))
+    return n == want
 
 
 def judge(questions, lines, rounds=ROUNDS):
@@ -325,8 +379,18 @@ def judge(questions, lines, rounds=ROUNDS):
     return worst
 
 
+def how(text):
+    """--how's number: bits that spark.inc names (HOW_*), and no others"""
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "spark.inc")) as f:
+        known = sum({int(n) for n in re.findall(r"^\s*\.equ\s+HOW_\w+,\s*(\d+)\b", f.read(), re.M) if bin(int(n)).count("1") == 1})
+    n = int(text)
+    if n < 0 or n & ~known:
+        raise argparse.ArgumentTypeError("%s has bits that spark.inc has no HOW_* for" % text)
+    return n
+
+
 def options(ap):
-    ap.add_argument("--how", type=int, choices=range(16384), help="how the engine asks for memory (gpu/spark/spark.inc)")
+    ap.add_argument("--how", type=how, metavar="N", help="how the engine asks for memory (gpu/spark/spark.inc)")
     ap.add_argument("--fast", action="store_true", help="fast mode beside exact mode")
 
 
@@ -341,6 +405,11 @@ def mixture(model):
     return model["file"].startswith(("gpt-oss", "gemma-4", "NVIDIA-Nemotron")) or "-A3B-" in model["file"]
 
 
+def experts(model):
+    """Is it a mixture of experts?"""
+    return mixture(model) and "Nano-4B" not in model["file"]
+
+
 def oss(model):
     """Is it gpt-oss-20b, whose fast mode has programs of its own for a prompt?"""
     return model["file"].startswith("gpt-oss")
@@ -352,8 +421,29 @@ def converts(model):
 
 
 def blocks(model):
-    """Is it one whose experts are in Q4_K and Q5_K, for which fast mode has programs of its own under test (HOW_EXPERTS)?"""
-    return model["file"].startswith("gemma-4-26B") or re.search(r"Qwen3\.[56]-35B-A3B-", model["file"]) is not None
+    """Is it one whose experts are in 4 and 5 bits, for which fast mode has programs of its own under test (HOW_EXPERTS)?"""
+    return model["file"].startswith("gemma-4-26B") or converts(model)
+
+
+def parts(model):
+    """What a mixture's prompt has under test: (HOW's bit, words, the modes it is for)"""
+    qwen4 = "ple" in model
+    return [p for p, ok in (((KEEP, "converted rows kept", "exact"), converts(model)),
+                            ((LOOK, "a prompt's rows looked at", "exact, fast"), True),
+                            ((LONG, "chunks of 2,048 tokens", "exact, fast"), model["file"].startswith("NVIDIA")),
+                            ((FEW, "own programs for short prompts too", "fast"), not qwen4 and (blocks(model) or oss(model)))) if ok]
+
+
+def together(model, fast):
+    """HOW with all of parts() that the mode has"""
+    return (FAST if fast else EXACT) | sum(bit for bit, _, modes in parts(model) if ("fast" if fast else "exact") in modes)
+
+
+def chunk(model, how):
+    """The tokens of a prompt that the engine reads at once (gpu/arm64/cards.s)"""
+    if not experts(model) or how & BEFORE and not how & LONG:
+        return 512
+    return 2048 if how & LONG or not any(bit == LONG and ("fast" if how & 16 else "exact") in modes for bit, _, modes in parts(model)) else 512
 
 
 def play(folder, path, a):
@@ -371,17 +461,21 @@ def play(folder, path, a):
     if not engine:
         return 1
     if a.fast:
-        return beside(engine, path, folder, questions, FAST if a.how is None else a.how | 16, NEAR4 if "ple" in model else NEAR)
-    prompts = os.path.join(folder, "prompts")
+        return beside(engine, path, folder, questions, FAST if a.how is None else a.how | 16, model)
+    prompts, profile = os.path.join(folder, "prompts"), os.path.join(folder, "launches")
     with open(prompts, "w") as f:
         for q in questions * ROUNDS:
             f.write(" ".join(map(str, [len(q["want"])] + q["ids"])) + "\n")
     lines = []
-    status = job.attempt([engine, path, prompts, str(CONTEXT), str(LIMIT - 30), "-", "-", "-" if a.how is None else str(a.how), *rest(path, os.devnull)], LIMIT, lines)
+    status = job.attempt([engine, path, prompts, str(CONTEXT), str(LIMIT - 30), "-", "-", "-" if a.how is None else str(a.how), *rest(path, profile)], LIMIT, lines)
     if status:
         culprit(lines)
-    os.remove(prompts)
-    return judge(questions, lines) if status == 0 else status
+    else:
+        started(profile, "exact mode")
+    for f in prompts, profile:
+        if os.path.exists(f):
+            os.remove(f)
+    return status or judge(questions, lines) or (0 if looked(lines, questions, model, a.how or 0, ROUNDS) else 9)
 
 
 FILES = ("unsloth's Qwen3-4B-Q4_K_M.gguf (2,497,281,312 bytes), Qwen3.5-4B-Q4_K_M.gguf (2,740,937,888), "
@@ -394,7 +488,8 @@ JOB = ("TIE on a DGX Spark: four questions to a model, twice", "ask",
        "Runs one of nine models on a DGX Spark's GPU and compares its answers with the recorded ones.", play,
        {0: "RIGHT: every token and its probability is exact mode's", 2: "OTHER TOKENS than the recorded ones",
         3: "NOT RUN: too little free memory", 5: "THE RIGHT TOKENS, but other probabilities", 6: "NOT RUN: another file",
-        7: "FAST MODE IS FURTHER from exact mode than on the other cards", 8: "NOT RUN: the questions could not be made from the file"},
+        7: "FAST MODE IS FURTHER from exact mode than on the other cards", 8: "NOT RUN: the questions could not be made from the file",
+        9: "THE ROWS OF THE PROMPTS were not all looked at"},
        FILES,
        options)
 

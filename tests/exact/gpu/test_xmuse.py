@@ -102,7 +102,8 @@ def t_gate(rng):
 def t_attn(rng):
     """a chunk's rows: k_x_attn_g128, sixteen tokens of one query head to one of sixteen a CTA"""
     return attn(rng, 0, [(2, 16, 3, 0, 32, 2048, 0), (1, 16, 2, 505, 544, 40, 0), (2, 16, 2, 1100, 1536, 600, 0), (1, 4, 5, 77, 96, 33, 0),
-                         (1, 16, 2, 300, 128, 64, 1), (1, 16, 1, 1030, 1056, 0, 0), (1, 1, 17, 20, 64, 0, 0)])
+                         (1, 16, 2, 300, 128, 64, 1), (1, 16, 1, 1030, 1056, 0, 0), (1, 1, 17, 20, 64, 0, 0),
+                         (1, 16, 1, 31, 32, 0, 0), (1, 16, 1, 63, 64, 0, 0), (1, 16, 1, 511, 512, 0, 0), (1, 16, 1, 15, 32, 0, 0), (1, 4, 5, 509, 544, 0, 0)])
 
 
 def t_attnq(rng):
@@ -150,7 +151,7 @@ def attn(rng, four, cases):
 def t_attn1(rng):
     """one token: a CTA a chunk of 512 positions, then the sum"""
     k, ok = kern(), True
-    for nkv, group, pos, rows, win in [(2, 16, 0, 512, 2048), (1, 16, 700, 1024, 200), (2, 16, 1100, 1536, 0), (1, 16, 2600, 3072, 2048)]:
+    for nkv, group, pos, rows, win in [(2, 16, 0, 512, 2048), (1, 16, 700, 1024, 200), (2, 16, 1100, 1536, 0), (1, 16, 2600, 3072, 2048), (1, 16, 16500, 16896, 0), (1, 16, 31, 512, 0), (1, 16, 511, 512, 0)]:
         nh, qd, scale = nkv * group, (nkv * group + 2 * nkv) * HD, F(1 / np.sqrt(F(HD)))
         x = (rng.standard_normal((1, qd)) * 4).astype(F)
         kc, vc = g.caches(rng, nkv, rows, HD, pos + 1)

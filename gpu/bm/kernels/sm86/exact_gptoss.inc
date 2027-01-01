@@ -225,10 +225,10 @@ k_x_go_act:
 ; memory, warp 0 runs the 32 chains over those and leaves inv there, and every
 ; warp takes its blocks through the rest side by side.
 ;   grid (rows), block 512, regs 80, shared memory 0x3400; c0 as k_x_norm_q's
-;   (W = 16), and [0x1b0] f32 fl(1 / n)
+;   (W = 16), and [0x1b0] f32 fl(1 / n).  Seventeen warps: block 544; twenty-two: 704 and 0x4300
 ; The divisions and the square root are Newton steps on a bit seed and one
 ; fused correction: the correctly rounded values, checked for every mantissa
-; (fl(ss / n) for every n = 32 k <= 3264), where nothing leaves the normal
+; (fl(ss / n) for every n = 32 k <= 4224: tests/exact/gpu/test_xgptoss.py div), where nothing leaves the normal
 ; range: ss in [2^-60, 2^100), each block's maximum in [2^-64, 2^120). 1 / s
 ; has one mantissa it misses, all ones. A row or a warp outside takes
 ; k_x_norm_q's own steps, from the start.
@@ -259,6 +259,10 @@ k_x_go_act:
 ; u32 [0x1c8] floats apart; it goes to x's place first, which is not y's (.slow reads it). [0x18c] u32 G, a power of two, [0x1b4] u32 its logarithm
 ; codes 0: k_x_norm's row alone (k_x_norm_f, its bank and [0x1b0]; past its range warp 0 takes k_x_norm's steps)
 %macro XNORM_QF 2-4 0, 1
+%assign XNF_END (128 * XNF_P * %2)          ; the row's blocks in shared memory end there; inv and the way out behind them
+%if %2 < 17
+%assign XNF_END 0x3300
+%endif
 align 256
 %1:
     X_ENTRY
@@ -383,7 +387,7 @@ align 256
     %else
     S_NOP               CTRL_ALU(2)
     %endif
-    %if 16 * _k + _j + 8 < 104           ; (shared memory's end)
+    %if 16 * _k + _j + 8 < XNF_END / 128 + 2 ; (shared memory's end)
     S_LDS               (42 + ((_j + 8) & 15)), R25, (128 * (16 * _k + _j + 8)), CTRL_WR((4 - _j / 8), 2)
     %else
     S_NOP               CTRL_ALU(2)
@@ -447,13 +451,13 @@ align 256
     S_MOV_I             R27, 1, CTRL_ALU(1), PRED_P0
     S_ISETP_U32_I       CMP_EQ, P0, R0, 0, CTRL_YLD(13)
     S_NOP               CTRL_ALU(6)
-    S_STS               RZ, 0x3300, R28, CTRL_RD(2, 1), PRED_P0
-    S_STS               RZ, 0x3304, R27, CTRL_RD(2, 2), PRED_P0
+    S_STS               RZ, XNF_END, R28, CTRL_RD(2, 1), PRED_P0
+    S_STS               RZ, (XNF_END + 4), R27, CTRL_RD(2, 2), PRED_P0
     S_NOP               CTRL_WAIT(4, 2)
 .inv:
     S_BAR_SYNC          CTRL_ALU(6)
-    S_LDS               R19, RZ, 0x3300, CTRL_WR(0, 1)
-    S_LDS               R18, RZ, 0x3304, CTRL_WR(0, 2)
+    S_LDS               R19, RZ, XNF_END, CTRL_WR(0, 1)
+    S_LDS               R18, RZ, (XNF_END + 4), CTRL_WR(0, 2)
     S_NOP               CTRL_WAIT(1, 6)
     S_ISETP_U32_I       CMP_NE, P0, R18, 0, CTRL_YLD(13)
     S_BRA               .slow, PRED_P0, CTRL_ALU(5)
@@ -548,6 +552,9 @@ align 256
 %endmacro
 XNORM_QF k_x_norm_qf, 16
 XNORM_QF k_x_norm_qf17, 17               ; a row of up to 102 blocks (Nemotron 3 Nano 4B: 98)
+%ifndef X_NO_KEEP
+XNORM_QF k_x_norm_qf22, 22               ; ... 132 (4,096 values: Qwen3-8B, Qwen3.5-9B, Llama 3.1 8B)
+%endif
 %ifndef X_NO_KEEP
 XNORM_QF k_x_norm_f, 16, 0, 0
 %endif

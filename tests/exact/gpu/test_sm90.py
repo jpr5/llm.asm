@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
 """test_sm90.py -- Hopper's build (scripts/gpu/ops_sm90.sh) against Blackwell's (ops_sm120.sh), without a GPU:
 
-  kernels      the dense and the pack's own images: the same instructions in the same order with the same stalls,
-               scoreboards and waits.  Two forms differ: a load or a store names uniform register 63 where
-               Blackwell's names 255, and ATOMG.E.INC has another field.  What the checks of Blackwell's kernels
+  kernels      the dense and the pack's own images: kernel by kernel, the same instructions in the same order with the same stalls,
+               scoreboards and waits.  Three forms differ: a load or a store names uniform register 63 where Blackwell's
+               names 255, ATOMG.E.INC has another field, and DMUL, DADD and DFMA have a stall and no scoreboard.  What the checks of Blackwell's kernels
                say (audit_sm120.py, test_load_barriers.py) then holds for these
   forms        every word of these and of the Qwen3.5 kernels is one that Hopper has (scripts/gpu/xemu/sm90.py)
   descriptors  a small model's launches as the encoder wrote them: each QMD v04_00's fields, at the bits of
                NVIDIA's clcbc0qmd.h, are those of the v03_00 one it was made from
 
 Needs both builds, nasm, GNU ld, python3 with numpy; x86-64 Linux.  make test-gpu-hopper"""
+import bisect
 import os
+import re
 import struct
 import subprocess
 import sys
@@ -40,6 +42,16 @@ def words(path):
             if code[o:o + 16] not in (b"\x90" * 16, bytes(16))]
 
 
+def by_kernel(path):
+    """{kernel: its words}: a build may lack one, and then everything behind it lies elsewhere"""
+    _, syms = elfimg.load(path)
+    at = sorted((a, s) for s, a in syms.items() if re.fullmatch(r"(?:q35_|ma_)?k_\w+", s))
+    out, starts = {}, [a for a, _ in at]
+    for o, w in words(path):
+        out.setdefault(at[bisect.bisect_right(starts, o) - 1][1], []).append(w)
+    return out
+
+
 def as120(w):
     """an SM90 word in Blackwell's form"""
     op = w & 0xfff
@@ -52,12 +64,30 @@ def as120(w):
     return w
 
 
+CTRL_AT, F64 = 64 + 41, (0x228, 0x229, 0x22b)      # DMUL, DADD, DFMA
+
+
+def same(a, b):
+    """an SM90 word is Blackwell's, but that binary64 has no scoreboard on Hopper and what comes next waits 10 cycles"""
+    if a & 0xfff in F64:
+        rest = ~(0x7ff << CTRL_AT)                 # stall, yield, both scoreboards
+        return a & rest == b & rest and a >> CTRL_AT & 0x7ff == 0x7fa
+    return as120(a) == b
+
+
 def kernels():
     for name, path in (("upstream's dense kernels", os.path.join("ops_%s-src", DENSE)), ("the pack's own", os.path.join("ops_%s", "ops_pack.o"))):
-        a, b = (words(os.path.join(GPU, path % isa)) for isa in ("sm90", "sm120"))
-        off = [x[0] for x, y in zip(a, b) if x[0] != y[0] or as120(x[1]) != y[1]]
-        check("%s: Blackwell's, instruction by instruction" % name, a and len(a) == len(b) and not off,
-              "%d instructions, %d in another form%s" % (len(a), sum(x != y for x, y in zip(a, b)), "; first at %#x" % off[0] if off else ""))
+        a, b = (by_kernel(os.path.join(GPU, path % isa)) for isa in ("sm90", "sm120"))
+        off = [k for k in a if len(a[k]) != len(b.get(k, ())) or not all(map(same, a[k], b[k]))]
+        check("%s: Blackwell's, instruction by instruction" % name, len(a) > 9 and not off, "%d kernels, %d instructions, %d in another form%s" % (
+            len(a), sum(map(len, a.values())), sum(x != y for k in a if k not in off for x, y in zip(a[k], b[k])), "; others: " + " ".join(off[:4]) if off else ""))
+        slots = set()                              # (the files whose rows ops_pack.asm has with OPS_SLOTS or OPS_MTP alone, and every kernel in them is Blackwell's, too)
+        for rows in ("slots120_rows.inc", "fast35n_rows.inc", "draft_rows.inc"):
+            with open(os.path.join(ROOT, "gpu", "bm", "kernels", "sm86", rows)) as f:
+                slots |= set(re.findall(r"\bk_\w+", f.read()))
+        lacks = set(b) - set(a)
+        check("%s: what Hopper lacks is Blackwell's for several requests and for drafts" % name, lacks <= slots, "%d kernels%s" % (len(lacks), ", and " + " ".join(sorted(lacks - slots)[:6]) if lacks - slots else ""))
+        a = words(os.path.join(GPU, path % "sm90"))
         odd = strange(a)
         check("%s: forms that Hopper has" % name, not odd, " ".join(odd[:4]))
     a = words(os.path.join(GPU, "ops_sm90", "q35_kernels.o"))

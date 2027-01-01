@@ -44,7 +44,7 @@ var unsignedParts = []struct{ of, part, says, why string }{
 	{"azure-.*", `platform\.user_data: emptied`, "", "what the report has counts; this copy is compared only if it's there"},
 	{"azure-.*", `ak\.cert: .*`, "", "Azure's certificate for the key: the processor's report covers the key itself"},
 	{"azure-.*", `ak\.handle: .*`, "", "where the key lay in the TPM: not read"},
-	{"azure-.*", `ak\.public: (byte (11|17)|one byte more)`, "description in the evidence, which nobody signed", "the key's description; the key itself is covered"},
+	{"azure-.*", `ak\.public, its description: .*|ak\.public: one byte more`, "description in the evidence, which nobody signed", "the key's description; the key itself is covered"},
 	{"(azure|gcp)-.*", `platform\.chain: .*`, "", "AMD's roots are the verifier's own"},
 	{".*", `platform\.report: one byte more`, "", "past the end of the report"},
 	{".*", `quote\.signature: one byte more`, "", "past the end of the signature"},
@@ -136,6 +136,22 @@ func evidenceSamples(t *testing.T) []sample {
 		verifyGPU(r, ev, Expect{Nonce: nonce, Now: time.Date(2026, 12, 25, 18, 0, 0, 0, time.UTC)})
 		return r
 	}, card, `gpu\..*|events\[\w+\]\.sha256|events\[\w+\]`})
+
+	// the CPU maker's word and the GPU's in one, by made-up signers (tdx_gpu_test.go)
+	fake, gpu := newFakeTDX(), newFakeGPU(t, "GH100 A01 GSP BROM")
+	both := fake.expect()
+	both.nvidiaRoots, both.NeedGPU = gpu.roots, true
+	server := must(attest.OpenTDX(fake.quote, attest.Options{Files: snpFiles(t, "weights"), Arch: "amd64", Mode: "exact",
+		GPU: func(nonce []byte) (*attest.GPUReport, error) { return gpu.report(nonce), nil }}))
+	raw := must(json.Marshal(must(server.Evidence(both.Nonce, both.Manifest))))
+	made := func() *attest.Evidence { return must(attest.ReadEvidence(raw)) }
+	out = append(out, sample{"made-tdx-gpu", func(change func(*attest.Evidence)) *Result {
+		ev := made()
+		if change != nil {
+			change(ev)
+		}
+		return Verify(ev, both)
+	}, made, `nonce|gpu.*|events\[\w+\]\.sha256|events\[\w+\]`}) // (the rest of Intel's half: gcp-tdx above)
 	return out
 }
 
@@ -213,7 +229,7 @@ func region(ev *attest.Evidence, path string, was, is []byte) string {
 		of := func(b []byte) (l []LogEvent, err error) {
 			all, err := attest.ParseEventLogOf(b, alg)
 			for _, e := range all {
-				if slices.Contains(counts, e.PCR) {
+				if slices.Contains(counts, e.PCR) && e.Type != 3 { // (EV_NO_ACTION: a remark, in no register)
 					l = append(l, e)
 				}
 			}
@@ -231,6 +247,10 @@ func region(ev *attest.Evidence, path string, was, is []byte) string {
 		}
 		if err == nil && err2 == nil && reflect.DeepEqual(a, b) {
 			return ", the text beside a digest"
+		}
+	case "ak.public": // a TPMT_PUBLIC of an RSA key: its attributes, its scheme and its size stand before the exponent and the modulus
+		if len(was) == len(is) && len(is) > 18 && bytes.Equal(was[:2], is[:2]) && bytes.Equal(was[18:], is[18:]) {
+			return ", its description"
 		}
 	case "platform.td_quote":
 		if end := bytes.LastIndex(was, []byte("-----END CERTIFICATE-----")) + 25; end > 25 && len(is) >= end && bytes.Equal(was[:end], is[:end]) {

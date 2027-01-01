@@ -115,7 +115,7 @@ def main():
     old, new = [upstream(p) for p in PREFILL], mine()[2]
     for B, start, nkv, g, form in ((33, 0, 2, 2, 0), (48, 100, 1, 4, 0), (40, 70, 2, 7, 0), (47, 5, 1, 3, 0), (33, 17, 1, 1, 0),
                                    (64, 210, 1, 8, 0), (50, 31, 1, 2, 1), (35, 64, 1, 7, 1),
-                                   (33, 0, 1, 8, 2), (46, 21, 2, 4, 2), (40, 9, 1, 3, 2)):
+                                   (33, 0, 1, 8, 2), (46, 21, 2, 4, 2), (40, 9, 1, 3, 2), (33, 3, 1, 2, 1), (34, 16, 1, 4, 1), (51, 2, 1, 2, 1)):
         ok &= case(old, new, B, start, nkv, g, form)
     hazards = sorted(str(v) for v in xemu.HAZARDS.values())
     for h in hazards[:20]:

@@ -11,6 +11,7 @@ EROW OP_EMBED,  WT_Q6_K, LP, ANY, FAM_QWEN3, 0, FMT_F32, PC_ANY, p_x_k256, 0, k_
 EROW OP_EMBED,  WT_Q4_K, LP, ANY, FAM_QWEN3, 0, FMT_F32, PC_ANY, p_x_k256, 0, k_x_embed_q4k, 72, 0x400, 256, 1, a_x_embed, 0, 0, 0
 %ifndef X_NO_KEEP
 ; ... a row in sixteen warps, for any number of rows
+EROW OP_NORM,   WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32|FMT_Q8E, PC_ANY, p_x_norm_f22, 0, k_x_norm_qf22, 80, 0x4300, 32, 1, a_x_norm_qf22, 0, 0, 0
 EROW OP_NORM,   WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32|FMT_Q8E, PC_ANY, p_x_norm_f_na, 0, k_x_norm_qf, 80, 0x3400, 32, 1, a_x_norm_qf, 0, 0, 0
 EROW OP_NORM,   WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_x_norm_f_na, 0, k_x_norm_f, 80, 0x3400, 32, 1, a_x_norm_f, 0, 0, 0
 %endif
@@ -74,12 +75,23 @@ EROW OP_LAST_ROW, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, 0, 0, k
 EROW OP_EMBED,  WT_Q4_K, LG, ANY, F35, 0, FMT_F32, PC_ANY, p_x_k256, 0, k_x_embed_q4kg, 72, 0x400, 256, 1, a_x_embed, 0, 0, 0
 EROW OP_EMBED,  WT_Q6_K, LG, ANY, F35, 0, FMT_F32, PC_ANY, p_x_k256, 0, k_x_embed_q6kg, 72, 0x400, 256, 1, a_x_embed, 0, 0, 0
 EROW OP_EMBED,  WT_Q8_0, LG, ANY, F35, 0, FMT_F32, PC_ANY, p_x_k256, 0, k_x_embed_q80g, 72, 0x400, 256, 1, a_x_embed, 0, 0, 0
+%ifndef X_NO_KEEP
+%ifndef SASS_SM120
+; ... a row of 97 to 132 32-blocks in twenty-two warps, ahead of the L40S's
+EROW OP_NORM,   WT_NONE, LA, ANY, F35, FMT_F32, FMT_F32|FMT_Q8E, PC_ANY, p_x_norm_f22, 0, k_x_norm_qf22, 80, 0x4300, 32, 1, a_x_norm_qf22, 0, 0, 0
+%endif
+%endif
 EROW OP_NORM,   WT_NONE, LA, ANY, F35, FMT_F32, FMT_F32|FMT_Q8E, PC_ANY, p_x_norm_l, 0, k_x_norm_q, 72, 0x400, 32, 1, a_x_norm_lq, 0, 0, 0
 EROW OP_NORM,   WT_NONE, LA, ANY, F35, FMT_F32, FMT_F32, PC_ANY, p_x_norm_l, 0, k_x_norm, 56, 0x400, 32, 1, a_x_norm_l, 0, 0, 0
 %ifndef X_NO_KEEP
 ; ... a row in sixteen warps, for any number of rows
+%ifdef SASS_SM120                       ; (these files: under test there)
 XROW OP_NORM,   WT_NONE, LA, ANY, F35, FMT_F32, FMT_F32|FMT_Q8E, PC_ANY, p_x_norm_f, 0, k_x_norm_qf, 80, 0x3400, 32, 1, a_x_norm_qf, 0, 0, 0
 XROW OP_NORM,   WT_NONE, LA, ANY, F35, FMT_F32, FMT_F32, PC_ANY, p_x_norm_f, 0, k_x_norm_f, 80, 0x3400, 32, 1, a_x_norm_f, 0, 0, 0
+%else
+EROW OP_NORM,   WT_NONE, LA, ANY, F35, FMT_F32, FMT_F32|FMT_Q8E, PC_ANY, p_x_norm_f_na, 0, k_x_norm_qf, 80, 0x3400, 32, 1, a_x_norm_qf, 0, 0, 0
+EROW OP_NORM,   WT_NONE, LA, ANY, F35, FMT_F32, FMT_F32, PC_ANY, p_x_norm_f_na, 0, k_x_norm_f, 80, 0x3400, 32, 1, a_x_norm_f, 0, 0, 0
+%endif
 %endif
 EROW OP_NORM,   WT_NONE, LA, ANY, F35, FMT_F32, FMT_F32|FMT_Q8E, PC_ANY, p_x_norm_q, 0, k_x_norm_q, 72, 0x400, 32, 1, a_x_norm_q, 0, 0, 0
 %ifndef SASS_SM120
@@ -112,6 +124,11 @@ EROW OP_ATTENTION, WT_NONE, LA, ANY, F35, FMT_F32, FMT_F32, PC_ANY, p_x_att, 0, 
 EROW OP_MOE_ROUTE, WT_F32, LG, ANY, F35, FMT_F32, FMT_F32, PC_ANY, p_xmr, 0, k_x_rdots, 136, 0x400, 128, 1, a_xmr, 0, 0, 0
 EROW OP_MOE_GLU, WT_Q4_K, LG, MANY, F35, FMT_Q8E, FMT_F32, PC_ANY, p_xmg_grp, 0, k_x_bucket, 48, 0x400, 128, 1, x_mg_grp, 0, 0, 0
 EROW OP_MOE_GLU, WT_Q4_K, LG, ANY, F35, FMT_Q8E, FMT_F32, PC_ANY, p_xmg, 0, k_x_gv_q4kg, 104, 0x400, 128, 1, x_mg, 0, 0, 0
+; ... in Q8_0, as rows made in place at load (x35_inplace), or their down matrices alone: the lists of gpt-oss's and Gemma's
+XROW OP_MOE_GLU, WT_Q8_0, LQ8, ANY, F35, FMT_Q8E, FMT_F32, PC_ANY, p_xmg8_few, 0, XGV_Q80, XGV_REGS, 0x400, 128, 1, x_ml_few, 0, 0, 0
+XROW OP_MOE_GLU, WT_Q8_0, LQ8, ANY, F35, FMT_Q8E, FMT_F32, PC_ANY, p_xmg8, 0, k_x_bucket, 48, 0x400, 128, 1, x_ml_glu, 0, 0, 0
+XROW OP_MOE_GLU, WT_Q4_K, LG, ANY, F35, FMT_Q8E, FMT_F32, PC_ANY, p_xmg8_few, 0, k_x_gr_q4kg, 96, 0x400, 128, 1, x_ml_few, 0, 0, 0
+XROW OP_MOE_GLU, WT_Q4_K, LG, ANY, F35, FMT_Q8E, FMT_F32, PC_ANY, p_xmg8, 0, k_x_bucket, 48, 0x400, 128, 1, x_ml_glu, 0, 0, 0
 EROW OP_ARGMAX, WT_NONE, LA, ONE, F35, FMT_F32, 0, PC_ANY, 0, 0, k_x_argmax_p1, 32, 0x400, 256, 2, a_x_argmax35, 0, 0, 0
 EROW OP_LAST_ROW, WT_NONE, LA, ONE, F35, FMT_F32, FMT_F32, PC_ANY, 0, 0, k_x_last, 24, 0x400, 256, 1, a_last_row, 0, 0, 0
 ; qwen35moe's own, under test: Q8_0 matrices as the exact rows, made in place at
@@ -120,3 +137,5 @@ EROW OP_QUANT,  WT_Q8_0, LQ8, ONE, F35, 0, 0, PC_ANY, p_x35_ip, 0, k_x_ip_q80, 2
 EROW OP_FFN_GLU, WT_Q8_0, LQ8, ONE, F35, FMT_Q8E, FMT_Q8E, PC_ANY, p_x35_glu1, 0, k_x_mv_q80, 48, 0x400, 128, 1, a_x35_glu1q8, 0, 0, 0
 EROW OP_FFN_GLU, WT_Q8_0, LQ8, MANY, F35, FMT_Q8E, FMT_Q8E, PC_ANY, p_x35_glub, 0, k_x_mm_q80, 200, 0x400, 128, 1, a_x35_glubq8, 0, 0, 0
 EROW OP_GATE_ADD, WT_F32, LG, ANY, F35, FMT_F32, FMT_F32, PC_ANY, p_x35_ga, 0, k_x_gate_add, 104, 0x400, 256, 1, a_x35_ga, 0, 0, 0
+; ... without A3 (a steered layer): the shared expert joins the experts' sum, as Qwen4's (exact_q4_args.inc)
+EROW OP_GATE_ADD, WT_F32, LG, ANY, F35, FMT_F32, FMT_F32, PC_ANY, p_x4_ga, 0, k_x_gate_fma, 104, 0x400, 256, 1, a_x4_ga, 0, 0, 0

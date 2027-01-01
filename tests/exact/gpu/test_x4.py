@@ -190,13 +190,17 @@ def t_wide(rng):
 
 
 def t_gates(rng):
-    k, L, H, B = kern(), ref(), 8, 6
+    return all([t_gates_of(rng, H) for H in (8, 10, 3)])
+
+
+def t_gates_of(rng, H):
+    k, L, B = kern(), ref(), 6
     ba = (rng.standard_normal((B, 2 * H)) * 8).astype(F)
     nea, dt = -np.exp(rng.uniform(0, 3, H)).astype(F), (rng.standard_normal(H) * 3).astype(F)
     mem = xemu.Memory()
     A, D = mem.put(ba), mem.zeros(8 * B * H)
     p = (xemu.Params().q(0x160, A + 4 * H).q(0x168, A).q(0x170, mem.put(nea)).q(0x178, mem.put(dt)).d(0x180, B * H).d(0x184, H)
-         .q(0x188, D).q(0x190, D + 4 * B * H))
+         .q(0x188, D).q(0x190, D + 4 * B * H).d(0x198, -(-2 ** 31 // H)))
     k.launch("k_x_gate4", ((B * H + 31) // 32, 1, 1), 32, p.bytes(), mem)
     want = np.zeros((2, B, H), F)
     for b in range(B):
@@ -204,7 +208,7 @@ def t_gates(rng):
             d, e = np.zeros(1, F), np.zeros(1, F)
             L.ref_dn_gate(ba[b, H + h], dt[h], nea[h], ba[b, h], P(d), P(e))
             want[0, b, h], want[1, b, h] = d[0], e[0]
-    ok = xtest.report("delta gates, [beta | alpha] rows", mem.get(D, F, 2 * B * H), want.reshape(-1))
+    ok = xtest.report("delta gates, [beta | alpha] rows, %d value heads" % H, mem.get(D, F, 2 * B * H), want.reshape(-1))
 
     for name, n, B in [("k_x_gate_fma", 512, 3), ("k_x_gate_fma1", 2048, 2)]:
         a, a3, x2, w = noise(rng, (B, n)), noise(rng, (B, n)), noise(rng, (B, n), -4, 0), noise(rng, n, -4, 0)
@@ -292,7 +296,7 @@ def t_gr(rng):
     routes name, and one matrix; more rows than a CTA, a row of one chunk and of two and a half"""
     k, L, ok = kern(), ref(), True
     ldb = 32
-    for M, n, E, B in ((5, 512, 1, 1), (19, 1280, 1, 2), (8, 2560, 3, 2), (16, 768, 4, 1)):
+    for M, n, E, B, add in ((5, 512, 1, 1, 0), (19, 1280, 1, 2, 0), (8, 2560, 3, 2, 0), (16, 768, 4, 1, 0), (19, 1280, 1, 2, 1), (8, 768, 3, 1, 1)):
         g = iq4xs(rng, 2 * E * M, n)
         w8 = q8_dev(ga.float_rows(g, ga.T_IQ4_XS))
         X = noise(rng, (B, n))
@@ -328,12 +332,22 @@ def t_gr(rng):
             p.q(0x160, Y).d(0x1bc, rows)
             k.launch("k_x_ge_iq4xs", ((m + 4 * rows - 1) // (4 * rows), used, B), 128, p.bytes(), mem)
             ok &= xtest.report("IQ4_XS products, %d rows a warp, M=%d n=%d E=%d B=%d" % (rows, M, n, E, B), mem.get(Y, F, want.size), want.reshape(-1))
+        for name, rows in (("k_x_gr_iq4xs", 4), ("k_x_ge_iq4xs", 2)) if add else ():     # added to what is there
+            y0 = noise(rng, want.shape)
+            Y = mem.put(y0)
+            p.q(0x160, Y).d(0x194, 1).d(0x1bc, rows)
+            k.launch(name, ((m + 4 * rows - 1) // (4 * rows), used, B), 128, p.bytes(), mem)
+            ok &= xtest.report("%s added, M=%d n=%d E=%d B=%d" % (name, M, n, E, B), mem.get(Y, F, want.size), (y0 + want).reshape(-1))
     return ok
 
 
 def t_mv(rng):
-    """four rows of a Q8_0 matrix for each token of a chunk, into wider rows"""
-    k, L, n, B, ldy = kern(), ref(), 640, 3, 7
+    """four rows of a Q8_0 matrix for each token of a chunk, into wider rows; added or not, K a multiple of 64"""
+    return all([mv(rng, n, add) for n, add in ((640, 0), (640, 1), (64, 0), (192, 1), (128, 0), (320, 0), (1088, 1))])
+
+
+def mv(rng, n, add):
+    k, L, B, ldy = kern(), ref(), 3, 7
     W = xlayout.q8_rows(rng, 4, n)
     X = noise(rng, (B, n))
     ldb = 32
@@ -343,15 +357,16 @@ def t_mv(rng):
         L.ref_quant_q8(P(c(X[b])), n, P(a), P(d), P(e))
         q[b], xs[:, b], xsum[:, b] = a, d, e
     mem = xemu.Memory()
-    Y = mem.zeros(4 * B * ldy)
+    y0 = noise(rng, (B, ldy))
+    Y = mem.put(y0)
     p = (xemu.Params().q(0x160, Y).q(0x168, mem.put(W)).q(0x170, mem.put(q)).q(0x178, mem.put(xs)).q(0x180, mem.put(xsum))
-         .d(0x188, 4).d(0x18c, n).d(0x190, W.shape[1]).d(0x194, 0).d(0x198, ldb).d(0x19c, ldy))
+         .d(0x188, 4).d(0x18c, n).d(0x190, W.shape[1]).d(0x194, add).d(0x198, ldb).d(0x19c, ldy))
     k.launch("k_x_mv_q80n", (1, B, 1), 128, p.bytes(), mem)
-    want = np.zeros((B, ldy), F)
+    want = y0.copy()
     for b in range(B):
         for m in range(4):
-            want[b, m] = L.ref_row_dot(0, P(c(W[m])), P(c(q[b])), P(c(xs[:, b])), P(c(xsum[:, b])), n)
-    return xtest.report("four rows a token", mem.get(Y, F, B * ldy), want.reshape(-1))
+            want[b, m] = F(L.ref_row_dot(0, P(c(W[m])), P(c(q[b])), P(c(xs[:, b])), P(c(xsum[:, b])), n)) + (y0[b, m] if add else F(0))
+    return xtest.report("four rows a token, K=%d add=%d" % (n, add), mem.get(Y, F, B * ldy), want.reshape(-1))
 
 
 GROUPS = {"norm4": t_norm4, "hc": t_hc, "hcadd": t_hcadd, "plegate": t_plegate, "ple": t_ple, "wide": t_wide, "gates": t_gates,

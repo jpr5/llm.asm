@@ -1,4 +1,4 @@
-// sm120.s -- written by gen.py; do not edit.  Kernels for sm_120 as bytes, and
+// sm120.s -- written by gen_sm120.py; do not edit.  Kernels for sm_120 as bytes, and
 // the launch descriptor's fields, from 00-engine/kernels/sm86/dense.
         .section .rodata
 

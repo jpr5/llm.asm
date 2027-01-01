@@ -6,6 +6,7 @@ floats, the norm added to the residual stream with the layer's scale, the
 GELU gate, the soft cap, RoPE with the norm of v, and attention over a
 sliding window at heads of 256 and 512.  test_xgemma.py [GROUP ...]"""
 import ctypes
+import functools
 import os
 import sys
 
@@ -108,7 +109,8 @@ def t_mix(rng):
             (2208, 6, 6, 1, 1, 0, 0, 1, 1e-6), (32, 2, 2, 0, 1, 1, 0, 1, 1e-5), (544, 7, 7, 0, 1, 3, 0, 1, 1e-6), (1536, 7, 7, 1, 1, 3, 0, 1, 1e-6),
             (5376, 7, 16, 0, 1, 3, 0, 2, 1e-6), (2816, 6, 16, 1, 1, 3, 0, 2, 1e-6), (3840, 7, 16, 0, 1, 3, 0, 2, 1e-6),
             (5376, 7, 7, 0, 1, 3, 0, 1, 1e-6), (5376, 3, 16, 0, 1, 3, 0, 0, 1e-6), (5376, 1, 1, 0, 0, 0, 0, 1, 1e-6), (3840, 7, 7, 0, 1, 3, 0, 1, 1e-6),
-            (3840, 1, 1, 0, 1, 3, 0, 3, 1e-6), (5376, 1, 1, 0, 1, 3, 0, 3, 1e-6), (2816, 1, 1, 1, 1, 3, 0, 3, 1e-6), (3840, 1, 1, 0, 0, 3, 0, 3, 1e-6)]:
+            (3840, 1, 1, 0, 1, 3, 0, 3, 1e-6), (5376, 1, 1, 0, 1, 3, 0, 3, 1e-6), (2816, 1, 1, 1, 1, 3, 0, 3, 1e-6), (3840, 1, 1, 0, 0, 3, 0, 3, 1e-6)] + [
+            (512 * i, 2, 2, two, 1, 3, 0, 1, 1e-6) for i in range(1, 7) for two in (0, 1)] + [(K, 2, 2, 0, 1, 3, 0, 1, 1e-6) for K in (3616, 4096, 5152, 5632)] + [(2816, 6, 16, 0, 1, 3, 0, 2, 1e-6), (3840, 3, 16, 0, 1, 3, 0, 0, 1e-6), (3840, 1, 1, 0, 0, 1, 0, 1, 1e-6), (3840, 1, 1, 0, 0, 0, 0, 1, 1e-6), (3840, 7, 7, 0, 0, 0, 0, 1, 1e-6), (2816, 7, 7, 0, 0, 0, 0, 1, 1e-6)]:
         def rows(gain=1.0):
             a = (rng.standard_normal((B, Kd)) * np.exp2(rng.integers(-6, 6, (B, 1))) * gain).astype(F)
             return a
@@ -139,7 +141,7 @@ def t_mix(rng):
              .d(0x1e0, Kd).f(0x1e4, eps).f(0x1e8, F(1) / F(Kd)).f(0x1ec, float(c))
              .d(0x1f0, 16 * ldb if q8s else 8 * ldb if q8e else 16 if q81 else 8).d(0x1f4, 16 if q8s else 4 if q8e else 4 * nb).d(0x1f8, B)
              .d(0x1fc, 4 * ldb if q8e else 8 if q81 else 4).q(0x200, S if q8s else 0).f(0x208, 0.125 if q81 else 1.0).d(0x20c, int(q81)))
-        k.launch("k_x_norm_mix%d" % (1 + two) + {3840: "_120", 5376: "_168"}.get(Kd, ""), (G, 1, 1), 512, p.bytes(), mem, shmem=0x6400, regs=128 if Kd > 3840 else 104)
+        k.launch("k_x_norm_mix%d" % (1 + two) + ("_168" if Kd > 4096 else "_120" if Kd > 3584 else ""), (G, 1, 1), 512, p.bytes(), mem, shmem=0x6400, regs=128 if Kd > 3840 else 104)
         tag = "norm_mix%d K=%d B=%d" % (1 + two, Kd, B)
         want = [np.zeros((B, Kd), F), np.zeros((B, Kd), F), np.zeros((G, Kd), np.int8), np.zeros((G, nb), F), np.zeros((G, nb), F),
                 np.zeros((B, Kd), F), np.zeros((B, Kd), F)]
@@ -223,7 +225,7 @@ def t_rnorm(rng):
 def t_moesum(rng):
     """the chosen experts' rows in rank order: ((y ds) w), the first as it is"""
     k, ok = kern(), True
-    for M, B, used, scaled, add in [(2816, 2, 8, 1, 0), (300, 3, 8, 1, 1), (256, 2, 4, 0, 0), (40, 1, 1, 1, 0), (64, 2, 6, 1, 0)]:
+    for M, B, used, scaled, add in [(2816, 2, 8, 1, 0), (300, 3, 8, 1, 1), (256, 2, 4, 0, 0), (40, 1, 1, 1, 0), (64, 2, 6, 1, 0)] + [(72, 2, u, s, a) for u in range(1, 11) for s, a in ((0, 1), (1, 0))]:
         ids = np.stack([rng.permutation(128)[:used] for _ in range(B)]).astype(np.uint32)
         w, ds = np.sort(rng.random((B, used)).astype(F))[:, ::-1], rng.uniform(0.5, 1.5, 128).astype(F)
         D, o0 = rng.standard_normal((B * used, M)).astype(F), rng.standard_normal((B, M)).astype(F)
@@ -370,7 +372,9 @@ def t_attn(rng):
     for hd, nkv, group, Q, B, start, rows, win, ring in [
             (256, 2, 2, 2, 5, 0, 32, 1024, 0), (256, 1, 2, 2, 8, 130, 192, 50, 0), (256, 1, 2, 2, 9, 505, 544, 100, 0),
             (256, 1, 2, 2, 3, 1550, 1600, 1024, 0), (512, 1, 16, 16, 2, 40, 64, 0, 0), (512, 1, 8, 8, 3, 510, 544, 0, 0),
-            (512, 1, 4, 4, 5, 77, 96, 33, 0), (256, 1, 2, 2, 4, 300, 128, 64, 1), (512, 1, 16, 8, 1, 3, 32, 0, 0)]:
+            (512, 1, 4, 4, 5, 77, 96, 33, 0), (256, 1, 2, 2, 4, 300, 128, 64, 1), (512, 1, 16, 8, 1, 3, 32, 0, 0),
+            (512, 1, 8, 8, 2, 511, 544, 0, 0), (512, 1, 4, 4, 4, 510, 544, 0, 0), (512, 1, 8, 8, 2, 543, 576, 33, 0)] + [
+            (hd, 1, g, g, 1 + s % 3, s, 32, 0, 0) for hd, g in ((256, 2), (512, 4), (512, 8), (512, 16)) for s in (1, 2, 5, 7)] + [(hd, 1, g, g, 1, s, s + 1, 0, 0) for hd, g in ((256, 2), (512, 16)) for s in (31, 63, 511)]:
         nh, T, C = nkv * group, 16 // Q, group // Q
         qd = (nh + 2 * nkv) * hd
         x = rng.standard_normal((B, qd)).astype(F)
@@ -407,7 +411,9 @@ def t_attnb(rng):
             (256, 2, 2, 2, 5, 0, 32, 1024, 0), (256, 1, 1, 1, 16, 130, 192, 50, 0), (256, 2, 1, 1, 21, 505, 544, 100, 0),
             (256, 1, 1, 1, 7, 1550, 1600, 1024, 0), (512, 1, 16, 16, 2, 40, 64, 0, 0), (512, 2, 8, 8, 3, 510, 544, 0, 0),
             (512, 1, 4, 4, 5, 77, 96, 33, 0), (256, 1, 2, 2, 8, 300, 128, 64, 1), (512, 2, 4, 4, 8, 1020, 1056, 0, 0),
-            (256, 1, 1, 1, 16, 250, 288, 200, 0)]:
+            (256, 1, 1, 1, 16, 250, 288, 200, 0), (256, 1, 1, 1, 1, 2560, 2592, 0, 0), (256, 1, 2, 2, 3, 2700, 2720, 0, 0),
+            (512, 1, 4, 4, 1, 2560, 2592, 0, 0), (512, 1, 8, 8, 2, 2700, 2720, 0, 0),
+            *[(hd, 1, g, g, 1, 2560 + s, 2624, 0, 0) for hd, g in ((256, 1), (512, 4)) for s in (9, 17, 40)]] + [(hd, 1, g, g, 1 + s % 3, s, 32, 0, 0) for hd, g in ((256, 1), (256, 2), (512, 4), (512, 8)) for s in (1, 2, 5, 7)]:
         nh, T, C = nkv * group, 16 // Q, group // Q
         qd = (nh + 2 * nkv) * hd
         x = rng.standard_normal((B, qd)).astype(F)
@@ -439,7 +445,7 @@ def t_attnb(rng):
 KEPT = (("", 0, 0), (", kept", 64, 0), (", kept in the free places", 5, 0), (", no room", 64, 16))
 
 
-def t_attnc(rng):
+def t_attnc(rng, part=0, parts=1):
     """the same by k_x_attn_gc*: groups that do not divide a CTA's 32 queries, a last CTA and a last warp of a few queries,
     queries of one chunk beside others of two, three chunks; the chunks' outputs in memory
     with places for all, with some taken, without memory and with too little (two passes)"""
@@ -449,7 +455,8 @@ def t_attnc(rng):
             (256, 1, 2, 17, 1550, 1600, 1024, 0), (512, 1, 16, 2, 40, 64, 0, 0), (512, 2, 8, 3, 510, 544, 0, 0),
             (512, 1, 4, 9, 77, 96, 33, 0), (256, 1, 2, 8, 300, 128, 64, 1), (512, 2, 4, 8, 1020, 1056, 0, 0),
             (256, 1, 1, 16, 250, 288, 200, 0), (256, 1, 6, 7, 508, 544, 0, 0), (512, 1, 3, 11, 1019, 1056, 512, 0),
-            (512, 1, 32, 1, 3, 32, 0, 0), (256, 1, 2, 20, 500, 544, 12, 0)]:
+            (512, 1, 32, 1, 3, 32, 0, 0), (256, 1, 2, 20, 500, 544, 12, 0), (256, 1, 1, 3, 4600, 4608, 0, 0), (512, 1, 3, 2, 4600, 4608, 0, 0),
+            *[(hd, 1, g, 1 + s % 3, s, 32, 0, 0) for hd in (256, 512) for g, s in ((1, 1), (2, 2), (3, 5), (4, 7), (5, 1), (7, 2), (8, 6))]][part::parts]:
         nh = nkv * g
         qd = (nh + 2 * nkv) * hd
         x = rng.standard_normal((B, qd)).astype(F)
@@ -492,7 +499,8 @@ def t_attn1(rng):
     """one token: a CTA a chunk of 512, then the sum"""
     k, ok = kern(), True
     for hd, nkv, group, pos, rows, win in [(256, 2, 2, 0, 512, 1024), (256, 1, 2, 700, 1024, 200), (256, 1, 2, 1600, 2048, 1024),
-                                           (512, 1, 16, 45, 512, 0), (512, 1, 8, 1100, 1536, 0), (512, 2, 8, 9, 512, 0)]:
+                                           (512, 1, 16, 45, 512, 0), (512, 1, 8, 1100, 1536, 0), (512, 2, 8, 9, 512, 0), (512, 1, 16, 1100, 1536, 0), (512, 1, 16, 700, 1536, 200)] + [
+                                           (hd, 1, g, p, 512, 0) for hd, g in ((256, 2), (512, 8), (512, 16)) for p in (1, 2, 3, 6, 15, 31, 511)] + [(256, 1, 2, 16500, 16896, 0), (512, 1, 8, 16500, 16896, 0)]:
         nh, qd = nkv * group, (nkv * group + 2 * nkv) * hd
         x = rng.standard_normal((1, qd)).astype(F)
         kc, vc = caches(rng, nkv, rows, hd, pos + 1)
@@ -514,7 +522,7 @@ def t_attn1(rng):
     return ok
 
 
-GROUPS = {"embed": t_embed, "norm": t_norm, "rnorm": t_rnorm, "mix": t_mix, "rdots": t_rdots, "moesum": t_moesum, "gelu": t_gelu, "softcap": t_softcap, "rope": t_rope, "attn": t_attn, "attnb": t_attnb, "attnc": t_attnc, "attn1": t_attn1}
+GROUPS = {"embed": t_embed, "norm": t_norm, "rnorm": t_rnorm, "mix": t_mix, "rdots": t_rdots, "moesum": t_moesum, "gelu": t_gelu, "softcap": t_softcap, "rope": t_rope, "attn": t_attn, "attnb": t_attnb, **{"attnc%d" % i: functools.partial(t_attnc, part=i, parts=4) for i in range(4)}, "attn1": t_attn1}
 
 
 def main():

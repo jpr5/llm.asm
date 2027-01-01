@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """big_test.py -- big.py, and large buffers in nvrm.s, without a DGX Spark (make
-test-spark-big): the ARM64 program against tests/model.py, whose GPU finds
+test-spark-big): the ARM64 program against tests/spark_model.py, whose GPU finds
 nothing in one request's memory from 4 GiB less 64 KiB on, as a Spark's did.
 Needs what hello_test.py needs, and 2 GB of disk while it runs."""
 import os

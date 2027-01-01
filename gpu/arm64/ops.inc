@@ -77,7 +77,9 @@
         .equ    OP_PLE_GATE, 46
         .equ    OP_NORM_MIX, 39
         .equ    OP_LANE, 40
-        .equ    OP_COUNT, 48
+        .equ    OP_STEER, 47
+        .equ    OP_FINITE, 48
+        .equ    OP_COUNT, 49
         .equ    OP_ADD_BIAS, 28
         .equ    OP_SGATE, 30
         .equ    OP_QSA_INDEX, 26
@@ -93,6 +95,8 @@
         .equ    OPA_OUT, 40
         .equ    OPA_LDY, 44
         .equ    OPA_AUX, 48
+        .equ    FNA_ROW, OPA_AUX
+        .equ    FNA_LOOK, (OPA_AUX+4)
         .equ    OPA_IN_VA, 176
         .equ    OPA_IN2_VA, 184
         .equ    OPA_OUT_VA, 192
@@ -109,6 +113,9 @@
         .equ    OPA_LANE, 304
         .equ    OPA_STATE, 308
         .equ    OPA_SIZE, 320
+        .equ    ST_FIN, 96
+        .equ    ST_LOOKS, 128
+        .equ    ST_LOOKS_N, 224
         .equ    HEAD_STATE, 32
         .equ    OPA_NACT, 8
         .equ    NO_ACT, 0xffffffff
@@ -155,6 +162,21 @@
         .equ    ATF_VNORM, 64
         .equ    ATF_VISK, 128
         .equ    ATF_QALONE, 256
+        .equ    ATF_NOT_PLAIN, (ATF_BIAS | ATF_QGATE | ATF_GATE | ATF_PAIRS | ATF_VNORM | ATF_VISK | ATF_QALONE)
+        .equ    STA_SETS, (OPA_AUX + 0)
+        .equ    STA_ROWS, (OPA_AUX + 8)
+        .equ    STA_SCALE, (OPA_AUX + 16)
+        .equ    STA_PLACE, (OPA_AUX + 24)
+        .equ    STA_COPIES, (OPA_AUX + 28)
+        .equ    STS_READ, 0
+        .equ    STS_WRITE, 8
+        .equ    STS_COEF, 16
+        .equ    STS_N, 24
+        .equ    STS_FLAGS, 28
+        .equ    STS_BYTES, 32
+        .equ    STF_RELU, 1
+        .equ    STF_ADD, 4
+        .equ    STF_COPIES, 0xc00
         .equ    PIA_W, (OPA_AUX + 0)
         .equ    PIA_EPS, (OPA_AUX + 8)
         .equ    PIA_C, (OPA_AUX + 12)
@@ -365,6 +387,25 @@
         .equ    XATT_SLOT, 2304
         .equ    XATT_MOST, 116508
         .equ    MAX_CHUNK, 512
+        .equ    DR_LANES, 4
+        .equ    LANE_SCRATCH, 4096
+        .equ    CARD_OSS, 1
+        .equ    CARD_EXPERTS, 2
+        .equ    CARD_ATT8, 4
+        .equ    CARD_TOKEN, 8
+        .equ    CARD_KEEP, 16
+        .equ    CARD_KEEP_FAST, 32768
+        .equ    CARD_LONG, 32
+        .equ    CARD_LONG_ALL, 64
+        .equ    CARD_NEXT, 256
+        .equ    CARD_WIDE, 4096
+        .equ    CARD_SHARE, 16384
+        .equ    CARD_FEW4, 2048
+        .equ    CARD_ONE, 512
+        .equ    CARD_LANES, 1024
+        .equ    CARD_TILES, 8192
+        .equ    CARD_GUESS, 65536
+        .equ    CARD_FEW, 128
         .equ    BIG_CHUNK, 2048
         .equ    GK_DECODE, 0
         .equ    GK_BATCH, 1
@@ -457,6 +498,7 @@
         .byte   (1 << 2) | (1 << 3) | (1 << 4) | (1 << 5)
         .byte   0
         .byte   (1 << 2) | (1 << 3)
+        .byte   1 << 2
         .byte   1 << 2
         .byte   1 << 2
         .byte   1 << 2

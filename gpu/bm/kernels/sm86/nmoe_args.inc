@@ -9,6 +9,10 @@ p_nm_route:
     xor eax,eax
     test dword [rdi+MOA_FLAGS],MOF_SIGMOID
     jz .r
+%ifdef SASS_SM120                       ; (Inkling 2's choice, a_nm_route's second launch, has no kernel there)
+    test dword [rdi+MOA_FLAGS],MOF_TINY
+    jnz .r
+%endif
     cmp qword [rdi+MOA_BIAS],0
     je .r
     mov ecx,[rdi+OPA_M]

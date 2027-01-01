@@ -14,6 +14,7 @@
 ; host never sees a part that isn't sealed yet, and can't change one that is
 ; already checked.
 ; ============================================================================
+%include "../../cc/state.inc"           ; CC_ALIGN, CC_TURN_MAX
 %define W_PIECE 0x100000                ; one encrypted copy at most, as on Linux
 %define W_SENDS 64
 %define W_BACKS 8
@@ -32,6 +33,12 @@
 %define W_UNSURE 8                      ; after so many pushbuffers the card vouches for them itself (they have 16 places)
 %define W_LAUNCH_MS 30000               ; how long a launch may take
 %define CE_PLAIN 0x4000186              ; both sides the card's
+; The pushbuffer (cc_cpb, and its place on the card) has 256 words.  Beyond W_FULL nothing more is begun.  Behind that come at most a
+; piece in (18), a copy (12), the compute channel's end (8), and w_flush's answer (22) and number (12)
+%define W_FULL 180
+%if W_FULL+18+12+8+22+12 > 256
+%error the copy channel's pushbuffer
+%endif
 %if ST_TAGS+64*W_PIECES > CC_HALF || M2_AVA+M2_MAX > EH_VRAM_VA
 %error the staging doesn't fit, or the arena reaches into the card's memory
 %endif
@@ -325,6 +332,8 @@ w_put:
     mov r14d,W_PIECE
     cmp r13,r14
     cmovb r14,r13
+    cmp dword [cc_cpn],W_FULL
+    ja .flush
     mov eax,[w_used]
     add eax,r14d
     cmp eax,ST_TAGS
@@ -741,7 +750,7 @@ w_back:
     cmp ecx,W_BACKS-1                   ; (one is left for what a wait may need itself)
     jae .no
     mov eax,edi
-    test eax,31
+    test eax,CC_ALIGN-1
     jnz .no
     cmp rsi,W_PIECE/4                   ; so that they all fit
     ja .no
@@ -902,7 +911,7 @@ w_dma:
 
 ; w_room() -> eax = 1 with room for another copy in the pushbuffer
 w_room:
-    cmp dword [cc_cpn],180
+    cmp dword [cc_cpn],W_FULL
     ja w_flush
     mov eax,1
     ret
@@ -1049,7 +1058,7 @@ w_arm:
     call w_long
     mov eax,r13d
     or eax,r14d
-    test eax,31
+    test eax,CC_ALIGN-1
     jnz .bad
     test r12d,r12d
     jz .bad
@@ -1066,9 +1075,9 @@ w_arm:
     jmp .b
 .state:
     mov rax,[rdx+8]
-    test eax,31
+    test eax,CC_ALIGN-1
     jnz .bad
-    cmp rax,4096
+    cmp rax,CC_TURN_MAX
     ja .bad
     mov [w_tn],eax
     mov [w_tstate],r13
@@ -1260,6 +1269,26 @@ w_turn:
     je .not
     call w_due
     jc .not                             ; (w_arm sees to the new keys)
+    cmp dword [cc_cpn],0                ; copies that nobody has sent off yet, a new sequence's zeros for one: they are sealed
+    jne .not                            ; with earlier numbers than the turn's, and belong before it
+    ; the turn carries the state block alone.  Whatever else the card is to see before this launch, a position's angles for one, goes the
+    ; long way: w_arm sends it
+    mov ecx,[w_nsend]
+    lea rdx,[w_list]
+.named:
+    dec ecx
+    js .all
+    mov rax,[rdx]
+    sub rax,[w_tstate]
+    jb .not
+    add rax,[rdx+8]
+    jc .not
+    mov r8d,[w_tn]
+    cmp rax,r8
+    ja .not
+    add rdx,16
+    jmp .named
+.all:
     push rbx
     push r12
     mov ebx,[w_tn]
@@ -1343,6 +1372,7 @@ w_turn:
     mov ecx,ebx
     rep movsb
     inc dword [w_turns]
+    mov dword [w_nsend],0               ; (the state block: the card has it)
     mov eax,1
 .r: pop r12
     pop rbx

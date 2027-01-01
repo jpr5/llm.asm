@@ -15,25 +15,45 @@ align 8
 r8_alt:         dq 0, 0, 0              ; the other int8 rows, their scales, and what the GEMMs read beside them
 r8_wy:          dq 0                    ; the gates' logarithms and the records behind them
 r8_glu_off:     dd 0                    ; 1: a gate or up, or a ffn_down, that these rows don't take (r8_scan)
-r8_ran120:                              ; "qwen3" or "qwen35" (bytes 4 to 7), the model's width, and the SMs of a card that ran it right
+r8_moe:         dd 0                    ; 1: the file has experts (r8_scan)
+r8_q80:         dd 0                    ; 1: every gate, up and ffn_down is in Q8_0 (r8_scan)
+r8_ran120:                              ; "qwen3", "qwen35" or "qwen2" (bytes 4 to 7), or another architecture's first four, the model's width, and the SMs of a card that ran it right
                                         ; and read faster with it (docs/GPU-OPS.md)
                 dd '3', 2560, 82        ; Qwen3-4B, an RTX PRO 4500
                 dd '35', 2560, 82       ; Qwen3.5-4B
+                dd '35', 4096, 82       ; Qwen3.5-9B
+                dd '35', 5120, 82       ; Qwen3.8-27B
                 dd '3', 2560, 188       ; both, an RTX PRO 6000 Server Edition
                 dd '35', 2560, 188
+                dd '3', 4096, 82        ; Qwen3-8B, an RTX PRO 4500
+                dd 'llam', 4096, 82     ; Llama 3.1 8B
+                dd '2', 3584, 82        ; Qwen2.5-7B
+                dd 'llam', 2048, 82     ; Llama 3.2 1B, SmolLM2 1.7B
+                dd 'llam', 3072, 82     ; Llama 3.2 3B
+                dd '2', 896, 82         ; Qwen2.5-0.5B
+                dd '2', 2048, 82        ; Qwen2.5-3B
+                dd 'gran', 2048, 82     ; Granite 3.1 2B
+                dd 'gran', 2560, 82     ; Granite 4.1 3B, 4.2 3B
+                dd 'phi3', 3072, 82     ; Phi-4-mini
+                dd 'gemm', 3840, 82     ; Gemma 4 12B
+                dd 'gemm', 5376, 82     ; Gemma 4 31B
                 dd 0
 section .text
 
-; r8_mode(rdi = the file's architecture, ecx = its width, esi = the GPU's SMs, edx = 1 in confidential mode): PM_R8 in
-; ops_mode, for a dense Qwen3 or Qwen3.5 in fast mode, on a card of r8_ran120 or with TIE_FAST=t, and for Qwen3.5's mixtures
-; and Qwen4
+; r8_mode(rdi = the file's architecture, ecx = its width, esi = the card (cards.inc), edx = 1 in confidential mode): PM_R8 in
+; ops_mode, for a dense Qwen3 or Qwen3.5 in fast mode, on a card of r8_ran120 or with TIE_FAST=t, for the others that run as Qwen3 does in the same way, and for Qwen3.5's mixtures,
+; Qwen4 and Nemotron-H's files
 global r8_mode
 r8_mode:
     and dword [rel ops_mode],~PM_R8
     test dword [rel ops_mode],PM_EXACT | PM_XTEST
     jnz .r
+    cmp dword [rdi],'nemo'              ; Nemotron-H's
+    je .nemo
     cmp dword [rdi],'qwen'
-    jne .r
+    jne .plain
+    cmp word [rdi+4],'2'
+    je .plain
     mov eax,[rdi+4]
     cmp ax,'3'                          ; ("qwen3" and its end)
     jne .q35
@@ -42,7 +62,7 @@ r8_mode:
 .q35:
     cmp eax,'4exp'                      ; "qwen4exp": the same, and its Q5_K matrices; not for a DGX Spark, whose engine reads it another way
     jne .q35m
-    cmp esi,SMS_SPARK
+    cmp esi,CARD_SPARK
     jne .moe
     ret
 .q35m:
@@ -66,12 +86,34 @@ r8_mode:
     je .y
 .n: add r8,12
     jmp .l
-.moe:
+.plain:                                 ; the other dense files that run as a Qwen3 does: Qwen2.5, Llama's and Mistral's, Phi-4-mini, Granite 4.1
+    mov eax,'2'
+    cmp dword [rdi],'qwen'
+    je .q
+    mov eax,[rdi]
+    cmp eax,'llam'
+    je .q
+    cmp eax,'phi3'
+    je .q
+    cmp eax,'gemm'                      ; Gemma 4's dense files, if every gate, up and ffn_down is one that these rows take (the mixture's
+    jne .granite                        ; are Q8_0); without the rows a chunk has no others here
+    cmp dword [rel r8_glu_off],0
+    je .q
+    ret
+.granite:
+    mov r8,'granite'                    ; (with its end: not the hybrids)
+    cmp [rdi],r8
+    je .q
+    ret
+.nemo:
+    cmp esi,CARD_SPARK                  ; (its launches there are gpu/arm64's)
+    je .r
+.moe:                                   ; a card that takes them by itself (cards120.inc), or with TIE_FAST=t
 %ifndef FX_OFF                          ; (as moe_fast_args.inc's)
     test edx,edx
     jnz .r
-    cmp esi,SMS_4500
-    je .y
+    CARD CARD_ATT8
+    jnz .y
     test dword [rel ops_mode],PM_FTEST
     jz .r
 %else
@@ -80,11 +122,31 @@ r8_mode:
 .y: or dword [rel ops_mode],PM_R8
 .r: ret
 
+; r8_bytes(rdi = max K) -> rax: what r8_alloc takes for each token of a chunk, rdx: and whatever the chunk; 0 and 0 without these rows
+global r8_bytes
+r8_bytes:
+    xor eax,eax
+    xor edx,edx
+    test dword [rel ops_mode],PM_R8
+    jz .r
+    cmp dword [rel g_arch_buf],'nemo'
+    je .r
+    imul rax,rdi,11                     ; 1, 1/8 and 1/4 of K
+    shr rax,3
+    cmp dword [rel ops_ctx+OC_FAM],FAM_QWEN35
+    jne .r
+    lea rax,[rax*2+R8_HEADS*(R8_RECORD/32+5)]
+    mov edx,[rel ops_ctx+OC_SMS]
+    shl edx,16
+.r: ret
+
 ; r8_alloc(rdi = max K): the buffers of these rows.  Without room for them the older rows serve
 global r8_alloc
 r8_alloc:
     test dword [rel ops_mode],PM_R8
     jz .none
+    cmp dword [rel g_arch_buf],'nemo'   ; (no gate and up in one: nothing goes from one buffer to the other)
+    je .none
     push rbx
     push r12
     push r13
@@ -156,10 +218,20 @@ r8_scan:
     cmp rdi,[rel kh_scan_last]          ; (kh_scan: a new pass is a new model)
     ja .same
     mov dword [rel r8_glu_off],0
+    mov dword [rel r8_moe],0
+    mov dword [rel r8_q80],1
 .same:
     mov ecx,[rdi+TR_NLEN]
     mov r8,[rdi+TR_NAME]
-    sub ecx,13                          ; "ffn_up.weight"
+    sub ecx,12                          ; "_exps.weight"
+    jl .r
+    mov rax,'_exps.we'
+    cmp [r8+rcx],rax
+    jne .name
+    mov dword [rel r8_moe],1
+    ret
+.name:
+    dec ecx                             ; "ffn_up.weight"
     jl .r
     mov rax,'ffn_up.w'
     cmp [r8+rcx],rax
@@ -173,6 +245,9 @@ r8_scan:
     cmp [r8+rcx],rax
     jne .r
     mov eax,[rdi+TR_TYPE]
+    cmp eax,WT_Q8_0
+    je .off
+    mov dword [rel r8_q80],0
     cmp eax,WT_Q4_K
     je .t
     cmp eax,WT_Q6_K
@@ -183,6 +258,9 @@ r8_scan:
     jz .r
     jmp .off
 .q4:
+    cmp dword [rdi+TR_TYPE],WT_Q8_0
+    je .off
+    mov dword [rel r8_q80],0
     cmp dword [rdi+TR_TYPE],WT_Q4_K
     je .r
 .off:
@@ -251,6 +329,11 @@ r8_gemm:
     mov dword [rdi+QA(0x50)],128
     mov dword [rdi+QA(0x54)],0
     mov r8d,[rbx+OPA_M]
+    test r8d,127
+    jz .whole
+    mov [rdi+QA(0x60)],r8d              ; (k_kq?_imma_128h)
+    add r8d,64
+.whole:
     shr r8d,7                           ; tiles of rows
     mov [rdi+QA(0x44)],r8d
     mov [r13+12*4],r9d
@@ -294,7 +377,15 @@ r8_gemm:
     lea rsi,[rel k_kq_fixup_128]        ; what joins the tiles that two shares have parts of
     mov edx,56
     cmp dword [r12+OC_FAM],FAM_QWEN35
-    jne .f
+    je .f35
+    cmp dword [rbx+OPA_WT],WT_Q5_K      ; (the file's blocks in both families)
+    je .f35
+    test dword [rbx+OPA_M],127
+    jz .f
+    lea rsi,[rel k_kq_fixup_128h]
+    mov edx,126
+    jmp .f
+.f35:
     lea rsi,[rel k_kq_fixup_128e]
     mov edx,126
     cmp dword [rbx+OPA_WT],WT_Q6_K
@@ -319,6 +410,11 @@ r8_gemm:
     shr eax,6
     mov [rdi+QA(0x1c)],eax
     mov eax,[rbx+OPA_M]
+    test eax,127
+    jz .fw
+    mov [rdi+QA(0x28)],eax
+    add eax,64
+.fw:
     shr eax,7
     mov [rdi+QA(0x20)],eax
     mov [rdi+QA(0x24)],r14d
@@ -373,9 +469,22 @@ r8_glu8:                                ; r10d = values a row, r11d = rows from 
     mov [r11+16],rax
     ret
 
+; r8_few(rdi = OPA) -> ZF clear: the few tokens of a pass of several requests, or of one with guesses, on a matrix that fast35n.inc reads once for all
+; of them: a tile of 128 tokens takes twice that time for two.  Keeps the registers but rax
+r8_few:
+%ifdef OPS_SLOTS
+    call p_f35n
+    test eax,eax
+%else                                   ; (gpu/arm64/gen.py's build of the pack: fast35n_args.inc isn't in it)
+    cmp esp,esp
+%endif
+    ret
+
 ; one matrix of whole tiles.  Not in a chunk of one row, the last of 512 k + 1 tokens, nor where r8_p_glu doesn't
 ; take Qwen3's gate and up: the SwiGLU of a chunk alone writes f16 rows, which nothing makes int8 ones of
 r8_p_gemm:
+    call r8_few
+    jnz r8_none
     xor eax,eax
     cmp dword [rdi+OPA_M1],0
     jne r8_none
@@ -389,6 +498,13 @@ r8_none:
     xor eax,eax
     ret
 r8_p_shape:
+%ifdef OPS_SLOTS
+    cmp dword [rel x_beside],0          ; a few tokens of several requests: their own kernels read a matrix once for all (fast35n.inc), and a tile's kernel
+    je .rows                            ; writes as many rows as the pass has.  The head's are fewer when a piece of a prompt is beside them, and so is
+    cmp dword [rdi+OPA_ROWS],16         ; the room for them
+    jbe r8_none
+.rows:
+%endif
     xor eax,eax
     mov ecx,[rdi+OPA_M]
     test ecx,ecx
@@ -406,12 +522,43 @@ r8_p_shape:
     setz al
 .r: ret
 
+; a Nemotron's matrix of 128 k + 64 rows, for more than 32 tokens
+r8_p_half:
+    xor eax,eax
+    cmp dword [rel g_arch_buf],'nemo'
+    jne .r
+    cmp dword [rdi+OPA_M1],0
+    jne .r
+    cmp dword [rel ops_many],0
+    jne .r
+    cmp dword [rdi+OPA_ROWS],32
+    jbe .r
+    mov ecx,[rdi+OPA_M]
+    and ecx,127
+    cmp ecx,64
+    jne .r
+    mov ecx,[rdi+OPA_K]
+    test ecx,ecx
+    jz .r
+    test ecx,255
+    jnz .r
+    cmp ecx,32768
+    ja .r
+    test dword [rdi+OPA_W],15
+    setz al
+.r: ret
+
 ; the product of gate and up in one, and the SwiGLU in place after it
+r8_p_gelu:                              ; ... Gemma 4's GELU
+    mov r9d,OP_GEGLU
+    jmp r8_glu_op
 r8_p_glu:
+    mov r9d,OP_SWIGLU
+r8_glu_op:
     xor eax,eax
     test rdx,rdx
     jz .r
-    cmp dword [rdx+OPA_OP],OP_SWIGLU
+    cmp [rdx+OPA_OP],r9d
     jne .r
     cmp dword [rel r8_glu_off],0
     jne .r
@@ -433,7 +580,17 @@ r8_p_glu:
     jmp r8_p_gemm
 .r: ret
 
+r8_p_tail:                              ; Gemma 4's gate in place, in a chunk of one row
+    xor eax,eax
+    cmp dword [rel ops_many],0
+    je .r
+    cmp dword [rel g_arch_buf],'gemm'
+    je p_in_place
+.r: ret
+
 r8_p_glu35:
+    call r8_few
+    jnz r8_none
     xor eax,eax
     cmp dword [rel r8_glu_off],0
     jne .r
@@ -552,7 +709,12 @@ r8_p_delta4:                            ; [beta | alpha] rows, and A6 to have th
     ja .r
     call p_delta_q4
     test eax,eax
-    jnz p_delta_pf
+    jz .r
+    mov ecx,[rdi+DTA_NV]                ; (k_fx_q4_lgates: a power of two)
+    lea edx,[rcx-1]
+    test ecx,edx
+    jz .r
+    xor eax,eax
 .r: ret
 ; the gates, a record for each head and 32 tokens, then the states through the records
 r8_delta:

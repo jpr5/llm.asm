@@ -19,16 +19,13 @@ func openGoogleVTPM(cfg Config, opt attest.Options, log *slog.Logger) (*attest.D
 	var err error
 	if opt.EventLog, err = os.ReadFile(cfg.AttestEventLog); err != nil {
 		return nil, fmt.Errorf("the boot log: %v (only root and its group may read it; in a container: "+
-			"-v /sys/kernel/security/tpm0:/sys/kernel/security/tpm0:ro --group-add 0)", err)
+			"-v /sys/kernel/security/tpm0:/boot-log:ro -e TIE_ATTEST_EVENT_LOG=/boot-log/binary_bios_measurements, and --group-add with the file's group)", err)
 	}
 	gpu, err := nvgpu.Open()
 	if err != nil {
 		return nil, fmt.Errorf("the GPU: %v", err)
 	}
-	opt.GPU = func(nonce []byte) (*attest.GPUReport, error) {
-		report, chain, err := gpu.Report(nonce)
-		return &attest.GPUReport{Report: report, Chain: chain}, err
-	}
+	opt.GPU = gpuReports(gpu)
 	opt.CACert = attest.FetchGoogleCA
 	t, err := linuxtpm.Open(cfg.AttestTPM)
 	if err != nil {

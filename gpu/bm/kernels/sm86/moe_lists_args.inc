@@ -98,7 +98,7 @@ ml_tiles:
     add rcx,4
     test eax,eax
     jz .d
-    cmp eax,[rel ops_ctx+OC_SMS]
+    cmp eax,[rel g_card]
     jne .l
     test eax,eax                        ; (not 0)
 .d: pop rcx
@@ -109,6 +109,17 @@ align 4
 ml_tiles_ran:   dd 58, 80, 142, 0       ; SMs: L4 58, A10G 80, L40S 142
 section .text
 %endif
+
+; tile_gap(esi = rows, r9d = values in one) -> CF set: they may not come in tiles of 128 rows.  In the last tile the half that a matrix
+; hasn't got asks for its 99th group of 64 values (gemma_tile.inc) or 128 (exact_gemmw.inc) from the lane's own on, to load
+; nothing: rows with so many groups have one there.  Keeps the registers
+TILE_NONE           equ 99
+tile_gap:
+    test esi,127                        ; (CF clear)
+    jz .r
+    cmp r9d,TILE_NONE * 64 + 1
+    cmc
+.r: ret
 
 p_ml_glu:
     call ml_slot
@@ -252,6 +263,13 @@ x_ml_glu:
     xor r14d,r14d
     call x_mg_lists
     call .slot
+%ifdef SASS_SM120
+    cmp dword [rbx+OPA_WT],WT_Q4_0      ; (moe_fast.inc's have tiles of their own: x_tiles)
+    jne .wt
+    call fx_many
+    jnz .up
+.wt:
+%endif
     cmp dword [rbx+OPA_WT],WT_Q4_0
     je .tiles
     cmp dword [rbx+OPA_WT2],WT_Q4_0
@@ -694,6 +712,12 @@ x_ml_glu:
     je .q40
     cmp r8d,WT_NVFP4
     je .nv
+%ifdef SASS_SM120
+    cmp r8d,WT_Q5_K                     ; (p_fx_q35's down matrix: k_fx_q5g alone reads it, and the tiles of 64 rows are for Q8_0)
+    je .words
+%endif
+    call tile_gap
+    jc .narrow
     X_TILES
     jnz .words
 %ifndef SASS_SM120
@@ -713,6 +737,7 @@ x_ml_glu:
     jnz .words
 .t64:
 %endif
+.narrow:                                ; tiles of 64 rows
     cmp r8d,WT_Q4_K
     je .q4
     call x_new
@@ -726,8 +751,11 @@ x_ml_glu:
     jmp .kind
 .nv:
 %ifndef SASS_SM120
+    call tile_gap
+    jc .nv64
     test dword [rel ops_mode],PM_FTEST  ; (ink_fast.inc's tiles)
     jnz .words
+.nv64:
 %endif
     mov dword [rel xm_rtile],64
     mov dword [rel xm_placed],4
@@ -784,6 +812,8 @@ x_ml_glu:
 .fx:                                    ; moe_fast.inc's: the same tiles and bank
     cmp r8d,WT_MXFP4
     je .fxm
+    cmp r8d,WT_Q4_0
+    je .fx0
     cmp r8d,WT_Q4_K
     je .fx4
     cmp r8d,WT_Q5_K
@@ -807,7 +837,17 @@ x_ml_glu:
     QNEW k_fx_q4g, 254, 0x8000, 128, FX_CFG, 0
     jmp .kindr
 .fxm:
+    call ah_gpu
+    test eax,eax
+    jz .fxm0
+    mov dword [rel xm_placed],2
+    QNEW k_fx_mxa, 254, 0x8000, 128, FX_CFG, 0
+    jmp .kindr
+.fxm0:
     QNEW k_fx_mx, 244, 0x8000, 128, FX_CFG, 0
+    jmp .kindr
+.fx0:
+    QNEW k_fx_q40, 244, 0x8000, 128, FX_CFG, 0
     jmp .kindr
 %endif
 .mxw:
@@ -855,6 +895,10 @@ x_ml_glu:
     QNEW k_x_gm_q4kg, 248, 0x400, 128, 0, 0
     jmp .kind
 .q40:
+%ifdef SASS_SM120
+    call fx_many
+    jnz .words
+%endif
     mov dword [rel xm_placed],1         ; (a CTA a tile of k_x_nm_tiles')
     QNEW k_x_gd_q40, 254, 0x12000, 256, 26, 0
     jmp .kind
@@ -986,9 +1030,8 @@ ml_places:
 
 ; ml_ahead(rdi = a GEMM's bank, esi = the CTAs that share a tile's rows: its grid's fast dimension, r8d =
 ; the tiles' places, the slow one, ecx = groups of 64 rows a CTA): moe_ahead.inc's words: the CTA
-; whose rows each has come into the L2 cache is as many later as the GPU runs at once. An L40S and
-; an L4 have run it (142 and 58 SMs), and no other GPU takes it; an A10G's cache of 6 MB doesn't
-; hold them. Keeps rdi, rsi, r8
+; whose rows each has come into the L2 cache is as many later as the GPU runs at once. The cards
+; that take it: ah_ran. Keeps rdi, rsi, r8
 %ifndef FX_WAVE
 %define FX_WAVE 4
 %endif
@@ -1001,14 +1044,14 @@ ml_ahead:
     push r8
     call ah_gpu
     pop r8
-    imul eax,[rel ops_ctx+OC_SMS]
-    cmp eax,142
-    je .on
-    cmp eax,82                          ; (Blackwell)
-    je .on
-    cmp eax,58
-    jne .r
-.on:
+    test eax,eax
+    jz .r
+%ifndef SASS_SM120                      ; (there ah_gpu has said it)
+    call ah_ran
+    test eax,eax
+    jz .r
+%endif
+    mov eax,[rel ops_ctx+OC_SMS]
     imul eax,eax,AH_WAVE
     shr eax,2
 %ifdef SASS_SM120
@@ -1047,6 +1090,23 @@ p_ml_few:
     mov ecx,[rel x_list_rows]
     cmp [rdi+OPA_ROWS],ecx
     setb al
+.r: ret
+
+; Qwen's experts whose down matrices are Q8_0 rows made in place (x35_inplace: K and M of 256)
+p_xmg8_few:
+    call p_ml_few
+    jmp p_xmg8.w2
+p_xmg8:
+    call p_ml_glu
+.w2:
+    cmp dword [rdi+OPA_WT2],WT_Q8_0
+    jne .no
+    mov ecx,[rdi+OPA_K]
+    or ecx,[rdi+OPA_M]
+    test ecx,255
+    jz .r
+.no:
+    xor eax,eax
 .r: ret
 
 p_ml_few_w:                             ; ... on a GPU of XGV_MANY SMs, which gives each less of its memory:

@@ -102,7 +102,7 @@ def main():
                 if os.path.exists(dump):
                     os.remove(dump)
                 n = len(want["tokens"])
-                env = dict(os.environ, TIE_EXACT="t" if a.xtest else "1", TIE_CACHED="1", TIE_MAX_SEQ=ctx, TIE_DUMP_STEPS=dump, **(dict(TIE_PLE=ple) if ple else {}))
+                env = dict(os.environ, TIE_EXACT="t" if a.xtest else "1", TIE_CACHED="1", TIE_MAX_SEQ=ctx, TIE_DUMP_STEPS=dump, **(dict(TIE_PLE_PATH=ple) if ple else {}))
                 p = subprocess.run([a.tieops, m, "ids", path, str(n)], env=env, capture_output=True, stdin=subprocess.DEVNULL)
                 t = p.stdout.decode("utf-8", "replace") + "\n" + p.stderr.decode("utf-8", "replace")
                 size = os.path.getsize(dump) if os.path.exists(dump) else 0

@@ -426,21 +426,16 @@ ROUTER_RANK k_router_norm_gemv2048_rank, 1
 ; Uses bars 0, 1, 2, 4 (never touches bar 3 or bar 5!). Clobbers P2 and sc6..sc6+5.
 ; ============================================================================
 %macro EMIT_WARP_Q8_1_STORE 7
-    S_FMAX_ABS_R        (%6+0), RZ, %1, CTRL_ALU(1)         ; amax
-    S_MOV_R             (%6+1), %1, CTRL_ALU(5)             ; sum
+    S_FMAX_ABS_R        (%6+0), RZ, %1, CTRL_ALU(6)         ; amax
     %assign _wqd 16
     %rep 5
-        S_SHFL_BFLY     (%6+2), (%6+0), _wqd, CTRL_WR(0, 1)
-        S_SHFL_BFLY     (%6+3), (%6+1), _wqd, CTRL_WR(1, 2)
-        S_FMAX_R        (%6+0), (%6+0), (%6+2), CTRL_WAIT(1, 1)
-        S_FADD_R        (%6+1), (%6+1), (%6+3), CTRL_WAIT(2, 6)
+        S_SHFL_BFLY     (%6+2), (%6+0), _wqd, CTRL_WR(0, 2)
+        S_FMAX_R        (%6+0), (%6+0), (%6+2), CTRL_WAIT(1, 6)
         %assign _wqd (_wqd >> 1)
     %endrep
     S_FMUL_I            (%6+2), (%6+0), F32_INV_127, CTRL_ALU(1) ; d_x (even reg!)
-    S_FMUL_I            (%6+3), (%6+1), F32_EIGHTH,  CTRL_ALU(1) ; s_x8
     S_MUFU              MUFU_RCP, (%6+4), (%6+0), CTRL_WR(2, 2)  ; inv_amax (bar 2)
-    S_FSETP_R           CMP_GT, P2, (%6+0), RZ, CTRL_ALU(5)
-    S_STG_E_64          %3, %5, (%6+2), CTRL_RD(4, 1), %7        ; {d_x, s_x8} (rd bar 4)
+    S_FSETP_R           CMP_GT, P2, (%6+0), RZ, CTRL_ALU(8)
     S_FMUL_I            (%6+4), (%6+4), F32_127, CTRL_WAIT(4, 5)
     S_FSEL_R            (%6+4), (%6+4), RZ, P2, CTRL_ALU(6)
     S_FMUL_R            (%6+5), %1, (%6+4), CTRL_ALU(6)
@@ -448,6 +443,9 @@ ROUTER_RANK k_router_norm_gemv2048_rank, 1
     S_IMIN_S32_I        (%6+5), (%6+5), 127,  CTRL_WAIT(1, 5)
     S_IMAX_S32_I        (%6+5), (%6+5), -127, CTRL_ALU(6)
     S_STG_E_U8          %2, %4, (%6+5), CTRL_RD(4, 2)
+    S_MOV_R             (%6+1), (%6+5), CTRL_ALU(6)
+    Q8_CODE_SUM         (%6+1), (%6+0), (%6+2), (%6+3), 16 ; s_x8, from the codes
+    S_STG_E_64          %3, %5, (%6+2), CTRL_RD(4, 1), %7        ; {d_x, s_x8} (rd bar 4)
     S_NOP               CTRL_WAIT(16, 1)                    ; retire STG rd bar 4
 %endmacro
 
@@ -4092,21 +4090,16 @@ KERNEL k_delta128_conv4_dec
 
 ; EMIT_WARP_Q8_1_STORE with its FSEL 13 cycles after the FSETP (one more stall).
 %macro D4_WARP_Q8_1_STORE 7
-    S_FMAX_ABS_R        (%6+0), RZ, %1, CTRL_ALU(1)         ; amax
-    S_MOV_R             (%6+1), %1, CTRL_ALU(5)             ; sum
+    S_FMAX_ABS_R        (%6+0), RZ, %1, CTRL_ALU(6)         ; amax
     %assign _wqd 16
     %rep 5
-        S_SHFL_BFLY     (%6+2), (%6+0), _wqd, CTRL_WR(0, 1)
-        S_SHFL_BFLY     (%6+3), (%6+1), _wqd, CTRL_WR(1, 2)
-        S_FMAX_R        (%6+0), (%6+0), (%6+2), CTRL_WAIT(1, 1)
-        S_FADD_R        (%6+1), (%6+1), (%6+3), CTRL_WAIT(2, 6)
+        S_SHFL_BFLY     (%6+2), (%6+0), _wqd, CTRL_WR(0, 2)
+        S_FMAX_R        (%6+0), (%6+0), (%6+2), CTRL_WAIT(1, 6)
         %assign _wqd (_wqd >> 1)
     %endrep
     S_FMUL_I            (%6+2), (%6+0), F32_INV_127, CTRL_ALU(1) ; d_x (even reg!)
-    S_FMUL_I            (%6+3), (%6+1), F32_EIGHTH,  CTRL_ALU(1) ; s_x8
     S_MUFU              MUFU_RCP, (%6+4), (%6+0), CTRL_WR(2, 2)  ; inv_amax (bar 2)
-    S_FSETP_R           CMP_GT, P2, (%6+0), RZ, CTRL_ALU(5)
-    S_STG_E_64          %3, %5, (%6+2), CTRL_RD(4, 1), %7        ; {d_x, s_x8} (rd bar 4)
+    S_FSETP_R           CMP_GT, P2, (%6+0), RZ, CTRL_ALU(7)
     S_FMUL_I            (%6+4), (%6+4), F32_127, CTRL_WAIT(4, 6)       ; FSEL P2 at 13 cycles (3.9)
     S_FSEL_R            (%6+4), (%6+4), RZ, P2, CTRL_ALU(6)
     S_FMUL_R            (%6+5), %1, (%6+4), CTRL_ALU(6)
@@ -4114,6 +4107,9 @@ KERNEL k_delta128_conv4_dec
     S_IMIN_S32_I        (%6+5), (%6+5), 127,  CTRL_WAIT(1, 5)
     S_IMAX_S32_I        (%6+5), (%6+5), -127, CTRL_ALU(6)
     S_STG_E_U8          %2, %4, (%6+5), CTRL_RD(4, 2)
+    S_MOV_R             (%6+1), (%6+5), CTRL_ALU(6)
+    Q8_CODE_SUM         (%6+1), (%6+0), (%6+2), (%6+3), 16 ; s_x8, from the codes
+    S_STG_E_64          %3, %5, (%6+2), CTRL_RD(4, 1), %7        ; {d_x, s_x8} (rd bar 4)
     S_NOP               CTRL_WAIT(16, 1)                    ; retire STG rd bar 4
 %endmacro
 
@@ -5509,24 +5505,18 @@ D5_K4096_W2 k_gemv_q8_dp4a_k4096_2w_l2, 1
 %macro D7_RMS_QUANT4_EL 2
     ; RMS_QUANT4 with its two stores L2::evict_last.
     S_FMAX_ABS_R R24, RZ, %1, CTRL_ALU(1)
-    S_FMAX_ABS_R R25, RZ, (%1+1), CTRL_ALU(1)
-    S_FADD_R R26, %1, (%1+1), CTRL_ALU(1)
-    S_FADD_R R27, (%1+2), (%1+3), CTRL_ALU(4)
+    S_FMAX_ABS_R R25, RZ, (%1+1), CTRL_ALU(5)
     S_FMAX_ABS_R R24, R24, (%1+2), CTRL_ALU(1)
-    S_FMAX_ABS_R R25, R25, (%1+3), CTRL_ALU(4)
-    S_FADD_R R26, R26, R27, CTRL_ALU(1)
+    S_FMAX_ABS_R R25, R25, (%1+3), CTRL_ALU(6)
     S_FMAX_R R24, R24, R25, CTRL_ALU(6)
     %assign _d 4
     %rep 3
-        S_SHFL_BFLY R30, R24, _d, CTRL_WR(0, 1)
-        S_SHFL_BFLY R31, R26, _d, CTRL_WR(1, 4)
-        S_FMAX_R R24, R24, R30, CTRL_WAIT(1, 1)
-        S_FADD_R R26, R26, R31, CTRL_WAIT(2, 6)
+        S_SHFL_BFLY R30, R24, _d, CTRL_WR(0, 4)
+        S_FMAX_R R24, R24, R30, CTRL_WAIT(1, 6)
         %assign _d (_d>>1)
     %endrep
     S_MUFU MUFU_RCP, R25, R24, CTRL_WR(2, 1)
     S_FMUL_I R28, R24, F32_INV_127, CTRL_ALU(1)
-    S_FMUL_I R29, R26, 0x3e000000, CTRL_ALU(1)
     S_FSETP_R CMP_GT, P0, R24, RZ, CTRL_YLD(13)
     S_FMUL_I R25, R25, F32_127, CTRL_WAIT(4, 6)
     S_FSEL_R R25, R25, RZ, P0, CTRL_ALU(6)
@@ -5536,10 +5526,15 @@ D5_K4096_W2 k_gemv_q8_dp4a_k4096_2w_l2, 1
         S_FFMA_R (32+_j), (%1+_j), R25, R30, CTRL_ALU(2+4*(_j==3))
         %assign _j _j+1
     %endrep
+    ; (each is 0x4b400000 + its code: twice -2 x that)
+    S_IADD3_R R26, R32, R33, R34, CTRL_ALU(6)
+    S_IADD3_I R26, R26, 0x69800000, R35, CTRL_ALU(6)
+    S_IADD3_I R26, R26, 0x69800000, RZ, CTRL_ALU(1)
     S_PRMT_I R32, R32, 0x0040, R33, CTRL_ALU(4)
     S_PRMT_I R34, R34, 0x0040, R35, CTRL_ALU(6)
     S_PRMT_I R32, R32, 0x5410, R34, CTRL_ALU(6)
-    XSTG_E R40, %2, R32, CTRL_RD(5, 1)
+    XSTG_E R40, %2, R32, CTRL_RD(5, 2)
+    Q8_CODE_SUM R26, R31, R28, R29, 4
     XSTG_E_64 R42, ((%2)/4), R28, CTRL_RD(5, 1), PRED_P1
     S_NOP CTRL_WAIT(32, 1)
 %endmacro

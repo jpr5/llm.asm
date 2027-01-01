@@ -7,6 +7,12 @@ g_out_n:        .skip   8
 g_out:          .skip   4096
         .globl  g_step
 g_step:         .skip   8
+        .globl  g_lost
+g_lost:         .skip   8
+        .data
+        .balign 8
+        .globl  g_out_to
+g_out_to:       .quad   1                       // the file they go to: 2 where the first is a protocol's
 
         .text
 // out_str(x0 = a string); out_ch(w0); a line leaves with its newline.
@@ -36,13 +42,29 @@ out_ch:
         ret
 
 out_flush:
-        stp     x29, x30, [sp, #-16]!
-        mov     x0, #1
-        la      x1, g_out
-        ldg     x2, g_out_n
-        os      SYS_write
+        stp     x29, x30, [sp, #-48]!
+        stp     x19, x20, [sp, #16]
+        str     x21, [sp, #32]
+        la      x19, g_out
+        ldg     x20, g_out_n
         stg     xzr, g_out_n
-        ldp     x29, x30, [sp], #16
+1:      cbz     x20, 3f
+        ldg     x0, g_out_to
+        mov     x1, x19
+        mov     x2, x20
+        os      SYS_write
+        cmn     x0, #4                          // EINTR
+        b.eq    1b
+        cmp     x0, #0
+        b.le    2f
+        add     x19, x19, x0
+        sub     x20, x20, x0
+        b       1b
+2:      mov     w9, #1                          // (quit: what was printed is cut short, so the program doesn't end with 0)
+        stg     w9, g_lost
+3:      ldr     x21, [sp, #32]
+        ldp     x19, x20, [sp, #16]
+        ldp     x29, x30, [sp], #48
         ret
 
 // out_dec(x0), out_hex(x0): a number, without leading zeros.

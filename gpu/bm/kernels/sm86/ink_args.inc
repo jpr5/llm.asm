@@ -7,7 +7,7 @@
 ; blocks of 64 weights {4 scale bytes, one a group of 16; 32 bytes: byte 8 s + j weight
 ; 16 s + j low, 16 s + 8 + j high} into the nibbles in order, then the scale bytes; each
 ; nibble with bits 2 and 3 changing places, -0 as 0; a scale byte without its
-; sign, 0x7f (no number) as 0
+; sign, 0x7f (no number) as 0, and 0xff as 0x7f, as both CPU engines have them (shared/gguf.asm)
 cv_nvfp4:
     movdqa xmm6,[rel go_low]
     pcmpeqw xmm7,xmm7
@@ -19,11 +19,11 @@ cv_nvfp4:
     shr rcx,6
 .b: xor r9d,r9d
 .s: movzx eax,byte [rsi+r9]
-    and eax,0x7f
     cmp eax,0x7f
     jne .sp
     xor eax,eax
 .sp:
+    and eax,0x7f
     mov [r8+r9],al
     inc r9d
     cmp r9d,4

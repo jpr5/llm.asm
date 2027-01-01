@@ -2,9 +2,10 @@
 ; the engine can send? Asked of the file's keys, before the GPU is touched;
 ; engine_init asks again once the op runtime says how long its head's output is.
 ;
-; embed_fits(rdi = a GGUF that gguf_whole found whole) -> rax 0, or why not (a
+; embed_fits(rdi = a GGUF that the gate let through) -> rax 0, or why not (a
 ; line): pooling_type 3 (families/qwen3e.asm) and vectors of over VEC_MAX values.
 ; g_pool_dim: how long the file says its vectors are, 0: not an embedding model
+%include "model_gate.inc"
 embed_fits:
     push rbx
     push rbp
@@ -101,6 +102,8 @@ embed_fits:
     ret
 
 section .rodata
+gw_width:
+    GATE_WIDTHS                         ; (model_gate.inc)
 k_pooling:  db k_width - k_pooling - 1, "qwen3.pooling_type"
 k_width:    db k_width_end - k_width - 1, "qwen3.embedding_length"
 k_width_end:

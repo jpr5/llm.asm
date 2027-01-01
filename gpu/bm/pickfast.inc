@@ -1,6 +1,6 @@
 ; ============================================================================
 ; gpu/bm/pickfast.inc -- what shared/pick.inc calls for each token, for the GPU engine's front end: the bytes of
-; shared/math.asm's all_finite, argmax_f32 and sample_top_p with fewer passes over the logits.  There one token is a small part of a
+; shared/math.asm's result_ok, argmax_f32 and sample_top_p with fewer passes over the logits.  There one token is a small part of a
 ; forward pass; here it's what the GPU waits for.  -DPICK_PLAIN leaves it out (scripts/gpu/test_pick.sh holds the two together).
 ;
 ;   the largest      four vectors at once, then where it stands first
@@ -70,7 +70,7 @@ section .text
     vmovaps ymm15,[rel pf_ln2_lo]
 %endmacro
 
-; pf_finite(rdi = f32s, rsi = how many) -> eax 1: none is infinite or a NaN.  all_finite's
+; pf_ok(rdi = f32s, rsi = how many) -> eax 1: none is infinite or a NaN, and not all are the same number.  result_ok's
 %macro PF_NANS 0
     vmovups ymm4,[rdi+rcx*4-128]
     vmovups ymm5,[rdi+rcx*4-96]
@@ -85,9 +85,9 @@ section .text
     vorps ymm2,ymm2,ymm6
     vorps ymm3,ymm3,ymm7
 %endmacro
-pf_finite:
+pf_ok:
     cmp rsi,PF_MIN
-    jb all_finite
+    jb result_ok
     vxorps ymm0,ymm0,ymm0
     vxorps ymm1,ymm1,ymm1
     vxorps ymm2,ymm2,ymm2
@@ -105,7 +105,10 @@ pf_finite:
     vcmpps ymm0,ymm0,ymm0,3
     xor eax,eax
     vtestps ymm0,ymm0
-    setz al
+    jnz .no
+    inc eax
+    jmp result_differs
+.no:
     ret
 
 ; pf_max(rdi = f32s, none a NaN, rsi = how many, 32 or more) -> xmm0 = the largest; keeps rdi, rsi

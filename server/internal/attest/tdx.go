@@ -154,14 +154,14 @@ func OpenTDX(guest TDXGuest, opt Options) (*Device, error) {
 		return nil, err
 	}
 	d.value = v
-	if _, err := d.tdxQuote(nil); err != nil {
+	if _, err := d.tdxQuote(QualifyingData(nil)); err != nil {
 		return nil, err
 	}
-	return d, nil
+	return d, d.tryGPU()
 }
 
-func (d *Device) tdxQuote(nonce []byte) ([]byte, error) {
-	want := SNPReportData(nonce, d.value)
+func (d *Device) tdxQuote(signed []byte) ([]byte, error) {
+	want := reportData(signed, d.value)
 	q, err := d.tdx(want)
 	if err != nil {
 		return nil, fmt.Errorf("TD quote: %v", err)
@@ -181,8 +181,8 @@ func checkTDQuote(q, want []byte) error {
 	return nil
 }
 
-func (d *Device) tdxEvidence(nonce, build []byte) (*Evidence, error) {
-	q, err := d.tdxQuote(nonce)
+func (d *Device) tdxEvidence(nonce, signed, build []byte) (*Evidence, error) {
+	q, err := d.tdxQuote(signed)
 	if err != nil {
 		return nil, err
 	}

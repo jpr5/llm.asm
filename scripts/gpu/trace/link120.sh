@@ -20,6 +20,8 @@
 # TRACE_SMS=48: the GPU has that many SMs (a DGX Spark's, whose kernels the pack then takes)
 # TRACE_CC=1: the engine takes the GPU for one in confidential mode
 # TRACE_SHADOW=1, with TRACE_DATA=1: and each launch's descriptor as the GPU gets it (tests/exact/gpu/test_sm90.py)
+# TRACE_GUARD=1 (ops with TRACE_DATA=1: always, unless TRACE_GUARD=0), TRACE_FILLS=1, IMAGE_BASE: as link.sh's
+# TRACE_TENSORS=1: tensors.bin, where each tensor of the file is and of what type (scripts/gpu/test_launch_types.py)
 # NVRM_OBJ=FILE: that object in place of the tracing NVRM (scripts/gpu/hopper_card.py)
 set -eu
 top=$(cd "$(dirname "$0")/../../.." && pwd)
@@ -27,10 +29,11 @@ top=$(cd "$(dirname "$0")/../../.." && pwd)
 LD=${LD:-ld}
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-v02=; case $1 in ops70) v02=-DQMD_V02 ;; dense70) v02="-DQMD_V02 -DNO_SM_COUNT" ;; ops90) v02=-DSASS_SM90 ;; esac
-nasm -f elf64 -DSASS_SM120 ${TRACE_DATA:+-DTRACE_DATA} ${TRACE_SMS:+-DTRACE_SMS=$TRACE_SMS} ${TRACE_SHADOW:+-DTRACE_SHADOW} ${TRACE_CC:+-DTRACE_CC} $v02 "$top/scripts/gpu/trace/trace_nvrm.asm" -o "$tmp/trace_nvrm.o"
+v02=; case $1 in ops70) v02=-DQMD_V02 ;; dense70) v02="-DQMD_V02 -DNO_SM_COUNT" ;; ops90) v02=-DSASS_SM90 ;; ops) v02=-DTRACE_MINE ;; esac
+case $1${TRACE_DATA:+data}${TRACE_TENSORS:+tensors}${NVRM_OBJ:+other} in opsdata | ops90data) : "${TRACE_GUARD:=1}" ;; esac; [ "${TRACE_GUARD:-}" != 0 ] || TRACE_GUARD=
+nasm -f elf64 -DSASS_SM120 ${TRACE_DATA:+-DTRACE_DATA} ${TRACE_GUARD:+-DTRACE_GUARD} ${TRACE_FILLS:+-DTRACE_FILLS} ${TRACE_TENSORS:+-DTRACE_TENSORS} ${TRACE_SMS:+-DTRACE_SMS=$TRACE_SMS} ${TRACE_SHADOW:+-DTRACE_SHADOW} ${TRACE_CC:+-DTRACE_CC} ${TRACE_CHIP:+-DTRACE_CHIP=$TRACE_CHIP} ${TRACE_MIB:+-DTRACE_MIB=$TRACE_MIB} -I"$top/gpu/bm/" $v02 "$top/scripts/gpu/trace/trace_nvrm.asm" -o "$tmp/trace_nvrm.o"
 [ -z "${NVRM_OBJ:-}" ] || cp "$NVRM_OBJ" "$tmp/trace_nvrm.o"
-L="$LD -static -nostdlib -z noexecstack -z muldefs -o $2 $tmp/trace_nvrm.o"
+L="$LD -static -nostdlib -z noexecstack -z muldefs ${IMAGE_BASE:+-Ttext-segment=$IMAGE_BASE} -o $2 $tmp/trace_nvrm.o"
 case $1 in
 ops | ops90)
 	isa=sm120; [ $1 = ops ] || isa=sm90

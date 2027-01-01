@@ -8,6 +8,7 @@
 # every one: a chunk that crosses them, generated tokens that do, chunks of 8, a longer one; and not the logits of the
 # same file with every cell kept.  CASES: others.  And in a context that isn't a multiple of four (prog.asm size_context).
 # PACK=sm120: the Blackwell build's launches (SMS=82).
+# And a file with 12 value heads, no power of two, in its delta rule.
 # q4: a small file of Qwen4-35B-A3B's shapes and types with every cell kept, as a Blackwell build's launches (PACK=sm120, on a
 # GPU of SMS=82 SMs): a prompt of 150 tokens takes moe_fast.inc's kernels and read120_rows.inc's, and so do its generated ones.
 # ends: for synth-q35-27b.gguf, chunks that neither begin nor end at a sixteen of positions: the prompt attention takes the
@@ -31,8 +32,8 @@ q4 | q4idx) python3 - "$top" "$out" $fam <<'P'
 import os, sys
 sys.path.insert(0, os.path.join(sys.argv[1], "tests/exact"))
 import models_test as M
-for name, top in (("q4", 512),) if sys.argv[3] == "q4" else (("q4idx", 16), ("every-cell", 64)):
-    blob, table = M.qwen4(shape=dict(dim=512, heads=16, kv_heads=2, head_dim=256, rot=64, per=2, top_k=top, ih=4), table=M.IQ4NL, ffn_gate_exps=M.IQ4XS,
+for name, top, more in (("q4", 512, {}),) if sys.argv[3] == "q4" else (("q4idx", 16, {}), ("every-cell", 64, {}), ("q4hv", 64, dict(hk=4, hv=12))):
+    blob, table = M.qwen4(shape=dict(dim=512, heads=16, kv_heads=2, head_dim=256, rot=64, per=2, top_k=top, ih=4, **more), table=M.IQ4NL, ffn_gate_exps=M.IQ4XS,
                           ffn_up_exps=M.IQ4XS, ffn_down_exps=M.Q4K, attn_qkv_gate=M.Q5K, hc_attn_up=M.Q6K, hc_ffn_up=M.Q6K, ple_key=M.BF16T,
                           ple_value=M.BF16T, token_embd=M.Q5K, output=M.Q6K)
     for end, b in ((".gguf", blob), (".gguf.ple", table)):
@@ -69,6 +70,7 @@ if [ "$fam" = q4idx ]; then
 	done
 	TIE_MAX_SEQ=64 check --not "$out/every-cell.gguf" "$out/q4idx.gguf" $c
 	TIE_MAX_SEQ=43 check "$out/q4idx.gguf" "$out/odd+4"
+	TIE_MAX_SEQ=64 check "$out/q4hv.gguf" "$out/odd+1"
 elif [ "$fam" = ends ]; then
 	for n in 150 90 40; do seq 0 $((n - 1)) | awk '{ printf "%s%d", (NR > 1 ? "," : ""), 30 + 27 * $1 % 1070 }' > "$out/ids$n"; done
 	check "$out/synth-q35-27b.gguf" "$out/ids150:75" "$out/ids40"

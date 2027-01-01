@@ -15,15 +15,15 @@
 %define ANYB PB_ANY
 
 ; the relayout: Q8_0 rows -> planar rows (OP_QUANT on a weight, at load)
-ROW OP_QUANT, WT_Q8_0, LQ, ONE, F35, 0, 0, PC_ANY, 0, 0, q35_k_q8_planar, 32, 0x400, 256, 1, q_planar, 0, 9, 4096
+ROW OP_QUANT, WT_Q8_0, LQ, ONE, F35, 0, 0, PC_ANY, p_k256d, 0, q35_k_q8_planar, 32, 0x400, 256, 1, q_planar, 0, 9, 4096
 ; activation forms
-ROW OP_QUANT, WT_NONE, LA, ONE, F35, FMT_F32, FMT_Q8_1, PC_ANY, 0, 0, q35_k_quant_q8_1_vec, 32, 0x400, 256, 1, q_quant1, 0, 9, 4096
+ROW OP_QUANT, WT_NONE, LA, ONE, F35, FMT_F32, FMT_Q8_1, PC_ANY, p_k256d, 0, q35_k_quant_q8_1_vec, 32, 0x400, 256, 1, q_quant1, 0, 9, 4096
 %ifdef SASS_SM120
 ; SM120 has no per-256 sums kernel (nor the K-quant IMMA GEMMs that read
 ; them): the Q8_0 GEMMs read k_quant_q8_batch's rows and scales, as
 ; upstream's Blackwell qwen35 does
 extern q35_k_quant_q8_batch
-ROW OP_QUANT, WT_NONE, LA, MANY, F35, FMT_F32, FMT_Q8XS, PC_ANY, 0, 0, q35_k_quant_q8_batch, 32, 0x400, 256, 1, q_quantxs, 0, 9, 4096
+ROW OP_QUANT, WT_NONE, LA, MANY, F35, FMT_F32, FMT_Q8XS, PC_ANY, p_w256, 0, q35_k_quant_q8_batch, 32, 0x400, 256, 1, q_quantxs, 0, 9, 4096
 %endif
 %ifndef SASS_SM120
 ; ... the next values on their way (fast35.inc): the same bytes
@@ -32,6 +32,7 @@ ROW OP_QUANT, WT_NONE, LA, MANY, F35, FMT_F32, FMT_Q8XS, PC_ANY, p_quanta, 0, k_
 ROW OP_QUANT, WT_NONE, LA, MANY, F35, FMT_F32, FMT_Q8XS, PC_ANY, 0, 0, q35_k_quant_q8_xs_batch, 48, 0x400, 256, 1, q_quantxs, 0, 9, 4096
 ; embeddings (upstream's legacy launch: 32 threads, 64 registers)
 ROW OP_EMBED, WT_Q8_0, LG, ANYB, F35, 0, FMT_F32, PC_ANY, p_k256d, 0, q35_k_embed_q8_fast, 32, 0x400, 256, 1, q_embed8, 0, 9, 4096
+TROW OP_EMBED, WT_Q8_0, LQ, ANYB, F35, 0, FMT_F32, PC_ANY, p_x_k256, 0, k_x_embed_q80, 72, 0x400, 256, 1, a_x_embed, 0, 0, 0
 ROW OP_EMBED, WT_Q6_K, LG, ANYB, F35, 0, FMT_F32, PC_ANY, 0, 0, q35_k_embed_q6k, 64, 0x400, 32, 1, q_embed, 0, 9, 4096
 ROW OP_EMBED, WT_Q4_K, LG, ANYB, F35, 0, FMT_F32, PC_ANY, 0, 0, q35_k_embed_q4k, 64, 0x400, 32, 1, q_embed, 0, 9, 4096
 ROW OP_EMBED, WT_Q5_K, LG, ANYB, F35, 0, FMT_F32, PC_ANY, 0, 0, q35_k_embed_q5k, 64, 0x400, 32, 1, q_embed, 0, 9, 4096
@@ -45,7 +46,7 @@ ROW OP_NORM, WT_NONE, LA, ONE, F35, FMT_F32, FMT_F32, PC_ANY, 0, 0, q35_k_rmsnor
 %else
 ROW OP_NORM, WT_NONE, LA, ONE, F35, FMT_F32, FMT_F32|FMT_Q8_1, PC_ANY, p_dim128, 0, q35_k_norm_quant256, 56, 0x400, 256, 1, q_norm1, 0, 9, 4096
 %endif
-ROW OP_NORM, WT_NONE, LA, ANYB, F35, FMT_F32, FMT_F32, PC_ANY, 0, 0, q35_k_rmsnorm_256, 48, 0x400, 256, 1, q_normb, 0, 9, 4096
+ROW OP_NORM, WT_NONE, LA, ANYB, F35, FMT_F32, FMT_F32, PC_ANY, p_every_row, 0, q35_k_rmsnorm_256, 48, 0x400, 256, 1, q_normb, 0, 9, 4096
 ; projections: decode
 ; Q8_0 of one token, K % 1024 == 0: the DP4A GEMV on the Q8_1 row (two
 ; matrices of one input as one multi-projection launch)
@@ -109,6 +110,8 @@ ROW OP_MATMUL, WT_Q4_K, LG, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_ldy_m, 0, q35
 ROW OP_MATMUL, WT_Q5_K, LG, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_k256_m, 0, q35_k_gemv_q5k_1w, 64, 0x400, 128, 1, q_gemv_q5k, 0, 9, 4096
 ROW OP_MATMUL, WT_Q6_K, LG, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_ldy_m, 0, q35_k_gemv_q6k_1w, 48, 0x400, 128, 1, q_gemv_q6k, 0, 9, 4096
 ; ... a stacked call's rows LDY apart (q | k | v of Qwen3 attention): a launch a row
+TROW OP_MATMUL, WT_Q8_0, LQ, MANY, F35, FMT_Q8E, FMT_F32, PC_ANY, p_ldy_q8e, 0, k_x_gs_q80, 240, 0x12000, 256, 1, a_xgs, 0, 26, 0
+TROW OP_MATMUL, WT_Q8_0, LQ, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_ldy_rows, 0, q35_k_gemv_q8_planar, 64, 0x400, 128, 1, q_rows_q80, 0, 9, 4096
 ROW OP_MATMUL, WT_Q4_K, LG, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_ldy_rows, 0, q35_k_gemv_q4k_1w, 48, 0x400, 128, 1, q_rows_q4k, 0, 9, 4096
 ROW OP_MATMUL, WT_Q5_K, LG, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_ldy_rows, 0, q35_k_gemv_q5k_1w, 64, 0x400, 128, 1, q_rows_q5k, 0, 9, 4096
 ROW OP_MATMUL, WT_Q6_K, LG, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_ldy_rows, 0, q35_k_gemv_q6k_1w, 48, 0x400, 128, 1, q_rows_q6k, 0, 9, 4096
@@ -132,7 +135,9 @@ ROW OP_FFN_GLU, WT_Q4_K, LG, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_glu_same, 0,
 ; files): a launch each, then the SwiGLU of the forms above. GLU_TWO type, GEMV,
 ; its registers, GEMM: one token, a chunk of 16 or more, other chunks
 %macro GLU_TWO 4
+%ifndef SM86ONLY_q35_k_swiglu_q8_1_vec               ; (its last launch: Blackwell has none, and refuses the file)
 TROW OP_FFN_GLU, %1, LG, ONE, F35, FMT_Q8_1, FMT_F32|FMT_Q8_1, PC_ANY, p_glu_two1, 0, %2, %3, 0x400, 128, 1, q_glu_two1, 0, 9, 4096
+%endif
 TROW OP_FFN_GLU, %1, LG, MANY, F35, FMT_Q8XS, FMT_Q8XS, PC_ANY, p_glu_two, 0, %4, 128, 0x7C00, 256, 1, q_glu_two, 0, 17, 8192
 TROW OP_FFN_GLU, %1, LG, MANY, F35, FMT_Q8XS, FMT_F32, PC_ANY, p_glu_few, 0, %4, 128, 0x7C00, 256, 1, q_glu_two, 0, 17, 8192
 %endmacro
@@ -178,13 +183,27 @@ ROW OP_MOE_GLU, WT_Q4_K, LG, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_mg6_lists, 0
 ROW OP_MOE_GLU, WT_Q4_K, LG, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_mg6_grp, 0, ma_k_bucket_slots, 40, 0x400, 128, 1, q_mg6_grp, 0, 9, 4096
 ROW OP_MOE_GLU, WT_Q4_K, LG, ANYB, F35, FMT_F32, FMT_F32, PC_ANY, p_mg6_small, 0, q35_k_moe_gate_up_swiglu_q4k, 64, 0x400, 128, 1, q_mg6_small, 0, 9, 4096
 %endif
+; ... gates and ups in Q5_K, in Q6_K, and Qwen4's in IQ4_XS beside a Q6_K down (Q4_K_M files from Unsloth in their last layers, Q5_K and Q6_K ones): a
+; chunk by the same lists; fewer rows by exact mode's kernels, a row after the other (draft_rows.inc, exact_q4_rows.inc)
+TROW OP_MOE_GLU, WT_Q5_K, LG, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_mg_grp, 0, q35_k_moe_bucket_p1_cnt, 32, 0x400, 128, 1, q_mg_grp, 0, 9, 4096
+%ifndef SASS_SM120
+ROW OP_MOE_GLU, WT_Q5_K, LG, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_mg6_lists, 0, q35_k_moe_bucket_p1_cnt, 32, 0x400, 128, 1, q_mg6_lists, 0, 9, 4096
+TROW OP_MOE_GLU, WT_IQ4_XS, LG, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_mg6_lists, 0, q35_k_moe_bucket_p1_cnt, 32, 0x400, 128, 1, q_mg6_lists, 0, 9, 4096
+ROW OP_MOE_GLU, WT_Q6_K, LG, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_mg6_grp256, 0, k_q4_bucket_slots, 40, 0x400, 128, 1, q_mg6_grp, 0, 9, 4096
+%endif
+; ... experts in Q8_0, or their down matrices alone: exact mode's launches (exact_rows.inc), in its form of a row
+ROW OP_QUANT, WT_NONE, LA, ANY, F35, FMT_F32, FMT_Q8E, PC_ANY, 0, 0, k_x_quant, 56, 0x400, 256, 1, a_x_quant, 0, 0, 0
+TROW OP_MOE_GLU, WT_Q8_0, LQ, ANY, F35, FMT_Q8E, FMT_F32, PC_ANY, p_xmg8_few, 0, XGV_Q80, XGV_REGS, 0x400, 128, 1, x_ml_few, 0, 0, 0
+TROW OP_MOE_GLU, WT_Q8_0, LQ, ANY, F35, FMT_Q8E, FMT_F32, PC_ANY, p_xmg8, 0, k_x_bucket, 48, 0x400, 128, 1, x_ml_glu, 0, 0, 0
+TROW OP_MOE_GLU, WT_Q4_K, LG, ANY, F35, FMT_Q8E, FMT_F32, PC_ANY, p_xmg8_few, 0, k_x_gr_q4kg, 96, 0x400, 128, 1, x_ml_few, 0, 0, 0
+TROW OP_MOE_GLU, WT_Q4_K, LG, ANY, F35, FMT_Q8E, FMT_F32, PC_ANY, p_xmg8, 0, k_x_bucket, 48, 0x400, 128, 1, x_ml_glu, 0, 0, 0
 ROW OP_GATE_ADD, WT_F32, LG, ANYB, F35, FMT_F32, FMT_F32, PC_ANY, p_ga, 0, k_gate_add, 32, 0x400, 256, 1, q_ga, 0, 9, 4096
 ; Gated DeltaNet
 ROW OP_CONV_L2, WT_F32, LG, ANYB, F35, FMT_F32, FMT_F32, PC_ANY, 0, 0, q35_k_conv4_l2_fused, 48, 0x400, 128, 1, q_conv, 0, 9, 4096
 ROW OP_DELTA, WT_F32, LG, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_delta_pf, 0, q35_k_delta_gates_precompute, 32, 0x400, 128, 2, q_delta_pf, 0, 9, 4096
 ROW OP_DELTA, WT_F32, LG, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_delta_pfh, 0, k_x_gate35, 104, 0x400, 32, 2, q_delta_pfh, 0, 0, 0
 ROW OP_DELTA, WT_F32, LG, ANYB, F35, FMT_F32, FMT_F32, PC_ANY, p_delta_hk, 0, q35_k_delta128_fast, 48, 0x400, 128, 1, q_delta, 0, 9, 4096
-ROW OP_GATED_NORM, WT_F32, LG, ANYB, F35, FMT_F32, FMT_F32, PC_ANY, 0, 0, q35_k_rmsnorm_swiglu_heads, 32, 0x400, 128, 1, q_gnorm, 0, 9, 4096
+ROW OP_GATED_NORM, WT_F32, LG, ANYB, F35, FMT_F32, FMT_F32, PC_ANY, p_gn128, 0, q35_k_rmsnorm_swiglu_heads, 32, 0x400, 128, 1, q_gnorm, 0, 9, 4096
 ; Qwen3 attention (qwen3moe, moe_args.inc): the multi-arch engine's kernels on
 ; q | k | v rows, the decode step's RoPE and attention in one launch
 %ifndef SASS_SM120
@@ -207,11 +226,9 @@ ROW OP_ATTENTION, WT_NONE, LA, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_flash4, 0,
 %endif
 ROW OP_ATTENTION, WT_NONE, LA, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_flash, 0, q35_k_flash256_half, 224, 2048, 32, 1, q_flash, 0, 9, 12288
 ROW OP_ATTENTION, WT_NONE, LA, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_attn_pf, 0, q35_k_attn_gate_256_prefill_half, 128, 0x400, 128, 1, q_attn_pf, 0, 9, 12288
-%ifndef SASS_SM120
 ; one token after a long prompt: several CTAs share the positions (heads_long256.inc)
 ROW OP_ATTENTION, WT_NONE, LA, ONE, F35, FMT_F32, FMT_F32, PC_ANY, p_hl_256_4, 0, k_h_attn_l256_4, 240, 0x4800, 256, 1, a_hl_256, 0, 0, 0
 ROW OP_ATTENTION, WT_NONE, LA, ONE, F35, FMT_F32, FMT_F32, PC_ANY, p_hl_256_2, 0, k_h_attn_l256_2, 240, 0x4800, 256, 1, a_hl_256, 0, 0, 0
-%endif
 ROW OP_ATTENTION, WT_NONE, LA, ANYB, F35, FMT_F32, FMT_F32, PC_ANY, p_stripes, 0, q35_k_attn_gate_256_stripes, 56, 0x400, 128, 2, q_stripes, 0, 9, 4096
 ROW OP_ATTENTION, WT_NONE, LA, ANYB, F35, FMT_F32, FMT_F32, PC_ANY, p_hd256, 0, q35_k_attn_gate_256_half, 64, 0x1400, 128, 1, q_attn_vec, 0, 9, 4096
 ROW OP_ATTENTION, WT_NONE, LA, ANYB, F35, FMT_F32, FMT_F32, PC_ANY, p_hd128, 0, q35_k_attn_gate_128_half, 64, 0x1400, 128, 1, q_attn_vec, 0, 9, 4096

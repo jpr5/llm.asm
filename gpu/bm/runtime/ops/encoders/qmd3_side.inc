@@ -10,12 +10,21 @@
 ; and release, the host class's semaphore acquire; a semaphore a lane.  The places of a
 ; graph count on from the one before, whose last launches may still run; a graph that runs
 ; again (enc_again) finds the semaphores at 0.
+; Blackwell: laid out the same way, then each launch's v05 shadow made (qmd_to_v5), which is what
+; the channel and the links start.
 ; ============================================================================
 %define SD_LANES        16
 %define SD_SEM          0x2400          ; in the control page: a semaphore a lane, 64 bytes apart
 %define SD_PB           0xa0000         ; four pushbuffers in turn
 %define SD_PB_MAX       0x10000
 %define GRA_SD_RAN      60              ; u32 1: submitted since it was laid out (GRA_FK_* as a graph with branches)
+%ifndef FK_PB                           ; (no qmd3_forks.inc in this build)
+%define FK_PB           0x20000
+%define GRA_FK_OFF      48              ; u32 the graph's pushbuffer (from FK_PB)
+%define GRA_FK_N        52              ; u32 its dwords
+%define GRA_FK_PAY      56              ; u32 the dword of the end's payload
+%define LN_SEM_ACQ64    0x01000003      ; NVC56F_SEM_EXECUTE: ACQ_CIRC_GEQ, a 64-bit payload
+%endif
 
 section .text
 ; enc_end_side(rbx = the graph) -> rax 0 | -1 (its pushbuffer has no room)
@@ -68,6 +77,9 @@ enc_end_side:
     lea rax,[rel g_host]
     add r10,rax
     call dev_of                         ; the pushbuffer starts its first launch
+%ifdef SASS_SM120
+    add rax,QMD5_OFF
+%endif
     shr rax,8
     lea rdi,[r14+r15*4]
     mov dword [rdi],NVM_HDR(1, NVC7C0_SEND_PCAS_A, 1)
@@ -153,6 +165,17 @@ enc_end_side:
     imul r10,r10,SLOT_BYTES
     lea rax,[rel g_host]
     add r10,rax
+%ifdef SASS_SM120
+    mov rdi,r10
+    mov ebp,[rbx+GRA_N]
+    push r10
+.v5:
+    call qmd_to_v5
+    add rdi,SLOT_BYTES
+    dec ebp
+    jnz .v5
+    pop r10
+%endif
     mov rsi,r10
     call dev_of
     mov [rbx+GRA_ROOT],rax

@@ -188,8 +188,12 @@ no:     mov     w0, #0
         ldr     w9, [x0, #OPA_M1]
         cbnz    w9, no
 .endm
-        .globl  p_gm_q8e, p_gm_k32, p_gm_k32_r, p_gm_few_r, p_gm_norm, p_gm_k256
+        .globl  p_gm_q8e, p_gm_k32, p_gm_k32_r, p_gm_few_r, p_gm_norm, p_gm_k256, p_gm_embed
+p_gm_embed:                                     // a Q4_K embedding, whose rows are the LM head's too, gives its own values, as the CPU engines
+        ldr     w9, [x0, #OPA_ADD]              // read it: no rows of 8 bits made of them (k_x_embed_q4k).  Not E2B's and E4B's per-layer table
+        tbnz    w9, #1, no
 p_gm_k256:                                      // rows of 256 k values
+p_k256_g:
         FOR_GEMMA
         ldrb    w9, [x0, #OPA_K]
         cmp     w9, #0
@@ -198,6 +202,14 @@ p_gm_k256:                                      // rows of 256 k values
 p_gm_q8e:
         LDRG    x0, g_gemma
         ret
+        .globl  p_k256_g, p_x_mm_g, p_x_mm_odd_g
+p_x_mm_odd_g:                                   // rows that upstream's Q6_K GEMM hasn't in tiles of 128
+        ldr     w9, [x0, #OPA_M]
+        tst     w9, #127
+        b.eq    no
+p_x_mm_g:                                       // 64 k rows of 256 k values
+        FOR_GEMMA
+        b       p_x_mm
 p_gm_few_r:                                     // sixteen rows at most
         ldr     w9, [x0, #OPA_ROWS]
         cmp     w9, #16
@@ -340,7 +352,10 @@ p_gm_mix1:                                      // one product's rows in, or two
 p_gm_mix2:
         ldr     w9, [x0, #OPA_IN2]
         cmn     w9, #1
-        b.ne    p_gm_mix1
+        b.eq    no
+        ldr     w9, [x0, #(OPA_A3 + 4)]         // (its kernel writes neither A4 nor A5)
+        cmn     w9, #1
+        b.eq    p_gm_mix1
         b       no
 p_gm_mixn1:                                     // with the norm behind it, of the same rows
         mov     x14, x30
@@ -385,7 +400,7 @@ mixn:   cbz     x2, 8f
 8:      cmp     x30, #0                         // (not equal)
         ret
 
-        .globl  p_gm_route_1_g, p_gm_route_c_g, p_ml_few_g, p_ml_glu_g
+        .globl  p_gm_route_1_g, p_gm_route_c_g, p_gm_route_g, p_ml_few_g, p_ml_glu_g
 p_gm_route_1_g:                                 // up to eight tokens
         ldr     w9, [x0, #OPA_ROWS]
         cmp     w9, #8
@@ -398,6 +413,7 @@ p_gm_route_c_g:                                 // experts by sixteens
         ldr     w9, [x0, #OPA_M]
         tst     w9, #15
         b.ne    no
+p_gm_route_g:                                   // any number of them
 1:      FOR_GEMMA
         ldr     x9, [x0, #MOA_BIAS]
         cbnz    x9, no

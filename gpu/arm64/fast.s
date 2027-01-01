@@ -258,7 +258,7 @@ a_gemm_hmma:
 
 // ------------------------------------------------------------------ shapes --
         .globl  s_gy_b, s_gx_b
-s_gy_b: strh    w2, [x0, #GRID_Y]
+s_gy_b: str     w2, [x0, #GRID_Y]
         ret
 s_gx_b: str     w2, [x0, #GRID_X]
         ret
@@ -294,7 +294,7 @@ s_gemm_q6k:
         TILES   k_gemm_q6_k_hmma_sm86, k_gemm_q6_k_hmma_64x128
 tiled:  lsr     w20, w20, #6
         str     w21, [x19, #GRID_X]
-        strh    w20, [x19, #GRID_Y]
+        str     w20, [x19, #GRID_Y]
         LEAVE
 
 // a chunk's attention: f32 up to 32 tokens, four a CTA; f16 products above, 16 a CTA
@@ -319,7 +319,7 @@ s_attn_f16p:
         add     w20, w20, #15
         lsr     w20, w20, #4
 2:      str     w21, [x19, #GRID_X]
-        strh    w20, [x19, #GRID_Y]
+        str     w20, [x19, #GRID_Y]
         LEAVE
 3:      mov     x22, x1                         // att.asm's, 128 tokens a CTA
         TAKE    k_att128, 154, 0x4400, 256
@@ -387,6 +387,9 @@ p_attn_pair:                                    // the next call reads what this
         ldr     w9, [x0, #ATA_HDIM]
         cmp     w9, #128
         b.ne    no
+        ldr     w9, [x0, #ATA_ROT]              // turned as a whole
+        tst     w9, #0xffffff7f                 // (0, or 128)
+        b.ne    no
         cbz     x2, no
         ldr     w9, [x0, #OPA_OUT]
         ldr     w10, [x2, #OPA_IN]
@@ -399,6 +402,9 @@ p_rope_plain:                                   // heads of 128; and nothing but
         tst     w9, w10
         b.ne    no
 p_head_128:
+        ldr     w9, [x0, #ATA_ROT]              // turned as a whole
+        tst     w9, #0xffffff7f                 // (0, or 128)
+        b.ne    no
         ldr     w9, [x0, #ATA_HDIM]
         cmp     w9, #128
         cset    w0, eq
@@ -606,7 +612,7 @@ few:    ENTER
         mov     x3, x20
         bl      gemv
         mov     w9, #1
-        strh    w9, [x20, #GRID_Y]
+        str     w9, [x20, #GRID_Y]
         LEAVE
 
 // a chunk's GEMM on the file's blocks, tiles of 64 rows by 64 tokens: W, OUT and LDY from X9, X10 and W11
@@ -1119,7 +1125,7 @@ q_delta_pf:                                     // a chunk's gates, then the rul
 
 // delta_wy: the rule for 32 tokens at a time, as products of matrices (upstream's
 // kernels_sm120_prefill.asm, "Chunkwise WY"): the gates, a record for each head and 32 tokens, then the states
-// through the records.  x21: the gates' logarithms, 2,048 bytes a head, and the records behind them
+// through the records.  x21: the gates' logarithms, four bytes a head and token of the longest chunk, and the records behind them
         .equ    WY_HEADS, 64
         .equ    WY_RECORD, 34832
         .globl  WY_ROOM
@@ -1159,7 +1165,10 @@ delta_wy:
         CQ      0x170, OPA_A3_VA
         str     x21, [x0, #0x178]
         CQ      0x180, OPA_A3_VA + 16
-        add     x21, x21, x22, lsl #11
+        LADR    x9, ops_ctx
+        ldr     w9, [x9, #OC_MAX_CHUNK]
+        mul     w9, w9, w22
+        add     x21, x21, x9, lsl #2
         str     x21, [x0, #0x188]
         CD      0x190, DTA_NQK
         str     w22, [x0, #0x194]
@@ -1185,7 +1194,63 @@ delta_wy:
         GRID    w22, w9, w10
 9:      LEAVE
 
-        .globl  q_gnorm
+        .globl  p_k256d, p_k256_m64, p_w256, p_short, p_every_row, p_h_k128
+// one matrix, rows of 256 k + 128 values
+p_h_k128:
+        ldr     w9, [x0, #OPA_M1]
+        cbnz    w9, no
+        ldr     w9, [x0, #OPA_K]
+        and     w9, w9, #255
+        cmp     w9, #128
+        cset    w0, eq
+        ret
+// a norm of all rows, or the only one, not of a chunk's last alone
+p_every_row:
+        mov     w10, #1
+        ldr     w9, [x0, #OPA_ROWS]
+        cmp     w9, w10
+        csel    w0, w10, w0, ls
+        b.ls    9f
+        ldr     w9, [x0, #NRA_FLAGS]
+        tst     w9, #NRF_LAST
+        cset    w0, eq
+9:      ret
+// one matrix, K % 32 == 0, and less than 256
+p_short:
+        ldr     w9, [x0, #OPA_M1]
+        cbnz    w9, no
+        ldr     w9, [x0, #OPA_K]
+        cmp     w9, #256
+        b.hs    no
+        tst     w9, #31
+        cset    w0, eq
+        ret
+// K % 32 == 0, and 256 or more: 256 threads a row, each with one value at least
+p_w256:
+        ldr     w9, [x0, #OPA_K]
+        cmp     w9, #256
+        b.lo    no
+        tst     w9, #31
+        cset    w0, eq
+        ret
+// K % 256 == 0; and M % 64 == 0: what a kernel's threads and tiles cut a row into (kernels/sm86/shape_args.inc)
+p_k256_m64:
+        ldr     w9, [x0, #OPA_M]
+        tst     w9, #63
+        b.ne    no
+p_k256d:
+        ldr     w9, [x0, #OPA_K]
+        tst     w9, #255
+        cset    w0, eq
+        ret
+
+        .globl  q_gnorm, p_gn128
+// heads of 128 values, a group of threads a head
+p_gn128:
+        ldr     w9, [x0, #GNA_HDIM]
+        cmp     w9, #128
+        cset    w0, eq
+        ret
 q_gnorm:
         CQ      0x160, OPA_IN_VA
         CQ      0x168, OPA_W
@@ -1464,8 +1529,14 @@ p_delta_pf:                                     // 16 tokens or more, value head
         ldr     w9, [x0, #OPA_ROWS]
         cmp     w9, #16
         b.lo    no
-p_delta_hk:                                     // key heads a power of two
-        ldr     w9, [x0, #DTA_NQK]
+p_delta_hk:                                     // key heads a power of two; no chunk of Qwen4's rows (A6)
+        ldr     w9, [x0, #OPA_ROWS]
+        cmp     w9, #1
+        b.ls    1f
+        ldr     w9, [x0, #(OPA_A3 + 12)]
+        cmn     w9, #1
+        b.ne    no
+1:      ldr     w9, [x0, #DTA_NQK]
         cbz     w9, no
         sub     w10, w9, #1
         tst     w9, w10
@@ -1474,9 +1545,11 @@ p_delta_hk:                                     // key heads a power of two
 
         .globl  p_qgate, p_hd256, p_flash, p_attn_pf, p_stripes
 p_qgate:
-        ldr     w9, [x0, #ATA_FLAGS]
-        tst     w9, #ATF_QGATE
-        cset    w0, ne
+        ldr     w9, [x0, #ATA_FLAGS]            // (its kernel norms q and k whatever the flags say)
+        mov     w10, #(ATF_QGATE | ATF_QKNORM)
+        and     w9, w9, w10
+        cmp     w9, w10
+        cset    w0, eq
         ret
 p_flash:                                        // a chunk that starts and ends at a multiple of 16
         LDRG    x9, g_next                      // (att.asm's: any of more than 32 tokens)

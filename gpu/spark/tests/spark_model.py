@@ -1,4 +1,4 @@
-"""model.py -- a model of NVIDIA's kernel driver and of a DGX Spark's GPU, as
+"""spark_model.py -- a model of NVIDIA's kernel driver and of a DGX Spark's GPU, as
 far as the programs of gpu/spark use them (hello_test.py; tests/sys_model.s is
 the other end).
 
@@ -467,8 +467,8 @@ class Model:
                             raise Wrong("the doorbell rang with 0x%x" % t)
                         if not self.dead:
                             self.run()
-                    except Wrong as e:
-                        self.wrong = self.wrong or str(e)
+                    except Exception as e:      # (what the emulator refuses in a kernel, too: a GPU says so and goes on, and a program that waits for it ends)
+                        self.wrong = self.wrong or str(e) or repr(e)
                         self.fault(31)
                     continue
             time.sleep(0.0002)
@@ -669,7 +669,20 @@ class Player:
             self.work(m, l["name"], const, block, grid, l["shared"])
 
 
-def run(cmd, model, timeout=60, **kw):
+def ends(p, model):
+    """Beside a program: one that still waits 40 seconds after the model has found something wrong is ended.  (On a card a pass has 30 seconds; for the emulator it
+    has no limit, and a GPU that stopped never writes the word that it waits for)"""
+    while p.poll() is None:
+        if model.wrong:
+            try:
+                p.wait(40)
+            except subprocess.TimeoutExpired:
+                p.kill()
+            return
+        time.sleep(0.2)
+
+
+def run(cmd, model, timeout=600, **kw):
     """Runs a program linked with sys_model.s against the model -> (status, output)"""
     a, b = os.pipe(), os.pipe()
     files = {198: a[1], 199: b[0], 200: model.mem.file.fileno()}
@@ -679,7 +692,7 @@ def run(cmd, model, timeout=60, **kw):
             os.dup2(v, k)
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, preexec_fn=child, close_fds=False, **kw)
     os.close(a[1]), os.close(b[0])
-    threads = [threading.Thread(target=t, daemon=True) for t in (lambda: model.serve(a[0], b[1]), model.watch)]
+    threads = [threading.Thread(target=t, daemon=True) for t in (lambda: model.serve(a[0], b[1]), model.watch, lambda: ends(p, model))]
     for t in threads:
         t.start()
     try:

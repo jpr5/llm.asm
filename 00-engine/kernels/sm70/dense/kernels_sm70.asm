@@ -1404,32 +1404,6 @@ k_fused_qk_rope_gqa:
     ; Fused 8-lane sub-warp Q8_1 quantization (4 blocks of 32 floats in parallel, 0 extra QMDs!)
     S_MOV_C0            R8,  0x1f8, CTRL_ALU(1)     ; xds_va lo
     S_MOV_C0            R9,  0x1fc, CTRL_ALU(1)     ; xds_va hi
-    ; Block sum in k_quant_q8_1_vec's exact butterfly order: element i pairs with
-    ; i^16, i^8, i^4 (lanes ^4, ^2, ^1 per component), then i^2 and i^1 in-lane.
-    S_SHFL_BFLY         R33, R24, 4, CTRL_WR(0, 1)
-    S_SHFL_BFLY         R34, R25, 4, CTRL_WR(1, 1)
-    S_SHFL_BFLY         R35, R26, 4, CTRL_WR(2, 1)
-    S_SHFL_BFLY         R32, R27, 4, CTRL_WR(3, 4)
-    S_FADD_R            R28, R24, R33, CTRL_WAIT(1, 1)
-    S_FADD_R            R29, R25, R34, CTRL_WAIT(2, 1)
-    S_FADD_R            R30, R26, R35, CTRL_WAIT(4, 1)
-    S_FADD_R            R31, R27, R32, CTRL_WAIT(8, 6)
-    %assign _qd 2
-    %rep 2
-        S_SHFL_BFLY     R33, R28, _qd, CTRL_WR(0, 1)
-        S_SHFL_BFLY     R34, R29, _qd, CTRL_WR(1, 1)
-        S_SHFL_BFLY     R35, R30, _qd, CTRL_WR(2, 1)
-        S_SHFL_BFLY     R32, R31, _qd, CTRL_WR(3, 4)
-        S_FADD_R        R28, R28, R33, CTRL_WAIT(1, 1)
-        S_FADD_R        R29, R29, R34, CTRL_WAIT(2, 1)
-        S_FADD_R        R30, R30, R35, CTRL_WAIT(4, 1)
-        S_FADD_R        R31, R31, R32, CTRL_WAIT(8, 6)
-        %assign _qd (_qd >> 1)
-    %endrep
-    S_FADD_R            R28, R28, R30, CTRL_ALU(1)
-    S_FADD_R            R29, R29, R31, CTRL_ALU(6)
-    S_FADD_R            R17, R28, R29, CTRL_ALU(1)
-
     ; Block amax across 32 elements (max(|x|) is associative/commutative)
     S_FMAX_ABS_R        R16, RZ,  R24, CTRL_ALU(1)
     S_FMAX_ABS_R        R18, RZ,  R25, CTRL_ALU(1)
@@ -1445,23 +1419,17 @@ k_fused_qk_rope_gqa:
         %assign _qd (_qd >> 1)
     %endrep
 
-    ; Compute {d_x, s_x8} matching k_quant_q8_1_vec bit-for-bit
-    S_FMUL_I            R12, R16, F32_INV_127, CTRL_ALU(6)
-    S_F2F_F16_F32       R11, R12, CTRL_WR(0, 1)
-    S_F2F_F16_F32       R13, R17, CTRL_WR(1, 4)
-    S_F16_TO_F32_H0     R12, R11, CTRL_WAIT(1, 1)
-    S_F16_TO_F32_H0     R13, R13, CTRL_WAIT(2, 9)
-    S_FMUL_I            R13, R13, F32_EIGHTH, CTRL_ALU(6)
+    ; d_x as k_quant_q8_1_vec; s_x8 below, from the codes
+    S_FMUL_I            R12, R16, F32_INV_127, CTRL_ALU(1)
     S_MUFU              MUFU_RCP, R20, R16, CTRL_WR(2, 1)
     S_FSETP_R           CMP_GT, P2, R16, RZ, CTRL_ALU(4)
 
-    ; blk = h*4 + (lane>>3); store {d_x, s_x8} on (lane & 7) == 0
+    ; blk = h*4 + (lane>>3); {d_x, s_x8} is stored on (lane & 7) == 0
     S_SHF_R_U32_I       R15, R36, 3, CTRL_ALU(6)
     S_IMAD_I            R15, R1,  4, R15, CTRL_ALU(6)
     S_IMAD_WIDE_U32_I   R8,  R15, 8, R8, CTRL_ALU(6)
     S_LOP3_I            R14, R36, 7, LOP3_AND, CTRL_ALU(6)
     S_ISETP_U32_I       CMP_EQ, P1, R14, 0, CTRL_YLD(13)
-    S_STG_E_64          R8, 0, R12, CTRL_ALU(1), PRED_P1
 
     ; Compute Q8_PAIR_OFFSET(h*128 + lane*4) = h*128 + ((lane&16)<<2) + ((lane>>1)&4) + ((lane&7)<<3)
     S_LOP3_I            R10, R36, 16, LOP3_AND, CTRL_ALU(1)
@@ -1493,10 +1461,14 @@ k_fused_qk_rope_gqa:
     S_IMAX_S32_I        R25, R25, -127, CTRL_ALU(1)
     S_IMAX_S32_I        R26, R26, -127, CTRL_ALU(1)
     S_IMAX_S32_I        R27, R27, -127, CTRL_ALU(6)
+    S_IADD3_R           R17, R24, R25, R26, CTRL_ALU(6)
+    S_IADD3_R           R17, R17, R27, RZ, CTRL_ALU(1)
     S_PRMT_I            R24, R24, 0x0040, R25, CTRL_ALU(1)
     S_PRMT_I            R26, R26, 0x0040, R27, CTRL_ALU(6)
     S_PRMT_I            R24, R24, 0x5410, R26, CTRL_ALU(6)
     S_STG_E             R6, 0, R24, CTRL_ALU(6)
+    Q8_CODE_SUM         R17, R18, R12, R13, 4
+    S_STG_E_64          R8, 0, R12, CTRL_ALU(1), PRED_P1
     S_EXIT              PRED_PT, CTRL_ALU(5)
     S_END_KERNEL
     S_PAD_256

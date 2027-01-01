@@ -3,9 +3,9 @@
 ; mamba_rows.inc (exact_mamba.inc's kernels)
 ; ============================================================================
 ; p_nh(rdi = OPA) -> eax 1: this file may run here: it has Mamba-2 mixers (x_mamba), and
-; rows under test were asked for; or it is a nemotron_h, or a nemotron_h_moe with Q4_0 experts, in
-; exact mode on a GPU that x_ran names (exact_moe_args.inc). Else 0, and for a file with a mixer why,
-; in ops_why. Keeps rdi
+; rows under test were asked for; or it is a nemotron_h, a nemotron_h_moe with Q4_0 experts, or one of the files
+; of ran_nano and ran_granite_h on one of their cards, in exact mode on a GPU that x_ran names (exact_moe_args.inc).
+; Else 0, and for a file with a mixer why, in ops_why. Keeps rdi
 extern s_untested, s_fast_off
 p_nh:
     call x_mamba
@@ -13,26 +13,40 @@ p_nh:
     jz .r
     test dword [rel ops_mode],PM_XTEST | PM_FTEST
     jnz .r
+    push rcx
+    lea rcx,[rel ran_granite_h]
+    cmp dword [rel g_arch_buf],'gran'
+    je .list
     cmp dword [rel g_arch_buf],'nemo'
-    jne .why
+    jne .not
     cmp word [rel g_arch_buf+8],'_h'
-    jne .why
+    jne .not
     cmp byte [rel g_arch_buf+10],0
-%ifdef SASS_SM120
-    je .why                             ; (nemotron_h ran right on an RTX PRO 4500, but reads and writes more slowly
-%else                                   ; than llama.cpp there: under test)
     je .ran
-%endif
     push rdi                            ; nemotron_h_moe: Q4_0 experts (3.5 Lightning's file)
     call x_experts
     pop rdi
     test rax,rax
-    jz .why
-    cmp dword [rax+TR_TYPE],WT_Q4_0
-    jne .why
+    jz .not
+    mov eax,[rax+TR_TYPE]
+    lea rcx,[rel ran_nano]
+    cmp eax,WT_Q4_0
+    je .one
+.list:                                  ; (rcx = SMs, SMS_OPEN beside them, to a 0: ran.inc; .ran asks for confidential mode)
+    mov eax,[rcx]
+    test eax,eax
+    jz .not
+    add rcx,4
+    cmp ax,[rel ops_ctx+OC_SMS]         ; (what may start: cards.inc)
+    jne .list
+.one:
     mov eax,1
 .ran:
-%ifdef SASS_SM120                      ; (fast mode too asks for the card there)
+    pop rcx
+%ifdef SASS_SM120                      ; (fast mode too asks for the card there, and no Blackwell card has run them in confidential mode)
+    extern g_fam_send
+    cmp qword [rel g_fam_send],0
+    jne .why
     call x_ran_here
     test eax,eax
     jz .why
@@ -41,11 +55,24 @@ p_nh:
     jnz x_moe_ran
 %endif
 .r: ret
+.not:
+    pop rcx
 .why:
     lea rax,[rel s_untested]
     mov [rel ops_why],rax
     xor eax,eax
     ret
+
+section .data
+align 4
+%ifdef SASS_SM120
+ran_granite_h:  RAN_GRANITE_H120
+ran_nano:       RAN_NANO120
+%else
+ran_granite_h:  RAN_GRANITE_H
+ran_nano:       RAN_NANO
+%endif
+section .text
 
 ; nemotron_rows.inc's and q5r_rows.inc's: another row's predicate for a file that p_nh takes
 %macro P_NH 2

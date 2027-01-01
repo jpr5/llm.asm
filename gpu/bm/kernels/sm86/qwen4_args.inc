@@ -3,7 +3,7 @@
 ; rows (qwen4_rows.inc), and the host's part of the PLE rows: the n-gram
 ; hashes of each token of a run and the table's rows (IQ4_NL, decoded to
 ; f32) into a host-visible buffer when the state block is written
-; (q4_state), which the run's first PLE launch copies to the GPU. Upstream's
+; (q4_state, qwen4_ple.inc), which the run's first PLE launch copies to the GPU. Upstream's
 ; kernels take upstream's arguments (kernels_qwen4.asm; host_qwen4.asm's
 ; emit_hc_norm4, emit_hc_read, emit_hc_write, emit_ple_block,
 ; qwen4_ple_stage); the pack's are in qwen4_kernels.inc.
@@ -13,7 +13,10 @@
 
 extern q35_k_hc_norm4, q35_k_hc_gate_mean, q35_k_hc_broadcast
 extern q35_k_ple_gate_bcast, q35_k_ple_conv_add, q35_k_vram_copy_128
-extern fam_alloc, kv_find_typed, ops_run_ids
+extern fam_alloc, fam_send, kv_find_typed, ops_run_ids, sys_mmap_anon, host_ahead, fin_hit
+extern ops_while, ops_next_ids, ops_next_at, ops_next_n, ops_look
+%define PLE_DIR "../../../../shared/"
+%include "../../../../shared/ple_rows.inc"
 %define Q4_PLE_HEADS 32                 ; hash heads at most
 
 ; ---------------------------------------------------------------------------
@@ -71,9 +74,21 @@ p_plerows:
     jne .r
     mov ecx,[rbx+PLA_PER]
     lea ecx,[rcx+rcx]
+    test ecx,ecx
+    jz .r
     cmp ecx,Q4_PLE_HEADS
     ja .r
     mov [rel q4_ple_nh],ecx
+    mov eax,[rbx+PLA_PER]
+    mov qword [rel q4_ple_pld+PLD_NG],3
+    mov [rel q4_ple_pld+PLD_PER],rax
+    lea rax,[rel q4_ple_mult]
+    mov [rel q4_ple_pld+PLD_MULT],rax
+    lea rax,[rel q4_ple_off]
+    mov [rel q4_ple_pld+PLD_OFF],rax
+    lea rax,[rel q4_ple_voc]
+    mov [rel q4_ple_pld+PLD_VOC],rax
+    xor eax,eax
     shl ecx,7
     cmp dword [rbx+OPA_K],128
     jne .r
@@ -99,6 +114,19 @@ p_plerows:
     mov [rel q4_ple_buf],rax
     test rax,rax
     jz .no
+    mov edi,[r12+OC_MAX_CHUNK]          ; and the host's own
+    call q4_ple_bytes
+    mov rdi,rax
+    call sys_mmap_anon
+    test rax,rax
+    js .none
+    mov rdi,rax
+    mov esi,[r12+OC_MAX_CHUNK]
+    call q4_ple_lay
+    lea rax,[rel q4_ple_next]
+    mov [rel ops_while],rax
+    lea rax,[rel q4_ple_cold]
+    mov [rel ops_look],rax
 .keys:
     lea rdi,[rel q4_k_mult]
     lea rsi,[rel q4_ple_mult]
@@ -131,6 +159,8 @@ p_plerows:
     jb .fit
     mov eax,1
     jmp .r
+.none:
+    mov qword [rel q4_ple_buf],0
 .no:
     mov qword [rel q4_ple_tab],0
     xor eax,eax
@@ -272,9 +302,8 @@ p_conv_ldx:                             ; Qwen4: q|k|v of q|k|v|z rows
 p_gnsig:                                ; Qwen4: sigmoid(z), heads of 128
     xor eax,eax
     test dword [rdi+GNA_FLAGS],1
-    jz .r
-    mov eax,1
-.r: ret
+    jnz p_gn128
+    ret
 
 ; a chunk's delta rule on [beta | alpha] rows (A6 the gates' scratch): the
 ; gates, then upstream's chunked rule (Hv a power of two)
@@ -284,12 +313,8 @@ p_delta_q4:
     je .r
     cmp dword [rdi+OPA_ROWS],1
     jbe .r
-    mov ecx,[rdi+DTA_NV]
-    lea edx,[rcx-1]
-    test ecx,edx
-    jnz .r
-    test ecx,ecx
-    setnz al
+    cmp dword [rdi+DTA_NV],0
+    jne p_delta_hk.any
 .r: ret
 
 ; ---------------------------------------------------------------------------
@@ -731,10 +756,13 @@ q4_delta:
     A64 0x10, [rbx+OPA_W]
     A64 0x18, [rbx+OPA_W2]
     mov [rdi+QA(0x20)],eax
-    mov ecx,[rbx+DTA_NV]
-    dec ecx
-    mov [rdi+QA(0x24)],ecx
     A64 0x28, [rbx+OPA_A3_VA+16]        ; A5: beta | alpha rows
+    mov ecx,[rbx+DTA_NV]
+    mov [rdi+QA(0x24)],ecx
+    push rax
+    call x35_nth
+    mov [rdi+QA(0x30)],eax
+    pop rax
     add eax,127
     shr eax,7
     mov [r13+12*4],eax
@@ -813,188 +841,9 @@ q4_state:
     jmp q4_ple_stage
 .r: ret
 
-; q4_ple_stage(esi = token, edx = start, ecx = B): per token of the run
-; (ops_run_ids, or the one token), the window t, t-1, t-2 (an EOS or the
-; sequence's start ends it: EOS from there on), the 2-gram hash (t m0) ^
-; (t1 m1) and the 3-gram one ^ (t2 m2) (64-bit products), head h's row
-; hash mod vocab_h + offset_h (heads 0 .. per-1: the 2-gram's, then the
-; 3-gram's), each row's 128 values d * kvalues[q] into q4_ple_buf (llama.cpp
-; qwen4exp.cpp; upstream's qwen4_ple_stage)
-q4_ple_stage:
-    push rbx
-    push rbp
-    push r12
-    push r13
-    push r14
-    push r15
-    sub rsp,8
-    mov [rsp],esi
-    mov r13d,ecx                        ; B
-    test edx,edx
-    jnz .hist
-    mov qword [rel q4_ple_prev],-1      ; the sequence's start
-.hist:
-    mov r12,[rel ops_run_ids]
-    test r12,r12
-    jnz .ids
-    mov r12,rsp                         ; a decode step: its token
-.ids:
-    mov r15,[rel q4_ple_buf]
-    xor r14d,r14d
-.tok:
-    cmp r14d,r13d
-    jae .done
-    mov r8d,[r12+r14*4]                 ; t
-    mov rbp,[rel q4_ple_eos]
-    movsxd r9,dword [rel q4_ple_prev+4] ; t-1
-    xor ebx,ebx
-    test r9,r9
-    js .cut1
-    cmp r9,rbp
-    jne .ok1
-.cut1:
-    mov ebx,1
-    mov r9,rbp
-.ok1:
-    movsxd r10,dword [rel q4_ple_prev]  ; t-2
-    test ebx,ebx
-    jnz .cut2
-    test r10,r10
-    js .cut2
-    cmp r10,rbp
-    jne .ok2
-.cut2:
-    mov r10,rbp
-.ok2:
-    mov eax,[rel q4_ple_prev+4]
-    mov [rel q4_ple_prev],eax
-    mov [rel q4_ple_prev+4],r8d
-    mov rax,r8
-    imul rax,[rel q4_ple_mult]
-    mov rdx,r9
-    imul rdx,[rel q4_ple_mult+8]
-    xor rax,rdx
-    mov r8,rax                          ; the 2-gram's hash
-    mov rdx,r10
-    imul rdx,[rel q4_ple_mult+16]
-    xor rax,rdx
-    mov r9,rax                          ; the 3-gram's
-    xor ebx,ebx
-.head:
-    cmp ebx,[rel q4_ple_nh]
-    jae .tnext
-    mov rax,r8
-    mov ecx,[rel q4_ple_nh]
-    shr ecx,1
-    cmp ebx,ecx
-    cmovae rax,r9
-    xor edx,edx
-    lea rcx,[rel q4_ple_voc]
-    div qword [rcx+rbx*8]
-    lea rcx,[rel q4_ple_off]
-    add rdx,[rcx+rbx*8]
-    imul rsi,rdx,72
-    add rsi,[rel q4_ple_tab]
-    mov rdi,r15
-    call q4_iq4nl_128
-    add r15,512
-    inc ebx
-    jmp .head
-.tnext:
-    inc r14d
-    jmp .tok
-.done:
-    sfence
-    add rsp,8
-    pop r15
-    pop r14
-    pop r13
-    pop r12
-    pop rbp
-    pop rbx
-    ret
-
-; q4_iq4nl_128(rsi = row, rdi = 128 floats out): 4 blocks of 32 (f16 d, 16
-; bytes: values j and j + 16 in the low and high nibbles), d * kvalues[q]
-q4_iq4nl_128:
-    push rbx
-    lea r11,[rel q4_kvalues]
-    mov ebx,4
-.blk:
-    movzx eax,word [rsi]
-    call q4_f16
-    add rsi,2
-    xor ecx,ecx
-.e: movzx eax,byte [rsi+rcx]
-    mov edx,eax
-    and eax,15
-    shr edx,4
-    movss xmm1,[r11+rax*4]
-    mulss xmm1,xmm0
-    movss [rdi+rcx*4],xmm1
-    movss xmm2,[r11+rdx*4]
-    mulss xmm2,xmm0
-    movss [rdi+rcx*4+64],xmm2
-    inc ecx
-    cmp ecx,16
-    jb .e
-    add rsi,16
-    add rdi,128
-    dec ebx
-    jnz .blk
-    pop rbx
-    ret
-
-; q4_f16(eax = binary16) -> xmm0 = its binary32 (exact; clobbers eax, ecx, edx)
-q4_f16:
-    mov ecx,eax
-    and ecx,0x8000
-    shl ecx,16
-    mov edx,eax
-    shr edx,10
-    and edx,0x1f
-    and eax,0x3ff
-    test edx,edx
-    jz .sub
-    cmp edx,31
-    je .inf
-    add edx,112
-    shl edx,23
-    shl eax,13
-    or eax,edx
-    or eax,ecx
-    movd xmm0,eax
-    ret
-.sub:
-    test eax,eax
-    jnz .sn
-    movd xmm0,ecx
-    ret
-.sn:
-    mov edx,113
-.sl:
-    dec edx
-    shl eax,1
-    test eax,0x400
-    jz .sl
-    and eax,0x3ff
-    shl edx,23
-    shl eax,13
-    or eax,edx
-    or eax,ecx
-    movd xmm0,eax
-    ret
-.inf:
-    shl eax,13
-    or eax,0x7f800000
-    or eax,ecx
-    movd xmm0,eax
-    ret
+%include "qwen4_ple.inc"             ; q4_ple_stage
 
 section .rodata
-align 4
-q4_kvalues:     dd -127.0, -104.0, -83.0, -65.0, -49.0, -35.0, -22.0, -10.0
-                dd 1.0, 13.0, 25.0, 38.0, 53.0, 69.0, 89.0, 113.0
 q4_k_mult:      db "@ple.layer_multipliers", 0
 q4_k_off:       db "@ple.head_offsets", 0
 q4_k_voc:       db "@ple.head_vocab_sizes", 0
@@ -1003,11 +852,19 @@ section .bss
 alignb 8
 q4_ple_tab:     resq 1                  ; the table (host), 0: no PLE row
 q4_ple_buf:     resq 1                  ; the run's rows (host-visible)
+q4_ple_at:      resq 1                  ; the host's own (qwen4_ple.inc q4_ple_lay): [the run's tokens][heads]: their addresses,
+q4_ple_raw:     resq 1                  ; the next run's rows,
+q4_ple_ids:     resq 1                  ; and its tokens
 q4_ple_eos:     resq 1
+q4_ple_pld:     resq PLD_N              ; those three for q4_ple_addrs
 q4_ple_mult:    resq 3
 q4_ple_off:     resq Q4_PLE_HEADS
 q4_ple_voc:     resq Q4_PLE_HEADS
 q4_ple_prev:    resd 2                  ; t-2, t-1 (-1: before the start)
+q4_ple_was:     resd 2                  ; ... as they were before the run that q4_ple_next has looked at,
+q4_ple_then:    resd 2                  ; and after it
+q4_ple_start:   resd 1                  ; its first position
+q4_ple_n:       resd 1                  ; its tokens, 0: none
 q4_ple_nh:      resd 1
 q4_ple_m:       resd 1
 q4_qsa_end:     resd 1                  ; top + kpool - 1 once a qsa_index call is seen

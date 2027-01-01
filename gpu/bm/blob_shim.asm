@@ -10,9 +10,10 @@ bits 64
 default rel
 
 %define QE_HOST_ALLOC   248             ; bm_env (gpu/bm/engine.asm)
+%define QE_HOST_AHEAD   256
 
 extern fam_dma, g_env
-global sys_mmap_anon, str_len, sys_write_all, gpu_dma_copy
+global sys_mmap_anon, str_len, sys_write_all, gpu_dma_copy, host_ahead
 %ifndef PACK_SM_COUNT                   ; (the sm70 pack has its own)
 global gpu_sm_count
 %endif
@@ -31,6 +32,11 @@ sys_mmap_anon:
     jnz .r
     mov rax,-12
 .r: ret
+
+; host_ahead(rdi = addresses, rsi = how many, edx = bytes): pages of a mapped file, read from the disk now (shared/host_ahead.inc)
+host_ahead:
+    mov rax,[rel g_env]
+    jmp [rax+QE_HOST_AHEAD]
 
 str_len:
     mov rax,rdi

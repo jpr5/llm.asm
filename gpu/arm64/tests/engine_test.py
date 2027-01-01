@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """engine_test.py -- tie-nv (gpu/arm64) without a GPU, against a model of
-NVIDIA's driver and of a DGX Spark's GPU (gpu/spark/tests/model.py).
+NVIDIA's driver and of a DGX Spark's GPU (gpu/spark/tests/spark_model.py).
 
     engine_test.py launches [--trace ENGINE]   every launch is the x86-64 engine's
                                                (and a mixture that no Spark has run is refused)
@@ -11,6 +11,12 @@ NVIDIA's driver and of a DGX Spark's GPU (gpu/spark/tests/model.py).
                                                on the SASS emulator: the CPU engine's scores
     engine_test.py fast [--cpu ENGINE]         the same in fast mode: scores near exact mode's
     engine_test.py keep                        the experts' converted rows kept beside the model: the same scores
+    engine_test.py worker --cpu ENGINE         behind the server's protocol (tests/spark.py): every frame of an answer the CPU
+                                               engine's worker's, greedy and sampled, with log-probabilities, a bias, a schema,
+                                               SCORE, and prompts of which a part was kept
+    engine_test.py left                        a conversation behind another one, whose traces are overwritten: the same scores
+    engine_test.py sums                        the sum beside a row's 8-bit codes is the codes' own, and who reads the one gets the other
+    engine_test.py kept                        Qwen4 behind a kept prompt: the n-gram table's rows are those of the same prompt read cold
     engine_test.py turned                      Qwen3.5's Q5_K GEMM with x and y in each other's place writes the same, and
                                                Qwen3's GEMMs write what Qwen3.5's own do from the same rows
 
@@ -27,6 +33,8 @@ build/asm-llm-qwen35).  Qwen3.5's 248,320 embedding rows are converted on the
 emulator, too: about three hours of one core.  TOOL names a cross toolchain, RUN what runs its programs (qemu-aarch64).
 """
 import argparse
+import collections
+import functools
 import importlib.util
 import json
 import math
@@ -38,14 +46,18 @@ import sys
 import tempfile
 import time
 
+import numpy as np
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
 sys.path[:0] = [os.path.join(ROOT, *p.split("/")) for p in ("gpu/spark", "gpu/spark/tests", "gpu/arm64", "tests/exact")]
 import gen_steps    # noqa: E402
-import model    # noqa: E402
+import spark_model as model    # noqa: E402
 import tape     # noqa: E402
 sys.path.append(os.path.join(ROOT, "00-engine", "tools", "trace"))
 import synth_gguf   # noqa: E402
+sys.path.append(os.path.join(ROOT, "tests", "exact", "gpu"))
+import gen_fam_gguf    # noqa: E402
 sys.path.append(os.path.join(ROOT, "scripts", "gpu"))
 from longer import longer   # noqa: E402
 sys.path.append(os.path.join(ROOT, "scripts"))
@@ -92,6 +104,17 @@ def v5(q):
 ELSEWHERE = [(448, 8), (1024, 53), (1888, 32), (1920, 9), (1344, 51), (384, 32), (480, 40), (544, 64)]
 
 
+def giving(left):
+    """The work of a GPU that computes nothing: it gives the tokens of left, one after the other, and answers what else waits for a word"""
+    last = next(a for a, n in kernel_names().items() if n == "k_x_argmax_p2")
+
+    def work(m, l):
+        m.answer(l["const"])
+        if l["at"] == last:                         # (the state block, the token eight bytes on)
+            m.wr(struct.unpack_from("<Q", l["const"], 0x168)[0] + 8, struct.pack("<I", left.pop(0)))
+    return work
+
+
 def fields(q, places):
     return sum((1 << w) - 1 << b for b, w in places)
 
@@ -104,9 +127,31 @@ class Gpu(model.Model):
         super().__init__([], mem=40 << 30, free_kib=100 << 20, **kw)
         self.lose = lose                            # launches whose time the program never sees
         self.image, self.work, self.list, self.base = image, work, [], None
+        self.idle = not getattr(work, "computes", False)        # nothing computes the scores: the first one is the highest, by so little that every chance stays the same, so that there is a token
+        self.last_first, self.forks = False, 0      # of two branches, the one that was started last goes on first; how often there were two
+        self.touch = None                           # a file for what each launch reads and writes (emulator): two that can run at the same time have nothing in common that one of them writes
+        self.beside = 0                             # how many pairs of launches were looked at for it
+
+    def answer(self, const):
+        """Of what a launch that isn't computed would write: 0 where its arguments point to a word that says that nobody has written it"""
+        for va, in struct.iter_unpack("<Q", const[0x160:len(const) & ~7]):
+            for at in (va, va + 8):                 # (the word, or the state block whose token it is)
+                try:
+                    if not at & 3 and self.rd(at, 4) == b"\xfe\xff\xff\xff":
+                        self.wr(at, bytes(4))
+                except Wrong:                       # (no address)
+                    break
 
     def launch(self, va):
-        while True:
+        ready, waits, told = [va], {}, False        # started launches; how many a launch still waits for
+        self.began = self.launches
+        before, done, first = {va: 0}, [], self.launches        # by launch: a bit for each one that has ended before it starts
+        while ready:
+            if told:
+                raise Wrong("launch %d comes after the last word" % len(self.list))
+            va = ready.pop(-1 if self.last_first else 0)
+            done.append(before[va])
+            behind = before[va] | 1 << len(done) - 1
             q = int.from_bytes(self.rd(va, 384), "little")
             f = lambda bit, width: q >> bit & (1 << width) - 1
             if (f(468, 4), f(464, 4), f(151, 3)) != (5, 0, 2):
@@ -129,10 +174,13 @@ class Gpu(model.Model):
                  "block": (f(1088, 16), f(1104, 16), f(1120, 8)), "shared": f(1152, 11) << 7}
             self.list.append(l)
             self.launches += 1
+            if self.idle and kernel_names().get(l["at"]) == "k_x_argmax_p1":
+                self.wr(struct.unpack_from("<Q", const, 0x160)[0], struct.pack("<f", 1e-30))
             if self.work:
                 self.work(self, l)
+            else:
+                self.answer(const)
             self.clock += 1000
-            told = False
             for on, size, bar, wide, at, low in ((288, 289, 291, 300, 480, 544), (304, 305, 307, 316, 768, 832)):
                 if not f(on, 1):
                     continue
@@ -146,15 +194,54 @@ class Gpu(model.Model):
                     told = True
                 else:
                     raise Wrong("a release of another kind")
-            if not f(336, 1):
-                if not told:
-                    raise Wrong("a chain that ends without a word")
-                return
-            va = f(384, 32) << 8
+            for i in range(2):
+                how, to = f(336 + 8 * i, 4), f(384 + 32 * i, 32) << 8
+                if how in (3, 9):
+                    before[to] = before.get(to, 0) | behind
+                if how == 3:                                        # on, start it
+                    ready.append(to)
+                    self.forks += i
+                elif how == 9:                                      # on, take one off its count
+                    w = self.rd(to, 32)
+                    n = struct.unpack_from("<H", w, 16)[0]
+                    if n != 2 or struct.unpack_from("<H", w, 24)[0] != n:
+                        raise Wrong("launch %d counts for one with a count of %d" % (len(self.list), n))
+                    waits[to] = waits.get(to, n) - 1
+                    if not waits[to]:
+                        ready.append(to)
+                elif how:
+                    raise Wrong("launch %d: a dependent of another kind, %d" % (len(self.list), how))
+            if not (ready or told):
+                raise Wrong("a chain that ends without a word")
+        if self.touch:
+            self.apart(done, first)
+
+    def apart(self, done, first):
+        """What launches that can run at the same time have touched, by 64 bytes: nothing that one of them writes is the other's"""
+        got = {}
+        with open(self.touch, "rb") as f:
+            b = f.read()
+        os.truncate(self.touch, 0)
+        while b:
+            n, kind, many = struct.unpack_from("<3I", b)
+            got.setdefault((n - first - 1, kind), set()).update(struct.unpack_from("<%dQ" % many, b, 12))
+            b = b[12 + 8 * many:]
+        none = set()
+        for i, was in enumerate(done):
+            for j in range(i):
+                if was >> j & 1:
+                    continue
+                self.beside += 1
+                r, w, r1, w1 = (got.get(k, none) for k in ((i, 0), (i, 1), (j, 0), (j, 1)))
+                both = w & w1 | w & r1 | r & w1
+                if both:
+                    names = kernel_names()
+                    raise Wrong("launch %d (%s) and launch %d (%s) can run at the same time, and both touch 0x%x, which one of them writes" % (
+                        j, names.get(self.list[first + j - self.launches].get("at")), i, names.get(self.list[first + i - self.launches].get("at")), min(both) << 6))
 
 
-def build(folder):
-    env = dict(os.environ, TOOL=TOOL, BUILD_DIR=folder, SYS="gpu/spark/tests/sys_model.s")
+def build(folder, **more):
+    env = dict(os.environ, TOOL=TOOL, BUILD_DIR=folder, SYS="gpu/spark/tests/sys_model.s", VA_GAP="1", **more)
     p = subprocess.run(["sh", os.path.join(ROOT, "gpu", "arm64", "build.sh")], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     if p.returncode:
         sys.exit("engine_test.py: not built:\n" + p.stdout.decode())
@@ -162,14 +249,18 @@ def build(folder):
         return os.path.join(folder, "tie-nv"), f.read()
 
 
+LOOK = 524288                                   # HOW_LOOK
 ASKED = {"TIE_EXACT": "t", "TIE_FAST": "t"}     # what a mixture wants that this chip hasn't run (main.s, allowed)
 
 
-def engine(program, gpu, file, ids, n, context, folder, timeout=600, times=1, more=(), asked=ASKED):
-    """-> status, what it said, the scores"""
+def engine(program, gpu, file, ids, n, context, folder, timeout=600, times=1, more=(), asked=ASKED, look=LOOK):
+    """-> status, what it said, the scores.  A prompt's rows are looked at (look=0: as the card has it)"""
+    more = [*(more or ("-", "35"))]
+    more[1] = str(int(more[1]) | look)
     p, s = os.path.join(folder, "ids"), os.path.join(folder, "scores")
     with open(p, "w") as f:
-        f.write((" ".join(map(str, [n] + ids)) + "\n") * times)
+        for x in ids if isinstance(ids[0], list) else [ids] * times:            # (several prompts, one after the other)
+            f.write(" ".join(map(str, [n] + x)) + "\n")
     if os.path.exists(s):
         os.remove(s)
     if os.path.exists(file + ".ple"):               # Qwen4's second file: the last of the program's arguments
@@ -180,6 +271,37 @@ def engine(program, gpu, file, ids, n, context, folder, timeout=600, times=1, mo
         with open(s, "rb") as f:
             scores = f.read()
     return rc, out, scores
+
+
+def tried(a, work):
+    """At its start the engine records prompts of every length that never run (prog_nv.inc, kernels).  Nothing of that may be left: each launch of the requests
+    after it, its kernel, its grid and every byte of its arguments, is the one of an engine that recorded none (build.sh, NO_TRIAL), and so is what
+    it says.  The first prompt is long: what an engine makes once, for its first long chunk, it makes then"""
+    program, image = build(os.path.join(work, "b"))
+    none, other = build(os.path.join(work, "n"), NO_TRIAL="1")
+    if other != image:
+        sys.exit("engine_test.py: two builds, two packs")
+    keep = 4096                                     # HOW_KEEP: under test in exact mode
+    ids = [[(i * 79 + k) % 1000 for i in range(n)] for k, n in ((13, 600), (29, 41), (31, 3), (37, 130), (41, 1))]
+    names = kernel_names()
+    for name, family, _, how, _ in cases(a, [(n, f, (), h, 0) for n, f in (("Qwen3", "qwen3"), ("Qwen3.5", "qwen35"), ("gpt-oss", "gptoss"), ("Qwen3.6", "qwen35moe"), ("Qwen4", "qwen4"),
+                                                                           ("Lightning", "nemotronmoe"), ("Nano-4B", "nemotronh"), ("Gemma-4", "gemma4"))
+                                             for h in (("-", a.how), ("-", str(35 | keep)))]):
+        file, got = os.path.join(work, family + ".gguf"), []       # (a name of its own: Qwen4's table lies beside it)
+        tape.model(family, file, ())
+        longer(file, 4096)
+        if family == "qwen4":
+            wider(file, 2048)
+        for p in (program, none):
+            gpu = Gpu(image)
+            rc, out, _ = engine(p, gpu, file, ids, 2, 4096, work, None, more=how)
+            got.append((rc, [(l["at"], l["grid"], l["block"], l["shared"], l["const"]) for l in gpu.list], re.findall(r"^(?:looked at|kept beside).*", out, re.M), out[-300:]))
+        (rc, x, said, out), (rc0, y, said0, _) = got
+        k = next((i for i, (p, q) in enumerate(zip(x, y)) if p != q), min(len(x), len(y)))
+        check("%s, %s mode: %d launches of five prompts, as if none had been recorded before" % (name, "fast" if how[1] == a.how else "exact", len(x)),
+              rc == rc0 == 0 and len(y) > 100 and x == y and said == said0 and
+              ((name, how[1]) not in (("Qwen3.6", a.how), ("Qwen3.6", str(35 | keep)), ("Qwen4", str(35 | keep))) or any(names[l[0]].startswith(("k_x_cvf_", "k_x_cvg_")) for l in y)),
+              (rc, rc0, len(x), len(y), "the first that differs: %d, %s, there %s" % (k, *(names.get(l[k][0]) if k < len(l) else None for l in (x, y))), said, said0, out))
 
 
 class Shapes(tape.Trace):
@@ -203,13 +325,16 @@ class Shapes(tape.Trace):
                 self.allocs.append((x, y))
 
 
+@functools.lru_cache(None)
 def kernel_names():
     """offset in the exact image -> name"""
     with open(os.path.join(ROOT, "gpu", "arm64", "kernels120.inc")) as f:
         return {int(l.split(",")[1], 0): l.split(",")[0].split("KO_")[1] for l in f if " KO_" in l}
 
 
-XM_ALL = (512 * 32 * (2048 + 2 * 64 * 4) + 256 * 4 + 256 * 512 * 8 + (256 + 256) * 4 + 512 * 256 * 4 + 8192 + (64 << 20))      # exact_moe_args.inc, x_moe_alloc
+def xm_all(chunk):
+    """The experts' scratch for chunks of so many tokens (exact_moe_args.inc, x_moe_alloc)"""
+    return 512 * 32 * (2048 + 2 * 64 * 4) + 256 * 4 + 256 * chunk * 8 + (chunk // 2 + 256) * 4 + chunk * 256 * 4 + 8192 + (64 << 20)
 
 
 def used(launches, qwen4):
@@ -227,7 +352,7 @@ def whole_code(b):
     return b.rstrip(b"\0\x90")
 
 
-def same(trace, gpu, qwen4=False):
+def same(trace, gpu, qwen4=False, chunk=512):
     """Is every launch the trace's? -> how many, or a reason"""
     data, names = not isinstance(trace, Shapes), kernel_names()
     want = used([(trace.kernel(x[1])[3], x[2], x) for x in trace.steps if x[0] == "L"], qwen4)
@@ -258,11 +383,13 @@ def same(trace, gpu, qwen4=False):
             if moved.setdefault(j[0], b - a) != b - a:
                 return at + "argument 0x%x is 0x%x: its buffer was elsewhere before" % (k, b)
     # (the x86-64 engine's scratch for experts ends with 64 MB for the rows of types that this engine's mixtures don't have)
-    size = lambda n: XM_ALL - (64 << 20) if 0 <= n - XM_ALL < 2 << 20 else n
+    # and its table of a chunk's RoPE rows has a page more, for Qwen4's indexer
+    room, page = xm_all(chunk), chunk * 1024 + 4096
+    size = lambda n: room - (64 << 20) if 0 <= n - room < 2 << 20 else n - 4096 if n == page else n
     there = sorted((trace.allocs[j][0] + d, size(trace.allocs[j][1])) for j, d in moved.items())
     for (a, n), (b, _) in zip(there, there[1:]):
         if a + n > b:
-            return "two buffers in one place: 0x%x and 0x%x" % (a, b)
+            return "two buffers in one place: 0x%x, 0x%x bytes there, and 0x%x" % (a, n, b)
     # what the CPU wrote there and never a kernel did: the weights
     n = 0
     for t, va, data in (x for x in trace.steps if x[0] == "D"):
@@ -315,7 +442,7 @@ def same8(trace, gpu):
                 continue
             k &= ~7
             a, b = (struct.unpack_from("<Q", c, k)[0] for c in (w[2], l["const"]))
-            j = trace.where(a)
+            j = trace.where(a) or trace.where(a + 8)                # (Qwen3.5's state block is handed over by the address 8 bytes before it, where the trace has a hole)
             if j is None or moved.setdefault(j[0], b - a) != b - a and "delta" not in name:             # (the records: one buffer here, another size there)
                 return "launch %d, %s: argument 0x%x is 0x%x, not 0x%x" % (i, name, k, b, a)
     return (len(want), 0) if want else "no launches"
@@ -338,14 +465,17 @@ RUNS = (("Q4_K_M", 1, 3, 4096), ("Q4_K_M", 33, 3, 4096), ("Q4_K_M", 600, 2, 1024
         ("Qwen4", 1, 3, 4096), ("Qwen4", 7, 1, 4096), ("Qwen4", 33, 3, 4096), ("Qwen4", 60, 2, 4096),
         ("Lightning", 1, 3, 4096), ("Lightning", 2, 1, 4096), ("Lightning", 7, 2, 4096), ("Lightning", 40, 2, 1000), ("Lightning", 600, 2, 4096),
         ("Nano-4B", 1, 3, 4096), ("Nano-4B", 7, 2, 4096), ("Nano-4B", 40, 2, 1000), ("Nano-4B", 600, 2, 4096),
-        ("Gemma-4", 1, 3, 4096), ("Gemma-4", 7, 2, 4096), ("Gemma-4", 12, 2, 4096), ("Gemma-4", 40, 2, 1000), ("Gemma-4", 600, 2, 4096))                               # file, prompt, tokens written, context
+        ("Gemma-4", 1, 3, 4096), ("Gemma-4", 7, 2, 4096), ("Gemma-4", 12, 2, 4096), ("Gemma-4", 40, 2, 1000), ("Gemma-4", 600, 2, 4096),
+        ("Gemma-4-Q4_K_M", 1, 2, 4096), ("Gemma-4-Q4_K_M", 40, 2, 4096))                               # file, prompt, tokens written, context
 
 
 def tracer(a, work, data):
     if a.trace:
         return a.trace
     exe = os.path.join(work, "trace120")
-    if not os.path.exists(os.path.join(ROOT, "build", "gpu", "ops_sm120", "tieops")):
+    built = os.path.join(ROOT, "build", "gpu", "ops_sm120", "tieops")
+    if not os.path.exists(built) or os.path.getmtime(built) < max(os.path.getmtime(os.path.join(d, f)) for d, _, names in os.walk(
+            os.path.join(ROOT, "gpu", "bm")) for f in names if f.endswith((".inc", ".asm"))):          # (else it says "another kernel" of one that was changed since)
         subprocess.run(["sh", os.path.join(ROOT, "scripts", "gpu", "ops_sm120.sh")], check=True, stdout=subprocess.DEVNULL)
     subprocess.run(["sh", os.path.join(ROOT, "scripts", "gpu", "trace", "link120.sh"), "ops", exe], check=True,
                    env=dict(os.environ, TRACE_SMS="48", **{"TRACE_DATA": "1"} if data else {}), stdout=subprocess.DEVNULL)
@@ -353,30 +483,126 @@ def tracer(a, work, data):
 
 
 # tie-nv's last arguments: HOW.  547: as before December 28, 2026, which is what the x86-64 engine starts by itself; 43: with
-# k_x_attn_p, as a dense Qwen has it without HOW; 59: fast mode with the x86-64 engine's launches
-EXACT, NEW, FAST = ("-", "547"), ("-", "43"), ("-", "59")
+# k_x_attn_p, as a dense Qwen has it without HOW; 59: fast mode with the x86-64 engine's launches; 16,384 more: a mixture's prompt in
+# chunks of up to 2,048 tokens, which the x86-64 engine reads for so many SMs with TIE_CHUNK alone
+EXACT, NEW, FAST, LONG = ("-", "547"), ("-", "43"), ("-", "59"), ("-", "16427")
+LONGER = (("gpt-oss", 40, 1, 4096), ("gpt-oss", 1100, 2, 4096), ("Qwen3.6", 1100, 2, 4096), ("Qwen3.6-Q4_K_M", 2100, 1, 4096), ("Lightning", 1100, 2, 4096),
+          ("Gemma-4", 1100, 2, 4096))
+
+
+def with_token(file):
+    """How many ids of a file there are without the UNUSED entries at the end of its list: what an engine chooses among"""
+    with open(file, "rb") as f:
+        b = f.read(64 << 20)
+    key = b"tokenizer.ggml.token_type" + struct.pack("<II", 9, 5)
+    p = b.index(key) + len(key)
+    types = struct.unpack_from("<%di" % struct.unpack_from("<Q", b, p)[0], b, p + 8)
+    return next(n for n in range(len(types), 0, -1) if types[n - 1] != 5)
+
+
+def more_layers(file):
+    """whether a file has tensors of layers that its block_count doesn't"""
+    with open(file, "rb") as f:
+        head = f.read(1 << 26)
+    says = re.search(rb"\.block_count\x04\0\0\0(....)", head, re.S)
+    has = [int(x) for x in re.findall(rb"blk\.(\d+)\.[a-z_]+", head)]
+    return bool(says and has) and max(has) + 1 > struct.unpack("<I", says[1])[0]
+
+
+def beside(program, image, trace, file, ids, steps, context, work, how, arch):
+    """One file, whoever made it (tests/readers/run.py --rooms): each launch of the x86-64 engine has its buffers with as much behind them here as there
+    -> how many launches; None: one of the two doesn't take the file so, or has other kernels for it; or what is too small"""
+    os.environ.pop("TIE_PICK", None)
+    keep, tape.Trace = tape.Trace, Shapes
+    try:
+        if arch.startswith(("qwen35", "qwen4")):
+            os.environ["TIE_PICK"] = str(with_token(file))
+        t = tape.traced(trace, file, work, ids, steps, context, how == NEW or arch == "gpt-oss", how == FAST)
+    except (ValueError, struct.error, StopIteration, SystemExit):   # (no list of tokens, or one that isn't whole; or refused)
+        return None
+    finally:
+        tape.Trace = keep
+    gpu, names = Gpu(image), kernel_names()
+    rc, out, _ = engine(program, gpu, file, ids, steps, context, work, look=LOOK if any(x[0] == "L" and t.kernel(x[1])[3] == "k_x_fin" for x in t.steps) else 0, more=how)
+    if gpu.wrong:
+        return "the driver's model: %s" % gpu.wrong
+    there = used([(t.kernel(x[1])[3], x[2], x) for x in t.steps if x[0] == "L"], arch == "qwen4exp")
+    here = used([(names[l["at"]], l["const"], l) for l in gpu.list], arch == "qwen4exp")
+    if rc or [t.kernel(x[1])[3] for x in there] != [names[l["at"]] for l in here]:
+        return None
+    other = xm_all(512), 512 * 1024 + 4096          # (same(): what these two have there for others)
+    # Qwen4's rows made at load, and what they are made from: there the draft block's are among them
+    made = {j[0] for x in there if arch == "qwen4exp" and t.kernel(x[1])[3].startswith(("k_x_cv_", "k_x_ip_")) for v in struct.unpack_from("<52Q", x[2], 0x160) if (j := t.where(v))}
+    # a file with more layers than it says: that engine loads them all, this one those that it says, so the weights' end says nothing
+    if more_layers(file):
+        made |= {j[0] for x in there if "embed" in t.kernel(x[1])[3] and (j := t.where(struct.unpack_from("<Q", x[2], 0x160)[0]))}
+    for x, l in zip(there, here):
+        name = names[l["at"]]
+        for k in range(0x160, min(len(l["const"]), 768), 8):
+            a, b = struct.unpack_from("<Q", x[2], k)[0], struct.unpack_from("<Q", l["const"], k)[0]
+            j = t.where(a)
+            if j is None or a == b or name == "k_x_argmax_p2" and k >= 0x170:      # (the same on both sides: a number, no address)
+                continue
+            at, n = t.allocs[j[0]]
+            if any(0 <= n - o < 2 << 20 for o in other) or j[0] in made:
+                continue
+            try:
+                gpu.at(b, at + n - a)
+            except Wrong:
+                return "%s, argument 0x%x: fewer than the 0x%x bytes behind it that it has there" % (name, k, at + n - a)
+    return len(there)
 
 
 def one(name, program, image, trace, file, n, steps, context, work, kind, how=EXACT):
-    new = how == NEW
+    new, long = how in (NEW, LONG), how == LONG
     ids = [(i * 79 + 13) % 1000 for i in range(n)]
     keep, tape.Trace = tape.Trace, kind
     try:
+        if long:
+            os.environ["TIE_CHUNK"] = "2048"
+        if name.startswith(("Qwen3.5", "Qwen3.6", "Qwen4")):    # (the container's front counts them; the test's x86-64 engine has none)
+            os.environ["TIE_PICK"] = str(with_token(file))
         t = tape.traced(trace, file, work, ids, steps, context, new or name.startswith("gpt-oss"), how == FAST)
     finally:
         tape.Trace = keep
-    gpu = Gpu(image)
-    rc, out, _ = engine(program, gpu, file, ids, steps, context, work, more=() if new and name.startswith(("Q", "mixed")) and "3.6" not in name and "Qwen4" not in name else how)
+        os.environ.pop("TIE_CHUNK", None)
+        os.environ.pop("TIE_PICK", None)
+    gpu, look = Gpu(image), LOOK if any(x[0] == "L" and t.kernel(x[1])[3] == "k_x_fin" for x in t.steps) else 0     # (x86-64's: on the cards that have run it, and under test)
+    rc, out, _ = engine(program, gpu, file, ids, steps, context, work, look=look, more=() if new and name.startswith(("Q", "mixed")) and "3.6" not in name and "Qwen4" not in name else how)
     here = {kernel_names()[l["at"]] for l in gpu.list}
     if how == FAST:
-        if rc == 0 and not name.startswith("gpt-oss") and any(k.startswith("k_x_") and not k.startswith("k_x_argmax") for k in here):
+        if rc == 0 and not name.startswith("gpt-oss") and any(k.startswith("k_x_") and not k.startswith(("k_x_argmax", "k_x_fin")) for k in here):
             return check("%s, %d tokens read, fast mode: no kernels of exact mode's" % (name, n), False, sorted(here))
     elif rc == 0 and ("k_x_attn_p" in here) != (new and any(k == "k_x_attn_p" for k in (t.kernel(x[1])[3] for x in t.steps if x[0] == "L"))):
         return check("%s, %d tokens read: %s kernels under test" % (name, n, "the" if new else "no"), False, sorted(here))
-    r = same(t, gpu, name.startswith("Qwen4")) if rc == 0 and not gpu.wrong else (gpu.wrong, out)
+    r = same(t, gpu, name.startswith("Qwen4"), 2048 if long else 512) if rc == 0 and not gpu.wrong else (gpu.wrong, out)
     ok = isinstance(r, tuple) and isinstance(r[0], int)
-    check("%s, %d tokens read, %d written, context %d%s%s" % (name, n, steps, context, ", the kernels under test" if new else ", fast mode" if how == FAST else "", ": %d launches%s as the x86-64 engine's" % (
+    check("%s, %d tokens read, %d written, context %d%s%s" % (name, n, steps, context, ", chunks of 2,048" if long else ", the kernels under test" if new else ", fast mode" if how == FAST else "", ": %d launches%s as the x86-64 engine's" % (
         r[0], " and %d bytes of weights" % r[1] if r[1] else "") if ok else ""), ok, r)
+
+
+# files in which no two numbers are the same (tests/exact/models_test.py's apart-gpu-*), of each family that a Spark has
+APART = (("Q4_K_M apart", "qwen3"), ("Qwen3.5 apart", "qwen35"), ("Qwen3.6 apart", "qwen35-moe"), ("Qwen4 apart", "qwen4"), ("gpt-oss apart", "gpt-oss"),
+         ("Lightning apart", "nemotron-moe"), ("Nano apart", "nemotron"), ("Gemma-4 apart", "gemma4"), ("Gemma-4 apart, experts", "gemma4-moe"))
+
+
+def apart(a, program, image, trace, work):
+    import models_test
+    for name, case in APART:
+        if a.only not in (None, "apart", name):
+            continue
+        file = os.path.join(work, "apart.gguf")
+        # (Qwen4's with an indexer that keeps every position of the context: a Spark has no kernels for one that chooses)
+        blob = models_test.CASES["apart-gpu-" + case]["build"]() if case != "qwen4" else models_test.qwen4(shape=dict(models_test.APART4, top_k=256), table=models_test.IQ4NL, **models_test.UD4)
+        for path, b in zip((file, file + ".ple"), blob if isinstance(blob, tuple) else (blob, None)):
+            if os.path.exists(path):
+                os.unlink(path)
+            if b:
+                with open(path, "wb") as f:
+                    f.write(b)
+        longer(file, 4096)
+        for n, steps in (1, 2), (20, 2):
+            one(name, program, image, trace, file, n, steps, 128, work, tape.Trace, NEW)
 
 
 def shape(a, work):
@@ -412,8 +638,25 @@ def shape(a, work):
             one(name, program, image, trace, file, n, steps, context, work, Shapes)
         for n, steps, context in runs[:3 if name.startswith("Qwen4") else 2]:
             one(name, program, image, trace, file, n, steps, context, work, Shapes, NEW)
+        if name.startswith(("gpt-oss", "Qwen3.6", "Qwen4", "Lightning", "Gemma")):
+            one(name, program, image, trace, file, 2040, 1, 4096, work, Shapes, LONG)
+        if name.startswith(("Qwen3.6", "Qwen4")):
+            tokens(name, program, image, file, work)
         for n, steps, context in runs if not name.startswith(("Qwen3.6", "Qwen4", "Lightning", "Nano", "Gemma")) else ():
             one(name, program, image, trace, file, n, steps, context, work, Shapes, FAST)
+
+
+def tokens(name, program, image, file, work):
+    """A written token at the real sizes, as a Spark takes it and as before (HOW_BEFORE, HOW_NEW): which programs, how many launches, how often two branches"""
+    for mode, how in (("fast", 51), ("exact", 35)):
+        for more in (0, BEFORE):
+            gpu = Gpu(image)
+            rc, out, _ = engine(program, gpu, file, [(i * 79 + 13) % 1000 for i in range(40)], 3, 4096, work, more=("-", str(how + more)))
+            n = collections.Counter(kernel_names()[l["at"]] for l in gpu.list)
+            want = {"k_x_ge_q80", "k_x_rdots_1", "k_x_gate_fma1" if "Qwen4" in name else "k_x_gate_add1"} if not more else set()
+            check("%s, %s mode, HOW %d: %d launches, %d times two branches" % (name, mode, how + more, len(gpu.list), gpu.forks), rc == 0 and not gpu.wrong and want <= set(n) and
+                  ("k_x_ge_q80" in n) == bool(gpu.forks) == (not more), (rc, gpu.wrong, sorted(want - set(n)), out[-300:]))
+            print("     ", ", ".join("%s %d" % x for x in sorted(n.items())))
 
 
 def qwen4_35b(file):
@@ -521,6 +764,32 @@ GPT_OSS_20B = gpt_oss_20b, dict(name="gpt-oss-20b", dim=2880, ff=2880, heads=64,
 QWEN35_4B = qwen35_4b, dict(name="Qwen3.5-4B", dim=2560, ff=9216, heads=16, kv_heads=4, vocab=248320, layers=32), None
 
 
+def grids(program, image, file, work):
+    """No launch of a file that starts has more workgroups in y or z than the 16 bits that a card reads, so the encoder's limit is another in
+    copies of the program: the most that this file has, and one less"""
+    sys.path.append(os.path.join(ROOT, "tests", "exact", "gpu"))
+    from test_packregs import Program
+    p, runs = Program(program), []
+    at = p.at(p.syms["enc_grid_max"])
+    check("a launch may have 65,535 workgroups in y and z", struct.unpack_from("<I", p.b, at)[0] == 65535)
+    for less in (None, 0, 1):
+        other = program
+        if less is not None:
+            other = os.path.join(work, "tie-nv-limit")
+            with open(other, "wb") as f:
+                f.write(p.b[:at] + struct.pack("<I", most - less) + p.b[at + 4:])
+            os.chmod(other, 0o755)
+        gpu = Gpu(image)
+        rc, out, _ = engine(other, gpu, file, [5] * 40, 2, 512, work)
+        runs.append([l["grid"] for l in gpu.list])
+        if less is None:
+            most = max(max(g[1:]) for g in runs[0])
+        elif not less:
+            check("  where one may have the %d that a file asks for: the same launches" % most, rc == 0 and runs[1] == runs[0], (rc, out[-300:]))
+        else:
+            check("  where one may have %d: none has more, and the program says so" % (most - 1), rc != 0 and all(max(g[1:]) < most for g in runs[2]), (rc, out[-300:]))
+
+
 def launches(a, work):
     program, image = build(os.path.join(work, "b"))
     trace = tracer(a, work, True)
@@ -532,7 +801,7 @@ def launches(a, work):
                                 ("gpt-oss-e", "gptoss-e", ()), ("gpt-oss-q8", "gptoss-q8", ()),
                                 ("Qwen3.6", "qwen35moe", ()), ("Qwen3.6-256", "qwen35moe-f4", ()), ("Qwen3.6-Q4_K_M", "qwen35moe-q4", ()),
                                 ("Qwen4", "qwen4", ()), ("Lightning", "nemotronmoe", ()), ("Nano-4B", "nemotronh", ()),
-                                ("Gemma-4", "gemma4", ())):
+                                ("Gemma-4", "gemma4", ()), ("Gemma-4-Q4_K_M", "gemma4-q4", ())):
         if a.only and a.only != name:
             continue
         tape.model(family, os.path.join(work, name + ".gguf"), types)
@@ -550,16 +819,31 @@ def launches(a, work):
             one(name, program, image, trace, file, n, steps, context, work, tape.Trace, NEW)
         if name != "mixed":
             one(name, program, image, trace, file, n, steps, context, work, tape.Trace, FAST)
+    for name, n, steps, context in LONGER:
+        if a.only in (None, name):
+            one(name, program, image, trace, os.path.join(work, name + ".gguf"), n, steps, context, work, tape.Trace, LONG)
+    apart(a, program, image, trace, work)
     # a mixture starts only when it's asked for in its mode
     for name in ("gpt-oss", "Qwen3.6", "Qwen4", "Lightning", "Nano-4B", "Gemma-4"):
         if a.only and name != a.only:
             continue
         file, off = os.path.join(work, name + ".gguf"), {"TIE_EXACT": "1", "TIE_FAST": "1"}
+        ran = [m for m, k in (("exact", "sm120-exact-" + generator().exact_version()), ("fast", "sm120-fast"))
+               if generator().proofs(k)[1].get(("GB20B", dict(WORKERS)[name])) == []]
         for mode, how, asked in (("exact", EXACT, off), ("exact", EXACT, dict(off, TIE_FAST="t")), ("fast", FAST, off), ("fast", FAST, dict(off, TIE_EXACT="t"))):
+            if mode in ran:                             # (gpu/chips.tsv: a Spark has run it with today's kernels)
+                continue
             gpu = Gpu(image)
             rc, out, _ = engine(program, gpu, file, [5], 1, 512, work, more=how, asked=asked)
             check("%s, %s mode with %s: refused, nothing launched" % (name, mode, " and ".join("%s=%s" % x for x in asked.items())),
                   rc == 1 and not gpu.list and "no GPU of this kind has run this model yet" in out, (rc, len(gpu.list), out[-300:]))
+    # a file of a family that has no graph program here is refused by its name
+    if a.only in (None, "Phi-4-mini"):
+        file, gpu = os.path.join(work, "Phi-4-mini.gguf"), Gpu(image)
+        with open(file, "wb") as f:
+            f.write(gen_fam_gguf.build_phi3(np.random.default_rng(3)))
+        rc, out, _ = engine(program, gpu, file, [5], 1, 512, work)
+        check("Phi-4-mini: refused by its name, nothing launched", rc == 1 and not gpu.list and "does not serve architecture phi3" in out, (rc, len(gpu.list), out[-300:]))
     # fast mode by itself, chunks of every kind of end: it ends well (a chunk of one row takes a written token's kernels)
     for name in ("Q4_K_M", "Qwen3.5"):
         for n in (33, 512, 513, 1025) if a.only in (None, name) else ():
@@ -605,7 +889,7 @@ def launches(a, work):
     # a second conversation in one run starts where the first did
     gen = generator()
     version = gen.exact_version()
-    proofs = gen.proofs(version)[1]
+    proofs = gen.proofs("sm120-exact-" + version)[1]
     for family, name in (("qwen3", "Q4_K_M"), ("qwen35", "Qwen3.5")):
         if a.only and name != a.only:
             continue
@@ -637,6 +921,8 @@ def launches(a, work):
         rc, out, _ = engine(program, gpu, file, [5], 1, 4096, work, more=("-", "3", os.path.join(work, "profile")))
         check("%s: the clocked run's first launches copy 256 numbers, and nothing else is touched" % name,
               rc == 0 and not gpu.wrong and small.seen == 500 and small.right == 3, (rc, gpu.wrong, small.seen, small.right, out[-500:]))
+        if name == "Q4_K_M":
+            grids(program, image, file, work)
         if clean:
             check("%s: the second prompt finds its recurrent states zero" % name, clean.found == [True] * 8, clean.found)
 
@@ -662,6 +948,7 @@ class Copies:
         self.k = xtest.kernels('%include "exact_kernels.inc"\n%include "exact_tail.inc"\n')
 
     def work(self, m, l):
+        m.answer(l["const"])
         name = self.names[l["at"]]
         if name not in ("k_x_last", "k_x_copy") or self.seen == 500:
             return
@@ -687,6 +974,7 @@ class Recurrent:
         gpu.work = self.work
 
     def work(self, m, l):
+        m.answer(l["const"])
         name = self.names[l["at"]]
         at = {"k_x_cstate35": (0x170, 0x190, 12), "k_x_delta35": (0x188, 0x19C, 128 * 128 * 4)}.get(name)
         if at:                                      # state, its rows (a value head's: 128 x 128), a row's bytes
@@ -697,7 +985,7 @@ class Recurrent:
 
 
 def generator():
-    """gpu/arm64/gen.py (there is another gen.py beside the model)"""
+    """gpu/arm64/gen.py (under a name of its own)"""
     spec = importlib.util.spec_from_file_location("arm64_gen", os.path.join(ROOT, "gpu", "arm64", "gen.py"))
     gen = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(gen)
@@ -729,8 +1017,16 @@ def f16p(xemu):
         return xemu.assemble(f.read().replace('%include "sass_sm86.inc"\n', ""))[0]
 
 
-def emulator():
-    """-> work() for Gpu: the sm_86 form of each kernel, by name, on the SASS emulator.  A matrix's groups are
+def after(m, l):
+    """k_x_attn35_c, _cl: where the keys and values of the positions behind its token's lie, up to the end of a tile of 32: (address, bytes)"""
+    c = l["const"]
+    keys, values, state = struct.unpack_from("<3Q", c, 0x170)
+    n, stride, same = struct.unpack("<I", m.rd(state + 20, 4))[0] + 1, *(struct.unpack_from("<I", c, at)[0] for at in (0x190, 0x1b4))
+    return [(va + head * stride + 1024 * n, 1024 * (-n % 32)) for va in (keys, values) for head in {x & ~same for x in range(l["grid"][0])} if n % 32]
+
+
+def emulator(wrote=None):
+    """-> work() for Gpu, which puts (address, bytes) of each write of this process into `wrote`: the sm_86 form of each kernel, by name, on the SASS emulator.  A matrix's groups are
     shared out over this machine's cores."""
     sys.path.insert(0, os.path.join(ROOT, "scripts", "gpu", "xemu"))
     import replay
@@ -750,13 +1046,19 @@ def emulator():
 
     class Mem(xemu.Memory):                         # the model's, which refuses an address that nothing is mapped at
         def __init__(self, m):
-            self.m = m
+            self.m, self.on = m, (set(), set()) if m.touch else None
 
         def read(self, va, n):
+            if self.on:
+                self.on[0].update(range(int(va) >> 6, int(va) + n + 63 >> 6))
             return bytes(self.m.rd(va, n))
 
         def write(self, va, data):
             self.m.wr(va, data)
+            if self.on:
+                self.on[1].update(range(int(va) >> 6, int(va) + len(data) + 63 >> 6))
+            if wrote is not None:
+                wrote.append((int(va), len(data)))
 
     def work(m, l):
         name = l["name"] = name_at[l["at"]]
@@ -770,7 +1072,7 @@ def emulator():
             if s not in images:
                 code, syms = replay.delta_chunks()
                 images[s] = xemu.Kernels(code[syms[name[4:]]:], {})
-        elif name.startswith("k_fx_"):              # fast mode's own for a mixture's experts: in no sm_86 build
+        elif name.startswith("k_fx_") or a is None and name.startswith(("k_x_ge_", "k_x_gate_", "k_x_quant_l")):     # a mixture's own: in no sm_86 build
             s, e = "k_fx", None
             if s not in images:
                 images[s] = replay.fast_experts()
@@ -794,12 +1096,25 @@ def emulator():
             p = next(p for p in seg if p[0] == 1 and p[3] <= s < p[3] + p[5])
             images[s] = xemu.Kernels(elf[p[2] + s - p[3]:p[2] + e - p[3]], {})
         k, grid, t0 = images[s], l["grid"], time.time()
-        k.syms = {"e": a - s if e else fx.get(name, 0)}
+        k.syms = {"e": a - s if e else fx.get(name, 0) if s == "k_fx" else 0}
         ctas = [(x, y, z) for z in range(grid[2]) for y in range(grid[1]) for x in range(grid[0])]
-        n = os.cpu_count() if name.startswith(("k_x_mv_", "k_x_mm_", "k_x_cv_", "k_x_gr_", "k_x_gs_", "k_fx_", "k_x_ip_", "k_matvec_", "k_gemm_", "k_kq", "q35_k_gem", "q35_k_matvec_", "k_att", "q35_k_delta_chunk_")) and len(ctas) > 16 else 1
+        n = int(os.environ.get("JOBS") or os.cpu_count()) if name.startswith(("k_x_mv_", "k_x_mm_", "k_x_cv_", "k_x_gr_", "k_x_ge_", "k_x_gs_", "k_fx_", "k_x_ip_", "k_matvec_", "k_gemm_", "k_kq", "q35_k_gem", "q35_k_matvec_", "k_att", "q35_k_delta_chunk_")) and len(ctas) > 16 else 1
+
+        # One token's attention computes a tile's 32 scores (exact_attn35b.inc) and leaves those of later positions out: it reads keys there, which the next
+        # token of a pass may be writing.  They are no number here while it runs, so if one of them counted, the scores would show it
+        later = [(at, m.rd(at, size)) for at, size in after(m, l)] if m.touch and name.startswith("k_x_attn35_c") else []
+        for at_, was in later:
+            m.wr(at_, b"\xff" * len(was))
 
         def some(c):
-            k.launch("e", grid, l["block"][0], bytes(l["const"][0x160:0x300]), Mem(m), shmem=max(l["shared"], 0x400), ctas=c, audit=False)
+            mem = Mem(m)
+            k.launch("e", grid, l["block"][0], bytes(l["const"][0x160:0x300]), mem, shmem=max(l["shared"], 0x400), ctas=c, audit=False)
+            if m.touch:
+                for at_, was in later:
+                    mem.on[0].difference_update(range(at_ >> 6, at_ + len(was) >> 6))
+                with open(m.touch, "ab") as f:
+                    f.write(b"".join(struct.pack("<3I%dQ" % len(s), m.launches, kind, len(s), *s) for kind, s in enumerate(mem.on)))
+                    f.flush()
         pids = []
         for i in range(1, n):                       # (the model's memory is a file that they share)
             pid = os.fork()
@@ -813,8 +1128,29 @@ def emulator():
         some(ctas[::n])
         if any(os.waitpid(p, 0)[1] for p in pids):
             raise Wrong("launch %d, %s: the emulator stopped" % (m.launches, name))
+        for at_, was in later:
+            m.wr(at_, was)
         print("  %3d %-16s %s x %d  %.1f s" % (m.launches, name, "x".join(map(str, grid)), l["block"][0], time.time() - t0), flush=True)
+    work.computes = True
     return work
+
+
+def wider(path, n):
+    """Qwen4's small file attends 64 positions, and this engine's context ends there: n of them"""
+    key = b"qwen4exp.attention.indexer.top_k" + struct.pack("<I", 4)
+    with open(path, "r+b") as f:
+        at = f.read(1 << 24).index(key + struct.pack("<I", 64)) + len(key)
+        f.seek(at)
+        f.write(struct.pack("<I", n))
+
+
+def cases(a, table):
+    """The table's rows that were asked for; with --prompt each file once, and a prompt of so many tokens"""
+    seen = set()
+    for name, family, types, prompt, steps in table:
+        if a.only in (None, name) and not (a.prompt and name in seen):
+            seen.add(name)
+            yield (name, family, types, a.prompt, 1) if a.prompt else (name, family, types, prompt, steps)
 
 
 def whole(a, work):
@@ -824,25 +1160,33 @@ def whole(a, work):
     # the CPU engine shows all scores after a prompt only: after a written token they can be compared where no layer has Q6_K
     q4, q8 = tape.g.T_Q4_K, tape.g.T_Q8_0
     plain = {"blk.0.attn_v.weight": q4, "blk.0.ffn_down.weight": q8}
-    for name, family, types, prompt, steps in (("Q4_K_M", "qwen3", (), 9, 3), ("no Q6_K in the layers", "qwen3", plain, 40, 2),
-                                               ("Qwen3.5", "qwen35", (), 9, 3), ("gpt-oss", "gptoss", (), 9, 3), ("gpt-oss", "gptoss", (), 40, 2),
+    for name, family, types, prompt, steps in cases(a, (("Q4_K_M", "qwen3", (), 9, 3), ("no Q6_K in the layers", "qwen3", plain, 40, 2),
+                                               ("Qwen3.5", "qwen35", (), 9, 3), ("Qwen3.5-Q8_0", "qwen35-q8", (), 9, 3), ("Qwen3.5-Q8_0", "qwen35-q8", (), 40, 2), ("gpt-oss", "gptoss", (), 9, 3), ("gpt-oss", "gptoss", (), 40, 2),
                                                ("gpt-oss-e", "gptoss-e", (), 21, 3), ("gpt-oss-q8", "gptoss-q8", (), 9, 3), ("Qwen3.6", "qwen35moe", (), 9, 3), ("Qwen3.6", "qwen35moe", (), 40, 2),
                                                ("Qwen3.6-Q4_K_M", "qwen35moe-q4", (), 33, 2),
                                                ("Qwen4", "qwen4", (), 9, 3), ("Qwen4", "qwen4", (), 33, 2),
                                                ("Lightning", "nemotronmoe", (), 9, 3), ("Lightning", "nemotronmoe", (), 40, 2),
                                                ("Lightning-ahead", "nemotronmoe", (), 40, 2),       # (its experts' rows fetched ahead: HOW_AHEAD)
                                                ("Nano-4B", "nemotronh", (), 9, 3), ("Nano-4B", "nemotronh", (), 40, 2),
-                                               ("Gemma-4", "gemma4", (), 9, 3), ("Gemma-4", "gemma4", (), 40, 2)):
-        if a.only and name != a.only:
-            continue
+                                               ("Gemma-4", "gemma4", (), 9, 3), ("Gemma-4", "gemma4", (), 40, 2),
+                                               ("Gemma-4-Q4_K_M", "gemma4-q4", (), 9, 3), ("Gemma-4-Q4_K_M", "gemma4-q4", (), 40, 2))):
         file = os.path.join(work, "model.gguf")
         tape.model(family, file, types)
+        if a.prompt:
+            longer(file, 4096)
+            if family == "qwen4":
+                wider(file, 2048)
         table = ["--ple", file + ".ple"] if family == "qwen4" else []
         cpu_engine = a.cpu and a.cpu + ("-qwen35" if family.startswith(("qwen35", "qwen4")) and not NATIVE else "")     # (ARM64's one engine has both)
         ids = [(i * 79 + 13) % 1000 for i in range(prompt)]
         gpu = Gpu(image, emulator())
+        gpu.last_first = a.last_first
         t0 = time.time()
-        rc, out, scores = engine(program, gpu, file, ids, steps, 4096, work, None, more=("-", str(35 + 256)) if name == "Lightning-ahead" else ())
+        rc, out, scores = engine(program, gpu, file, ids, steps, 4096, work, None, more=("-", str(35 + 256)) if name == "Lightning-ahead" else ("-", a.how) if a.prompt else ("-", str(35 + a.more)) if a.more else ())
+        if steps > 1:
+            newer(name, gpu, False)
+        if prompt >= 16 and not (a.prompt and int(a.how) & BEFORE):
+            tiled(name, gpu)
         print(out)
         if family == "nemotronmoe" and prompt >= 16:
             ahead = [any(l["const"][0x1d4:0x1e4]) for l in gpu.list if l.get("name") == "k_x_gd_q40"]
@@ -852,7 +1196,7 @@ def whole(a, work):
         got = [int(x) for x in re.search(r", tokens(.*)", out).group(1).split()] if ", tokens" in out else []
         n = len(scores) // steps
         for k in range(steps if a.cpu and n else 0):
-            if k == 0 or types or family != "qwen3":     # (the others read one kind of rows for both)
+            if k == 0 or types or family not in ("qwen3", "gemma4-q4"):     # (the others read one kind of rows for both)
                 f = os.path.join(work, "cpu.f32")
                 subprocess.run([cpu_engine, "-m", file, "-c", "4096", "--tokens", ",".join(map(str, ids + got[:k])), "-n", "1", "--exact",
                                 "--dump-logits", f, *table], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -881,12 +1225,36 @@ def whole(a, work):
         check("scores that are no numbers: no token, and the program says so", rc == 1 and "there is no token" in out and "answer 1" not in out, (rc, out[-400:]))
 
 
+BEFORE = 512 | 8                        # HOW_BEFORE, HOW_NEW: none of what a card takes by itself
+
+
+def newer(name, gpu, fast):
+    """The programs that a written token's matrices and router run on with Qwen's mixtures (the gate's is for rows of 2,048 values: shape), and two
+    branches a layer side by side (with --last-first the second goes first)"""
+    if not name.startswith(("Qwen3.6", "Qwen4")):
+        return
+    n = {l.get("name") for l in gpu.list}
+    want = {"k_x_rdots_1"} | ({"k_fx_ge_iq4xs" if fast else "k_x_ge_iq4xs"} if name == "Qwen4" else {"k_x_ge_q4kg"}) | ({"k_x_ge_q80"} if name != "Qwen3.6-Q4_K_M" else set())    # (its other matrices aren't in Q8_0)
+    check("%s: a written token on its newer programs, %d times two branches side by side" % (name, gpu.forks), want <= n and gpu.forks, (sorted(want - n), sorted(n)))
+
+
+def tiled(name, gpu):
+    """The programs of a prompt's chunk with Qwen's mixtures: its router, its F32 alpha and beta and its 8-bit rows on the kernels that read a row once,
+    and none on the older ones"""
+    if not name.startswith(("Qwen3.6", "Qwen4")):
+        return
+    n = {l.get("name") for l in gpu.list}
+    want, old = {"k_x_rdots_c", "k_x_quant_l"}, {"k_x_rdots", "k_x_quant", "k_x_dot_f32f", "k_x_dot_f32g"}
+    check("%s: a prompt's router, alpha, beta and 8-bit rows on the newer programs" % name, want <= n, (sorted(want - n), sorted(n & old)))
+
+
 KEPT = {"k_x_cvf_q5kg", "k_x_cvf_q6kg", "k_x_cvg_iq4xs"}
 
 
 def keep(a, work):
-    """The experts' converted rows kept beside the model (HOW_KEEP): a prompt read twice gives the scores it
-    gives without them, bit by bit, both times (Qwen4 in exact mode alone: its small file takes long); each matrix is converted once, whole; without the memory for them nothing is kept"""
+    """The experts' converted rows kept beside the model: a prompt read twice gives the scores it gives without them, bit by bit, both times (Qwen4 in exact mode alone: its
+    small file takes long), and each matrix that is kept is converted once, whole; without the memory for them nothing is kept.  Exact mode is asked for it (HOW_KEEP).  Fast mode does
+    it by itself with the Q6_K ones; the others it reads as they are, but for so short a prompt it converts them each time"""
     program, image = build(os.path.join(work, "b"))
     for name, family, prompt, modes in (("Qwen3.6", "qwen35moe", 40, 2), ("Qwen4", "qwen4", 33, 1)):
         if a.only and name != a.only:
@@ -894,20 +1262,24 @@ def keep(a, work):
         file = os.path.join(work, "model.gguf")
         tape.model(family, file, ())
         ids = [(i * 79 + 13) % 1000 for i in range(prompt)]
-        for mode, how in (("exact", 35), ("fast", 51))[:modes]:
+        for mode, how, runs, stay in (("exact", 35, (("as it was", 0, 100, 1), ("kept", 4096, 100, 2), ("no memory for them", 4096, 16, 1)), KEPT),
+                                      ("fast", 51, (("no memory for them", 0, 16, 1), ("kept", 0, 100, 2)), {"k_x_cvf_q6kg"}))[:modes]:
             got = {}
-            for what, more, free, times in (("as it was", 0, 100, 1), ("kept", 4096, 100, 2), ("no memory for them", 4096, 16, 1)):
-                gpu = Gpu(image, emulator() if free > 16 else None)
+            for what, more, free, times in runs:
+                gpu = Gpu(image, emulator() if what != "no memory for them" or mode == "fast" else None)
                 if free <= 16:
                     gpu.free_kib = free << 20
                 rc, out, scores = engine(program, gpu, file, ids, 1, 1024, work, None, times=times, more=("-", str(how + more)))
-                cv = [l for l in gpu.list if kernel_names()[l["at"]] in KEPT]
-                got[what] = scores, sum(l["grid"][0] for l in cv), len(cv), out
+                made = collections.Counter()
+                for l in gpu.list:
+                    if kernel_names()[l["at"]] in KEPT:
+                        made[kernel_names()[l["at"]]] += l["grid"][0]
+                got[what] = scores, made, "kept beside the model" in out
                 check("%s, %s mode, the experts' rows %s: the program ends well" % (name, mode, what), rc == 0 and not gpu.wrong, (rc, gpu.wrong, out[-400:]))
-            was, kept, none = got["as it was"], got["kept"], got["no memory for them"]
+            was, kept, none = got[runs[0][0]], got["kept"], got["no memory for them"]
             check("    the same scores, both times", was[0] and was[0] * 2 == kept[0], (len(was[0]), len(kept[0])))
-            check("    converted once, not twice", kept[1] == was[1] > 0 and "kept beside the model" in kept[3], (was[1:3], kept[1:3], kept[3][-300:]))
-            check("    without the memory for them: as it was", none[1:3] == was[1:3] and "kept beside the model" not in none[3], (was[1:3], none[1:3]))
+            check("    converted once, not twice", kept[2] and any(was[1][k] for k in stay) and kept[1] == {k: n * (1 if k in stay else 2) for k, n in was[1].items()}, (was[1], kept[1:]))
+            check("    without the memory for them: as it was", none[1:] == (was[1], False), (was[1], none[1:]))
 
 
 def fast(a, work):
@@ -919,25 +1291,36 @@ def fast(a, work):
     import numpy as np
     program, image = build(os.path.join(work, "b"))
     q4 = tape.g.T_Q4_K
-    for name, family, types, prompt, steps in (("Qwen3", "qwen3", {"blk.0.attn_v.weight": q4, "blk.0.ffn_down.weight": q4}, 9, 3),
+    for name, family, types, prompt, steps in cases(a, (("Qwen3", "qwen3", {"blk.0.attn_v.weight": q4, "blk.0.ffn_down.weight": q4}, 9, 3),
                                                ("Qwen3", "qwen3", (), 40, 1), ("Qwen3", "qwen3", (), 100, 1),
                                                ("Qwen3.5", "qwen35", (), 9, 3), ("Qwen3.5", "qwen35", (), 32, 2), ("Qwen3.5", "qwen35", (), 41, 2),
+                                               ("Qwen3.5-Q8_0", "qwen35-q8", (), 9, 3), ("Qwen3.5-Q8_0", "qwen35-q8", (), 41, 2),
                                                ("gpt-oss", "gptoss", (), 9, 3), ("gpt-oss", "gptoss", (), 40, 2), ("gpt-oss", "gptoss", (), 130, 1), ("gpt-oss-e", "gptoss-e", (), 21, 3),
                                                ("gpt-oss-q8", "gptoss-q8", (), 9, 3), ("gpt-oss-q8", "gptoss-q8", (), 130, 1), ("Qwen3.6", "qwen35moe", (), 9, 3),
                                                ("Qwen3.6", "qwen35moe", (), 41, 2), ("Qwen3.6-Q4_K_M", "qwen35moe-q4", (), 33, 3), ("Qwen3.6", "qwen35moe", (), 130, 1), ("Qwen3.6-Q4_K_M", "qwen35moe-q4", (), 130, 1),
                                                ("Qwen4", "qwen4", (), 9, 3), ("Qwen4", "qwen4", (), 41, 2),
                                                ("Lightning", "nemotronmoe", (), 9, 3), ("Lightning", "nemotronmoe", (), 41, 2),
                                                ("Nano-4B", "nemotronh", (), 9, 3), ("Nano-4B", "nemotronh", (), 41, 2),
-                                               ("Gemma-4", "gemma4", (), 9, 3), ("Gemma-4", "gemma4", (), 41, 2), ("Gemma-4", "gemma4", (), 130, 1)):
-        if a.only and name != a.only:
-            continue
+                                               ("Gemma-4", "gemma4", (), 9, 3), ("Gemma-4", "gemma4", (), 41, 2), ("Gemma-4", "gemma4", (), 130, 1),
+                                               ("Gemma-4-Q4_K_M", "gemma4-q4", (), 3, 1), ("Gemma-4-Q4_K_M", "gemma4-q4", (), 40, 1))):
         file = os.path.join(work, "model.gguf")
         tape.model(family, file, types)
+        if a.prompt:
+            longer(file, 4096)
+            if family == "qwen4":
+                wider(file, 2048)
         table = ["--ple", file + ".ple"] if family == "qwen4" else []
         cpu_engine = a.cpu + ("-qwen35" if family.startswith(("qwen35", "qwen4")) and not NATIVE else "")
-        ids = [(i * 79 + 13) % 1000 for i in range(prompt)]
+        # (Gemma's in Q4_K and Q6_K: scripts/gpu/test_fast_prompts.sh's prompt.  With the other one both engines are KL 7e-3 to 9e-3 off: so small a mixture takes
+        # another expert for a rounding, and a third of its answer is that expert's)
+        ids = [30 + 27 * i % 980 if family == "gemma4-q4" else (i * 79 + 13) % 1000 for i in range(prompt)]
         gpu = Gpu(image, emulator())
-        rc, out, scores = engine(program, gpu, file, ids, steps, 4096, work, None, more=("-", a.how))
+        gpu.last_first = a.last_first
+        rc, out, scores = engine(program, gpu, file, ids, steps, 4096, work, None, more=("-", str(int(a.how) + a.more)))
+        if steps > 1 and not int(a.how) & BEFORE:
+            newer(name, gpu, True)
+        if prompt >= 16 and not int(a.how) & BEFORE:
+            tiled(name, gpu)
         got = [int(x) for x in re.search(r", tokens(.*)", out).group(1).split()] if ", tokens" in out else []
         check("%s, fast mode, %d tokens read: %d launches, the program ends well" % (name, prompt, gpu.launches), rc == 0 and not gpu.wrong and len(got) == steps,
               (rc, gpu.wrong, out[-500:]))
@@ -966,6 +1349,178 @@ def fast(a, work):
             check("%s, fast mode, %d tokens read, %d written: %.1e of the spread from exact mode's scores (the CPU engine's fast mode %.1e), KL %.1e, first choice %d (%d)" % (
                 name, prompt, k, e, own, float((p * np.log(p / q)).sum()), x.argmax(), y.argmax()),
                 bool(np.isfinite(x).all()) and e <= lim and y.max() - y[x.argmax()] <= lim * spread, "at most %.1e" % lim)
+
+
+def planted(work, nth, prompt, row, value, width):
+    """work() for Gpu, and behind the nth embedding (0: the prompt's) that value in that row of what it wrote"""
+    seen = []
+
+    def run(m, l):
+        import numpy as np
+        work(m, l)
+        if "embed" not in l["name"]:
+            return
+        seen.append(l["name"])
+        if len(seen) != nth + 1:
+            return
+        n = prompt if nth == 0 else 1
+        for off in (0x160, 0x168, 0x170):           # its output: the one argument with rows of numbers like these
+            va, = struct.unpack_from("<Q", l["const"], off)
+            try:
+                x = np.frombuffer(bytes(m.rd(va, n * width * 4)), np.float32)
+            except Exception:                       # (the model says so in its own way when nothing is mapped there)
+                continue
+            if np.isfinite(x).all() and 1e-6 < np.abs(x).max() < 1e6 and (np.abs(x) > 1e-9).mean() > .9:
+                m.wr(va + (row * width + 7) * 4, struct.pack("<f", value))
+                run.done = True
+                return
+    run.done, run.computes = False, True
+    return run
+
+
+def lost(a, work):
+    """A prompt's row that isn't finite ends the request in every family (prog_nv.inc, finite), also one that is not the last, which the 8-bit
+    rows would hide.  And one of a written token: its scores aren't finite, or are all one number (prog_nv.inc, out_token)"""
+    import numpy as np
+    program, image = build(os.path.join(work, "b"))
+    fast_, exact = ("-", a.how), ()
+    for name, family, _, how, rows in cases(a, [(n, f, (), h, r) for n, f in (("Qwen3", "qwen3"), ("Qwen3.5", "qwen35"), ("gpt-oss", "gptoss"), ("Qwen3.6", "qwen35moe"), ("Qwen4", "qwen4"),
+                                                                              ("Lightning", "nemotronmoe"), ("Nano-4B", "nemotronh"), ("Gemma-4", "gemma4"))
+                                                for h, r in ((fast_, ((20, math.inf), (39, math.nan))), (exact, ((20, math.nan),)))]):
+        file = os.path.join(work, "model.gguf")
+        tape.model(family, file, ())
+        with open(file, "rb") as f:
+            width, = struct.unpack("<I", re.search(rb"\.embedding_length\x04\0\0\0(....)", f.read(1 << 24), re.S).group(1))
+        ids, mode = [(i * 79 + 13) % 1000 for i in range(40)], "fast" if how else "exact"
+        for row, value in rows:
+            p = planted(emulator(), 0, len(ids), row, value, width)
+            rc, out, _ = engine(program, Gpu(image, p), file, ids, 2, 4096, work, None, more=how)
+            check("%s, %s mode: %s in row %d of 40: no token, and the program says so" % (name, mode, value, row), p.done and rc == 1 and "there is no token" in out and "answer 1" not in out,
+                  (p.done, rc, out[-300:]))
+        if name == "Qwen3":                         # a look that is in the graph and doesn't run: its word still says so
+            does, names = emulator(), kernel_names()
+            rc, out, _ = engine(program, Gpu(image, lambda m, l: names[l["at"]] == "k_x_fin" or does(m, l)), file, ids, 2, 4096, work, None, more=how)
+            check("%s, %s mode: the look at a prompt's rows doesn't run: no token, and the program says so" % (name, mode), rc == 1 and "nobody had written its result" in out and "answer 1" not in out,
+                  (rc, out[-300:]))
+        if name == "Qwen3" and how:                 # the switch: a card whose line in look_cards.inc says 0 has no look, unless HOW asks
+            with open(os.path.join(ROOT, "gpu", "bm", "runtime", "ops", "look_cards.inc")) as f:
+                has = re.search(r"^    dd 'sm12', 48, ([01])", f.read(), re.M)[1] == "1"
+            for look in (0, LOOK):
+                gpu = Gpu(image)
+                rc, out, _ = engine(program, gpu, file, ids, 1, 4096, work, None, more=how, look=look)
+                looks = sum(kernel_names()[l["at"]] == "k_x_fin" for l in gpu.list)
+                check("%s: %d looks at a prompt's rows%s" % (name, looks, ", asked for by HOW" if look else ", as a DGX Spark starts by itself"), looks == (1 if look or has else 0) and
+                      re.findall(r"^looked at: (\d+) ", out, re.M) == [str(looks)][:looks], (rc, looks, out[-300:]))
+        p = planted(emulator(), 1, len(ids), 0, math.nan, width)
+        rc, out, scores = engine(program, Gpu(image, p), file, ids[:9], 2, 4096, work, None, more=how)
+        check("%s, %s mode: %s in a written token's row: no token" % (name, mode, math.nan), p.done and rc == 1 and "there is no token" in out,
+              (p.done, rc, np.frombuffer(scores, np.float32)[-4:], out[-300:]))
+
+
+class Filled(Gpu):
+    """Gpu, and before embedding number `nth` (from 1; the prompts' and the written tokens' are counted; 0: never) whatever the launches of the prompts so far wrote into the
+    GPU's own memory gets another pattern: scratch, caches, states.  What was there before the first prompt (the kernels, the weights, tables) stays"""
+
+    def __init__(self, image, work, nth):
+        self.nth, self.embeds, self.was, self.filled = nth, 0, None, 0
+        super().__init__(image, self.look)
+        self.under, self.idle = work, False
+
+    def places(self):
+        for base in self.own:
+            n, at = self.gpu_maps[base]
+            yield base, np.frombuffer(self.mem.map, np.uint8, n, at)
+
+    def look(self, m, l):
+        name = kernel_names()[l["at"]]
+        if "embed" in name and "cv" not in name:
+            self.embeds += 1
+            if self.nth and self.embeds == 1:
+                self.was = {base: b.copy() for base, b in self.places()}
+            elif self.embeds == self.nth:
+                for base, b in self.places():
+                    old = self.was.get(base)
+                    changed = np.flatnonzero(b != old) if old is not None else np.arange(len(b))
+                    lines = np.unique(changed >> 8)     # (whole lines of 256 bytes: a number that happens to be what was there was written, too)
+                    for x in lines:
+                        b[x << 8:(x + 1) << 8] = 0xFF
+                    self.filled += len(lines) << 8
+                self.was = None
+        self.under(m, l)
+
+
+def left(a, work):
+    """A conversation behind another one that is longer, and whose every trace on the GPU is overwritten when it begins: its scores are those that it has as the
+    program's first one, bit by bit, for every family, in exact mode and in fast mode (Qwen4 in exact mode alone: its small file takes long to load)"""
+    program, image = build(os.path.join(work, "b"))
+    for name, family, _, how, _ in cases(a, [(n, f, (), h, 1) for n, f in (("Qwen3", "qwen3"), ("Qwen3.5", "qwen35"), ("gpt-oss", "gptoss"), ("Qwen3.6", "qwen35moe"), ("Qwen4", "qwen4"),
+                                                                          ("Lightning", "nemotronmoe"), ("Nano-4B", "nemotronh"), ("Gemma-4", "gemma4"))
+                                             for h in ((), ("-", a.how))[:1 if n == "Qwen4" else 2]]):
+        file, mode = os.path.join(work, "model.gguf"), "fast" if how else "exact"
+        tape.model(family, file, ())
+        one, two = [(i * 53 + 7) % 1000 for i in range(40)], [(i * 79 + 13) % 1000 for i in range(21)]
+        got = []
+        for what, prompts, nth in (("alone", [two], 0), ("behind another one", [one, two], 3)):         # (two tokens are written: the third embedding is the second prompt's)
+            gpu = Filled(image, emulator(), nth)
+            rc, out, scores = engine(program, gpu, file, prompts, 2, 1024, work, None, more=how)
+            check("%s, %s mode, %s: the program ends well" % (name, mode, what), rc == 0 and not gpu.wrong and gpu.embeds == 2 * len(prompts), (rc, gpu.wrong, gpu.embeds, out[-400:]))
+            got.append(np.frombuffer(scores, np.uint32))
+        x, y = got[0], got[1][-len(got[0]):]
+        check("%s, %s mode: %d scores behind another conversation, %d bytes of it overwritten" % (name, mode, len(x), gpu.filled),
+              len(x) and len(got[1]) == 2 * len(x) and (x == y).all() and gpu.filled, (len(x), len(got[1]), int((x != y).sum()) if len(x) == len(y) else -1))
+
+
+def sums(a, work):
+    """A product with a Q4_K or Q5_K matrix is d * sum(codes * weights) - min * s: s has to be the sum of the same rounded codes, and both from one launch
+    (tests/exact/gpu/test_code_sums.py has the kernels; here are this engine's own launches of them, in fast mode).  Each kernel of the pack's rows
+    that gives such codes runs, its sums are its codes' bit for bit, and whoever is given the codes is given the sums that the same launch wrote"""
+    sys.path.insert(0, os.path.join(ROOT, "tests", "exact", "gpu"))
+    import test_code_sums
+    program, image = build(os.path.join(work, "b"))
+    with open(os.path.join(ROOT, "gpu", "arm64", "rows120.s")) as f:
+        rows = re.findall(r"\.word +\d+, \w+, \w+, (\w+),.*\n +\.quad +KO_(\w+)", f.read())
+    makers = {k for fmt, k in rows if int(fmt, 0) & 0x22}            # (FMT_Q8_1, and the place for a call beside it)
+    names, ran = kernel_names(), collections.Counter()
+
+    class Mem:
+        def __init__(self, gpu):
+            self.gpu = gpu
+
+        def get(self, va, kind, n):
+            return np.frombuffer(bytes(self.gpu.rd(int(va), n * np.dtype(kind).itemsize)), kind)
+    for name, family, types, prompt, steps in cases(a, (("Qwen3", "qwen3", {"blk.0.attn_v.weight": tape.g.T_Q4_K, "blk.0.ffn_down.weight": tape.g.T_Q4_K}, 9, 3),
+                                                        ("Qwen3.5", "qwen35", (), 9, 3), ("Qwen3.5, its own kernels", "qwen35-1024", (), 9, 3))):
+        file = os.path.join(work, "model.gguf")
+        tape.model(family, file, types)
+        wrote, place, wrong, readers = [], {}, [], collections.Counter()
+        under = emulator(wrote)
+
+        def work_(m, l):
+            wrote.clear()
+            name = names[l["at"]]
+            at = [v for v, in struct.iter_unpack("<Q", l["const"][0x160:0x300])]
+            if name not in makers:
+                for codes, (row, who) in place.items():
+                    if codes in at:
+                        readers[name] += 1
+                        if row not in at:
+                            wrong.append("launch %d, %s: the codes of launch %d, and not its sums" % (m.launches, name, who))
+            under(m, l)
+            if name in makers:
+                best = test_code_sums.rows_in(Mem(m), np.unique([(v >> 2) + i for v, n in wrote for i in range((n + 3) // 4)]))
+                ran[name] += 1
+                if best is None or best[0]:
+                    wrong.append("launch %d, %s: %s" % (m.launches, name, "no codes with their sums" if best is None else "the sums are up to %.1e of a block's largest value off" % best[0]))
+                else:
+                    place[best[2]] = best[3], m.launches
+        work_.computes = True
+        gpu = Gpu(image, work_)
+        rc, out, _ = engine(program, gpu, file, [(i * 79 + 13) % 1000 for i in range(prompt)], steps, 4096, work, None, more=("-", "59" if "own" in name else a.how))
+        check("%s, fast mode: %d launches, the program ends well" % (name, gpu.launches), rc == 0 and not gpu.wrong, (rc, gpu.wrong, out[-400:]))
+        check("%s: each sum beside a row's codes is the codes' own, and %d launches (%s) are given the two of one launch" % (name, sum(readers.values()), ", ".join(sorted(readers))),
+              not wrong and readers, wrong[:3] or "nobody reads such a row")
+    if not a.only:
+        check("every kernel of the pack that gives such codes ran: %s" % ", ".join("%s %d times" % (k, ran[k]) for k in sorted(makers)), makers and all(ran[k] for k in makers))
 
 
 def dense_rows(w, block, stride):
@@ -1025,7 +1580,7 @@ def turned(a, work):
             got.append(bytes(mem.read(0x30000000, tokens * rows * 4)))
         if dense:
             p, q = (struct.unpack("<%df" % (tokens * rows), b) for b in got)
-            off = max(abs(u - v) for u, v in zip(p, q)) / (max(p) - min(p))
+            off = max(abs(u - v) for u, v in zip(p, q)) / (max(p) - min(p)) if all(map(math.isfinite, p + q)) else math.inf
             check("%s from k_f16p's rows: %d numbers, %.1e of their spread from %s's" % (dense, tokens * rows, off, name), off < 1e-3 and max(p) > min(p))
             continue
         check("%s with x and y in each other's place: the same %d numbers" % (name, tokens * rows), got[0] == got[1] and len(set(got[0][::4])) > 9 and
@@ -1035,6 +1590,7 @@ def turned(a, work):
 
 def deltas(xemu, o, rnd):
     """A prompt's delta rule 32 tokens at a time (fast.s, delta_wy) against a token at a time: outputs and states"""
+    import replay               # (beside xemu, whose folder turned() has put on the path)
     code, syms = replay.delta_chunks()
     keys, heads = 2, 4
     for tokens in (41, 160):
@@ -1058,17 +1614,325 @@ def deltas(xemu, o, rnd):
                 xemu.Kernels(one_kernel(o, "q35_k_delta128_prefill"), {"e": 0}).launch(
                     "e", (heads * 4, 1, 1), 128, struct.pack("<7QIIII", *at[:7], keys, heads, heads * 128, tokens), mem, audit=False)
             got.append([struct.unpack("<%df" % (n_ // 4), mem.read(va, n_)) for va, n_ in ((at[5], heads << 16), (at[6], tokens * heads * 512))])
-        off = [max(abs(a - b) for a, b in zip(*x)) / max(map(abs, x[0])) for x in zip(*got)]
+        off = [max(abs(a - b) for a, b in zip(*x)) / max(map(abs, x[0])) if all(map(math.isfinite, x[0] + x[1])) else math.inf for x in zip(*got)]
         check("the delta rule for 32 tokens at a time, %d tokens: the state %.1e and the outputs %.1e off a token's at a time" % (tokens, *off), max(off) < 5e-3 and any(got[1][1]))
+
+
+WORKERS = (("Q4_K_M", "qwen3"), ("Qwen3.5", "qwen35"), ("gpt-oss", "gptoss"), ("Qwen3.6", "qwen35moe"), ("Qwen4", "qwen4"), ("Lightning", "nemotronmoe"),
+           ("Nano-4B", "nemotronh"), ("Gemma-4", "gemma4"))
+
+
+def worker(a, work):
+    """The same requests to tie-nv's worker, its kernels on the SASS emulator, and to the CPU engine's: every frame but READY is the
+    same, and so are DONE's counts (its times aren't)"""
+    sys.path.insert(0, os.path.join(ROOT, "aarch64", "tests"))
+    import worker_test as W
+    env = dict(os.environ, SPARK_BUILD=os.path.join(work, "b"), SPARK_GPU="emulated", **ASKED)
+    subprocess.run([sys.executable, os.path.join(HERE, "spark.py"), "--build"], check=True, env=env, stdout=subprocess.DEVNULL)
+    ids = lambda n, k=79: [(i * k + 13) % 1000 for i in range(n)]
+    owner = lambda n, last: W.generate_payload([W.seg_tokens(ids(n) + last)], max_tokens=1, top_n=20, flags=W.F_RESET | W.F_LOGPROBS | 128) + b"M" * 32
+    asks = (("greedy, three tokens", W.T_GENERATE, W.generate_payload([W.seg_tokens(ids(9))], max_tokens=3, top_n=20, prompt_ids=True)),
+            ("sampled, two tokens", W.T_GENERATE, W.generate_payload([W.seg_tokens(ids(40))], max_tokens=2, temp=0.9, seed=7, top_n=3)),
+            ("a bias", W.T_GENERATE, W.generate_payload([W.seg_tokens(ids(20, 7))], max_tokens=1, top_n=2, bias=[(42, 100.0), (7, -100.0)])),
+            ("a schema", W.T_GENERATE, W.generate_payload([W.seg_tokens(ids(9))], max_tokens=2, top_n=5, grammar=(2, b'{"enum": ["Paris", "Oslo"]}'))),
+            ("candidates", W.T_SCORE, W.score_payload([W.seg_tokens(ids(17))], [([], [[W.seg_tokens([5])], [W.seg_tokens([6, 7])]])])),
+            ("a prompt that stays", W.T_GENERATE, owner(140, [])), ("one that goes on from it", W.T_GENERATE, owner(135, [1, 2, 3, 4])))
+    for name, family in WORKERS:
+        if a.only not in (None, name):
+            continue
+        file = os.path.join(work, name + ".gguf")
+        tape.model(family, file, ())
+        longer(file, 4096)
+        if family == "qwen4":
+            wider(file, 2048)                           # (its small file's context ends at 64: a longer prompt is refused)
+        table = ["--ple", file + ".ple"] if family == "qwen4" else []
+        cpu = a.cpu + ("-qwen35" if family.startswith(("qwen35", "qwen4")) and not NATIVE else "")
+        got = []
+        said_so = asks
+        if family == "gemma4":                          # its window's rows go round: this engine keeps no prompt of its, READY says so, and the server names no owner then
+            said_so = [(what, kind, W.generate_payload([W.seg_tokens(ids(n) + last)], max_tokens=1, top_n=20, flags=W.F_RESET | W.F_LOGPROBS)) for what, kind, n, last in (
+                ("a longer prompt", W.T_GENERATE, 140, []), ("one that begins like it", W.T_GENERATE, 135, [1, 2, 3, 4]))]
+            said_so = [*asks[:-2], *said_so]
+        for program in (cpu, os.path.join(work, "b", "tie-gpu")):
+            t0 = time.time()
+            with open(os.path.join(work, "said"), "wb") as said:
+                p = subprocess.Popen([program, "-m", file, "-c", "4096", "--exact", *table, "--slots", "1", "--worker"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=said)
+
+                def frame():
+                    h = p.stdout.read(8)
+                    if len(h) < 8:
+                        return None, b""
+                    n, _, kind, _ = struct.unpack("<IBBH", h)
+                    return kind, p.stdout.read(n)
+                ready, answers = frame(), []
+                for _, kind, payload in said_so if ready[0] else ():
+                    try:
+                        p.stdin.write(W.frame(kind, payload))
+                        p.stdin.flush()
+                    except BrokenPipeError:             # (it's gone: what it said is below)
+                        break
+                    out = []
+                    while not out or out[-1][0] not in (W.T_DONE, W.T_ERROR, None):
+                        out.append(frame())
+                    if out[-1][0] == W.T_DONE:          # {why, flags, read, written, two times, where, the context, what was kept}: where counts
+                        out[-1] = W.T_DONE, out[-1][1][:16] + out[-1][1][40:]           # what the CPU engine puts behind an answer, too
+                    answers.append(out)
+                try:
+                    p.stdin.close()
+                except BrokenPipeError:
+                    pass
+                rc = p.wait()
+            got.append(answers + [[(None, b"")]] * (len(asks) - len(answers)))
+            with open(os.path.join(work, "said"), "rb") as said:
+                check("%s: %s ends well, after %.0f s" % (name, os.path.basename(program), time.time() - t0), rc == 0 and ready[0] == W.T_READY, (rc, said.read()[-600:].decode(errors="replace")))
+        for (what, *_), x, y in zip(said_so, *got):
+            check("%s, %s: %d frames, as the CPU engine's" % (name, what, len(y)), x == y and y[-1][0] == W.T_DONE,
+                  next(((i, u[0], u[1][:60].hex(), v[0], v[1][:60].hex()) for i, (u, v) in enumerate(zip(x, y)) if u != v), (len(x), len(y))))
+
+
+def kept(a, work):
+    """Qwen4 looks each token up in a table with the two before it, which the program itself remembers.  A prompt that goes on from the beginning of a kept one
+    gets the rows that it gets when it's read cold: the tokens before it are its own, not the kept prompt's last ones.  (Whether the scores are the same,
+    `worker` shows, on the emulator, in most of an hour)"""
+    sys.path.insert(0, os.path.join(ROOT, "aarch64", "tests"))
+    import worker_test as W
+    env = dict(os.environ, SPARK_BUILD=os.path.join(work, "b"), SPARK_ROWS=os.path.join(work, "rows"), **ASKED)
+    subprocess.run([sys.executable, os.path.join(HERE, "spark.py"), "--build"], check=True, env=env, stdout=subprocess.DEVNULL)
+    file = os.path.join(work, "Qwen4.gguf")
+    tape.model("qwen4", file, ())
+    longer(file, 4096)
+    wider(file, 2048)
+    ids = [(i * 79 + 13) % 1000 for i in range(140)]
+    p = subprocess.Popen([os.path.join(work, "b", "tie-gpu"), "-m", file, "-c", "4096", "--exact", "--ple", file + ".ple", "--slots", "1", "--worker"], env=env,
+                         stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+
+    def frame():
+        h = p.stdout.read(8)
+        if len(h) < 8:
+            return None, b""
+        n, _, kind, _ = struct.unpack("<IBBH", h)
+        return kind, p.stdout.read(n)
+    got, was = [], []
+    for prompt, owner in ((None, b""), (ids, b"M"), (ids[:135] + [1, 2, 3, 4], b"M"), (ids[:135] + [1, 2, 3, 4], b"N")):
+        if prompt:
+            p.stdin.write(W.frame(W.T_GENERATE, W.generate_payload([W.seg_tokens(prompt)], max_tokens=1, flags=W.F_RESET | 128) + owner * 32))
+            p.stdin.flush()
+        kind = b = None
+        while kind not in (W.T_READY, W.T_DONE, W.T_ERROR) and (b is None or b):
+            kind, b = frame()
+        got.append(kind)
+        if kind == W.T_DONE:
+            was.append(struct.unpack("<I", b[-4:])[0])              # so many of its tokens were kept
+        rows = b""
+        if os.path.exists(env["SPARK_ROWS"]):
+            with open(env["SPARK_ROWS"], "rb") as f:
+                x = f.read()
+            os.remove(env["SPARK_ROWS"])
+            while x:
+                n = struct.unpack_from("<I", x)[0]
+                rows, x = rows + x[4:4 + n], x[4 + n:]
+        got.append(rows)
+    p.stdin.close()
+    rc = p.wait()
+    check("Qwen4: three prompts read, the second goes on from the first, the third from nothing", rc == 0 and got[::2] == [W.T_READY] + [W.T_DONE] * 3 and was[0] == was[2] == 0 < was[1],
+          (rc, got[::2], was))
+    warm, cold = got[5], got[7]
+    a_token = len(cold) // 139
+    check("its rows of the n-gram table, for %d tokens behind %d kept ones, are those of the prompt read cold" % (len(warm) // max(a_token, 1), was[1] if len(was) > 1 else 0),
+          a_token and len(warm) == (139 - was[1]) * a_token and warm == cold[-len(warm):],
+          (len(warm), len(cold), next((i // a_token for i in range(len(warm)) if warm[i] != cold[len(cold) - len(warm) + i]), None) if a_token else None))
+
+
+def room(a, work):
+    """With less and less memory free, from plenty down past what a start needs, the worker says a context that never grows, takes no more than what is
+    free beside the 8 GiB that a Spark keeps for itself, and answers a prompt that fills it; or it ends with 78 and a line, nothing asked of the GPU"""
+    sys.path.insert(0, os.path.join(ROOT, "aarch64", "tests"))
+    import worker_test as W
+    env = dict(os.environ, SPARK_BUILD=os.path.join(work, "b"), SPARK_TAKEN=os.path.join(work, "taken"), **ASKED)
+    subprocess.run([sys.executable, os.path.join(HERE, "spark.py"), "--build"], check=True, env=env, stdout=subprocess.DEVNULL)
+    gib = 1 << 30
+    for name, family in (*WORKERS, ("a guessing layer", "dense"), ("a guessing layer, experts", "moe-ud")):
+        if a.only not in (None, name):
+            continue
+        file, layer = os.path.join(work, name + ".gguf"), name.startswith("a guessing layer")
+        if layer:
+            with open(file, "wb") as f:
+                f.write(guess_files()[family]())
+        else:
+            tape.model(family, file, ())
+        longer(file, 262144)
+        if family == "qwen4":
+            wider(file, 2048)
+        table = ["--ple", file + ".ple"] if family == "qwen4" else ["--guess", "auto", "--guess-layer", "3"] if layer else []
+        least, seen, wrong = 8 * gib + (64 << 20) + 3 * os.path.getsize(file), [], []
+        for more in (16 * gib, 4 * gib, 2 * gib, gib, gib // 2, gib // 4, gib // 8, gib // 16, gib // 32, gib // 64, gib // 256, 65536, 0, -65536, -gib):
+            free = least + more
+            if os.path.exists(env["SPARK_TAKEN"]):
+                os.remove(env["SPARK_TAKEN"])
+            p = subprocess.Popen([os.path.join(work, "b", "tie-gpu"), "-m", file, "-c", "auto", "--exact", *table, "--slots", "1", "--worker"],
+                                 env=dict(env, SPARK_FREE=repr(free / gib)), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+            def frame():
+                h = p.stdout.read(8)
+                if len(h) < 8:
+                    return None, b""
+                n, _, kind, _ = struct.unpack("<IBBH", h)
+                return kind, p.stdout.read(n)
+            kind, ready = frame()
+            context, end = struct.unpack_from("<I", ready, 8)[0] if kind == W.T_READY else 0, None
+            if context:
+                p.stdin.write(W.frame(W.T_GENERATE, W.generate_payload([W.seg_tokens([7] * (min(context, 65536) - 1))], max_tokens=1)))
+                if layer:                               # (and one with passes over several tokens: end is this one's)
+                    p.stdin.flush()
+                    while end not in (W.T_DONE, W.T_ERROR, None) or end is None and p.poll() is None:
+                        end = frame()[0]
+                    p.stdin.write(W.frame(W.T_GENERATE, W.generate_payload([W.seg_tokens([7, 5])], max_tokens=min(40, context - 2))))
+                    end = None
+                p.stdin.flush()
+                while end not in (W.T_DONE, W.T_ERROR, None) or end is None and p.poll() is None:
+                    end = frame()[0]
+            said, rc = p.communicate()[1].decode(errors="replace"), p.returncode
+            taken = 0
+            if os.path.exists(env["SPARK_TAKEN"]):
+                with open(env["SPARK_TAKEN"]) as f:
+                    taken = int(f.read())
+            seen.append((free, context, taken, rc))
+            if context and (rc or end != W.T_DONE or taken > free - 8 * gib or not 64 <= context <= 262144):
+                wrong.append((seen[-1], end, said[-300:]))
+            if not context and (rc != 78 or taken > max(0, free - 8 * gib) or "memory" not in said):
+                wrong.append((seen[-1], said[-300:]))
+        contexts = [c for _, c, *_ in seen]
+        print("\n".join("      %7.3f GiB free: %6d positions, %9.3f MiB taken, status %d" % (f / gib, c, t / (1 << 20), rc) for f, c, t, rc in seen), flush=True)
+        check("%s: the context goes down with what is free, and a start without room says so" % name,
+              not wrong and contexts == sorted(contexts, reverse=True) and contexts[0] and not contexts[-1], wrong[:3])
+
+
+def guess_files():
+    """Files with the model's own guessing layer (nextn_predict_layers 1): name -> how to make it.  often: its guesses are often right, and often not; the others'
+    layers know nothing: dense and a mixture, plain, and ud: in the types of Unsloth's files (Q8_0, Q6_K, two gates in BF16)"""
+    sys.path[:0] = [os.path.join(ROOT, p) for p in ("tests/exact/gpu", "tests/exact", "tests/exact/ref", "aarch64/tests", "scripts")]
+    import models_test
+    import test_draft
+    M = models_test
+    return {"often": lambda: M.qwen35(shape=(256, 512, 4, 16, 4, 256), interval=4, lin_heads=32, key_heads=16, rot=64, near=0.02, mtypes=M.K4, head=M.Q6K, mtp=1), "dense": lambda: test_draft.gguf35(False, False, True), "dense-ud": lambda: test_draft.gguf35(False, True, True),
+            "moe": lambda: test_draft.gguf35(True, False, True), "moe-ud": lambda: test_draft.gguf35(True, True, True),
+            "qwen4": lambda: test_draft.gguf(wide=True)}
+
+
+def guesses(a, work):
+    """The model's own guessing layer changes no answer (gpu/metal/draft.s, gpu/arm64/draft_nv.inc): the same requests one behind the other to tie-nv's worker,
+    with 1, 2 and 3 guesses of the layer's a pass, with three of the text's, with as many as the rule wants, and without: every frame is the same, tokens, their probabilities' bits, why it ended.
+    Greedy, drawn, with a bias, an answer that ends in the middle of a pass"""
+    sys.path.insert(0, os.path.join(ROOT, "aarch64", "tests"))
+    import worker_test as W
+    env = dict(os.environ, SPARK_BUILD=os.path.join(work, "b"), SPARK_GPU="made-up" if a.made_up else "emulated", SPARK_LAST_FIRST="1" if a.last_first else "", **ASKED)
+    subprocess.run([sys.executable, os.path.join(HERE, "spark.py"), "--build"], check=True, env=env, stdout=subprocess.DEVNULL)
+    ids = lambda k, n: [40 + (k * i + 3 * i * i) % 400 for i in range(n)]
+    asks = [W.generate_payload([W.seg_tokens(p)], max_tokens=n, **kw) for p, n, kw in (
+        (ids(7, 9), 7, dict(top_n=20)), (ids(5, 1), 4, dict(temp=0.9, seed=7, top_n=3)), (ids(11, 40), 3, dict(top_n=2, bias=[(42, 6.0), (7, -4.0)])), (ids(7, 9), 6, dict(top_n=20)),
+        ([40, 80, 126], 8, dict(top_n=20)))][-1 if a.right else 0:]              # (the last: with the kernels "often" guesses four of six right there, three a pass)
+    ctx = 512
+    if a.made_up and not a.right:                                   # A pass ends where its positions do: the context's end (Qwen4's: as many positions as its
+        ctx = 1056                                                  # attention reads without the indexer, 1,024 here), and where fast mode records a token
+        asks += [W.generate_payload([W.seg_tokens(ids(3, n))], max_tokens=20, top_n=2) for n in range(1008, 1024)]          # otherwise.  From each place before
+    if a.picks:                                                     # (one token: the layer has seen every position there is)
+        asks = [W.generate_payload([W.seg_tokens([40])], max_tokens=8, top_n=2)]
+        env["SPARK_PICKS"] = os.path.join(work, "picks")
+    for name, make in guess_files().items():
+        if a.only not in (None, name):
+            continue
+        file = os.path.join(work, name + ".gguf")
+        made = make()
+        blob, table = made if isinstance(made, tuple) else (made, b"")
+        ple = ["--ple", file + ".ple"] if table else []             # (Qwen4's n-gram table)
+        for path, b in ((file, blob), (file + ".ple", table)):
+            with open(path, "wb") as f:
+                f.write(b)
+        longer(file, ctx)
+        for mode in a.modes.split():
+            want = None
+            for guess in ["off"] * (not a.touch) + a.guess.split(","):              # (--touch: what the launches touch alone; the bytes are the other runs')
+                env["SPARK_TOUCH"] = os.path.join(work, "touch") if a.touch and guess != "off" else ""
+                t0, how = time.time(), ["--guess", *guess.replace("+", " --guess-layer ").split()]
+                with open(os.path.join(work, "said"), "w+b") as said:
+                    p = subprocess.Popen([os.path.join(work, "b", "tie-gpu"), "-m", file, *ple, "-c", str(ctx), mode, *how, "--slots", "1", "--worker"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=said)
+
+                    def frame():
+                        h = p.stdout.read(8)
+                        if len(h) < 8:
+                            return None, b""
+                        n, _, kind, _ = struct.unpack("<IBBH", h)
+                        return kind, p.stdout.read(n)
+                    got, gone = [], frame()[0] is None
+                    for payload in asks if not gone else ():
+                        try:
+                            p.stdin.write(W.frame(W.T_GENERATE, payload))
+                            p.stdin.flush()
+                        except BrokenPipeError:
+                            break
+                        out = []
+                        while not out or out[-1][0] not in (W.T_DONE, W.T_ERROR, None):
+                            out.append(frame())
+                        got.append(out[:-1] + [(out[-1][0], out[-1][1][:16] + out[-1][1][32:])])
+                    try:
+                        p.stdin.close()
+                    except BrokenPipeError:
+                        pass
+                    rc = p.wait()
+                    said.seek(0)
+                    text = said.read().decode(errors="replace")
+                made = [int(x) for l in text.splitlines() if "guess-ahead: " in l for x in re.findall(r"\d+", l.split("guess-ahead: ")[1])][:5] or [0] * 5
+                want = want or got
+                ok = rc == 0 and len(got) == len(asks) and all(x[-1][0] == W.T_DONE for x in got) and got == want and (made[1] > 0) == (guess != "off")
+                ok = ok and (made[3] > 0 or a.made_up or a.picks or name != "often" or not guess.startswith("auto+"))
+                check("%s, %s, %s guesses: %d frames, %d guesses, %d of them right; the layer's: %d, %d right; %.0f s" % (
+                    name, mode, guess, sum(map(len, got)), made[1], made[0], made[4], made[3], time.time() - t0), ok,
+                      (rc, [next(((i, u[0], u[1][:40].hex(), v[0], v[1][:40].hex()) for i, (u, v) in enumerate(zip(x, y)) if u != v), (len(x), len(y))) for x, y in zip(want, got) if x != y], text[-300:]))
+                if a.picks and guess != "off" and ok and mode == "--exact":        # (in fast mode the layer reads an output that is rounded otherwise)
+                    picked(file, name, mode, [struct.unpack_from("<I", b)[0] for k, b in got[0] if k == W.T_TOKEN], env["SPARK_PICKS"])
+
+
+def picked(file, name, mode, wrote, picks):
+    """What the layer picked, one guess a pass, against the reference's own layer (tests/exact/ref): a layer that is computed wrong changes no answer, its guesses
+    are only never right"""
+    from test_draft import R
+    with open(picks, "rb") as f:
+        got = [t for n, t in struct.iter_unpack("<II", f.read()) if n == 98304]         # (the vocabulary's first rows: the program's dshort)
+    if R.LIB is None:
+        R.load(build_dir=os.path.join(os.path.dirname(file), "lib"))
+    m, own, want, k = R.Model(file), [], [], 2                     # (the first token behind a prompt comes by a plain step, which the layer never sees)
+    m.draft_block()
+    m.start()
+    m.step(40)
+    ids, last = [40], m.last
+    picks_at = {}
+    for t in wrote:                                     # behind each token: what the layer says of the next one
+        if len(ids) > 1:
+            picks_at[len(ids)] = int(np.argmax(m.draft(last, t, len(ids) - 2, own)[:98304]))
+        m.step(t)
+        ids, last = ids + [t], m.last
+    while len(want) < len(got) and k < len(wrote):
+        want.append(picks_at[k])
+        k += 1 + (picks_at[k] == wrote[k])
+    check("%s, %s: the layer's %d picks are the reference's" % (name, mode, len(got)), got and got == want, (got, want, wrote))
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("what", choices=("launches", "shape", "whole", "fast", "keep", "turned"))
+    ap.add_argument("what", choices=("launches", "shape", "whole", "worker", "room", "fast", "keep", "left", "lost", "sums", "kept", "turned", "guesses", "tried"))
+    ap.add_argument("--guess", default="auto+1,auto+2,auto+3,3+3,auto", help="guesses: N of the text's own (as many as the rule wants), + where it has none N of the layer's")
+    ap.add_argument("--modes", default="--exact --fast", help="guesses: these")
+    ap.add_argument("--picks", action="store_true", help="guesses: one short request, and what the layer picks is the reference's (with the kernels, auto+1)")
+    ap.add_argument("--right", action="store_true", help="guesses: the request alone whose guesses are often right")
+    ap.add_argument("--touch", action="store_true", help="guesses: no two launches of a pass that can run at the same time touch what one of them writes")
+    ap.add_argument("--made-up", action="store_true", help="guesses: a GPU that computes nothing (spark.py)")
     ap.add_argument("--trace", type=os.path.abspath)
     ap.add_argument("--cpu", type=os.path.abspath)
     ap.add_argument("--only", help="this file alone")
+    ap.add_argument("--prompt", type=int, help="whole and fast: each file once, with so many tokens to read and one to write; whole with --how, too")
     ap.add_argument("--how", default="51", help="fast: tie-nv's HOW (59: the x86-64 engine's launches)")
+    ap.add_argument("--more", type=int, default=0, help="whole and fast: bits of HOW besides")
+    ap.add_argument("--last-first", action="store_true", help="of two branches side by side, the one that was started last goes on first")
     a = ap.parse_args()
     with tempfile.TemporaryDirectory(prefix="arm64-") as work:
         globals()[a.what](a, work)

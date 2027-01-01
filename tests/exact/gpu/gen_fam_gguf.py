@@ -32,11 +32,14 @@ CPU engine:
                       and 2 value heads) in 0 and 2, gated attention (4 heads of 256 on 1 KV
                       head) in 1; attn_qkv and ssm_out Q5_K, ssm_alpha and ssm_beta Q8_0,
                       ffn_down Q6_K (Q4_K in 2), attn_v and the tied embedding Q6_K
+  synth-q35-q4s.gguf  (with --only) the same with an FFN of 1024 and ffn_down Q5_K in layers 0 and 1, as Q4_K_S files have it in some
+  synth-q35-w512.gguf (with --only) synth-q35-g4 with rows of 512 values: its tied head is one that every kernel for the file's own Q6_K rows takes
   synth-q35-27b.gguf  qwen35 in the shape of Qwen3.8-27B (lmstudio-community's Q4_K_M types): synth-q35-g4's
                       sizes, but 12 heads on 2 KV heads (6 a KV head), 2 key and 6 value heads (no
                       power of two), ssm_alpha and ssm_beta F32 in 0 and Q4_K in 2, attn_qkv Q6_K in
                       0, the rest Q4_K, a Q4_K embedding, an untied Q6_K output.weight, and an MTP
                       block after the layers
+  synth-q35-27w.gguf  (with --only) synth-q35-27b with Qwen3.8-27B's feed-forward width, 17,408
   synth-q3moe-g4.gguf  qwen3moe (Qwen's Qwen3-30B-A3B Q4_K_M types): dim 512, 2 layers, 8 heads of 128 on 1 KV
                       head, 8 experts of 256, 3 a token; the experts' down rows Q6_K in 0, Q4_K in 1,
                       attn_v Q6_K in 0, a Q4_K embedding, an untied Q6_K output.weight
@@ -50,12 +53,15 @@ CPU engine:
                       expert, every projection and the embedding Q8_0, an untied Q6_K output.weight
   synth-q3moe-f4.gguf, synth-q35moe-f4.gguf  the two in shapes that fast mode takes too: rows of 1024, 8 of 128 or 256 experts
   synth-q35moe-f6.gguf  (with --only) the second of them with Q6_K down rows in layer 1, as the real files have in some
+  synth-q35moe-g5.gguf  (with --only) synth-q35moe-g4 with the experts and the shared one all in Q5_K
+  synth-q35moe-mtp.gguf  (with --only) g4's shape with the layer that guesses (nextn), whose gates are BF16; 7 of 10 experts a token
   synth-q36moe-f4.gguf  (with --only) the second with rows of 2048, 12 value heads, F32 ssm_alpha and ssm_beta
   synth-nm-g4.gguf    nemotron_h (the types of NVIDIA's Nemotron 3 Nano 4B Q4_K_M): dim 192 (3136's kind: a multiple of
                       128 and 64 more), blocks M F A M F; a mixer has 16 heads of 80, state 128, 8 groups (ssm_in's
                       4,624 rows no multiple of 64); attention 10 heads of 128 on 2 KV heads (5 each); FFN 512; the
                       matrices with rows of 192 Q5_0, the others Q4_K, an untied Q8_0 output.weight
   synth-nm-f4.gguf    the same types and mixer, rows of 1,088 values and an FFN of 4,096: tiles of 128 rows by 128 tokens in fast mode
+  synth-nm-v8.gguf    (with --only) the same with attn_v in Q8_0: q, k and v are products of their own
   synth-nl-g4.gguf    nemotron_h_moe (Nemotron 3.5 Lightning 30B-A3B's Q4_0 file): dim 384, a mixer and an attention
                       layer (16 heads of 128 on 1 KV head), each with 16 experts of 192 (6 used) and a shared one of 384;
                       Q4_0 experts, the rest Q8_0
@@ -84,11 +90,16 @@ CPU engine:
   synth-gm-e2q.gguf, synth-gm-e2b.gguf   gemma4 (E2B's and E4B's): per-layer inputs, 8 heads on 1 KV head, five layers of which
                       the last two read the caches of the two before them, with a wider FFN; every matrix Q8_0, or Q4_K but for the
                       down matrices and those of the per-layer inputs (their table Q4_K)
+  synth-gm-e4b.gguf   (with --only) the same in the mixture of E4B's Q4_K_M file: attn_v and ffn_down Q6_K in the first layer
+                      and in the last two, which have a k and a v that nobody reads
   synth-q3-tools.gguf  (with --only) qwen3 (every matrix Q8_0): dim 512, 2 layers, 4 heads of 128 on 2 KV heads, with <tool_call> and
                       the others in its vocabulary (gpu/vfio/choice_test.py)
   synth-q35-tools.gguf  (with --only) synth-q35-g4's shape, the same
+  synth-q4-tools.gguf, synth-q4-tools.gguf.ple  (with --only) Qwen4, in the types of Unsloth's UD-IQ4_XS of Qwen4-35B-A3B, the same
+  synth-ll-tools.gguf, synth-gr-tools.gguf  (with --only) synth-ll-g4 and synth-gr-g4 with a context that a conversation with tools fits in
   synth-gm-tools.gguf  (with --only) synth-gm-g16's shape, with Gemma 4's own tokens for calls: <|tool_call>, <|"|> and the others
   synth-nl-tools.gguf  (with --only) synth-nl-g4's shape, with Nemotron 3.5 Lightning's own template and <tool_call> and the others
+  synth-gm-a4m.gguf   gemma4 (26B-A4B in a Q4_K_M file's types): Q4_K, the values and a layer's gate and up Q6_K
   synth-gm-a4q.gguf   gemma4 (26B-A4B in Unsloth's UD-Q4_K_M types): attention, dense feed-forward and embedding Q8_0,
                       the experts' gate | up Q4_K, their down matrices Q5_1 (Q8_0 in 2); the rest as a4b.
                       A seed with which the CPU engine's --fast is at most 0.02 off (g8q too)
@@ -111,8 +122,7 @@ sys.path.insert(0, os.path.join(ROOT, "aarch64", "tests"))
 import gen_gguf as g  # noqa: E402
 
 
-def build(rng, arch, heads, kv_heads, untied=False, bias=False, ropef=False, hd=128, q8=False, six=True):
-    hidden, layers = 512, 3
+def build(rng, arch, heads, kv_heads, untied=False, bias=False, ropef=False, hd=128, q8=False, six=True, hidden=512, layers=3):
     dim = heads * hd                    # the CPU engines: q_dim = dim for these families
     a = arch
     eos, pad, bos = 151645, 151643, 151643
@@ -189,10 +199,10 @@ def build(rng, arch, heads, kv_heads, untied=False, bias=False, ropef=False, hd=
     return head + b"\0" * (-len(head) % 32) + bytes(data)
 
 
-def build_phi3(rng):
+def build_phi3(rng, orig=256, shape=(512, 512, 3, 4, 2, 128, 96)):
     import math
     import phi3_test as p3
-    dim, hidden, layers, heads, kv_heads, hd, rot, ctx, orig = 512, 512, 3, 4, 2, 128, 96, 8192, 256
+    (dim, hidden, layers, heads, kv_heads, hd, rot), ctx = shape, 8192
     tokens, types, merges = p3.vocabulary(rng)
     a = "phi3."
     keys = [("general.architecture", g.STR, b"phi3"), ("general.name", g.STR, b"synthetic phi3"),
@@ -241,10 +251,13 @@ UD = {0: dict(ffn_gate="XS", ffn_up=g.T_Q4_K, ffn_down="NL", attn_qkv="XS", attn
       2: dict(ffn_gate="NL", ffn_up=g.T_Q6_K, ffn_down="XS", attn_qkv="NL", attn_gate=g.T_Q5_K, ssm_out=g.T_IQ3_S, ssm_alpha=g.T_Q8_0, ssm_beta=g.T_Q8_0)}
 
 
-def build_q35(rng, big=False, ud=False):
-    """build35's file (aarch64/tests/gen_gguf.py) with half as many key heads as value heads; big: synth-q35-27b; ud: synth-q35-ud."""
-    dim, hidden, layers, heads, kv_heads, hd, hk, hv = (256, 256, 3, 12, 2, 256, 2, 6) if big else (256, 256, 3, 4, 1, 256, 1, 2)
-    blocks = layers + big
+def build_q35(rng, big=False, ud=False, small=False, ffn=256, q8=False, width=0):
+    """build35's file (aarch64/tests/gen_gguf.py) with half as many key heads as value heads; big: synth-q35-27b; ud: synth-q35-ud; small: synth-q35-q4s; ffn: synth-q35-27w's 17,408;
+    width: so many values a row, for the kernels that Qwen3.5-0.8B and 2B alone take."""
+    dim, hidden, layers, heads, kv_heads, hd, hk, hv = (256, ffn, 3, 12, 2, 256, 2, 6) if big else (256, 256, 3, 4, 1, 256, 1, 2)
+    blocks, dim = layers + big, width or dim
+    if small:
+        hidden = 1024
     tokens, types, merges = g.vocabulary(rng, q35=True)
     a = "qwen35."
     keys = [("general.architecture", g.STR, b"qwen35"), ("general.name", g.STR, b"synthetic"),
@@ -270,7 +283,7 @@ def build_q35(rng, big=False, ud=False):
         tens.append(("output.weight", Q6, [dim, len(tokens)]))
     for l in range(blocks):
         b = "blk.%d." % l
-        six = Q6 if l != 2 else Q4
+        six = Q5 if small and l != 2 else Q6 if l != 2 else Q4
         tens += [(b + "attn_norm.weight", F, [dim]), (b + "post_attention_norm.weight", F, [dim]),
                  (b + "ffn_down.weight", six, [hidden, dim]), (b + "ffn_gate.weight", Q4, [dim, hidden]),
                  (b + "ffn_up.weight", Q4, [dim, hidden])]
@@ -288,6 +301,8 @@ def build_q35(rng, big=False, ud=False):
             tens += [(b + "nextn.eh_proj.weight", Q4, [2 * dim, dim])]
             tens += [(b + "nextn.%s.weight" % n, F, [dim]) for n in ("enorm", "hnorm", "shared_head_norm")]
     g.MAKE[Q6] = g.q6k_tensor
+    if q8:                                      # (gpu/spark/tape.py's qwen35-q8)
+        tens = [(name, t if t == F else Q8, dims) for name, t, dims in tens]
     if ud:
         import gen_qwen4_gguf as g4
         iq = {"XS": g4.T_IQ4_XS, "NL": g4.T_IQ4_NL}
@@ -334,6 +349,17 @@ def build_moe(rng, q3m, fast=False, other=(), **more):
                     F=256, Fs=256, interval=2, head=g.T_Q6_K, mtypes=types, **more)
 
 
+def build_moe_mtp(rng):
+    """synth-q35moe-g4 with the layer that guesses behind its two, in the types of Unsloth's Qwen3.6-35B-A3B-MTP-GGUF: that
+    layer's gates in BF16, its experts as the others', the rest Q8_0; 10 experts, 7 a token"""
+    import gen_moe_gguf as gm
+    tpl = open(os.path.join(g.HERE, "qwen36_chat_template.jinja"), "rb").read()
+    types = {"ffn_gate_exps.weight": g.T_Q4_K, "ffn_up_exps.weight": g.T_Q4_K, "ffn_down_exps.weight": g.T_Q5_K,
+             "blk.2.ffn_gate_inp.weight": g.T_BF16, "blk.2.ffn_gate_inp_shexp.weight": g.T_BF16}
+    return gm.build(rng, tpl, dim=512, layers=2, heads=8, kv_heads=1, head_dim=256, rot=64, hk=1, hv=2, E=10, used=7, F=256, Fs=512, interval=2,
+                    head=g.T_Q6_K, mtypes=types, mtp=1)
+
+
 def build_moe36(rng):
     """Qwen3.6-35B-A3B's: rows of 2,048, F32 ssm_alpha and ssm_beta, and 14 tiles of 128 rows in attn_qkv."""
     import gen_moe_gguf as gm
@@ -343,12 +369,12 @@ def build_moe36(rng):
                     ab=g.T_F32, head=g.T_Q6_K, mtypes=types, by_name=True)
 
 
-def build_nemotron(rng):
-    """aarch64/tests/nemotron_test.py's file in the shapes of the 4B (and its types)."""
+def build_nemotron(rng, v=None):
+    """aarch64/tests/nemotron_test.py's file in the shapes of the 4B (and its types; v: attn_v's, where a file mixes them)."""
     import nemotron_test as nm
     q4, q5 = g.T_Q4_K, nm.T_Q5_0
     return nm.build(rng, nm.vocabulary(rng), dim=192, hidden=512, pattern="MFAMF", heads=10, kvh=2, hd=128, H=16, P=80, N=128, G=8,
-                    types=dict({k: q5 for k in ("emb", "q", "k", "v", "in", "up")}, o=q4, out_proj=q4, down=q4, out=g.T_Q8_0))
+                    types=dict({k: q5 for k in ("emb", "q", "k", "v", "in", "up")}, o=q4, out_proj=q4, down=q4, out=g.T_Q8_0, **({"v": v} if v else {})))
 
 
 def build_nemotron_wide(rng):
@@ -407,6 +433,16 @@ def build_gemma_moe(rng):
                     window=6, softcap=30.0, vocab=vocab, merges=merges, types=types)
 
 
+def build_gemma_q4km(rng):
+    """26B-A4B as a Q4_K_M file has it: Q4_K, and Q6_K values; here a gate and up in Q6_K, too, of 320 rows, which no tile of 128 fits"""
+    import gemma_test as gt
+    vocab, merges = gt.vocabulary()
+    types = dict(dict((k, g.T_Q4_K) for k in ("emb", "q", "k", "o", "gate", "up", "gu_exps")), v=g.T_Q6_K)
+    types.update(("blk.2.ffn_%s.weight" % x, g.T_Q6_K) for x in ("gate", "up"))
+    return gt.build(rng, dim=256, hidden=320, pattern=(1, 1, 0), heads=16, kvs=8, hds=256, kvg=2, hdg=512, moe=(16, 8, 192),
+                    window=6, softcap=30.0, vocab=vocab, merges=merges, types=types)
+
+
 def build_gemma_ud(rng, pattern=(1, 1, 0)):
     import gemma_test as gt
     import nemotron_test as nt
@@ -454,8 +490,16 @@ def build_inkling(rng, z=False, every=False):
     if every:
         return it.build(rng, heads=24, kvh=8, layers=4, core=(2, 4), passes=3, q8_from=3, **dict(kw, used=8))
     if z:
-        return it.build(rng, heads=8, kvh=2, layers=4, core=(2, 4), passes=2, q8_from=4, edge=True, **kw)
+        return it.build(rng, heads=8, kvh=2, layers=4, core=(2, 4), passes=2, q8_from=4, edge=True, first=(0x7F, 0xFF, 0x80, 0x9B), **kw)
     return it.build(rng, heads=24, kvh=8, layers=6, core=(2, 4), passes=3, q8_from=5, **kw)
+
+
+def with_context(blob, arch, n=4096):
+    """the file with a context that a conversation with tools fits in"""
+    key = arch + b".context_length" + struct.pack("<I", g.U32)
+    assert blob.count(key) == 1
+    at = blob.index(key) + len(key)
+    return blob[:at] + struct.pack("<I", n) + blob[at + 4:]
 
 
 def build_q3_tools(rng):
@@ -466,22 +510,25 @@ def build_q3_tools(rng):
     tokens, types, merges = g.vocabulary(rng)
     for i, t in ((151657, b"<tool_call>"), (151658, b"</tool_call>"), (151665, b"<tool_response>"), (151666, b"</tool_response>")):
         tokens[i], types[i] = t, 4
-    blob = g.build(rng, template, vocab=(tokens, types, merges), shape=(512, 1024, 2, 4, 2, 128))[0]
-    key = b"qwen3.context_length" + struct.pack("<I", g.U32)
-    assert blob.count(key) == 1
-    at = blob.index(key) + len(key)
-    return blob[:at] + struct.pack("<I", 4096) + blob[at + 4:]
+    return with_context(g.build(rng, template, vocab=(tokens, types, merges), shape=(512, 1024, 2, 4, 2, 128))[0], b"qwen3")
 
 
-def build_q35_tools(rng):
-    """build_q35's file with <tool_call> and the others in its vocabulary"""
+def with_calls35(make):
+    """a file of Qwen3.5's vocabulary, with <tool_call> and the others in it"""
     was = dict(g.USER_DEF35)
     g.USER_DEF35.update({248058: b"<tool_call>", 248059: b"</tool_call>", 248066: b"<tool_response>", 248067: b"</tool_response>"})
     try:
-        return build_q35(rng)
+        return make()
     finally:
         g.USER_DEF35.clear()
         g.USER_DEF35.update(was)
+
+
+def build_q4_tools(rng):
+    """tests/exact/models_test.py's qwen4-ud with a longer window, the types of Qwen4-35B-A3B's UD-IQ4_XS, and its table of n-gram rows"""
+    sys.path.insert(1, os.path.join(ROOT, "tests", "exact"))
+    import models_test
+    return with_calls35(lambda: models_test.qwen4_ud(2048))         # (the GPU packs take a context as long as that and no longer)
 
 
 def build_gm_tools(rng):
@@ -530,14 +577,20 @@ def main():
         blob = build(np.random.default_rng(a.seed + len(name)), **kw)
         open(os.path.join(a.out, name), "wb").write(blob)
         print("%s: %d bytes" % (name, len(blob)))
-    for name, make in (("synth-phi3-g4.gguf", build_phi3), ("synth-q35-g4.gguf", build_q35),
+    for name, make in (("synth-phi3-g4.gguf", build_phi3), ("synth-phi3-o24.gguf", lambda r: build_phi3(r, 24)), ("synth-q35-g4.gguf", build_q35),
                        ("synth-q35-27b.gguf", lambda r: build_q35(r, True)),
                        ("synth-q35-ud.gguf", lambda r: build_q35(r, True, True)),
+                       *([("synth-q35-27w.gguf", lambda r: build_q35(r, True, ffn=17408))] if a.only == "synth-q35-27w.gguf" else []),
+                       ("synth-q35-q4s.gguf", lambda r: build_q35(r, small=True)), ("synth-q35-w512.gguf", lambda r: build_q35(r, width=512)),
                        ("synth-q3moe-g4.gguf", lambda r: build_moe(r, True)),
                        ("synth-q35moe-g4.gguf", lambda r: build_moe(r, False)),
                        ("synth-q3moe-f4.gguf", lambda r: build_moe(r, True, True)), ("synth-q35moe-f4.gguf", lambda r: build_moe(r, False, True)),
                        ("synth-q35moe-f6.gguf", lambda r: build_moe(r, False, True, {"blk.1.ffn_down_exps.weight": g.T_Q6_K})),
-                       ("synth-q36moe-f4.gguf", build_moe36), ("synth-q3-tools.gguf", build_q3_tools), ("synth-q35-tools.gguf", build_q35_tools), ("synth-gm-tools.gguf", build_gm_tools), ("synth-nl-tools.gguf", build_nl_tools),
+                       ("synth-q35moe-g5.gguf", lambda r: build_moe(r, False, other={"ffn_%s.weight" % n: g.T_Q5_K for n in ("gate_exps", "up_exps", "gate_shexp", "up_shexp", "down_shexp")})),
+                       ("synth-q35moe-mtp.gguf", build_moe_mtp), ("synth-q36moe-f4.gguf", build_moe36), ("synth-q3-tools.gguf", build_q3_tools),
+                       ("synth-ll-tools.gguf", lambda rng: with_context(build(rng, arch="llama", heads=2, kv_heads=1, ropef=True), b"llama")),
+                       ("synth-gr-tools.gguf", lambda rng: with_context(build(rng, arch="granite", heads=4, kv_heads=1), b"granite")),
+                       ("synth-q35-tools.gguf", lambda r: with_calls35(lambda: build_q35(r))), ("synth-q4-tools.gguf", build_q4_tools), ("synth-gm-tools.gguf", build_gm_tools), ("synth-nl-tools.gguf", build_nl_tools),
                        ("synth-gm-g16.gguf", lambda r: build_gemma(r, 16, dict(
                            [("emb", g.T_Q4_K)] + [("blk.%s.weight" % n, g.T_Q6_K) for n in (
                                "0.attn_v", "0.ffn_down", "2.ffn_down")]))),
@@ -554,19 +607,27 @@ def main():
                        ("synth-gm-e2q.gguf", lambda r: build_gemma_ple(np.random.default_rng(12), {})),
                        ("synth-gm-e2b.gguf", lambda r: build_gemma_ple(np.random.default_rng(13), dict(
                            (k, g.T_Q4_K) for k in ("emb", "q", "k", "v", "o", "gate", "up", "ple_emb")))),
-                       ("synth-gm-a4b.gguf", build_gemma_moe), ("synth-gm-a4q.gguf", lambda r: build_gemma_ud(np.random.default_rng(134))),
+                       ("synth-gm-e4b.gguf", lambda r: build_gemma_ple(np.random.default_rng(13), dict(
+                           [(k, g.T_Q4_K) for k in ("emb", "q", "k", "v", "o", "gate", "up", "down", "ple_emb")] +
+                           [("blk.%d.%s.weight" % (l, n), g.T_Q6_K) for l in (0, 3, 4) for n in ("attn_v", "ffn_down")]))),
+                       ("synth-gm-a4b.gguf", build_gemma_moe), ("synth-gm-a4m.gguf", lambda r: build_gemma_q4km(np.random.default_rng(135))),
+                       ("synth-gm-a4q.gguf", lambda r: build_gemma_ud(np.random.default_rng(134))),
                        ("synth-gm-ag.gguf", lambda r: build_gemma_ud(np.random.default_rng(134), (0, 0, 0))),
                        ("synth-gptoss.gguf", build_gptoss), ("synth-gptoss-e.gguf", lambda r: build_gptoss(r, True)),
                        ("synth-gptoss-q8.gguf", lambda r: build_gptoss(r, q8=True)),
                        ("synth-mu-g16.gguf", lambda r: build_muse(r, 16, 1, {})),
                        ("synth-mu-mix.gguf", lambda r: build_muse(r, 4, 2, dict(v=g.T_Q6_K, down=g.T_Q6_K, lm=g.T_Q6_K, emb=g.T_Q8_0))),
                        ("synth-ink-g3.gguf", build_inkling), ("synth-ink-gz.gguf", lambda r: build_inkling(r, True)), ("synth-ink-gf.gguf", lambda r: build_inkling(r, every=True)),
-                       ("synth-nm-f4.gguf", build_nemotron_wide), ("synth-nm-g4.gguf", build_nemotron), ("synth-nl-g4.gguf", lambda r: build_nemotron_moe(r, True)),
+                       ("synth-nm-f4.gguf", build_nemotron_wide), ("synth-nm-g4.gguf", build_nemotron), ("synth-nm-v8.gguf", lambda r: build_nemotron(r, g.T_Q8_0)), ("synth-nl-g4.gguf", lambda r: build_nemotron_moe(r, True)),
                        ("synth-nl-g5.gguf", lambda r: build_nemotron_moe(r, False)), ("synth-gh-g4.gguf", lambda r: build_graniteh(r, 4)),
                        ("synth-gh-g6.gguf", lambda r: build_graniteh(r, 2, v=g.T_Q6_K, down=g.T_Q6_K, **{"in": g.T_Q8_0}))):
-        if a.only != name and (a.only or name in ("synth-gm-g8a.gguf", "synth-gm-g8b.gguf", "synth-gm-ag.gguf", "synth-ink-gf.gguf", "synth-q35moe-f6.gguf", "synth-q36moe-f4.gguf", "synth-q3-tools.gguf", "synth-q35-tools.gguf", "synth-gm-tools.gguf", "synth-nl-tools.gguf")):
+        if a.only != name and (a.only or name in ("synth-q35moe-g5.gguf", "synth-q35-w512.gguf", "synth-phi3-o24.gguf", "synth-nm-v8.gguf", "synth-gm-g8a.gguf", "synth-gm-g8b.gguf", "synth-gm-ag.gguf", "synth-gm-e4b.gguf", "synth-ink-gf.gguf", "synth-q35-q4s.gguf", "synth-q35moe-f6.gguf", "synth-q35moe-mtp.gguf", "synth-q36moe-f4.gguf", "synth-q3-tools.gguf", "synth-q35-tools.gguf", "synth-q4-tools.gguf", "synth-gm-tools.gguf", "synth-nl-tools.gguf",
+                                                             "synth-ll-tools.gguf", "synth-gr-tools.gguf")):
             continue
         blob = make(np.random.default_rng(a.seed + len(name)))
+        if isinstance(blob, tuple):
+            blob, ple = blob
+            open(os.path.join(a.out, name + ".ple"), "wb").write(ple)
         open(os.path.join(a.out, name), "wb").write(blob)
         print("%s: %d bytes" % (name, len(blob)))
 

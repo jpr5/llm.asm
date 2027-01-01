@@ -158,7 +158,7 @@ def check(tie, name, exact):
             with open(d + "/ple", "wb") as f:
                 f.write(table)
                 f.truncate(size)
-            env["TIE_PLE"] = d + "/ple"
+            env["TIE_PLE_PATH"] = d + "/ple"
         with open(d + "/ids", "w") as f:
             f.write(",".join(str(300 + 37 * i % 1000) for i in range(n)))
         r = subprocess.run([tie, d + "/m.gguf", "ids", "ids", "2"], cwd=d, env=env, capture_output=True, text=True, errors="replace")

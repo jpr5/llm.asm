@@ -29,6 +29,7 @@ starting with "fast" runs in fast mode: checked against the reference, not byte 
                     add_bos_token false and the 3.5 template
   synth-nm35q8.gguf the same file with the Q4_0 blocks as Q8_0 ones of the same weights (codes c - 8);
                     -nm35up: only the down experts so, -nm35dn: only the up ones
+  synth-nm35l.gguf  a file as synth-nm35.gguf with the layer for drafts behind the model's, often right (docs/USAGE.md, the guessing layer)
   synth-nm40.gguf   synth-nm.gguf's layers with every matrix Q4_0
 
   logits  the last position's logits after prompts of 5, 17 and 40 tokens against the reference
@@ -55,10 +56,12 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, "..", "..", "scripts"))
+sys.path.insert(0, os.path.join(HERE, "..", "..", "tests", "gate"))
 from gen_gguf import (ARR, BOOL, F32, I32, STR, T_F32, T_Q4_0, T_Q4_K, T_Q6_K, T_Q8_0, U32,  # noqa: E402
                       arch_vocabulary, kv, q4_0_tensor, q4k_tensor, q6k_tensor, q8_tensor, s)
 import arch_ref  # noqa: E402
 import gguf_to_asmbin as ga  # noqa: E402
+import refusal  # noqa: E402
 
 T_Q5_0, T_Q5_1 = 6, 7
 # Nemotron 3 Nano's template, its path for one user message: ChatML, an empty system turn, the reply
@@ -142,8 +145,10 @@ def vocabulary(rng):
 
 def build(rng, vocab, moe=False, dim=96, hidden=256, pattern=PATTERN, heads=4, kvh=2, hd=32, H=6, N=16, G=2,
           conv=4, template=TPL, pre=b"pixtral", types=None, untied=True, hidden_of=None, extra=(), drop=(), gated=False,
-          E=8, K=4, F=32, Fsh=64, P=32):
-    """A nemotron_h (or nemotron_h_moe) GGUF file in bytes."""
+          E=8, K=4, F=32, Fsh=64, P=32, drafts=False, near=None):
+    """A nemotron_h (or nemotron_h_moe) GGUF file in bytes. drafts: with one more layer, for drafts (attention and FFN in one), as
+    bartowski's Nemotron 3.5 Lightning has.  near: what the layers add to a token's embedding is made so small, and that layer goes by
+    the token alone, so that it often guesses what the model says next, and not always (as gen_gguf.py build35)."""
     types = types or {}
     tokens, ttypes, merges = vocab
     arch = b"nemotron_h_moe" if moe else b"nemotron_h"
@@ -172,21 +177,31 @@ def build(rng, vocab, moe=False, dim=96, hidden=256, pattern=PATTERN, heads=4, k
              ("tokenizer.ggml.bos_token_id", U32, 1), ("tokenizer.ggml.eos_token_id", U32, 11),
              ("tokenizer.ggml.add_bos_token", BOOL, True), ("tokenizer.ggml.add_eos_token", BOOL, False),
              ("tokenizer.chat_template", STR, template), ("general.quantization_version", U32, 2)]
+    if drafts:
+        extra = [(a + ".block_count", U32, L + 1), (a + ".nextn_predict_layers", U32, 1), *extra]
     for k in extra:
         keys = [x for x in keys if x[0] != k[0]] + [k]
     blobs = [kv(*k) for k in keys if k[0] not in drop]
-    blobs.append(arr(a + ".feed_forward_length", U32, [F if moe and f else f for f in ffl]))
-    blobs.append(arr(a + ".attention.head_count_kv", U32, [kvh if c == "A" else 0 for c in pattern]))
+    blobs.append(arr(a + ".feed_forward_length", U32, [F if moe and f else f for f in ffl] + [F if moe else hidden] * drafts))
+    blobs.append(arr(a + ".attention.head_count_kv", U32, [kvh if c == "A" else 0 for c in pattern] + [kvh] * drafts))
 
     tens = []
 
+    def small(name, t, data):
+        """what goes back into the stream, times near: each block's scale, its first two bytes"""
+        if not near or not name.endswith(("attn_output.weight", "ssm_out.weight", "ffn_down.weight", "ffn_down_exps.weight", "ffn_down_shexp.weight")):
+            return data
+        rows = np.frombuffer(data, np.uint8).reshape(-1, {T_Q8_0: 34, T_Q4_AS_Q8: 34, T_Q4_0: 18, T_Q5_0: 22}[t]).copy()
+        rows[:, :2] = (rows[:, :2].copy().view(np.float16) * np.float16(near)).view(np.uint8)
+        return rows.tobytes()
+
     def mat(name, M, Kd, kind):
         t = types.get(kind, T_Q5_0 if Kd == dim and Kd % 256 else T_Q8_0)
-        tens.append((name, (Kd, M), t, MAKE[t](rng, M, Kd)))
+        tens.append((name, (Kd, M), t, small(name, t, MAKE[t](rng, M, Kd))))
 
     def mat3(name, M, Kd, n, kind):
         t = types.get(kind, T_Q5_0 if Kd == dim and Kd % 256 else T_Q8_0)
-        tens.append((name, (Kd, M, n), t, b"".join(MAKE[t](rng, M, Kd) for _ in range(n))))
+        tens.append((name, (Kd, M, n), t, small(name, t, b"".join(MAKE[t](rng, M, Kd) for _ in range(n)))))
 
     def f32(name, dims, lo, hi):
         n = int(np.prod(dims))
@@ -196,6 +211,15 @@ def build(rng, vocab, moe=False, dim=96, hidden=256, pattern=PATTERN, heads=4, k
     if untied:
         mat("output.weight", V, dim, "out")
     f32("output_norm.weight", (dim,), 0.6, 1.4)
+    onorm = tens[-1][3]
+
+    def experts(b):
+        f32(b + "ffn_gate_inp.weight", (dim, E), -0.8, 0.8)
+        f32(b + "exp_probs_b.bias", (E,), -0.1, 0.1)
+        mat3(b + "ffn_up_exps.weight", F, dim, E, "up_exps")
+        mat3(b + "ffn_down_exps.weight", dim, F, E, "down_exps")
+        mat(b + "ffn_up_shexp.weight", Fsh, dim, "up_sh")
+        mat(b + "ffn_down_shexp.weight", dim, Fsh, "down_sh")
     for l, c in enumerate(pattern):
         b = "blk.%d." % l
         f32(b + "attn_norm.weight", (dim,), 0.6, 1.4)
@@ -214,18 +238,29 @@ def build(rng, vocab, moe=False, dim=96, hidden=256, pattern=PATTERN, heads=4, k
             f32(b + "ssm_norm.weight", (inner // G, G), 0.6, 1.4)
             mat(b + "ssm_out.weight", dim, inner, "out_proj")
         elif moe:
-            f32(b + "ffn_gate_inp.weight", (dim, E), -0.8, 0.8)
-            f32(b + "exp_probs_b.bias", (E,), -0.1, 0.1)
-            mat3(b + "ffn_up_exps.weight", F, dim, E, "up_exps")
-            mat3(b + "ffn_down_exps.weight", dim, F, E, "down_exps")
-            mat(b + "ffn_up_shexp.weight", Fsh, dim, "up_sh")
-            mat(b + "ffn_down_shexp.weight", dim, Fsh, "down_sh")
+            experts(b)
         else:
             h = ffl[l]
             if gated:
                 mat(b + "ffn_gate.weight", h, dim, "gate")
             mat(b + "ffn_up.weight", h, dim, "up")
             mat(b + "ffn_down.weight", dim, h, "down")
+    if drafts:
+        b = "blk.%d." % L
+        for x in ("attn_norm", "post_attention_norm", "nextn.enorm", "nextn.hnorm", "nextn.shared_head_norm"):
+            f32(b + x + ".weight", (dim,), 0.6, 1.4)
+        for x, m, k in (("attn_q", heads * hd, dim), ("attn_k", kvh * hd, dim), ("attn_v", kvh * hd, dim), ("attn_output", dim, heads * hd), ("nextn.eh_proj", dim, 2 * dim)):
+            mat(b + x + ".weight", m, k, x)
+        if moe:
+            experts(b)
+        if near:                                    # the token's half of eh_proj as it is, nothing of the other; norms of ones, and the model's last one
+            rows = np.zeros((dim, 2 * dim // 32, 34), np.uint8)
+            rows[:, :, :2] = np.frombuffer(np.float16(1 / 127).tobytes(), np.uint8)
+            rows[np.arange(dim), np.arange(dim) // 32, 2 + np.arange(dim) % 32] = 127
+            one = np.ones(dim, "<f4").tobytes()
+            own = {b + "nextn.eh_proj.weight": ((2 * dim, dim), T_Q8_0, rows.tobytes()), b + "nextn.enorm.weight": ((dim,), T_F32, one),
+                   b + "nextn.hnorm.weight": ((dim,), T_F32, one), b + "nextn.shared_head_norm.weight": ((dim,), T_F32, onorm)}
+            tens = [(n, *own[n]) if n in own else (n, *x) for n, *x in tens]
     head = b"GGUF" + struct.pack("<IQQ", 3, len(tens), len(blobs)) + b"".join(blobs)
     off = 0
     info = b""
@@ -272,7 +307,7 @@ def main():
     ap.add_argument("--run", default="")
     ap.add_argument("--native", action="append", default=[], help="NAME=PATH, run without --run")
     ap.add_argument("--only", default="")
-    ap.add_argument("--files", default="nm,nm-k,nme,nm51,nme5,nm35,nm35q8,nm35up,nm35dn,nm40")
+    ap.add_argument("--files", default="nm,nm-k,nme,nm51,nme5,nm35,nm35q8,nm35up,nm35dn,nm40,nm35l")
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
     only = set(a.only.split(",")) if a.only else None
@@ -306,6 +341,9 @@ def main():
             put(tag, build(np.random.default_rng(35), vocab, moe=True, dim=288, heads=16, kvh=1, F=160,
                            template=TPL35, extra=[("tokenizer.ggml.add_bos_token", BOOL, False)],
                            types=dict(dict.fromkeys(mats, T_Q8_0), up_exps=tu, down_exps=td)))
+    if "nm35l" in tags:
+        put("nm35l", build(np.random.default_rng(37), vocab, moe=True, dim=288, heads=16, kvh=1, F=160, template=TPL35, drafts=True, near=0.02,
+                           extra=[("tokenizer.ggml.add_bos_token", BOOL, False)], types=dict(dict.fromkeys(mats, T_Q8_0), up_exps=T_Q4_0, down_exps=T_Q4_0)))
     if "nm40" in tags:
         put("nm40", build(rng, vocab, types=dict.fromkeys(mats, T_Q4_0)))
     fails = 0
@@ -313,7 +351,7 @@ def main():
 
     prompt = ("the cat and the dog are 12 34 567 exact bytes, fast and same; it's ok they'LL "
               "x  12 y q 1 2  3 HelloWorld the model of the engine")
-    logit_tags = [t for t in tags if t in files and t not in ("nm35up", "nm35dn")]     # (those in "same" alone)
+    logit_tags = [t for t in tags if t in files and t not in ("nm35up", "nm35dn", "nm35l")]     # (those in "same" alone)
     if want("logits"):
         for tag in logit_tags:
             g = ga_files[tag]
@@ -377,6 +415,21 @@ def main():
                 print("%s same %s and nm35q8 exact: Q4_0 experts give the bytes of the same weights as Q8_0"
                       % ("ok  " if ok else "FAIL", tag))
                 fails += not ok
+    if want("same"):                    # (a layer for drafts isn't run: the logits of the file without it)
+        for moe in (False, True):
+            said = {}
+            for d in (False, True):
+                p = os.path.join(a.out, "synth-drafts%d%d.gguf" % (moe, d))
+                with open(p, "wb") as f:
+                    f.write(build(np.random.default_rng(36), vocab, moe=moe, drafts=d))
+                for name, eng in bins:
+                    out = p + ".bin"
+                    rc, _, se = run(eng + ["-m", p, "--tokens", "5,9,70,33,12", "-n", "1", "-t", "2", "--dump-logits", out])
+                    said.setdefault(name, []).append(open(out, "rb").read() if rc == 0 else se[-200:])
+            for name, x in said.items():
+                ok = x[0] == x[1] and len(x[0]) > 1000
+                print("%s same %s with a layer for drafts, %s%s" % ("ok  " if ok else "FAIL", "nemotron_h_moe" if moe else "nemotron_h", name, "" if ok else ": %r" % x[1][:200]))
+                fails += not ok
     if want("tok"):
         texts = PIECES + ["the 2024 model, 3 cats", "  123 4567 89", "a\n\n12\tb", "it's 1,234.5!",
                           "HelloWorld ABCdef xyZ"]
@@ -409,14 +462,15 @@ def main():
                  ("widths", dict(hidden_of=lambda l: 256 if l < 4 else 512), "unsupported nemotron_h file"),
                  ("gated", dict(gated=True), "unsupported nemotron_h file"),
                  ("conv3", dict(conv=3), "unsupported Mamba-2 shape"),
-                 ("moe", dict(moe=True, E=520), "unsupported nemotron_h_moe file")]
+                 ("moe", dict(moe=True, E=520), "gate:RANGE")]
         for tag, kw, needle in cases:
             p = os.path.join(a.out, "bad-nm-%s.gguf" % tag)
             open(p, "wb").write(build(rng, vocab, **kw))
             for name, eng in bins:
                 rc, so, se = run(eng + ["-m", p, "-p", "x", "-n", "1"])
                 msg = se.decode(errors="replace")
-                ok = rc == 2 and needle in msg
+                last = (msg.strip().splitlines() or [""])[-1]
+                ok = rc == 2 and (refusal.is_(last, needle) if needle.startswith("gate:") else needle in msg)
                 print("%s refuse %s %s: exit %d, %s" % ("ok  " if ok else "FAIL", tag, name, rc, msg.strip()[:160]))
                 fails += not ok
     print("FAILED" if fails else "PASS", fails)

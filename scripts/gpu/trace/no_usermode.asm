@@ -8,10 +8,12 @@
 ; build's then, with 32 GB.
 ; -DNEWER -DHOPPER (link.sh gpu90): the Blackwell driver code answers -24 too, and
 ; the driver calls the GPU a GH100; the tracing NVRM is the SM90 build's, with 80 GB.
+; -DIN_CC (link.sh gpucc): as it answers on a GPU in confidential mode, -21, the step that maps the GPU's memory
+; for the CPU, with the driver's 0x56 (seen on an H100); the engine stops there.
 ; -DNO_SM90 too: for a tie-gpu without the SM90 build, which stops there; no tracing NVRM.
 bits 64
 default rel
-global gpu_init
+global gpu_init, gpu_card
 %ifdef HOPPER
 %ifdef NO_SM90
 %define OTHER   v120_g_gpu
@@ -20,12 +22,16 @@ global gpu_init
 %endif
 %define FB_GIB  80
 %define STEP    -24
-global v120_gpu_init, gpu_arch
+global v120_gpu_init
 extern v120_g_gpu
 %elifdef NEWER
 %define OTHER   v120_g_gpu
 %define FB_GIB  32
 %define STEP    -24
+%elifdef IN_CC
+%define OTHER   v120_g_gpu
+%define FB_GIB  32
+%define STEP    -21
 %else
 %define OTHER   v70_g_gpu
 %define FB_GIB  16
@@ -40,6 +46,9 @@ gpu_init:
     mov [rdx+4],eax
     mov [rdx+8],eax
     mov [rdx+12],eax
+%ifdef IN_CC
+    mov dword [rdx+84],0x56             ; GPU_LAST_ERR
+%endif
     lea rdx,[rel OTHER]
     mov [rdx],eax
     mov rax,FB_GIB << 30
@@ -56,7 +65,19 @@ v120_gpu_init:
     mov [rdx+12],eax
     mov rax,STEP
     ret
-gpu_arch:
+gpu_card:                               ; (the driver calls it a GH100)
     mov eax,0x180
+    ret
+%elifdef NEWER
+extern v120_gpu_card
+gpu_card:
+    jmp v120_gpu_card
+%elifndef IN_CC
+extern v70_gpu_card
+gpu_card:
+    jmp v70_gpu_card
+%else
+gpu_card:
+    xor eax,eax
     ret
 %endif

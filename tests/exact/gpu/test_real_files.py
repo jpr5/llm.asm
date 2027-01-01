@@ -16,7 +16,7 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
-BLOCK = {0: (1, 4), 1: (1, 2), 2: (32, 18), 6: (32, 22), 7: (32, 24), 8: (32, 34), 12: (256, 144), 13: (256, 176), 14: (256, 210), 30: (1, 2)}
+BLOCK = {0: (1, 4), 1: (1, 2), 2: (32, 18), 6: (32, 22), 7: (32, 24), 8: (32, 34), 12: (256, 144), 13: (256, 176), 14: (256, 210), 30: (1, 2), 39: (32, 17)}
 FMT = {0: "<B", 1: "<b", 2: "<H", 3: "<h", 4: "<I", 5: "<i", 6: "<f", 7: "<?", 10: "<Q", 11: "<q", 12: "<d"}
 
 
@@ -29,8 +29,11 @@ def value(t, v):
     return struct.pack(FMT[t], v)
 
 
-def write(path, keys, tensors):
+def write(path, keys, tensors, whole=False, vocabulary=None):
+    """whole: with all its layers.  vocabulary: tokens, types and merges in place of the made-up ones"""
     kinds, keep = {i: set(t[3]) for i, t in enumerate(tensors) if t[3] != [-1]}, []
+    if whole:
+        kinds, keep = {}, sorted(set().union(*kinds.values()))
     while kinds:                                         # the layers kept: the one with the most new kinds, and so on
         keep.append(max(sorted(set().union(*kinds.values())), key=lambda l: sum(l in k for k in kinds.values())))
         kinds = {i: k for i, k in kinds.items() if keep[-1] not in k}
@@ -46,8 +49,9 @@ def write(path, keys, tensors):
             v = [v[0], [v[1][l] for l in keep]]
         kv.append((k, t, v))
     words = [bytes([33 + i]).decode() if i < 94 else "t%d" % i for i in range(vocab)]
-    kv += [("tokenizer.ggml.tokens", 9, [8, words]), ("tokenizer.ggml.token_type", 9, [5, [1] * vocab]),
-           ("tokenizer.ggml.merges", 9, [8, ["! !"]])]
+    words, types, merges = vocabulary or (words, [1] * vocab, ["! !"])
+    kv += [("tokenizer.ggml.tokens", 9, [8, words]), ("tokenizer.ggml.token_type", 9, [5, types]),
+           ("tokenizer.ggml.merges", 9, [8, merges])]
     infos, off, count = b"", 0, 0
     for name, dims, t, layers in tensors:
         for l in layers:
@@ -67,6 +71,17 @@ def write(path, keys, tensors):
     return n, total
 
 
+def shape_of(keys):
+    """what a file needs of write(): Qwen3.5's family all layers, as each fourth is another kind, and a vocabulary that its tokenizer takes"""
+    if not keys[0][2].startswith("qwen35"):
+        return False, None
+    sys.path.insert(0, os.path.join(ROOT, "aarch64", "tests"))
+    import gen_gguf
+    import numpy as np
+    tokens, types, merges = gen_gguf.vocabulary(np.random.default_rng(1), q35=True)[:3]
+    return True, ([t.decode() for t in tokens], types, [m.decode() for m in merges])
+
+
 def main():
     tieops = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else os.path.join(ROOT, "build/gpu/ops/tieops"))
     with open(os.path.join(HERE, "real_files.json")) as f:
@@ -77,7 +92,7 @@ def main():
         with open(ids, "w") as f:
             f.write(",".join(str(300 + i) for i in range(40)))
         for name, x in files.items():
-            n, total = write(path, x["keys"], x["tensors"])
+            n, total = write(path, x["keys"], x["tensors"], *shape_of(x["keys"]))
             for exact in ("0", "t"):
                 wrong = []
                 for c in (512, 4992, 32768):

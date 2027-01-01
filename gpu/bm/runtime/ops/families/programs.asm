@@ -2,7 +2,7 @@
 ; runtime/ops/families/programs.asm - the graph programs the op runtime
 ; carries (each family's source, families/<family>.asm, written by the
 ; macros of opg.inc), and the table it picks one from by the GGUF's
-; general.architecture.
+; general.architecture.  PROGRAM: that one alone (scripts/gpu/cut.py).
 ; ============================================================================
 bits 64
 default rel
@@ -11,6 +11,9 @@ global prog_table, prog_table_end
 section .data
 align 8
 prog_table:
+%ifdef PROGRAM
+    dq prog_%[PROGRAM]
+%else
     dq prog_qwen3e
     dq prog_qwen3
     dq prog_qwen35
@@ -28,10 +31,17 @@ prog_table:
     dq prog_gptoss
     dq prog_muse
     dq prog_inkling
+%endif
 prog_table_end:
 
 section .rodata
 align 8
+%ifdef PROGRAM
+%defstr PROGRAM_FILE PROGRAM
+%strcat PROGRAM_FILE PROGRAM_FILE, ".asm"
+prog_%[PROGRAM]:
+%include PROGRAM_FILE
+%else
 prog_qwen3e:
 %include "qwen3e.asm"
 align 8
@@ -81,3 +91,4 @@ prog_muse:
 align 8
 prog_inkling:
 %include "inkling.asm"
+%endif

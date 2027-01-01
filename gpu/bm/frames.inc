@@ -24,7 +24,6 @@
 %define SEG_MARK        6
 %define SEG_NAMED       7
 %define SEG_QUOTED      8
-%define MAX_SEGS        4096
 %define MAX_MARKS       1024
 %define PWE_FIELD       5
 %define PWE_SEGMENT     6
@@ -33,11 +32,20 @@
 %define PWE_EMPTY       9
 %define PWE_BUSY        13
 %define PWF_THINK       2
+%define PWS_CTX_FULL    3
 %define PWS_CANCELLED   4
-%define FRAME_MAX       (1 << 20)       ; a payload at most, and so ids of one
 %define PROMPT_IDS      1024            ; ids of one PROMPT result
 
 engine_frame:
+    cmp qword [rel g_req],0
+    jne frame_read                      ; (busy: what runs keeps its record)
+    push rdi
+    push rcx
+    call rq_new
+    pop rcx
+    pop rdi
+; frame_read: the same, with the record begun (engine_start)
+frame_read:
     push rbx
     push r12
     push r13
@@ -50,7 +58,7 @@ engine_frame:
     mov qword [rbx+GR_ERRMSG],0
     mov eax,PWE_BUSY
     cmp qword [rel g_req],0
-    jne .r
+    jne .back
     cmp r14d,1
     jne .vec
     cmp byte [rel g_embed],0
@@ -134,7 +142,13 @@ engine_frame:
     call plat_clock_ns
     mov [rel g_t0],rax
     xor eax,eax
-.r: pop r15
+.r: test eax,eax                        ; refused: nothing of it stays
+    jz .back
+    mov r15d,eax
+    call rq_end
+    mov eax,r15d
+.back:
+    pop r15
     pop r14
     pop r13
     pop r12
@@ -160,19 +174,29 @@ seg_parse:
     push r13
     push r14
     push r15
-    sub rsp,40                          ; [rsp] a QUOTED segment's end, [rsp+8] its next mark, [rsp+16] its token
+    sub rsp,40                          ; [rsp] a QUOTED segment's end, [rsp+8] its next mark, [rsp+16] its token,
+                                        ; [rsp+24] ids of the prompt + 1, once what follows is for the guesser, [rsp+32] this segment
+    mov qword [rsp+24],0
     mov rbx,rdi
     mov r12,rsi
     mov r13d,edx
     mov r15d,ecx
     mov ebp,r8d
     xor r14d,r14d
+    lea rax,[rsi+32]                    ; (rq_count)
+    mov [rel rq_more],rax
     mov dword [rel g_nmarks],0
     mov eax,PWE_SEGMENT
-    lea ecx,[r15-1]
-    cmp ecx,MAX_SEGS
-    jae .r
+    test r15d,r15d
+    jz .r
+    lea rcx,[r15*8]                     ; (each has 8 bytes of the payload at least)
+    cmp rcx,r12
+    ja .r
 .seg:
+    cmp r14,[rel rq_ids]
+    jbe .counted
+    mov [rel rq_ids],r14
+.counted:
     test r15d,r15d
     jz .end
     dec r15d
@@ -182,6 +206,7 @@ seg_parse:
     ja .r
     mov r8d,[rbx+r13]                   ; kind
     mov edx,[rbx+r13+4]                 ; ids or bytes
+    mov [rsp+32],r13
     mov r13,rcx
     cmp r8d,SEG_NAMED
     je .named
@@ -189,7 +214,7 @@ seg_parse:
     je .quoted
     cmp r8d,SEG_GROUP
     jae .mark
-    cmp edx,FRAME_MAX
+    cmp rdx,[rel g_frame_max]           ; (a payload at most, and so ids of one)
     ja .r
     cmp r8d,SEG_TOKENS
     jne .text
@@ -197,7 +222,7 @@ seg_parse:
     cmp r9,r12
     ja .r
     lea rcx,[r14+rdx]
-    cmp rcx,FRAME_MAX
+    cmp rcx,[rel g_frame_max]
     mov eax,PWE_LONG
     ja .r
     mov rcx,[rel g_fe]
@@ -227,7 +252,7 @@ seg_parse:
     mov r13,r9
     mov rdx,[rel g_ids]
     lea rdx,[rdx+r14*4]
-    mov ecx,FRAME_MAX
+    mov rcx,[rel g_frame_max]
     sub rcx,r14
     cmp r8d,SEG_TEXT
     jne .chat
@@ -246,14 +271,17 @@ seg_parse:
     cmp r8d,SEG_CHAT
     jne .r
     mov eax,PWE_LONG
-    lea r8,[rsi+16]
-    cmp r8,rcx
-    ja .r
+    cmp rcx,32                          ; (for what stands around the text: tok_build_chat_prompt says whether its tokens fit)
+    jb .r
     mov r8,rdx                          ; ids out
     mov r9,rcx                          ; room
     mov rcx,rsi
     mov rsi,rdi
     mov rdi,[rel g_text]
+    lea rax,[rcx+1]
+    cmp rax,[rel rq_text]
+    cmovb rax,[rel rq_text]
+    mov [rel rq_text],rax
     mov eax,PWE_FIELD
 .cp:
     test rcx,rcx
@@ -279,12 +307,49 @@ seg_parse:
     mov rax,[rel g_fe]
     call [rax+FE_USER]
     jmp .enc
+.shown:                                 ; without a text: the prompt ends here.  What follows is for the guesser (gs_show)
+    cmp ebp,1
+    jne .r
+    cmp qword [rsp+24],0
+    jne .r
+    lea rcx,[r14+1]
+    mov [rsp+24],rcx
+    lea rdi,[rel s_hole]                ; in it a character of its own stands where a value goes (tools.rules, HOLE)
+    mov esi,1
+    mov rax,[rel g_fe]
+    call [rax+FE_NAMED]
+    mov [rel g_hole],eax                ; (-1: this vocabulary has no token for it)
+    jmp .seg
+.drop:                                  ; there's no room for all of that: none of it, and the prompt as it is
+    mov r14,[rsp+24]
+    dec r14
+    mov qword [rsp+24],0
+    mov r13,[rsp+32]
+    inc r15d
+.over:
+    mov eax,PWE_SEGMENT
+    lea rcx,[r13+8]
+    cmp rcx,r12
+    ja .r
+    mov edx,[rbx+r13+4]
+    cmp dword [rbx+r13],SEG_TOKENS
+    jne .bytes
+    shl rdx,2
+.bytes:
+    lea r13,[rcx+rdx]
+    cmp r13,r12
+    ja .r
+    dec r15d
+    jnz .over
+    jmp .end
 .named:                                 ; one token, by its text
+    test edx,edx
+    jz .shown
     lea r9,[r13+rdx]
     cmp r9,r12
     ja .r
     mov eax,PWE_LONG
-    cmp r14,FRAME_MAX
+    cmp r14,[rel g_frame_max]
     jae .r
     lea rdi,[rbx+r13]
     mov rsi,rdx
@@ -328,7 +393,7 @@ seg_parse:
     lea rdi,[rbx+r13]                   ; the text up to it, as a TEXT of its own
     mov rdx,[rel g_ids]
     lea rdx,[rdx+r14*4]
-    mov ecx,FRAME_MAX
+    mov rcx,[rel g_frame_max]
     sub rcx,r14
     mov rax,[rel g_fe]
     call [rax+FE_ENCODE]
@@ -339,7 +404,7 @@ seg_parse:
     mov r13,[rsp+8]
     cmp r13,[rsp]
     je .seg
-    cmp r14,FRAME_MAX
+    cmp r14,[rel g_frame_max]
     jae .long
     mov rcx,[rel g_ids]
     mov rax,[rsp+16]
@@ -383,9 +448,23 @@ seg_parse:
     cmp r13,r12
     jne .r
 .whole:
+    xor edx,edx
+    mov rcx,[rsp+24]
+    dec rcx
+    js .prompt
+    mov rdx,r14
+    sub rdx,rcx
+    mov r14,rcx
+.prompt:
+    mov [rel g_nshown],rdx
     mov [rel g_n],r14
     xor eax,eax
-.r: add rsp,40
+.r: cmp eax,PWE_LONG
+    jne .out
+    cmp qword [rsp+24],0
+    jne .drop
+.out:
+    add rsp,40
     pop r15
     pop r14
     pop r13
@@ -572,6 +651,10 @@ frame_step:
     add [rel g_npr],rax
     add r14d,[rel g_plen]               ; the position after them
     mov [rel g_glen],r14d
+    cmp r14,[rel rq_run]
+    jbe .run
+    mov [rel rq_run],r14
+.run:
     call run_group
     jc .cancelled
     inc r12d
@@ -660,12 +743,8 @@ frame_step:
 
     ; POINT: the vector after every MARK of the group
 .marks:
-    mov rdi,[rel g_lhost]
-    mov rax,[rel g_bt]
-    mov rax,[rax+BT_DUMP]
-    add rax,[rel g_blob]                ; the head's output as f32 (ops_dump_logits)
-    call call_es
-    test rax,rax
+    call fetch_logits                   ; the head's output: a copy out of the card's memory, as SCORE's, for a kernel can't write
+    call graph_failed                   ; here on every card (AMD's; NVIDIA's in confidential mode, where it writes to a copy of its own)
     jnz .gone
     mov rdi,[rel g_lhost]
     mov edx,[rel g_vocab]
@@ -683,6 +762,7 @@ frame_step:
     lea rdi,[rdx+16]
     mov rsi,[rel g_lhost]
     lea eax,[rcx*4+16]
+    mov [rel rq_vec],rax
     rep movsd
     mov ecx,eax
     mov esi,WT_HIDDEN
@@ -720,6 +800,7 @@ frame_step:
     jmp .fin
 .not_finite:                            ; no score, no vector: the request ends
     mov dword [rel g_fstat],GEN_NOT_FINITE
+    call engine_odd
     jmp .cancelled
 .gone:
     lea rdi,[rel s_no_vec]
@@ -749,8 +830,8 @@ frame_step:
     xchg eax,[rel g_fstat]
     mov [rbx+GR_STATUS],eax
     mov dword [rbx+GR_DONE],1
-    mov dword [rel g_kind],0
     mov qword [rel g_req],0
+    call rq_end
 .on:
     mov eax,1
     pop r15
@@ -776,11 +857,60 @@ result:
 ; run_group(): the g_glen ids of g_run from an empty cache; CF: cancelled
 run_group:
     sub rsp,8
-    call cache_reset
+    call longest
+    call text_reset
     mov rdi,[rel g_run]
     mov esi,[rel g_glen]
     call run_ids
     lea rsp,[rsp+8]                     ; (keeps CF)
+    ret
+
+; longest() -> esi = the tokens of the frame's longest text: a prefix, a group's own tokens, a candidate or the tokens up to a mark.
+; All texts of a frame have the rotary factors of that one, as with the CPU engines, which read the prefix once (docs/EXACT.md)
+longest:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    lea r13,[rel g_marks]
+    mov ebx,[r13+4]                     ; the prefix, and the longest so far
+    mov esi,ebx
+    xor r12d,r12d
+.m: cmp r12d,[rel g_nmarks]
+    jae .r
+    push rsi
+    mov ecx,r12d
+    call mark_end
+    pop rsi
+    mov edx,eax                         ; where its tokens end
+    mov eax,[r13+r12*8+4]
+    mov ecx,[r13+r12*8]
+    inc r12d
+    cmp ecx,SEG_GROUP
+    jne .own
+    mov r14d,eax                        ; the group's first token
+    mov r15d,edx                        ; and its own tokens' end
+    jmp .to
+.own:
+    cmp ecx,SEG_CAND
+    je .cand
+    mov edx,eax                         ; MARK: the tokens before it
+    jmp .to
+.cand:
+    sub edx,eax                         ; CAND: each follows the group's own
+    add edx,r15d
+.to:
+    sub edx,r14d
+    add edx,ebx
+    cmp edx,esi
+    cmova esi,edx
+    jmp .m
+.r: pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
     ret
 
 ; run_ids(rdi = ids, rsi = count): prefilled after what the cache holds, in
@@ -826,6 +956,9 @@ run_ids:
 ; says when they did not come
 fetch_logits:
     sub rsp,8
+    call gpu_gone
+    test eax,eax
+    jnz .no                             ; (no copy after that)
     mov rax,[rel g_blob]
     mov rcx,[rel g_bt]
     add rax,[rcx+BT_LOGITS]
@@ -838,8 +971,13 @@ fetch_logits:
     call call_es
     test eax,eax
     setz [rel g_lost]
-    add rsp,8
+    jnz .r
+    mov byte [rel g_gone],1             ; the copy engine may still write there
+.r: add rsp,8
     ret
+.no:
+    mov byte [rel g_lost],1
+    jmp .r
 
 ; score_prep(), score_lp(edi = id) -> xmm0: main.asm's rs_prep and rs_lp.
 ; ln p(t) = (logit[t] - the largest) + ln of the largest's probability, over
@@ -893,31 +1031,16 @@ score_lp:
 section .rodata
 s_embed_only:   db "this model computes embeddings only (/v1/embeddings)", 0
 s_no_point:     db "hidden vectors (/v1/embeddings, /v1/systemone) need an embedding model on the GPU engine", 0
+s_hole:         db 0x7F
 s_no_vec:       db "gpu engine: the embedding could not be read back from the GPU", 10, 0
 
 section .bss
 alignb 8
-g_fstat:        resq 1                  ; the running SCORE's or POINT's GEN_* at its end
-g_segend:       resq 1                  ; the offset after a payload's segments
 g_text:         resq 1                  ; a CHAT segment, NUL-terminated
 g_frame:        resq 1                  ; the payload GR_BUILD writes
 g_run:          resq 1                  ; a group: the prefix and its ids
 g_vec:          resq 1                  ; a HIDDEN payload
-g_npr:          resq 1                  ; ids read
-g_t0:           resq 1
-g_logz:         resq 1
-g_small:        resb 24                 ; a SCORED payload
 g_marks:        resq MAX_MARKS
 g_lps:          resq MAX_MARKS
-g_lmax:         resd 1
-g_nmarks:       resd 1
-g_kind:         resd 1                  ; 0 GENERATE, GK_SCORE, GK_POINT
-g_plen:         resd 1                  ; the shared prefix's ids
-g_glen:         resd 1                  ; ids in g_run
-g_mk:           resd 1                  ; the next group's mark
-g_gidx:         resd 1
-g_cidx:         resd 1
-g_cn:           resd 1                  ; the candidate's ids
-g_moved:        resb 1                  ; the cache is past the group's end
 g_embed:        resb 1                  ; the head gives a vector, not logits
 section .text

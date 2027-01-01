@@ -180,8 +180,8 @@ def ctrl_fields(c):
 class MacroTable:
     SPECIAL = {"S_BRA", "S_END_KERNEL", "S_SHL_I"}
 
-    def __init__(self, paths):
-        macs = read_macros(paths)
+    def __init__(self, paths, defined=()):
+        macs = read_macros(paths, defined)
         self.templates = []
         self.skipped = []
         for name, mac in macs.items():

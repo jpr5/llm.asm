@@ -63,7 +63,7 @@
 ;                               qsa_index norm_add norm_mul softcap geglu
 ;                               add_bias sgate conv_ssm ssm_scan ssm_norm relu2
 ;                               addto hc_cat norm_mix lane res_mix res_ctl conv_res heads
-;                               attn_rel ple_in ple_gate;
+;                               attn_rel ple_in ple_gate steer;
 ;                               the keys below)
 ;
 ;   rope_kv's and attention's kvof=E, written before kcache: the caches are those of layer
@@ -79,7 +79,8 @@
 ; rows), WTS (weight bytes), MAXSEQ, CHUNK (1 in a prompt chunk's graph,
 ; 0 in a decode step's), EXACT (1 in exact mode, else 0), DRAFT (1 while the
 ; buffers are made for a run that drafts tokens, and while its draft block is
-; recorded, else 0), meta(@key) / meta_or(@key, E) and
+; recorded, else 0), STEER (where the engine steers and the layer has directions, the sum of: 1 for
+; the stream after the layer, 2 for what the FFN adds to it, 4 for what the attention does; else 0), meta(@key) / meta_or(@key, E) and
 ; metaf / metaf_or for f32 values ('@' is "<general.architecture>."; a BOOL
 ; array of at most 64 entries is its bits, entry i as bit i),
 ; count(key) (the entries of an array of the metadata; a key that is not the
@@ -90,7 +91,7 @@
 ; value for all layers that value, for both),
 ; serves(OP) (1 when the pack has a row for OP in this run's mode on this GPU, whatever the
 ; shapes, else 0: a graph can take one op for several where a kernel for them all has run),
-; has(T), rows(T), cols(T), f32(E), u32(E),
+; has(T), rows(T), cols(T), typeof(T) (the file's GGML type; Metal alone), f32(E), u32(E),
 ; sqrt(E), min/max(E, E), fdiv64(A, B, C) (f32: A / (B C) in binary64,
 ; rounded once), ring(W) (the rows a cache needs that is read through a sliding
 ; window of W positions: W - 1 and a prompt chunk's, up to a power of two;
@@ -155,6 +156,12 @@
 %define OPG_KK__add     1
 %define OPG_KO__ldy     44
 %define OPG_KK__ldy     1
+; exact mode's rows of a product on Metal, which reads the file in place: 1 (the call says it), + 2 the Q6_K matrices as their
+; Q8_0 rows, + 4 the Q4_K ones; none: Qwen3's rule (gpu/metal/prog.s xcv_flag)
+%define OPG_KO_matmul_xcv 160
+%define OPG_KK_matmul_xcv 1
+%define OPG_KO_embed_xcv 160          ; (1: a Q4_K row as the file's values, not as its Q8_0 row)
+%define OPG_KK_embed_xcv 1
 ; the call's rows, when they are not the graph's (after the weights)
 %define OPG_KO__rows    300
 %define OPG_KK__rows    1
@@ -255,6 +262,12 @@ OPG_DELTAKEYS delta
 %define OPG_KK_norm_add_eps     2
 %define OPG_KO_norm_add_scale   64
 %define OPG_KK_norm_add_scale   6
+%define OPG_KO_steer_scale      64
+%define OPG_KK_steer_scale      6
+%define OPG_KO_steer_place      72
+%define OPG_KK_steer_place      1
+%define OPG_KO_steer_copies     76
+%define OPG_KK_steer_copies     1
 %define OPG_KO_norm_mul_weight  48
 %define OPG_KK_norm_mul_weight  6
 %define OPG_KO_norm_mul_eps     56
@@ -477,6 +490,7 @@ OPG_HCKEYS hc_cat
 %define OPG_GT_f32      0
 %define OPG_GT_f16      1
 %define OPG_GT_q4_0     2
+%define OPG_GT_q4_1     3
 %define OPG_GT_q5_0     6
 %define OPG_GT_q5_1     7
 %define OPG_GT_q8_0     8
@@ -484,6 +498,7 @@ OPG_HCKEYS hc_cat
 %define OPG_GT_q5_k     13
 %define OPG_GT_q6_k     14
 %define OPG_GT_bf16     30
+%define OPG_GT_q2_k     10
 %define OPG_GT_q3_k     11
 %define OPG_GT_iq3_s    21
 %define OPG_GT_iq4_nl   20
@@ -496,7 +511,7 @@ OPG_HCKEYS hc_cat
 ; (+ string; the default below it), SCALAR 5, LAYER 6, ROWS 7, COLS 8, HAS 9
 ; (+ tensor reference), BROWS 10, WTS 11, MAXSEQ 12, EXACT 13, CHUNK 14, COUNT 15 (+ string); ADD 0x10 SUB
 ; MUL DIV MOD EQ NE LT LE GT GE LAND LOR NOT SEL MIN MAX(0x20) SHL SHR(0x22) RING(0x23);
-; ENDS 0x26 (+ string, string); DRAFT 0x27; SERVES 0x28 (+ op id); VISIT 0x29;
+; ENDS 0x26 (+ string, string); DRAFT 0x27; SERVES 0x28 (+ op id); VISIT 0x29; TYPEOF 0x2a (+ tensor reference); STEER 0x2b;
 ; FADD 0x30 FSUB FMUL FDIV U2F F2U FSQRT FLT FGT(0x38) FDIV64(0x39: c b a ->
 ; (float)(a / (b c)) in binary64, rounded once); METAMAX 0x24 METASUM 0x25 (+ string)
 
@@ -1022,6 +1037,12 @@ OPG_HCKEYS hc_cat
  %elifidn OPG_W, DRAFT
   OPG_EB 0x27
   OPG_VPUSH 0
+ %elifidn OPG_W, STEER
+  %if !OPG_XL
+   OPG_ERR 'STEER outside a layer loop'
+  %endif
+  OPG_EB 0x2b
+  OPG_VPUSH 0
  %elifidn OPG_W, meta
   OPG_XMETA 0
  %elifidn OPG_W, metaf
@@ -1046,6 +1067,8 @@ OPG_HCKEYS hc_cat
   OPG_XTENS 7
  %elifidn OPG_W, cols
   OPG_XTENS 8
+ %elifidn OPG_W, typeof
+  OPG_XTENS 0x2A
  %elifidn OPG_W, f32
   OPG_XFUN 3
  %elifidn OPG_W, u32
@@ -1095,6 +1118,13 @@ OPG_HCKEYS hc_cat
  %assign OPG_X OPG_X + 5
  OPG_VPUSH 0
 %endmacro
+
+; types that Metal's pack has kernels for beside those of sm86's: 'types q4_k metal_too(q5_k)'
+%ifdef METAL
+ %define metal_too(x) x
+%else
+ %define metal_too(x)
+%endif
 
 %define OPG_ID_norm_mix 39              ; (the ops that serves(op) can ask for)
 %define OPG_ID_lane 40                  ; (... a row that no call takes: this file's branches ran side by side on such a card)
@@ -1564,6 +1594,15 @@ OPG_HCKEYS hc_cat
    %endif
   %endrep
  %endif
+%ifdef METAL                            ; (Metal's kernels take every type of these wherever they take one like it: metal.inc, WT_*)
+ %if OPG_TEM_%[OPG_TEC] & (1 << OPG_GT_q4_k)
+  %assign OPG_TEM_%[OPG_TEC] OPG_TEM_%[OPG_TEC] | (1 << OPG_GT_q5_k) | (1 << OPG_GT_q6_k) | (1 << OPG_GT_q8_0)
+ %endif
+ %if OPG_TEM_%[OPG_TEC] & ((1 << OPG_GT_q4_k) | (1 << OPG_GT_q5_0))
+  %assign OPG_TEM_%[OPG_TEC] OPG_TEM_%[OPG_TEC] | (1 << OPG_GT_q4_0) | (1 << OPG_GT_q5_0) | (1 << OPG_GT_q5_1) | (1 << OPG_GT_q3_k)
+  %assign OPG_TEM_%[OPG_TEC] OPG_TEM_%[OPG_TEC] | (1 << OPG_GT_iq4_nl) | (1 << OPG_GT_iq3_s) | (1 << OPG_GT_iq4_xs) | (1 << OPG_GT_f16) | (1 << OPG_GT_bf16) | (1 << OPG_GT_q4_1) | (1 << OPG_GT_q2_k)
+ %endif
+%endif
  ; perm pairs hd=E | perm partial hd=E rot=E rows=E: the rows' order on the
   ; device (OPG_TXK_i 1 / 2, its expressions; prog.asm plan_perm). perm experts
   ; (3): a stack of experts, for which a pack may have layouts of its own
@@ -2322,6 +2361,7 @@ OPG_HCKEYS hc_cat
  %unmacro relu2 1+
  %unmacro lane 1+
  %unmacro addto 1+
+ %unmacro steer 1+
  %unmacro norm_add 1+
  %unmacro norm_mul 1+
  %unmacro norm_mix 1+
@@ -2637,6 +2677,10 @@ OPG_HCKEYS hc_cat
 %macro addto 1+
  OPG_STMT %1
  OPG_OP addto, 36
+%endmacro
+%macro steer 1+
+ OPG_STMT %1
+ OPG_OP steer, 47
 %endmacro
 %macro lane 1+
  OPG_STMT %1

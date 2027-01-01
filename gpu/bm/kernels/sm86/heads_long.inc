@@ -24,13 +24,14 @@
 ;   grid = (nkv S), block 256, shared 0x5900, regs 208; FP16 caches
 ;   c0[0x160] o f32 [head][hd]  [0x168] q|k|v row  [0x170] K  [0x178] V
 ;   [0x180] state (+20 the position)  [0x190] u32 KV head stride (bytes)  [0x194] f32 scale
-;   [0x198] u32 group  [0x1a0] u64 the join's memory  [0x1a8] u32 S  [0x1ac] u32 ceil(65536 / S)
+;   [0x198] u32 group  [0x19c] u32 1: a KV head has 16 heads, in two parts of 8 with S CTAs each (nkv 2 S in the grid), 0: one part
+;   [0x1a0] u64 the join's memory  [0x1a8] u32 S  [0x1ac] u32 ceil(65536 / S)
 ;   [0x1b0] q's norm  [0x1b8] k's  [0x1c0], [0x1c8], [0x1d0] q's, k's, v's biases  [0x1d8] cos
 ;   [0x1e0] sin [position][hd / 2]  [0x1e8] f32 eps  [0x1ec] u32 1: the norms, 2: the biases
 ;   [0x1f0] k in the row  [0x1f8] v
 ; The join's memory: o [128 heads][32] of a head's f32 values, then {m, l} [128][32] and the
 ; arrivals u32 [128], 0 between launches (HL_BYTES)
-; Registers: R0 lane, R1 warp, R2 KV head, R3 s, R4 the CTA's last + 1, R5 the warp's first row
+; Registers: R0 lane, R1 warp, R2 the part (KV head), R60 its KV head until the first step, R3 s, R4 the CTA's last + 1, R5 the warp's first row
 ; now, R6 1, R7 group, R8 .. R11 K, V there, R12 lane >> 3, R13 the warp's weights, R17 the lane's,
 ; R14 m, R15 l, R16 S, R18 log2 e; R20 .. R35 four rows' values, R36 .. R43 HS_TURN's, R44 .. R83
 ; scores, weights; q, o, three sets of rows as below; R196 the token's position in the CTA that has it,
@@ -322,6 +323,7 @@ align 256
     S_MOV_C0            R7, 0x198, CTRL_ALU(1)
     S_MOV_C0            R24, 0x190, CTRL_ALU(1)
     S_MOV_C0            R19, 0x194, CTRL_ALU(1)
+    S_MOV_C0            R23, 0x19c, CTRL_ALU(1)
     S_MOV_C0            R8, 0x170, CTRL_ALU(1)
     S_MOV_C0            R9, 0x174, CTRL_ALU(1)
     S_MOV_C0            R10, 0x178, CTRL_ALU(1)
@@ -357,7 +359,8 @@ align 256
     S_SEL_R             R41, R40, 196, P0, CTRL_ALU(6)
     S_SEL_R             196, R41, 196, P6, CTRL_ALU(1)
     S_IADD3_R           R5, R5, R27, RZ, CTRL_ALU(1)           ; the warp's first row
-    S_IMAD_R            R24, R2, R24, RZ, CTRL_ALU(6)          ; the KV head's caches
+    S_SHF_R_U32_R       R60, R2, R23, CTRL_ALU(6)
+    S_IMAD_R            R24, R60, R24, RZ, CTRL_ALU(6)         ; the KV head's caches
     S_IMAD_I            R41, R40, HL_RB, R24, CTRL_ALU(1)      ; the token's row in them
     S_IMAD_WIDE_U32_I   R8, R24, 1, R8, CTRL_ALU(1)
     S_IMAD_WIDE_U32_I   R10, R24, 1, R10, CTRL_ALU(1)
@@ -403,7 +406,7 @@ align 256
     S_BRA               .kept, PRED_P0, CTRL_ALU(5)
     S_BRA               .kept, PRED_P6, CTRL_ALU(5)
     S_NOP               CTRL_WAIT(16, 1)
-    S_IMAD_I            R27, R2, (2 * HL_HALF), R19, CTRL_ALU(1)
+    S_IMAD_I            R27, R60, (2 * HL_HALF), R19, CTRL_ALU(1)
     S_ISETP_U32_I       CMP_EQ, P0, R1, 0, CTRL_YLD(13)
     S_BRA               .key, PRED_P0, CTRL_ALU(5)
     HL_PAIRS            0x1f8, R28

@@ -52,14 +52,16 @@ def attend(q, k, v, scale, win=0, sink=None):
 
 def t_long(rng):
     """k_h_attn_l: one token's norms or biases, RoPE, caches' new row and attention, shared out by positions:
-    groups of 1 to 8, CTAs without a position, a few rows past a tile; the new row and those past it NaN before;
+    groups of 1 to 8, and of 16 as two parts, CTAs without a position, a few rows past a tile; the new row and those past it NaN before;
     twice, since the join's counts are 0 again after a launch"""
     k, ok = kern(), True
     for c, (hd, nkv, group, n, maxseq, S) in enumerate([
             (128, 2, 4, 1000, 1024, 3), (64, 2, 4, 1000, 1024, 3), (128, 1, 8, 33, 64, 4), (64, 1, 8, 500, 512, 16), (128, 1, 1, 700, 704, 2),
             (64, 3, 3, 257, 288, 1), (128, 2, 5, 96, 96, 2), (64, 1, 7, 1, 32, 2), (128, 1, 4, 2049, 2080, 16),
-            (128, 1, 7, 1200, 1216, 20), (64, 1, 4, 1030, 1056, 32), (128, 3, 2, 65, 96, 2)]):
-        nh, scale, flags, eps = nkv * group, np.float32(hd ** -0.5), c % 3, np.float32(1e-6)
+            (128, 1, 7, 1200, 1216, 20), (64, 1, 4, 1030, 1056, 32), (128, 3, 2, 65, 96, 2), (128, 2, 16, 1000, 1024, 3), (128, 2, 16, 65, 96, 32), (128, 1, 16, 1, 32, 1)]
+            + [(hd, 1, g, 64 + n, 96, 2) for hd in (128, 64) for g in range(1, 9) for n in (1 + g % 4, 1 + (g + 2) % 4)]
+            + [(hd, 1, 4, n, 224, 1) for hd in (128, 64) for n in range(1, 193)]):
+        nh, scale, flags, eps, parts = nkv * group, np.float32(hd ** -0.5), c % 3, np.float32(1e-6), 2 if group > 8 else 1
         x = rng.standard_normal((nh + 2 * nkv, hd)).astype(np.float32)
         bias, norm = rng.standard_normal(x.shape).astype(np.float32), rng.uniform(0.5, 2, (2, hd)).astype(np.float32)
         ang = rng.uniform(0, 6.28, (maxseq, hd // 2))
@@ -74,18 +76,20 @@ def t_long(rng):
         kc[:, n - 1:], vc[:, n - 1:] = np.nan, np.nan
         k1, v1 = kc.copy(), vc.copy()
         k1[:, n - 1], v1[:, n - 1] = y[nh:nh + nkv].astype(np.float16), y[nh + nkv:].astype(np.float16)
+        if xtest.other():
+            continue
         mem = xemu.Memory()
         O, J, X, B = mem.zeros(nh * hd * 4 + 256, 0xA5), mem.zeros(128 * (32 * 520 + 4)), mem.put(x), mem.put(bias)
         N, KC, VC = mem.put(norm), mem.put(kc), mem.put(vc)
         p = (xemu.Params().q(0x160, O).q(0x168, X).q(0x170, KC).q(0x178, VC).q(0x180, state(mem, n - 1, 1))
-             .d(0x190, maxseq * hd * 2).f(0x194, float(scale)).d(0x198, group).q(0x1a0, J).d(0x1a8, S).d(0x1ac, (65536 + S - 1) // S)
+             .d(0x190, maxseq * hd * 2).f(0x194, float(scale)).d(0x198, group // parts).d(0x19c, parts - 1).q(0x1a0, J).d(0x1a8, S).d(0x1ac, (65536 + S - 1) // S)
              .q(0x1b0, N if flags & 1 else 0).q(0x1b8, N + hd * 4 if flags & 1 else 0)
              .q(0x1c0, B if flags & 2 else 0).q(0x1c8, B + nh * hd * 4 if flags & 2 else 0).q(0x1d0, B + (nh + nkv) * hd * 4 if flags & 2 else 0)
              .q(0x1d8, mem.put(cos)).q(0x1e0, mem.put(sin)).f(0x1e8, float(eps)).d(0x1ec, flags)
              .q(0x1f0, X + nh * hd * 4).q(0x1f8, X + (nh + nkv) * hd * 4))
         want = np.concatenate([attend(y[h], k1[h // group, :n], v1[h // group, :n], scale) for h in range(nh)])
         for i in range(2):
-            k.launch("k_h_attn_l" + ("" if hd == 128 else "_h64"), (nkv * S, 1, 1), 256, p.bytes(), mem, shmem=0x5900, regs=208)
+            k.launch("k_h_attn_l" + ("" if hd == 128 else "_h64"), (nkv * parts * S, 1, 1), 256, p.bytes(), mem, shmem=0x5900, regs=208)
             got = np.frombuffer(mem.read(O, nh * hd * 4 + 256), np.float32)
             tag = "attn_l hd=%d nkv=%d group=%d n=%d S=%d flags=%d" % (hd, nkv, group, n, S, flags)
             ok &= close(tag, got[:nh * hd], want, 2e-3)
@@ -104,12 +108,14 @@ def t_long256(rng):
     [position][KV head][256]; the rows past the last NaN; twice"""
     k, ok, hd = kern(), True, 256
     for nkv, group, n, maxseq, S in [(4, 4, 1000, 1024, 3), (2, 8, 700, 704, 5), (4, 6, 257, 288, 2), (2, 4, 33, 64, 1), (4, 2, 96, 96, 4), (2, 8, 1200, 1216, 20),
-                                     (4, 4, 1, 32, 2), (2, 3, 1030, 1056, 32)]:
+                                     (4, 4, 1, 32, 2), (2, 3, 1030, 1056, 32), (4, 4, 1200, 1216, 32)]:
         nh, scale, parts = nkv * group, np.float32(1 / 16), 2 if group > 4 else 1
         x = rng.standard_normal((nh, 2, hd)).astype(np.float32) * 2          # [head][q | gate]
         q = x[:, 0].copy()
         kc, vc = ((rng.standard_normal((maxseq, nkv, hd)) * a).astype(np.float16) for a in (2, 1))
         kc[n:], vc[n:] = np.nan, np.nan
+        if xtest.other():
+            continue
         mem = xemu.Memory()
         O, J, st = mem.zeros(nh * hd * 4 + 256, 0xA5), mem.zeros(128 * (32 * 520 + 4)), np.zeros(16, np.uint32)
         st[1], st[2] = n - 1, 1
@@ -137,7 +143,7 @@ def t_attn(rng):
     for nkv, group, B, start, maxseq, win, sk in [c + (None, 0) for c in [(1, 4, 40, 0, 64), (2, 1, 3, 0, 40), (1, 2, 33, 30, 70), (1, 7, 5, 95, 104),
                                          (1, 5, 32, 64, 96), (2, 3, 17, 47, 64), (1, 8, 2, 126, 131), (1, 4, 1, 32, 33)]] + [
             (1, 8, 40, 0, 64, 5, 1), (2, 4, 33, 100, 160, 0, 1), (1, 8, 3, 200, 210, 128, 0), (1, 5, 32, 95, 130, 32, 1),
-            (1, 8, 2, 77, 80, 1, 1)]:
+            (1, 8, 2, 77, 80, 1, 1), (1, 2, 9, 40, 64, 7, 0), (1, 2, 9, 41, 64, 11, 1), (1, 1, 12, 50, 96, 3, 0), (1, 1, 16, 61, 96, 18, 0), (1, 4, 30, 33, 96, 14, 0)] + [(1, 1, 8, s, 96, w, 0) for s in (40, 45, 50) for w in (5, 9, 13, 17, 21)]:
         nh, scale = nkv * group, np.float32(1 / 8.0)
         qkvd = (nh + 2 * nkv) * HD
         x = rng.standard_normal((B, qkvd)).astype(np.float32)
@@ -433,6 +439,8 @@ def t_list256(rng):
             seen[cells[-1]] = True
         kf, vf = kc.copy(), vc.copy()
         kf[~seen], vf[~seen] = np.nan, np.nan
+        if xtest.other():
+            continue
         mem = xemu.Memory()
         O, J, st = mem.zeros(B * nh * hd * 4 + 256, 0xA5), mem.zeros(128 * (32 * 520 + 4)), np.zeros(16, np.uint32)
         st[1], st[2] = start, B
@@ -459,6 +467,7 @@ def t_list256(rng):
 
 
 GROUPS = {"long": t_long, "list256": t_list256, "long256": t_long256, "quant": t_quant, "rope": t_rope, "attn1": t_attn1, "q80": t_q80, "attn": t_attn, "attnq": t_attnq, "attnq256": t_attnq256, "attnqw": t_attnqw}
+SHARES = {"long": 8, "list256": 7, "long256": 9}      # (xtest.other)
 
 
 def main():

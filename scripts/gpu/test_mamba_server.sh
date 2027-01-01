@@ -20,6 +20,7 @@ for m in synth-nm-g4 synth-nl-g4 synth-nl-g5 synth-gh-g4 synth-gh-g6; do
 	(cd "$out" && TIE_FAST=t python3 "$top/gpu/vfio/front_test.py" --server "$top/build/server/server" --cpu "$top/build/asm-llm" \
 		--cpu35 "$top/build/asm-llm-qwen35" --front "$top/build/gpu/vfio/nvidia-linux/front" --gpu "$top/build/tie-gpu86" $m.gguf) || rc=1
 done
+python3 tests/exact/gpu/gen_fam_gguf.py --out "$out" --only synth-nm-v8.gguf > /dev/null
 sh scripts/gpu/ops.sh > "$out/ops.log" 2>&1 || { tail -20 "$out/ops.log"; exit 1; }
 TRACE_SMS=58 sh scripts/gpu/trace/link.sh ops "$out/tieops-58"
 python3 scripts/gpu/test_mamba_gate.py "$out" build/tie-gpu86 "$out/tieops-58" || rc=1

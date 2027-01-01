@@ -13,12 +13,15 @@ Small files with random weights, one value of each damaged:
   any other weight      a matrix of each type the file has, a norm, the LM head, an embedding that is the head too:
                         no prompt gives a token
   not damaged           the largest finite scale, and one below 0: nothing is said, and a token comes
-  exact mode            does not look: its kernels carry the value to the logits (finite_test.py --gpu)
+  exact mode            looks, too: no token for a prompt with the damaged one
+
+An engine refuses such files at the start (test_gate_weights.py); TIE_ANY_WEIGHTS=1 starts it in spite of it.
 
 --q35: also a Qwen3.5 file, which goes to the GPU in the file's own layout. --nemotron: also two Nemotron files,
 with Q5_0 and Q4_0 rows, which the pack stores as others. --gptoss: also a gpt-oss one, whose
 experts are MXFP4 (a scale is a byte, and 0xff is the NaN; 0xfe is the largest scale). With --cosim, where a run takes a minute,
-only four runs: the whole file, the damaged token in a prompt and not in it, and a damaged matrix.
+only six runs: the whole file, the damaged token in a prompt and not in it, a damaged matrix; and in exact mode
+the whole file and the damaged token in the middle of a prompt, whose row the look at the last layer finds too (k_fin).
 --gemma: also a file of Gemma 4 26B-A4B's shapes, with Q5_0, Q5_1 and stacks of experts; its embedding is the LM head.
 --show: prints the tokens of the whole file and of the damaged one, and judges nothing (another build's).
 Exit status 1: something was wrong."""
@@ -38,6 +41,7 @@ import gen_gguf  # noqa: E402
 import steps_test as S  # noqa: E402
 
 NONE = "4294967295"
+ROW = "a prompt's row was not finite"
 # type: bytes and values a block, the FP16 scales' offsets
 BLOCK = {2: (18, 32, (0,)), 6: (22, 32, (0,)), 7: (24, 32, (0, 2)), 8: (34, 32, (0,)), 12: (144, 256, (0, 2)), 13: (176, 256, (0, 2)), 14: (210, 256, (208,)), 20: (18, 32, (0,)), 23: (136, 256, (0,)),
          39: (17, 32, (0,))}
@@ -85,6 +89,7 @@ def main():
     ap = argparse.ArgumentParser(usage=__doc__.split("\n")[0])
     ap.add_argument("tieops", type=os.path.abspath)
     ap.add_argument("--cosim", type=os.path.abspath)
+    ap.add_argument("--looks", type=int, help="with --cosim: 1 if this pack's card looks at a prompt's rows by itself, 0 if not")
     ap.add_argument("--q35", action="store_true")
     ap.add_argument("--gemma", action="store_true")
     ap.add_argument("--nemotron", action="store_true")
@@ -92,14 +97,16 @@ def main():
     ap.add_argument("--show", action="store_true")
     a = ap.parse_args()
     pre = [sys.executable, a.cosim, "--max-groups", "64", "--"] if a.cosim else []
+    said = [""]
     with tempfile.TemporaryDirectory() as td:
-        def run(path, ids, exact="0", chunk=512):
+        def run(path, ids, exact="0", chunk=512, fast="t"):
             with open(os.path.join(td, "ids"), "w") as f:
                 f.write(",".join(map(str, ids)))
             dump = os.path.join(td, "logits")
             r = subprocess.run(pre + [a.tieops, path, "ids", "ids", "1"], cwd=td, capture_output=True, text=True, errors="replace", timeout=900,
-                               env=dict(os.environ, TIE_MAX_SEQ="64", TIE_CHUNK=str(chunk), TIE_EXACT=exact, TIE_FAST="t", **({"TIE_DUMP_LOGITS": dump} if a.cosim else {})))
+                               env=dict(os.environ, TIE_MAX_SEQ="64", TIE_CHUNK=str(chunk), TIE_EXACT=exact, TIE_FAST=fast, TIE_ANY_WEIGHTS="1", **({"TIE_DUMP_LOGITS": dump} if a.cosim else {})))
             tok = next((x.split(":")[1].split(",")[0] for x in r.stdout.splitlines() if x.startswith("GEN_TOKENS:")), "nothing: " + r.stderr[-300:])
+            said[0] = r.stderr
             if r.returncode:
                 tok += ", then exit status %d" % r.returncode
             if a.cosim and tok == NONE and np.isfinite(np.fromfile(dump, "<f4")).all():
@@ -154,7 +161,26 @@ def main():
                     got = run(save(damage(blob, t[0], value=0x7bff)), few[0])
                     check("%s: %s, the largest finite scale: a token" % (fam, t[0]), got[0] != NONE and got[0].isdigit() and not got[1], repr(got))
             if a.cosim:
+                got = run(save(blob), [5, token, 6], exact="t")
+                check("%s: exact mode, the whole file: a token, and nothing said of its rows" % fam, got[0].isdigit() and got[0] != NONE and ROW not in said[0], repr((got, said[0][-300:])))
+                most = int(whole[tuple(few[0])][0])                     # (as if this id and those behind it had no token: TIE_PICK)
+                for mode in ("0", "t"):
+                    os.environ["TIE_PICK"] = str(most)
+                    tok = run(save(blob), few[0], exact=mode)[0]
+                    del os.environ["TIE_PICK"]
+                    x = np.fromfile(os.path.join(td, "logits"), "<f4")
+                    check("%s: %s mode, the largest logit is an UNUSED id's: the largest of the others" % (fam, "exact" if mode == "t" else "fast"),
+                          most > 0 and tok == str(x[:most].argmax()) and x.argmax() >= most, repr((tok, most, int(x.argmax()))))
+                got = run(save(damage(blob, "token_embd.weight", token, 0, 0, 0x7e00)), [5, token, 6], exact="t")
+                check("%s: exact mode, a row that isn't finite: no token, and it is said" % fam, got == (NONE, True) and ROW in said[0], repr((got, said[0][-300:])))
+                got = run(save(damage(blob, "token_embd.weight", token)), [5, token, 6], fast="1")      # without a test's switch
+                check("%s: by itself %s at a prompt's rows, as runtime/ops/look_cards.inc says" % (fam, "it looks" if a.looks else "it doesn't look"), got == (NONE, True) and (ROW in said[0]) == bool(a.looks),
+                      repr((got, said[0][-300:])))
                 continue
+            for what, b, code in (("the whole file: a speed", blob, 0), ("a result that isn't finite: no speed", damage(blob, "output_norm.weight", value=0x7e00), 1)):
+                r = subprocess.run([a.tieops, save(b), "bench", "8", "3", "1"], cwd=td, capture_output=True, text=True, errors="replace", timeout=900,
+                                   env=dict(os.environ, TIE_MAX_SEQ="64", TIE_FAST="t", TIE_ANY_WEIGHTS="1"))
+                check("%s: measured, %s" % (fam, what), r.returncode == code and ("no speed to measure" in r.stderr) == bool(code) == ("; decode " not in r.stderr), repr((r.returncode, r.stderr[-300:])))
             head, tens = S.parse(damage(blob, "token_embd.weight", token))
             p = save(S.emit(head, [t for t in tens if t[0] != "output.weight"]))
             got = [run(p, x) for x in few]
@@ -162,8 +188,11 @@ def main():
             for value in (0x7bff, 0xfbff):
                 got = run(save(damage(blob, "token_embd.weight", token, 0, 0, value)), [5, token, 6])
                 check("%s: the largest finite scale, %04x: a token" % (fam, value), got[0] != NONE and got[0].isdigit() and not got[1], repr(got))
-            got = run(save(damage(blob, "token_embd.weight", token)), few[0], exact="t")
-            check("%s: exact mode does not look" % fam, got[0].isdigit() and not got[1], repr(got))
+            p = save(damage(blob, "token_embd.weight", token))
+            got = [run(p, x, exact="t") for x in ([5, token, 6], few[0])]
+            check("%s: exact mode looks, too: no token for a prompt with the damaged one" % fam, got[0] == (NONE, True), repr(got))
+            check("%s:     and %s" % (fam, "none for any other, for the rows are the LM head's" if tied else "one for another prompt"),
+                  got[1][1] and got[1][0].isdigit() and (got[1][0] == NONE) == tied, repr(got))
     print("test_finite_fast: %s" % ("%d FAILED" % bad if bad else "ok"))
     return 1 if bad else 0
 

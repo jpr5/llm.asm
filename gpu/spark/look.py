@@ -364,6 +364,12 @@ def apart(part):
         return {"error": "ended with status %d" % p.returncode}
 
 
+def computing(ml):
+    """How many programs compute on the GPU, from ask_nvml's answer -> (their number, "") or (None, why nobody can say): no answer isn't nobody"""
+    n, said = ml.get("programs") or (0, ml.get("error") or ml.get("init") or "it gave no answer")
+    return (n, "") if said in ("", "Insufficient Size") else (None, said)       # (that size: its ordinary answer when there are some)
+
+
 def val(d, i):
     return (d or {}).get(str(i))
 
@@ -404,7 +410,8 @@ def gpu(rm, ml):
         r, v = ml["addressing"]
         say("addressing", r or {0: "no shared page tables", 1: "HMM (the driver copies the CPU's page tables)",
                                 2: "ATS (the GPU uses the CPU's page tables)"}.get(v, "mode %d" % v))
-        say("in use", "%d program(s) compute on the GPU now" % ml["programs"][0])
+        n, why = computing(ml)
+        say("in use", "%d program(s) compute on the GPU now" % n if not why else "not said: " + why)
     return ok
 
 

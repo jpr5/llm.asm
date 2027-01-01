@@ -5,8 +5,11 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
+
+	"llm-asm/server/internal/settings"
 )
 
 // Engine mode. Both engines take the same flags with the same meaning:
@@ -16,12 +19,13 @@ import (
 // and generating reads a GGUF file's Q6_K matrices, and q|k|v groups whose v
 // is Q6_K, as the file's rows: fewer bytes per token, more memory). The
 // server picks the mode that was measured faster on the CPU, unless the
-// operator chose one: TIE_EXACT=1 (-exact), or a mode flag in ENGINE_ARGS
+// operator chose one: TIE_EXACT=1 (-exact), or a mode flag in TIE_ENGINE_ARGS
 // (--exact, --fast, --fast-prompt, --fast-native, or --kernel avx2 alone,
 // which keeps the engine's default, exact).
 // An image whose engine does not run on the CPU (the GPU container) says which
-// mode is its default (ENGINE_DEFAULT_MODE); there the server always names the
-// mode to the engine, whose own default is not exact.
+// mode is its default (TIE_ENGINE_DEFAULT_MODE); there the server always names the
+// mode to the engine, whose own default is not exact. An engine that doesn't
+// start with the model in that mode is started in exact mode (exactInstead).
 //   arm64: --fast (Graviton: the fast kernels read and generate faster)
 //   x86-64, Intel CPUs with AMX-INT8 (Sapphire Rapids and later):
 //          --fast-prompt, prompts 1.3 to 2.9 times as fast (the fast kernels
@@ -87,13 +91,13 @@ func fastPromptCPU(cpuinfo string) string {
 	return ""
 }
 
-// userMode is the mode named in ENGINE_ARGS, "" if none.
+// userMode is the mode named in TIE_ENGINE_ARGS, "" if none.
 func userMode(engineArgs string) string {
 	f := strings.Fields(engineArgs)
 	mode := ""
 	for i, a := range f {
 		switch a {
-		case "--exact":
+		case "--exact", "--exact-q6": // (its earlier name)
 			mode = "exact"
 		case "--fast":
 			mode = "fast"
@@ -112,21 +116,32 @@ func userMode(engineArgs string) string {
 
 // choosePromptMode returns the engine arguments to use, the mode and why.
 // goarch is runtime.GOARCH, cpuinfo the text of /proc/cpuinfo.
+//
+// The engine is told exact mode in words, also where it is its default: a build that hasn't
+// got it then ends, and no receipt says exact for what fast mode has written.
 func choosePromptMode(c Config, goarch, cpuinfo string) (args, mode, why string) {
+	args, mode, why = promptMode(c, goarch, cpuinfo)
+	if mode == "exact" && !slices.ContainsFunc(strings.Fields(args), func(a string) bool { return a == "--exact" || a == "--exact-q6" }) {
+		args = strings.TrimSpace(args + " --exact")
+	}
+	return args, mode, why
+}
+
+func promptMode(c Config, goarch, cpuinfo string) (args, mode, why string) {
 	if m := userMode(c.EngineArgs); m != "" {
-		return c.EngineArgs, m, "ENGINE_ARGS"
+		return c.EngineArgs, m, "TIE_ENGINE_ARGS"
 	}
 	if c.Exact {
-		if c.DefaultMode != "" {
-			return strings.TrimSpace(c.EngineArgs + " --exact"), "exact", "TIE_EXACT"
-		}
 		return c.EngineArgs, "exact", "TIE_EXACT"
 	}
+	if c.DefaultMode != "" && settings.Get("TIE_MODE_REFUSED") != "" {
+		return c.EngineArgs, "exact", "the engine does not start with this model in " + c.DefaultMode + " mode"
+	}
 	if c.DefaultMode != "" {
-		return strings.TrimSpace(c.EngineArgs + " --" + c.DefaultMode), c.DefaultMode, "ENGINE_DEFAULT_MODE"
+		return strings.TrimSpace(c.EngineArgs + " --" + c.DefaultMode), c.DefaultMode, "TIE_ENGINE_DEFAULT_MODE"
 	}
 	if c.EngineRun != "" {
-		return c.EngineArgs, "exact", "ENGINE_RUN set"
+		return c.EngineArgs, "exact", "TIE_ENGINE_RUN set"
 	}
 	if goarch == "arm64" {
 		return strings.TrimSpace(c.EngineArgs + " --fast"), "fast", "arm64"
@@ -147,6 +162,14 @@ func choosePromptMode(c Config, goarch, cpuinfo string) (args, mode, why string)
 	return strings.TrimSpace(c.EngineArgs + " --fast-prompt"), "fast-prompt", cpu
 }
 
+// exactInstead: an engine has refused its first start in the mode that the server chose by the image's default. Exact
+// mode has kernels of its own, so it may run the model there. Nobody named a mode, so nobody gets another one than he
+// asked for. TIE_MODE_REFUSED, the reason, is the server's word to itself over the exec. (Not where the settings are proven: their measurement can't be taken back.)
+func exactInstead(c Config, attesting bool, sups []*Supervisor) bool {
+	return !attesting && !c.modeAsked && c.PromptMode == c.DefaultMode && c.PromptMode != "exact" &&
+		!slices.ContainsFunc(sups, func(s *Supervisor) bool { return s.Restarts() > 0 })
+}
+
 func readCPUInfo() string {
 	b, err := os.ReadFile("/proc/cpuinfo")
 	if err != nil {
@@ -156,7 +179,7 @@ func readCPUInfo() string {
 }
 
 func envTrue(name string) bool {
-	switch strings.ToLower(strings.TrimSpace(os.Getenv(name))) {
+	switch strings.ToLower(strings.TrimSpace(settings.Get(name))) {
 	case "1", "true", "yes", "on":
 		return true
 	}
@@ -166,22 +189,22 @@ func envTrue(name string) bool {
 // clearSwitches: a switch that is set to something that means neither yes nor no
 // stops the start.  TIE_EXACT=y would otherwise be fast mode, and nobody told.
 func clearSwitches() error {
-	for _, name := range []string{"TIE_EXACT", "TIE_ATTEST", "ATTEST_OPEN", "NO_API_KEY", "DRAFT_ADAPT", "TIE_RECEIPTS", "TIE_DRAFT"} {
-		if v := os.Getenv(name); strings.TrimSpace(v) != "" && !envTrue(name) && !envFalse(name) {
+	for _, name := range []string{"TIE_EXACT", "TIE_ATTEST", "TIE_ATTEST_OPEN", "TIE_NO_API_KEY", "TIE_DRAFT_ADAPT", "TIE_RECEIPTS", "TIE_DRAFT"} {
+		if v := settings.Get(name); strings.TrimSpace(v) != "" && !envTrue(name) && !envFalse(name) {
 			return fmt.Errorf("%s=%.40q is neither yes nor no: 1 (or true, yes, on), or 0 (or false, no, off)", name, v)
 		}
 	}
-	if v := strings.TrimSpace(os.Getenv("TIE_KEEP_MB")); v != "" { // the GPU engine's, too
+	if v := strings.TrimSpace(settings.Get("TIE_KEEP_MB")); v != "" { // the GPU engine's, too
 		n, err := strconv.ParseUint(v, 10, 32)
 		if err != nil {
 			return fmt.Errorf("TIE_KEEP_MB=%.40q is no number of MiB (0: keep nothing)", v)
 		}
-		if err := os.Setenv("TIE_KEEP_MB", strconv.FormatUint(n, 10)); err != nil {
+		if err := settings.Set("TIE_KEEP_MB", strconv.FormatUint(n, 10)); err != nil {
 			return err
 		}
 	}
 	if envTrue("TIE_DRAFT") { // the GPU engine's (Qwen4's own drafts), which reads 1 alone
-		return os.Setenv("TIE_DRAFT", "1")
+		return settings.Set("TIE_DRAFT", "1")
 	}
 	return nil
 }
@@ -189,7 +212,7 @@ func clearSwitches() error {
 // envFalse: the variable is set to 0, false, no or off. A safety switch that
 // is on by default reads it, so a typo leaves the switch on.
 func envFalse(name string) bool {
-	switch strings.ToLower(strings.TrimSpace(os.Getenv(name))) {
+	switch strings.ToLower(strings.TrimSpace(settings.Get(name))) {
 	case "0", "false", "no", "off":
 		return true
 	}

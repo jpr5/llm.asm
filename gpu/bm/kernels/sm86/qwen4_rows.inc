@@ -40,6 +40,7 @@ ROW OP_QUANT, WT_BF16, LAY_Q8PLANAR, ONE, F4, 0, 0, PC_ANY, p_x_k256, 0, k_x_cv_
 %else                                   ; (p_x_k256 asks which cards ran exact mode)
 ROW OP_QUANT, WT_BF16, LAY_Q8PLANAR, ONE, F4, 0, 0, PC_ANY, p_fx_bf16, 0, k_x_cv_bf16, 72, 0x400, 256, 1, a_x35_cv, 0, 0, 0
 ROW OP_QUANT, WT_Q6_K, LAY_Q8PLANAR, ONE, F4, 0, 0, PC_ANY, p_fx_bf16, 0, k_x_cv_q6kg, 72, 0x400, 256, 1, a_x35_cv, 0, 0, 0
+TROW OP_QUANT, WT_Q5_K, LAY_Q8PLANAR, ONE, F4, 0, 0, PC_ANY, p_fx_bf16, 0, k_x_cv_q5kg, 72, 0x400, 256, 1, a_x35_cv, 0, 0, 0
 %endif
 ; the QSA indexer: its BF16 matrices; up to top + kpool - 1 positions every
 ; cell is attended (the attention rows' dense regime)

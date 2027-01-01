@@ -15,4 +15,7 @@ sh scripts/gpu/trace/link120.sh ops build/tieops120
 python3 scripts/gpu/check_container.py --program build/gpu/vfio/nvidia-linux/tie-gpu
 sh scripts/gpu/trace/link.sh gpu90 build/tie-gpu90-shipped
 python3 gpu/vfio/hopper_test.py --shipped build/tie-gpu90-shipped
+sh scripts/gpu/trace/link.sh gpucc build/tie-gpucc	# and on a GPU in confidential mode it says that, not a number alone
+! build/tie-gpucc -m build/gguf/synth-g4-mix.gguf -c auto -t 1 --exact --worker < /dev/null 2> build/gpucc.err
+grep "GPU in confidential mode, which this program can't use" build/gpucc.err
 exec python3 gpu/vfio/blackwell_test.py

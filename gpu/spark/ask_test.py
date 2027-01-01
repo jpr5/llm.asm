@@ -4,6 +4,7 @@ recorded ones, and the job's verdicts, with the engine reading a file of
 Qwen3-4B's shape (its weights zeros) against the model of the driver and the GPU.
 The model runs no kernel: it only writes the tokens it is told to.  Needs what
 gpu/arm64/tests/engine_test.py needs, and 3 GB of disk while it runs."""
+import argparse
 import hashlib
 import json
 import math
@@ -37,13 +38,9 @@ def second(d, program, image, job=ask, args=(), names=None, runs=1):
     with open(file, "wb") as f:
         f.write(head)
         f.truncate(len(head) + data)
-    last = next(a for a, n in e.kernel_names().items() if n == "k_x_argmax_p2")
     left = [x for q in asked * (1 if "--fast" in args and job is ask else ask.ROUNDS) for x in q["want"]] * runs
     left = TOKENS or left
-
-    def work(m, l):
-        if l["at"] == last:                             # (this family's block: the token four bytes on)
-            m.wr(struct.unpack_from("<Q", l["const"], 0x168)[0] + 8, struct.pack("<I", left.pop(0)))
+    work = e.giving(left)
     ids = e.synth_gguf.qwen35(dict(name="", dim=256, ff=256, heads=1, kv_heads=1, vocab=256), 0, None)[2] + len(
         e.synth_gguf.QWEN_SPECIAL + e.synth_gguf.QWEN35_SPECIAL)         # the ones after are unused: no probability
     flat = struct.pack("<d", math.log(struct.unpack("<f", struct.pack("<f", 1 / ids))[0]))
@@ -84,11 +81,7 @@ def oss(d, program, image, job=ask, args=(), names=None, runs=1, sha=None):
     keep, other = (ask.recorded, ask.build, ask.checksum, ask.available), ask.recorded()
     ask.recorded = lambda w=None: (dict(model, bytes=size), zeros()) if w == which else other
     ask.build, ask.checksum, ask.available = lambda folder: program, lambda path: model["sha256"], lambda: 110.0
-    last = next(a for a, n in e.kernel_names().items() if n == "k_x_argmax_p2")
-
-    def work(m, l):
-        if l["at"] == last:
-            m.wr(struct.unpack_from("<Q", l["const"], 0x168)[0] + 8, struct.pack("<I", left.pop(0)))
+    work = e.giving(left)
     machines = [e.Gpu(image, work) for _ in range(runs)]
     rc, out, log, more = t.job(program, list(machines), job, [file, *args], 0)
     ask.recorded, ask.build, ask.checksum, ask.available = keep
@@ -130,11 +123,7 @@ def four(d, program, image, job=ask, args=(), names=None, runs=1, table=True):
     os.rename(file + ".ple", ask.second_file(file))
     if not table:
         os.remove(ask.second_file(file))
-    key = b"qwen4exp.attention.indexer.top_k" + struct.pack("<I", 4)
-    with open(file, "r+b") as f:                        # (the small file's context would be 64)
-        b = f.read(1 << 24)
-        f.seek(b.index(key + struct.pack("<I", 64)) + len(key))
-        f.write(struct.pack("<I", 2048))
+    e.wider(file, 2048)
     made = ask.words.qwen4(file, {q["name"]: q["like"] for q in questions})
     t.check("Qwen4: as many ids as recorded, but for the small vocabulary's first turn", {len(made[n]) - len(made["capital"]) for n in made} == {0, 36, 5, 1647}, {n: len(i) for n, i in made.items()})
     types = e.tape.g.vocabulary(e.tape.np.random.default_rng(11), q35=True)[1]
@@ -150,11 +139,7 @@ def four(d, program, image, job=ask, args=(), names=None, runs=1, table=True):
     ask.recorded = lambda w=None: (facts, zeros()) if w == which else other
     ask.build, ask.available = lambda folder: program, lambda: 110.0
     ask.checksum = lambda path: (model["ple"] if path == ask.second_file(file) else model)["sha256"]
-    last = next(a for a, n in e.kernel_names().items() if n == "k_x_argmax_p2")
-
-    def work(m, l):
-        if l["at"] == last:
-            m.wr(struct.unpack_from("<Q", l["const"], 0x168)[0] + 8, struct.pack("<I", left.pop(0)))
+    work = e.giving(left)
     machines = [e.Gpu(image, work) for _ in range(runs)]
     rc, out, log, more = t.job(program, list(machines), job, [file, *args], 0)
     ask.recorded, ask.build, ask.checksum, ask.available = keep
@@ -189,11 +174,7 @@ def fifth(d, program, image, which, job=ask, args=(), names=None, runs=1):
     keep, other = (ask.recorded, ask.build, ask.checksum, ask.available), ask.recorded()
     ask.recorded = lambda w=None: (dict(model, bytes=os.path.getsize(file)), zeros) if w == which else other
     ask.build, ask.checksum, ask.available = lambda folder: program, lambda path: model["sha256"], lambda: 110.0
-    last = next(a for a, n in e.kernel_names().items() if n == "k_x_argmax_p2")
-
-    def work(m, l):
-        if l["at"] == last:
-            m.wr(struct.unpack_from("<Q", l["const"], 0x168)[0] + 8, struct.pack("<I", left.pop(0)))
+    work = e.giving(left)
     machines = [e.Gpu(image, work) for _ in range(runs)]
     rc, out, log, more = t.job(program, list(machines), job, [file, *args], 0)
     ask.recorded, ask.build, ask.checksum, ask.available = keep
@@ -212,15 +193,9 @@ def main():
     file = os.path.join(d, "Qwen3-4B-Q4_K_M.gguf")
     subprocess.run([sys.executable, os.path.join(ask.ROOT, "00-engine", "tools", "trace", "synth_gguf.py"), "qwen3-4b", file], check=True,
                    stdout=subprocess.DEVNULL)
-    last = next(a for a, n in e.kernel_names().items() if n == "k_x_argmax_p2")
 
     def gpu(tokens, **kw):
-        left = list(tokens)
-
-        def work(m, l):
-            if l["at"] == last:
-                m.wr(struct.unpack_from("<Q", l["const"], 0x168)[0] + 8, struct.pack("<I", left.pop(0)))
-        return e.Gpu(image, work, **kw)
+        return e.Gpu(image, e.giving(list(tokens)), **kw)
     # the model's scores are zeros: every token as likely as the next.  The record's sums are of the real ones
     flat = struct.pack("<d", math.log(struct.unpack("<f", struct.pack("<f", 1 / VOCAB))[0]))
     keep = ask.recorded, ask.build, ask.checksum
@@ -244,9 +219,24 @@ def main():
     t.check("but not what the two sides wait for", m.how.get((False, False), 0) >= 0x40000, m.how)
     t.check("every token right, twice", rc == 0 and out.count(": right") == 8 and "RIGHT: every token" in out and "Paris" in out and
             "tokens/s" in out and "GiB taken" in out and not left, out)
+    here = {e.kernel_names()[l["at"]] for l in m.list}
+    t.check("which kernels the run started, with their sums in the log", "exact mode started %d, " % len(here) in out and
+            {k for k, _ in re.findall(r"(\w+)=([0-9a-f]{8})\b", log)} == here, (sorted(here), out, log[-3000:]))
     t.check("no path in the summary", d not in out + log and "[" not in out, out)
+    known, ask.ran = ask.ran, lambda: known() - {k for k in known() if k.startswith("k_x_argmax_p2=")}
+    rc, out, log, left = job([gpu(tokens)])
+    ask.ran = known
+    t.check("one that no DGX Spark has run: said by its name", rc == 0 and re.search(r"^kernels .* for the first time on a DGX Spark with these bytes: .*\bk_x_argmax_p2\b", out, re.M), out)
     rc, out, log, left = job([gpu(tokens)], real)
     t.check("the right tokens by other probabilities: said", rc == 1 and "THE RIGHT TOKENS, but other" in out and out.count("other probabilities than") == 8, out)
+    t.check("its rows aren't looked at by themselves, nor does it say so", "looked at" not in out, out)
+    rc, out, log, left = job([gpu(tokens)], more=["--how", str(ask.EXACT | ask.LOOK)])
+    n = ask.ROUNDS * sum(-(-len(q["ids"]) // 512) for q in zeros)
+    t.check("--how with HOW_LOOK: every chunk's rows looked at", rc == 0 and "%d of %d chunks looked at before the last layer, every row finite" % (n, n) in out, out)
+    chunk, ask.chunk = ask.chunk, lambda model, how: 1
+    rc, out, log, left = job([gpu(tokens)], more=["--how", str(ask.EXACT | ask.LOOK)])
+    ask.chunk = chunk
+    t.check("fewer looks than chunks: no pass", rc != 0 and "were not all looked at" in out, out)
     m = gpu(tokens)
     rc, out, log, left = job([m], more=["--how", "3"])
     t.check("--how 3: the same answers with all of it for both", rc == 0 and not m.wrong and big(m) == {(True, True)} and not m.own and "own" not in out, (m.how, out))
@@ -271,6 +261,8 @@ def main():
     t.check("too little memory: nothing is started", rc == 1 and "too little free memory" in out and len(left) == 1, out)
     rc, out, log, left = job([gpu(tokens)], busy=1)
     t.check("another program on the GPU: nothing is started", rc == 2 and "Stop it first" in out and len(left) == 1, out)
+    rc, out, log, left = job([gpu(tokens)], busy={"error": "no answer in 20 seconds"})
+    t.check("nobody can say whether there is one: nothing is started either", rc == 2 and "doesn't say" in out and len(left) == 1, out)
     # --fast: exact mode and fast mode, each question once, the scores compared
     once, names = [x for q in questions for x in q["want"]], e.kernel_names()
     m = [gpu(once), gpu(once)]
@@ -281,16 +273,16 @@ def main():
             "k_x_attn_p" in kinds[0] and "k_x_attn_p" not in kinds[1] and {"k_kq4_glu_128", "k_att128f"} <= kinds[1] and not {"k_kq4_glu_128", "k_att128f"} & kinds[0], (kinds, out))
     t.check("and its files are gone", not [f for f in os.listdir(os.path.dirname(file)) if f.startswith("scores")])
     p1, turns = next(a for a, n in names.items() if n == "k_x_argmax_p1"), []
+    late = list(once)
+    late[len(questions[0]["want"]) + 2] += 1
+    give = e.giving(late)
 
     def bump(m, l):                                     # from the second question on the 6th score is 10, not 0
         if l["at"] == p1:
             turns.append(1)
             if len(turns) > len(questions[0]["want"]):
                 m.wr(struct.unpack_from("<Q", l["const"], 0x160)[0] + 20, struct.pack("<f", 10))
-        if l["at"] == last:
-            m.wr(struct.unpack_from("<Q", l["const"], 0x168)[0] + 8, struct.pack("<I", late.pop(0)))
-    late = list(once)
-    late[len(questions[0]["want"]) + 2] += 1
+        give(m, l)
     rc, out, log, left = job([gpu(once), e.Gpu(image, bump)], more=["--fast"])
     want = math.log(1 + (math.exp(10) - 1) / VOCAB) - 10 / VOCAB
     t.check("other scores and another token: how far, and from where", rc == 1 and "FAST MODE IS FURTHER" in out and "turns: after the prompt KL %.1e, ANOTHER first choice; "
@@ -321,6 +313,27 @@ def main():
     new = {names[l["at"]] for l in m[1].list}
     t.check("Qwen3.5-4B, --fast --how 243: every matrix of a prompt in 8 bits", rc == 0 and "fast mode, --how 243:" in out and
             {"k_att256", "k_kq5g_imma_128", "k_kq4_glu_128", "k_kq6_imma_128", "q35_k_delta_chunk_state"} <= new and not {n for n in new if "hmma_sm86" in n or "hmma_t" in n}, (new, out))
+    # how far fast mode may be: the other cards' limit, and Qwen4's own, whose experts are nearly tied
+    near, lone, wide, nan = [(0.01, True, 0.9)] * 3, (0.06, True, 0.9), (5.0, True, 0.9), (math.inf, False, 0.9)
+    t.check("the limit: 0.05 after each prompt, and the same first choice", not ask.further(near, False) and ask.further(near + [lone], False) and
+            ask.further(near + [(0.01, False, 0.4)], False) and ask.further(near + [nan], False))
+    t.check("Qwen4's: a median and a largest one as on the other cards, and exact mode's word where that is sure", not ask.further(near + [lone], True) and
+            not ask.further(near + [(0.4, False, 0.5)], True) and ask.further(near + [(0.4, False, 0.9)], True) and ask.further(near + [wide], True) and
+            ask.further([(0.09, True, 0.9)] * 4, True) and ask.further(near + [nan], True))
+    # --how: every number that the engine knows, those that a job names among them, and no other
+    ap = argparse.ArgumentParser(exit_on_error=False)
+    ask.options(ap)
+
+    def takes(n):
+        try:
+            return ap.parse_args(["--how", str(n)]).how == n
+        except argparse.ArgumentError:
+            return False
+    with open(ask.__file__) as f:
+        named = {int(n) for n in re.findall(r"--how\s+(\d+)", f.read())}
+    named |= {ask.together(ask.recorded(w)[0], x) for w in ("qwen4-35b-a3b-ud-iq4_xs", *REAL) for x in (False, True)}
+    t.check("--how: takes what its own words and the jobs name", len(named) > 10 and not [n for n in named if not takes(n)], [n for n in named if not takes(n)])
+    t.check("--how: refuses a bit that the engine has no name for", not takes(1 << 30) and not takes(-1))
     subprocess.run(["rm", "-r", d], check=True)
     print("ask_test: " + ("%d FAILED" % len(t.bad) if t.bad else "ok"))
     return 1 if t.bad else 0

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""steps_test.py -- job 3 (steps.py, steps.s, tapes/) without a DGX Spark
-(make test-spark-steps): the ARM64 player against tests/model.py's driver and
+"""spark_steps_test.py -- job 3 (steps.py, steps.s, tapes/) without a DGX Spark
+(make test-spark-steps): the ARM64 player against tests/spark_model.py's driver and
 GPU.
 
 The model computes nothing here, so the tapes are played with other sums:
@@ -26,7 +26,7 @@ import hello_test as t
 import job
 import steps
 
-import model    # noqa: E402  (hello_test has put tests/ on the path)
+import spark_model as model    # noqa: E402  (hello_test has put tests/ on the path)
 
 
 def sum64(b):
@@ -100,7 +100,7 @@ def main():
     p = os.path.join(d, "steps")
     said = job.build(["tests/sys_model.s"] + job.CLIENT[1:] + ["steps.s"], p, t.TOOL)
     if said:
-        sys.exit("steps_test.py: not built:\n" + said)
+        sys.exit("spark_steps_test.py: not built:\n" + said)
 
     def play(raw, rounds=1, work=None, timeout=100, how=0, **kw):
         path = os.path.join(d, "a.tape")
@@ -191,8 +191,14 @@ def main():
     rc, out, log, left = t.job(p, [new("qwen3", runs=5), new("qwen3")], Part)
     t.check("the first failure ends the job: nothing again, nothing after it", rc == 1 and len(left) == 1 and out.count("gpu: ") == 1 and
             "Xid 13" in out and "NOT RUN TO THE END" in out, (out, left))
+    os.mkdir(os.path.join(d, "none"))
+
+    class Empty:
+        JOB = title[:3] + (lambda folder: steps.play(folder, os.path.join(d, "none")),) + title[4:]
+    rc, out, log, left = t.job(p, [], Empty)
+    t.check("no tape there: NOT RUN, and not RIGHT", rc == 1 and "NOT RUN" in out and "RIGHT:" not in out, (rc, out))
     shutil.rmtree(d)
-    print("steps_test: " + ("%d FAILED" % len(t.bad) if t.bad else "ok"))
+    print("spark_steps_test: " + ("%d FAILED" % len(t.bad) if t.bad else "ok"))
     return 1 if t.bad else 0
 
 

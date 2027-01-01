@@ -218,25 +218,26 @@ k_q4_delta_gates:
     S_MOV_C0            R10, 0x178, CTRL_ALU(1)                ; dt bias
     S_MOV_C0            R11, 0x17c, CTRL_ALU(1)
     S_MOV_C0            R12, 0x180, CTRL_ALU(1)                ; B Hv
-    S_MOV_C0            R13, 0x184, CTRL_ALU(4)                ; Hv - 1
+    S_MOV_C0            R13, 0x184, CTRL_ALU(4)                ; Hv
 
     S_IMAD_I            R2, R1, 128, R0, CTRL_WAIT(3, 6)       ; idx = t Hv + h
     S_ISETP_U32_R       CMP_GE, P0, R2, R12, CTRL_YLD(13)
     S_EXIT              PRED_P0, CTRL_ALU(4)
 
-    S_LOP3_R            R3, R2, R13, LOP3_AND, CTRL_ALU(6)     ; h
+    S_MOV_C0            R26, 0x190, CTRL_ALU(1)                ; ceil(2^31 / Hv)
+    S_SHL_I             R27, R2, 1, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_R   R26, R27, R26, RZ, CTRL_ALU(6)         ; R27 = 2 idx R26 >> 32 = t
+    S_IMAD_R            R27, R27, R13, RZ, CTRL_ALU(6)         ; t Hv
+    S_ISUB_R            R3, R2, R27, CTRL_ALU(6)               ; h
     S_IMAD_WIDE_U32_I   R4,  R2, 4, R4,  CTRL_ALU(1)
     S_IMAD_WIDE_U32_I   R6,  R2, 4, R6,  CTRL_ALU(1)
     S_IMAD_WIDE_U32_I   R8,  R3, 4, R8,  CTRL_ALU(1)
     S_IMAD_WIDE_U32_I   R10, R3, 4, R10, CTRL_ALU(1)
     S_MOV_C0            R24, 0x188, CTRL_ALU(1)                ; beta | alpha rows
     S_MOV_C0            R25, 0x18c, CTRL_ALU(1)
-    S_LOP3_I            R27, R13, 0xffffffff, LOP3_XOR, CTRL_ALU(1) ; ~(Hv - 1)
-    S_IADD3_I           R26, R13, 1, RZ, CTRL_ALU(5)           ; Hv
-    S_LOP3_R            R27, R2, R27, LOP3_AND, CTRL_ALU(6)    ; t Hv
     S_IADD3_R           R27, R27, R2, RZ, CTRL_ALU(6)          ; t 2Hv + h
     S_IMAD_WIDE_U32_I   R24, R27, 4, R24, CTRL_ALU(6)          ; &rows[t][h]: beta
-    S_IMAD_WIDE_U32_I   R28, R26, 4, R24, CTRL_ALU(6)          ; &rows[t][Hv + h]: alpha
+    S_IMAD_WIDE_U32_I   R28, R13, 4, R24, CTRL_ALU(6)          ; &rows[t][Hv + h]: alpha
 
     S_LDG_E             R16, R28, 0, CTRL_WR(0, 1)             ; alpha
     S_LDG_E             R17, R24, 0, CTRL_WR(0, 1)             ; beta

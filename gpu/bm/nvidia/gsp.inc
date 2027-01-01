@@ -82,7 +82,10 @@ default rel
 %error "GSP_BYTES and GSP_CRC32 come from gpu/firmware.pins (scripts/gpu/bm.sh)"
 %endif
 
-extern kputc, kputu, plat_alloc, plat_map_mmio, pci_find, pci_bar, pci_bdf, acpi_find
+%ifndef DMA_ALLOC                       ; memory for the GPU: all of an image's is (gpu/vfio/plat.asm has another call)
+%define DMA_ALLOC plat_alloc
+%endif
+extern kputc, kputu, DMA_ALLOC, plat_map_mmio, pci_find, pci_bar, pci_bdf, acpi_find
 extern pci_assign_bars, pci_enable
 extern efi_open, efi_pages_alloc, efi_puts
 
@@ -225,7 +228,7 @@ gpu_match_pci_id:
 frame_alloc:
     TSAVE
     mov edi,4096
-    call plat_alloc
+    call DMA_ALLOC
     TRESTORE
     ret
 ; the loader's GOP framebuffer may live in BAR 1; TIE's console is a UART
@@ -293,13 +296,15 @@ ga10x_boot:
     call pci_enable
     mov rdi,rbx
     call pci_bdf
-    mov r12,rax                         ; bus << 8 | devfn
-    ; the upstream record: devfn, bus, segment 0, device:vendor, BARs
+    mov r12,rax                         ; segment << 16 | bus << 8 | devfn
+    ; the upstream record: devfn, bus, segment, device:vendor, BARs
     lea r13,[pci_list]
     mov [r13],r12b
     mov rax,r12
     shr rax,8
     mov [r13+1],al
+    shr rax,8
+    mov [r13+2],ax
     mov eax,[rbx]
     mov [r13+4],eax
     xor r14d,r14d
@@ -308,7 +313,16 @@ ga10x_boot:
     mov esi,r14d
     call pci_bar
     mov [r13+8+r14*8],rax
+    mov eax,[rbx+0x10+r14*4]
     inc r14d
+    and eax,7                           ; 64 bits of memory: the next register is this address's upper half, and no BAR
+    cmp eax,4
+    jne .one
+    cmp r14d,6
+    jae .one
+    mov qword [r13+8+r14*8],0
+    inc r14d
+.one:
     cmp r14d,6
     jb .bar
     mov dword [pci_count],1
@@ -348,7 +362,11 @@ ga10x_boot:
     call ga10x_bar_size
     mov [r14+8+rbx*8],rax
     test rax,rax
-    jz .size_next
+    jnz .sized
+    cmp ebx,2                           ; registers and aperture: without a size they aren't mapped, and the driver goes there
+    jb .no_map
+    jmp .size_next
+.sized:
     mov rdi,[r13+8+rbx*8]
     mov rsi,rax
     call plat_map_mmio
@@ -378,7 +396,7 @@ ga10x_boot:
     je .failed
     ; the allocators of the data path
     mov edi,SYSPOOL_BYTES
-    call plat_alloc
+    call DMA_ALLOC
     test rax,rax
     jz .failed
     mov [ga_sys_cur],rax
@@ -431,6 +449,9 @@ ga10x_alloc:
     push r12
     push r13
     push r14
+    mov rax,rdi                         ; more than a card or a computer has: rounded up it would wrap
+    shr rax,40
+    jnz .oom
     test esi,2
     jnz .sys
     lea r12,[rdi+255]
@@ -464,7 +485,9 @@ ga10x_alloc:
     shl r14,21
     add [ga_vram_va_mapped],r14
     add [m2_vram_cur],r14
-    call m2_tlb_invalidate
+    call m2_tlb_invalidate              ; the card's memory: it has seen the new pages
+    test eax,eax
+    jz .oom
 .vram_ok:
     mov [ga_vram_va_cur],r13
     mov rax,rbx
@@ -495,7 +518,9 @@ ga10x_alloc:
     call m2_map_pages_4k
     test eax,eax
     jz .oom
-    call m2_tlb_invalidate
+    call m2_tlb_invalidate              ; the computer's: likewise
+    test eax,eax
+    jz .oom
     mov [ga_sys_cur],r13
     mov rax,rbx
     jmp .out
@@ -524,6 +549,18 @@ ga10x_vram_free:
 ; ---------------------------------------------------------------------------
 ga10x_sm_count:
     mov eax,[nv_sms]
+    ret
+
+; GF_CARD: the chip as the card's register says it, and the memory
+ga10x_card:
+    mov rax,[m2_vram_limit]
+    shr rax,20
+    shl rax,32
+    mov rcx,[gpu_bar0]
+    mov ecx,[rcx]                       ; NV_PMC_BOOT_0: architecture 28:24, implementation 23:20
+    shr ecx,20
+    and ecx,0x1ff
+    or rax,rcx
     ret
 
 nv_query_sms:
@@ -586,7 +623,7 @@ align 8
 NV_TABLE:
     dq k_family, k_isa, ga10x_preload, ga10x_boot
     dq ga10x_alloc, m2_dma_copy, m2_submit_comp, m2_wait_u64, m2_fill_qmd_base, ga10x_vram_free
-    dq ga10x_sm_count
+    dq ga10x_sm_count, 0, ga10x_card
 k_family:       db NV_NAME, 0
 k_isa:          db NV_ISA, 0
 k_gsp_name:     db "GSP.DAT", 0
@@ -595,7 +632,7 @@ k_gsp_missing:  db "gpu: no GSP.DAT on the boot volume (NVIDIA's firmware: scrip
 k_gsp_bad:      db "gpu: GSP.DAT unreadable, or not the pinned length and CRC32", 13, 10, 0
 k_no_fw:        db "gpu: no firmware loaded", 10, 0
 k_no_gpu_tie:   db "gpu: no ", NV_NAME, " GPU on PCI", 10, 0
-k_no_map:       db "gpu: no memory for the BAR mappings", 10, 0
+k_no_map:       db "gpu: a BAR of the GPU could not be sized or mapped", 10, 0
 k_no_bar:       db "gpu: the GPU's BAR 0 or BAR 1 has no address (see the pci: lines); not started", 10, 0
 k_bad_fw:       db "gpu: GSP.DAT sections not as expected", 10, 0
 k_failed:       db "gpu: ", NV_NAME, " bring-up stopped (see above)", 10, 0

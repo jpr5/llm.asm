@@ -1,0 +1,119 @@
+# Which model has run on which card.  The one place that says it: the engines' lists, the server, the image builder and tie are made from this file or read it.
+# A card is a column, so a row says something about every card; a cell is never empty.  Two letters, fast mode's and exact mode's:
+#   R  ran there and was right: the record says where         O  the same, but not in confidential mode, in which it hasn't run
+#   S  starts there, and no record says that it ran           N  has kernels there and never ran: it doesn't start
+#   K  no kernels for it there                                B  too large for the card's memory
+#   .  the question doesn't arise there                       -- files that nobody has looked at: they don't start
+# what    start: a file starts.  noos: the same in the image without an OS, where that differs.  drafts: with the layer that guesses ahead.  steer: with a
+#         steering plan.  several: more than one request at once.  kernel: newer programs that an engine takes on a card that has run them; family is their name
+# family  general.architecture
+# kind    * or what tells a file apart in its family, all of it, with commas; a|b is either: width= the embedding's, heads= query heads a KV head, headdim=,
+#         vocab=, ropescale= no, yes, mtp= the layers for drafts, alpha= the type of ssm_alpha, experts= the types of the experts' gate and up, in the
+#         order of the alphabet with + between.  A reader that doesn't know a kind stops
+# types   the types that its matrices may have, +TYPE one that has to be there; F32 is in every file and isn't named; * any
+# The first row that fits a file is its row; the last one of each family is for all its other files.  scripts/gpu/cards.py lists the holes, scripts/test_cards.py
+# starts every published file on every card and holds the engines to this.  How large a card is, and by what the driver knows it, isn't in here: gpu/chips.tsv, cards.inc.
+what	family	kind	types	L4	A10G	L40S	V100	PRO4500	PRO6000	SPARK	V710	record
+start	qwen3	width=2560,vocab=151936,ropescale=no	+Q4_K Q6_K	RR	RR	RR	RR	RR	RR	RR	RR	docs/GPU-OPS.md; docs/ATTESTATION.md; gpu/chips.tsv; docs/GPU-AMD.md
+start	qwen3	width=4096,vocab=151936,ropescale=no	+Q4_K Q6_K	RR	RR	RR	RR	RR	SS	SS	RR	docs/GPU-OPS.md; docs/GPU-AMD.md
+start	qwen3	ropescale=yes	+Q4_K Q6_K	RR	RR	RR	RR	RR	SS	SS	NN	docs/GPU-OPS.md
+start	qwen3	*	+Q4_K Q6_K	RR	RR	RR	RR	RR	SS	SS	SS	docs/GPU-OPS.md
+start	qwen3	width=2560,vocab=151936,ropescale=no	+Q8_0	RR	RR	RR	KK	SS	SS	KS	RR	docs/GPU-OPS.md; docs/GPU-AMD.md
+start	qwen3	ropescale=yes	+Q8_0	SS	SS	SS	KK	SS	SS	KS	NN	-
+start	qwen3	*	+Q8_0	SS	SS	SS	KK	SS	SS	KS	SS	-
+start	qwen3	*	*	SS	SS	SS	--	SS	SS	--	--	-
+start	qwen35	heads=6,alpha=F32	*	NN	NN	NN	KK	NN	NN	KK	NN	-
+start	qwen35	heads=6	+Q4_K Q5_K Q6_K Q8_0	RB	RB	RR	KK	ON	NN	NN	SS	docs/GPU-OPS.md, Qwen3.8-27B
+start	qwen35	mtp=1,heads=1|2|4|8	+Q4_K Q5_K Q6_K Q8_0	NN	NN	RN	KK	OO	NN	KK	RR	docs/GPU-OPS.md; tests/exact/answers/recorded; docs/GPU-AMD.md
+start	qwen35	*	+Q8_0	SN	SN	SN	KK	NN	NN	NN	NN	-
+start	qwen35	alpha=Q4_K,mtp=0,heads=1|2|4|8	+Q4_K Q5_K Q6_K Q8_0	SN	SN	SN	KK	SN	SN	NN	SS	-
+start	qwen35	mtp=0,heads=8	+Q4_K Q5_K Q6_K Q8_0	SN	SN	SN	KK	SN	SN	NN	SS	-
+start	qwen35	width=2560,mtp=0,heads=1|2|4|8	+Q4_K Q5_K Q6_K Q8_0	RR	RR	RR	KK	RR	RR	NR	RR	docs/GPU-OPS.md; gpu/chips.tsv; docs/GPU-AMD.md
+start	qwen35	mtp=0,heads=1|2|4|8	+Q4_K Q5_K Q6_K Q8_0	RR	RR	RR	KK	SS	SS	NS	SS	docs/GPU-OPS.md
+start	qwen35	mtp=0,heads=1|2|4|8	*	SN	SN	SN	--	--	--	--	--	-
+start	qwen35	*	*	--	--	--	--	--	--	--	--	-
+start	qwen35moe	mtp=0	+Q4_K Q5_K Q6_K Q8_0	RR	RR	RR	KK	OO	NN	RR	SS	docs/GPU-OPS.md, Qwen3.6-35B-A3B; gpu/chips.tsv
+start	qwen35moe	mtp=1	BF16 +Q4_K Q5_K Q6_K Q8_0	NN	RN	RN	KK	OO	NN	KK	RR	docs/GPU-OPS.md; tests/exact/answers/recorded; docs/GPU-AMD.md
+start	qwen35moe	*	*	--	--	--	--	--	--	--	--	-
+start	qwen3moe	*	+Q4_K Q6_K	RR	RR	RR	KK	KK	KK	KK	KK	docs/GPU-OPS.md
+start	qwen3moe	*	*	--	--	--	--	--	--	--	--	-
+start	qwen3next	*	BF16 Q4_K Q5_K Q6_K	KK	KK	KK	KK	KK	KK	KK	KK	-
+start	qwen3next	*	*	--	--	--	--	--	--	--	--	-
+start	qwen4exp	*	BF16 F16 +IQ4_XS IQ4_NL +Q4_K Q5_K Q6_K Q8_0	RR	RR	RR	KK	OO	NN	RR	KK	docs/QWEN4.md
+start	qwen4exp	*	BF16 F16 IQ4_XS IQ4_NL Q5_K Q8_0	KR	KR	KR	KK	KO	KN	NR	KK	docs/QWEN4.md
+start	qwen4exp	*	*	--	--	--	--	--	--	--	--	-
+start	llama	headdim=64	+Q4_K Q6_K	RR	RR	RR	KK	OO	NN	KK	KK	docs/GPU-OPS.md
+start	llama	headdim=64	+Q8_0	SS	SS	SS	KK	SS	NN	KK	KK	-
+start	llama	*	+Q4_K Q6_K	RR	RR	RR	RK	OO	SN	KK	NK	docs/GPU-OPS.md
+start	llama	*	+Q8_0	RR	RR	RR	KK	SS	SN	KK	NK	docs/GPU-OPS.md
+start	llama	headdim=64	*	SS	SS	SS	--	SS	NN	--	--	-
+start	llama	*	*	SS	SS	SS	--	SS	SN	--	--	-
+start	qwen2	headdim=64	+Q8_0	RR	RR	RR	KK	OO	NN	KK	KK	docs/GPU-OPS.md
+start	qwen2	headdim=64	Q4_K Q6_K Q8_0	SS	SS	SS	KK	SS	NN	KK	KK	-
+start	qwen2	*	+Q4_K Q6_K	RR	RR	RR	KK	OO	SN	KK	KK	docs/GPU-OPS.md
+start	qwen2	*	+Q8_0	RR	RR	RR	KK	SS	NN	KK	KK	docs/GPU-OPS.md
+start	qwen2	*	Q4_K Q6_K Q8_0	SS	SS	SS	KK	SS	NN	KK	KK	-
+start	qwen2	headdim=64	*	SS	SS	SS	--	SS	NN	--	--	-
+start	qwen2	*	*	SS	SS	SS	--	SS	--	--	--	-
+start	phi3	*	+Q8_0	KK	KK	KK	KK	KK	KK	KK	NK	-
+start	phi3	*	+Q4_K Q6_K	RR	RR	RR	SK	OO	SN	KK	NK	docs/GPU-OPS.md
+start	phi3	*	+Q6_K	SS	SS	SS	SK	SS	SN	KK	NK	-
+start	phi3	*	*	--	--	--	--	--	--	--	--	-
+start	granite	headdim=64	Q4_K Q6_K Q8_0	RR	RR	RR	KK	OO	NN	KK	KK	docs/GPU-OPS.md
+start	granite	*	Q4_K Q6_K Q8_0	RR	RR	RR	KK	SS	SN	KK	KK	docs/GPU-OPS.md
+start	granite	headdim=64	*	SS	SS	SS	--	SS	NN	--	--	-
+start	granite	*	*	SS	SS	SS	--	SS	SN	--	--	-
+start	granitehybrid	*	+Q8_0	NN	NN	NN	KK	NN	NN	KK	KK	-
+start	granitehybrid	*	*	--	--	--	--	--	--	--	--	-
+start	gemma4	width=1536|2560	BF16 +Q8_0	NN	NN	NN	KK	KK	KK	KK	KK	-
+start	gemma4	width=2816	+Q8_0	NN	NN	NN	KK	NN	NN	NN	KK	-
+start	gemma4	width=2816,experts=Q4_K	+Q4_K Q5_1 Q8_0	RR	RR	RR	KK	RR	NN	RR	KK	docs/GPU-OPS.md, "On an RTX PRO 4500 Blackwell"
+start	gemma4	width=3840	+Q8_0	RR	RR	RR	KK	KR	KN	KK	KK	docs/GPU-OPS.md
+start	gemma4	width=3840	+Q4_K Q6_K	RR	RR	RR	KK	RR	NN	KK	KK	docs/GPU-OPS.md
+start	gemma4	width=5376	+Q4_K Q6_K	RB	RB	RR	KK	RR	NN	KK	KK	docs/GPU-OPS.md
+start	gemma4	width=2816,experts=Q4_K	*	SS	SS	SS	--	SS	NN	--	--	-
+start	gemma4	width=3840	*	SS	SS	SS	--	KS	KN	--	--	-
+start	gemma4	width=5376	*	SB	SB	SS	--	KS	KN	--	--	-
+start	gemma4	*	*	--	--	--	--	--	--	--	--	-
+start	gpt-oss	*	+MXFP4 Q8_0	RR	RR	RR	KK	RR	NN	NR	KK	docs/GPU-OPS.md
+start	gpt-oss	*	+MXFP4 Q4_0 Q4_K Q5_K Q6_K Q8_0	SS	SS	SS	--	SS	NN	--	--	-
+start	gpt-oss	*	*	--	--	--	--	--	--	--	--	-
+start	nemotron_h	*	+Q4_K Q5_0 Q6_K Q8_0	RR	RR	RR	KK	OO	NN	NN	KK	docs/GPU-OPS.md
+start	nemotron_h	*	+Q5_0 Q4_0 Q4_K Q5_K Q6_K Q8_0	SS	SS	SS	--	SS	NN	--	--	-
+start	nemotron_h	*	*	--	--	--	--	--	--	--	--	-
+start	nemotron_h_moe	*	+Q4_K Q5_0 Q5_1 Q8_0	NN	NN	NN	KK	KK	KK	KK	KK	-
+start	nemotron_h_moe	*	+Q4_0 Q8_0	RR	RR	RR	KK	OO	NN	NN	KK	docs/GPU-OPS.md
+start	nemotron_h_moe	experts=Q4_0	+Q4_0 Q4_K Q6_K Q8_0	SS	SS	SS	--	SS	NN	--	--	-
+start	nemotron_h_moe	*	*	--	--	--	--	--	--	--	--	-
+start	muse-glimmer	*	+Q4_K	RR	RR	RR	KK	KK	KK	KK	KK	docs/GPU-OPS.md, "Muse Glimmer"
+start	muse-glimmer	*	*	--	--	--	--	--	--	--	--	-
+noos	qwen4exp	*	*	..	..	..	..	NN	NN	..	..	-
+steer	qwen3	*	*	RR	RR	RR	KK	OO	NN	KK	KK	docs/STEERING.md
+steer	qwen35	*	*	RR	RR	RR	KK	OO	NN	KK	KK	docs/STEERING.md
+steer	qwen35moe	*	*	RR	RR	RR	KK	OO	NN	KK	KK	docs/STEERING.md
+steer	qwen4exp	*	*	RR	RR	RR	KK	OO	NN	KK	KK	docs/STEERING.md
+steer	llama	*	*	RR	RR	RR	KK	ON	NN	KK	KK	docs/STEERING.md
+steer	qwen2	*	*	RR	RR	RR	KK	ON	NN	KK	KK	docs/STEERING.md
+steer	phi3	*	*	RR	RR	RR	KK	ON	NN	KK	KK	docs/STEERING.md
+steer	granite	*	*	RR	RR	RR	KK	NN	NN	KK	KK	docs/STEERING.md
+steer	gemma4	width=2816	*	RR	RR	RR	KK	OO	NN	KK	KK	docs/STEERING.md
+steer	gemma4	width=3840	*	RR	RR	RR	KK	NO	NN	KK	KK	docs/STEERING.md
+steer	gemma4	width=5376	*	NN	NN	RR	KK	NN	NN	KK	KK	docs/STEERING.md
+steer	gpt-oss	*	*	RR	RR	RR	KK	OO	NN	KK	KK	docs/STEERING.md
+steer	nemotron_h	*	*	RR	RR	RR	KK	OO	NN	KK	KK	docs/STEERING.md
+steer	nemotron_h_moe	*	*	RR	RR	RR	KK	OO	NN	KK	KK	docs/STEERING.md
+# kernel: chunks, a dense file's prompt in larger chunks by the rule of its width and the card's cores; ahead, a mixture's products have the experts' weights of a later
+#         tile come into the card's cache (arch=: for that architecture alone).  Qwen4 on an RTX PRO 6000 read 512 tokens 5% faster with it and 2,048 tokens 16% slower: a dot
+kernel	chunks	*	*	R.	R.	R.	..	R.	R.	..	..	docs/GPU-OPS.md, "Prompts on an L4, an A10G and an L40S"
+kernel	ahead	arch=qwen4exp	*	RR	..	RR	..	RR	.N	..	..	docs/GPU-OPS.md, "gpt-oss-20b's prompts in fast mode"
+kernel	ahead	*	*	RR	..	RR	..	RR	RN	..	..	docs/GPU-OPS.md, "gpt-oss-20b's prompts in fast mode"
+several	qwen3	width=2560	*	RR	RR	RR	NN	RR	NN	KK	KK	docs/GPU-OPS.md, "Several requests in one pass"
+several	qwen3	width=4096	*	RR	RR	RR	NN	NN	NN	KK	KK	docs/GPU-OPS.md, "Several requests in one pass"
+several	gpt-oss	width=2880	*	RR	RR	RR	NN	RR	NN	KK	KK	docs/GPU-OPS.md, "Several requests in one pass"
+several	gemma4	width=2816	*	RB	RB	RR	NN	RR	NN	KK	KK	docs/GPU-OPS.md, "Several requests in one pass"
+several	gemma4	width=3840	*	RR	RR	RR	NN	NN	NN	KK	KK	docs/GPU-OPS.md, "Several requests in one pass"
+several	llama	width=4096	*	NN	RR	NN	NN	NN	NN	KK	KK	docs/GPU-OPS.md, "Several requests in one pass"
+several	qwen35	width=2560	*	RR	RR	RR	NN	RR	NN	KK	KK	docs/GPU-OPS.md, "Several requests in one pass"
+several	qwen35	width=4096	*	RR	RR	RR	NN	RR	NN	KK	KK	docs/GPU-OPS.md, "Several requests in one pass"
+several	qwen35	width=5120	*	NN	NN	RR	NN	RN	NN	KK	KK	docs/GPU-OPS.md, "Several requests in one pass"
+several	qwen35moe	width=2048	*	RR	RR	RR	NN	RR	NN	KK	KK	docs/GPU-OPS.md, "Several requests in one pass"

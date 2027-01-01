@@ -30,6 +30,9 @@ bits 64
 default rel
 
 %include "ops.inc"
+%include "cards.inc"
+%include "ran.inc"
+extern g_card
 
 %define F32_ZERO                0x00000000
 %define F32_MAGIC_B0            0x4b000000
@@ -71,17 +74,19 @@ extern ma_sass_kernels_start, ma_sass_kernels_end, ma_k_gemv_f32_4w, ma_sass_moe
 ; ---------------------------------------------------------------------------
 %ifdef SASS_SM120
 %include "sm120_absent.inc"
-extern pack_absent
+extern pack_absent, card120_has
+; CARD what: ZF clear: this card takes it by itself (runtime/ops/cards120.inc).  Keeps the registers
+%macro CARD 1
+    push rdx
+    mov edx,%1
+    call card120_has
+    pop rdx
+%endmacro
 %define X_NO_KEEP                       ; (k_x_attn_bk*: no card of that kind has run them)
-; the cards that this build's choices know by their SM count, and the kind in the tables of cards that
-; have run a file (x_ran120, gm_ran120). Hopper (-DSASS_SM90: scripts/gpu/ops_sm90.sh) is none of them
+; the kind in the table of cards that have run a file (runtime/ops/ran.inc)
 %ifdef SASS_SM90
-%define SMS_SPARK   -1
-%define SMS_4500    -1
 %define KIND_120    3
 %else
-%define SMS_SPARK   48                  ; a DGX Spark
-%define SMS_4500    82                  ; an RTX PRO 4500
 %define KIND_120    2
 %endif
 %endif
@@ -114,20 +119,31 @@ align 8
 pack_table:
 %ifdef SASS_SM120
 %include "read120_rows.inc"
+; Qwen3.5's Q4_K matrices for one token: a warp with whole rows, read in one piece (gemv120.inc)
+ROW OP_MATMUL, WT_Q4_K, LAY_GGUF, ONE, FAM_QWEN35, FMT_Q8_1, FMT_F32, PC_ANY, p_fg_file, 0, k_fg_q4kp, 110, 0x400, 128, 1, a_fg_file, 0, 9, 4096
+ROW OP_NORM, WT_NONE, LAY_ANY, ONE, FAM_QWEN35, FMT_F32, FMT_F32|FMT_Q8_1, PC_ANY, p_fg_norm, 0, k_fg_norm, 40, 0x400, 1024, 1, a_fg_norm, 0, 9, 4096
+ROW OP_FFN_GLU, WT_Q4_K, LAY_GGUF, ONE, FAM_QWEN35, FMT_Q8_1, FMT_F32|FMT_Q8_1, PC_ANY, p_fg_glu, 0, k_fg_q4kp, 110, 0x400, 128, 1, a_fg_glu, 0, 9, 4096
 ; Qwen3.5's and 3.6's experts of a prompt with moe_fast.inc's kernels, all of moe_lists_args.inc's launches (down in Q4_K or Q5_K; the
 ; layers with Q6_K take moe120_rows.inc's): ahead of qwen35_rows.inc's
 ROW OP_MOE_GLU, WT_Q4_K, LAY_GGUF, MANY, FAM_QWEN35, FMT_Q8E, FMT_F32, PC_ANY, p_fx_q35, 0, k_x_bucket, 48, 0x400, 128, 1, x_ml_glu, 0, 0, 0
 ; ... and Qwen4's, whose gates and ups are IQ4_XS; its experts of one token with exact mode's kernel for those
 ROW OP_MOE_GLU, WT_IQ4_XS, LAY_GGUF, MANY, FAM_QWEN35, FMT_Q8E, FMT_F32, PC_ANY, p_fx_q35, 0, k_x_bucket, 48, 0x400, 128, 1, x_ml_glu, 0, 0, 0
+ROW OP_MOE_GLU, WT_Q5_K, LAY_GGUF, MANY, FAM_QWEN35, FMT_Q8E, FMT_F32, PC_ANY, p_fx_q35, 0, k_x_bucket, 48, 0x400, 128, 1, x_ml_glu, 0, 0, 0
 ROW OP_MOE_GLU, WT_IQ4_XS, LAY_GGUF, ONE, FAM_QWEN35, FMT_Q8E, FMT_F32, PC_ANY, p_fx_q4_1, 0, k_x_gr_iq4xs, 112, 0x400, 128, 1, fx_q4_1, 0, 0, 0
 %endif
 %include "qwen4_rows.inc"
+%ifndef SASS_SM120
+%include "fast35n_rows.inc"
+%elifdef OPS_SLOTS
+%include "fast35n_rows.inc"
+%endif
 %include "qwen35_rows.inc"
 ; a whole activation row to another buffer (OPA_AUX = 1: tieops' logits dump)
 BROW OP_LAST_ROW, WT_NONE, LA, ANY, 0, FMT_F32, FMT_F32, PC_ANY, p_x_dump, 0, k_x_copy, 16, 0x400, 256, 1, a_x_copy, 0, 0, 0
 %ifndef SASS_SM120                      ; (not run on such a card)
 %include "q5r_rows.inc"
 %include "newx_rows.inc"
+%include "slots35_rows.inc"
 %include "heads_rows.inc"
 %include "mamba_rows.inc"
 %include "nmoe_rows.inc"
@@ -137,24 +153,38 @@ BROW OP_LAST_ROW, WT_NONE, LA, ANY, 0, FMT_F32, FMT_F32, PC_ANY, p_x_dump, 0, k_
 %include "ink_rows.inc"
 %include "nemotron_rows.inc"
 %else
+%ifdef OPS_SLOTS
+%include "slots120_rows.inc"
+%include "slots35_rows.inc"
+%endif
+%include "long120_rows.inc"
 %include "moe_fast_rows.inc"
 %include "moe120_rows.inc"
 %include "nemo120_rows.inc"
 %include "gemma120_rows.inc"
+%ifdef OPS_SLOTS                        ; several requests: a Q6_K matrix that no tile fits, one token after another
+EROW OP_MATMUL, WT_Q6_K, LAY_PACK, MANY, 0, FMT_Q8E, FMT_F32, PC_ANY, p_x_mv_n, 0, k_x_gr_q6k, 96, 0x400, 128, 1, a_xwv, 0, 0, 0
+%endif
 %include "new120_rows.inc"
+%include "heads120_rows.inc"
 %endif
 ; ---- dense (the Qwen3 engine's kernels): decode, B = 1 ----
-ROW OP_EMBED,  WT_Q4_K, LP, ONE, FAM_QWEN3, 0, FMT_F32, PC_ANY, 0, 0, k_embed_q4_k, 32, 0x400, 256, 1, a_embed, 0, 0, 0
+ROW OP_EMBED,  WT_Q4_K, LP, ONE, FAM_QWEN3, 0, FMT_F32, PC_ANY, p_k256d, 0, k_embed_q4_k, 32, 0x400, 256, 1, a_embed, 0, 0, 0
 ; the Q6_K embeddings use R30: 40 registers (Qwen3-4B's token_embd is Q6_K)
-ROW OP_EMBED,  WT_Q6_K, LP, ONE, FAM_QWEN3, 0, FMT_F32, PC_ANY, 0, 0, k_embed_q6_k, 40, 0x400, 256, 1, a_embed, 0, 0, 0
+ROW OP_EMBED,  WT_Q6_K, LP, ONE, FAM_QWEN3, 0, FMT_F32, PC_ANY, p_k256d, 0, k_embed_q6_k, 40, 0x400, 256, 1, a_embed, 0, 0, 0
 ROW OP_NORM,   WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, 0, 0, k_rmsnorm, 40, 0x400, 256, 1, a_norm, 0, 0, 0
 ROW OP_NORM,   WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32|FMT_Q8_1, PC_ANY, 0, 0, k_rmsnorm_q8_1, 40, 0x400, 1024, 1, a_norm_q81, 0, 0, 0
 ROW OP_QUANT,  WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_Q8_1, PC_ANY, 0, 0, k_quant_q8_1_vec, 32, 0x400, 256, 1, a_quant_q81, 0, 0, 0
 ROW OP_MATMUL, WT_Q4_K, LP, ONE, FAM_QWEN3, FMT_Q8_1, FMT_F32, PC_K_GE_4096, 0, 0, k_mv_q4k_c4, 88, 0x400, 128, 1, a_mv_kq, 0, 0, 0
+%ifndef SASS_SM120
+ROW OP_MATMUL, WT_Q4_K, LP, ONE, FAM_QWEN3, FMT_Q8_1, FMT_F32, PC_ANY, p_c4, 0, k_mv_q4k_c4, 88, 0x400, 128, 1, a_mv_kq, 0, 0, 0
+%endif
 ROW OP_MATMUL, WT_Q4_K, LP, ONE, FAM_QWEN3, FMT_Q8_1, FMT_F32, PC_ANY, 0, 0, k_mv_q4k_v4, 80, 0x400, 128, 1, a_mv_kq, 0, 0, 0
 %ifdef SASS_SM120
 ; SM120: upstream's Blackwell build has neither vector GEMV above; its own,
 ; four warps a row, reads the first two planes of the same rows
+; ... a warp with whole rows, read in one piece (gemv120.inc)
+ROW OP_MATMUL, WT_Q4_K, LP, ONE, FAM_QWEN3, FMT_Q8_1, FMT_F32, PC_ANY, p_fg, 0, k_fg_q4k, 110, 0x400, 128, 1, a_fg_pack, 0, 0, 0
 extern k_matvec_q4_k_q8_1_4w
 ROW OP_MATMUL, WT_Q4_K, LP, ONE, FAM_QWEN3, FMT_Q8_1, FMT_F32, PC_ANY, 0, 0, k_matvec_q4_k_q8_1_4w, 48, 0x400, 128, 1, a_mv_kq, 0, 0, 0
 ; nor the qwen35 engine's GEMVs on the Q8_1 vector (q35_k_mv_q4kg, q35_k_mv_q5kg):
@@ -166,6 +196,9 @@ ROW OP_MATMUL, WT_Q5_K, LAY_GGUF, ONE, FAM_QWEN35, FMT_F32, FMT_F32, PC_ANY, p_k
 ROW OP_FFN_GLU, WT_Q4_K, LAY_GGUF, ONE, FAM_QWEN35, FMT_F32, FMT_F32, PC_ANY, 0, 0, q35_k_gemv_q4k_1w, 48, 0x400, 128, 1, q_glu_small, 0, 9, 4096
 %endif
 ROW OP_MATMUL, WT_Q6_K, LP, ONE, FAM_QWEN3, FMT_Q8_1, FMT_F32, PC_KSB_EVEN, 0, 0, k_mv_q6k_w4, 72, 0x400, 128, 1, a_mv_kq, 0, 0, 0
+%ifndef SASS_SM120
+ROW OP_MATMUL, WT_Q6_K, LP, ONE, FAM_QWEN3, FMT_Q8_1, FMT_F32, PC_ANY, p_w6, 0, k_mv_q6k_w4, 72, 0x400, 128, 1, a_mv_kq, 0, 0, 0
+%endif
 ROW OP_MATMUL, WT_Q6_K, LP, ONE, FAM_QWEN3, FMT_Q8_1, FMT_F32, PC_ANY, 0, 0, k_matvec_q6_k_q8_1_4w, 48, 0x400, 128, 1, a_mv_kq, 0, 0, 0
 ; q/k norm + RoPE + KV store and the attention of one token: one kernel
 %ifdef SASS_SM120
@@ -178,11 +211,11 @@ ROW OP_ROPE_KV, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_attn_pa
 ROW OP_SWIGLU, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_in_place, 0, k_swiglu_vec, 24, 0x400, 256, 1, a_swiglu, 0, 0, 0
 ROW OP_ARGMAX, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, 0, PC_ANY, 0, 0, k_x_argmax_p1, 32, 0x400, 256, 2, a_argmax, 0, 0, 0
 ; ---- dense: a prefill chunk, B > 1 ----
-ROW OP_EMBED,  WT_Q4_K, LP, MANY, FAM_QWEN3, 0, FMT_F32, PC_ANY, 0, 0, k_embed_batch_q4_k, 32, 0x400, 256, 1, a_embed_b, s_gy_b, 0, 0
-ROW OP_EMBED,  WT_Q6_K, LP, MANY, FAM_QWEN3, 0, FMT_F32, PC_ANY, 0, 0, k_embed_batch_q6_k, 40, 0x400, 256, 1, a_embed_b, s_gy_b, 0, 0
+ROW OP_EMBED,  WT_Q4_K, LP, MANY, FAM_QWEN3, 0, FMT_F32, PC_ANY, p_k256d, 0, k_embed_batch_q4_k, 32, 0x400, 256, 1, a_embed_b, s_gy_b, 0, 0
+ROW OP_EMBED,  WT_Q6_K, LP, MANY, FAM_QWEN3, 0, FMT_F32, PC_ANY, p_k256d, 0, k_embed_batch_q6_k, 40, 0x400, 256, 1, a_embed_b, s_gy_b, 0, 0
 ROW OP_NORM,   WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F16P, PC_ANY, 0, 0, k_rmsnorm_batch_outf16, 64, 0x400, 256, 1, a_norm_f16p, s_gx_b, 0, 0
-ROW OP_NORM,   WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_Q8, PC_ANY, 0, 0, k_rmsnorm_quant_q8_batch, 40, 0x400, 256, 1, a_norm_q8b, s_gx_bpad, 0, 0
-ROW OP_QUANT,  WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_Q8, PC_ANY, 0, 0, k_quant_q8_batch, 32, 0x400, 256, 1, a_quant_q8b, s_gx_bpad, 0, 0
+ROW OP_NORM,   WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_Q8, PC_ANY, p_w256, 0, k_rmsnorm_quant_q8_batch, 40, 0x400, 256, 1, a_norm_q8b, s_gx_bpad, 0, 0
+ROW OP_QUANT,  WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_Q8, PC_ANY, p_w256, 0, k_quant_q8_batch, 32, 0x400, 256, 1, a_quant_q8b, s_gx_bpad, 0, 0
 ;  on Ada, the 128 x 128 tiles first (kq128_rows.inc)
 %include "kq128_rows.inc"
 ; the projections as int8 IMMA GEMMs on the repacked rows (the dense
@@ -193,8 +226,8 @@ ROW OP_MATMUL, WT_Q4_K, LP, MANY, FAM_QWEN3, FMT_Q8S, FMT_F32, PC_ANY, p_kqd, 0,
 ROW OP_MATMUL, WT_Q6_K, LP, MANY, FAM_QWEN3, FMT_Q8S, FMT_F32, PC_ANY, p_kqd, 0, k_gemm_kq6_imma_64x128, 128, 0x7C00, 256, 1, q_kq, 0, 0, 0
 ROW OP_QUANT,  WT_NONE, LA, MANY, FAM_QWEN3, FMT_Q8, FMT_Q8S, PC_ANY, 0, 0, k_q8_sums_batch, 64, 0x400, 256, 1, a_q8_sums, s_gx_bpad, 0, 0
 ROW OP_SWIGLU, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_Q8, PC_ANY, p_glu_rows, 0, k_swiglu_quant_q8_batch, 32, 0x400, 256, 1, a_swiglu_q8b, s_gx_bpad, 0, 0
-ROW OP_MATMUL, WT_Q4_K, LP, MANY, FAM_QWEN3, FMT_F16P, FMT_F32, PC_ANY, 0, 0, k_gemm_q4_k_hmma_sm86, 128, 0x4000, 128, 1, a_gemm_hmma, s_gemm_q4k, 0, 0
-ROW OP_MATMUL, WT_Q6_K, LP, MANY, FAM_QWEN3, FMT_F16P, FMT_F32, PC_ANY, 0, 0, k_gemm_q6_k_hmma_sm86, 128, 0x4000, 128, 1, a_gemm_hmma, s_gemm_q6k, 0, 0
+ROW OP_MATMUL, WT_Q4_K, LP, MANY, FAM_QWEN3, FMT_F16P, FMT_F32, PC_ANY, p_k256_m64, 0, k_gemm_q4_k_hmma_sm86, 128, 0x4000, 128, 1, a_gemm_hmma, s_gemm_q4k, 0, 0
+ROW OP_MATMUL, WT_Q6_K, LP, MANY, FAM_QWEN3, FMT_F16P, FMT_F32, PC_ANY, p_k256_m64, 0, k_gemm_q6_k_hmma_sm86, 128, 0x4000, 128, 1, a_gemm_hmma, s_gemm_q6k, 0, 0
 ROW OP_ROPE_KV, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_rope_plain, 0, k_qk_norm_rope_kv_batch_f16, 40, 0x400, 32, 1, a_rope_b, s_gy_b, 0, 0
 ROW OP_ATTENTION, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F16P, PC_ANY, p_head_128, 0, k_causal_gqa_batch_f16_outf16, 64, 0x4000, 256, 1, a_attn_b_f16p, s_attn_f16p, 0, 0
 ROW OP_ATTENTION, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_Q8, PC_ANY, p_head_128, 0, k_causal_gqa_batch_f16, 64, 0x4000, 256, 1, a_attn_b_q8, s_attn_q8, 0, 0
@@ -212,7 +245,10 @@ EROW OP_MATMUL, WT_Q8_0, LAY_Q8ROWS, MANY, 0, FMT_Q8E, FMT_F32, PC_ANY, p_sl_gr,
 EROW OP_MATMUL, WT_Q4_K, LAY_PACK, MANY, 0, FMT_Q8E, FMT_F32, PC_ANY, p_sl_mv, 0, k_x_gr_q4k, 96, 0x400, 128, 1, a_xwv, 0, 0, 0
 EROW OP_MATMUL, WT_Q4_K, LAY_Q4ROWS, MANY, 0, FMT_Q8E, FMT_F32, PC_ANY, p_sl_mv, 0, k_x_gr_q4k, 96, 0x400, 128, 1, a_xwv, 0, 0, 0
 %endif
-%ifdef OPS_DRAFT
+; a prompt's rows where they go into the last layer: are they finite (runtime/ops/finite.inc)?  In every build: without a row nobody looks
+BROW OP_FINITE, WT_NONE, LA, ANYB, 0, FMT_F32, 0, PC_ANY, p_x_fin, 0, k_x_fin, 16, 0x400, 256, 1, a_x_fin, 0, 0, 0
+%include "mixes_rows.inc"
+%ifdef OPS_MTP
 %include "draft_rows.inc"
 %endif
 pack_table_end:
@@ -282,7 +318,7 @@ align 4
 ; the ops whose producer the runtime holds until its consumer says which
 ; form it reads (a norm that can also write Q8_1, a chunk's attention or
 ; SwiGLU that can write the GEMM's input form)
-pack_hold_ops:  dd (1 << OP_NORM) | (1 << OP_ATTENTION) | (1 << OP_SWIGLU) | (1 << OP_FFN_GLU) | (1 << OP_GEGLU) | (1 << OP_SGATE)
+pack_hold_ops:  dq (1 << OP_NORM) | (1 << OP_ATTENTION) | (1 << OP_SWIGLU) | (1 << OP_FFN_GLU) | (1 << OP_GEGLU) | (1 << OP_SGATE) | (1 << OP_RELU2)
 
 section .text
 
@@ -1134,12 +1170,13 @@ cv_q6k:
 ; (no biases, pairs or gates: dense_rows.inc's rows take those)
 p_attn_pair:
     xor eax,eax
-    test dword [rdi+ATA_FLAGS],ATF_BIAS | ATF_PAIRS | ATF_QGATE | ATF_GATE
+    test dword [rdi+ATA_FLAGS],ATF_NOT_PLAIN
     jnz p_attn_pair_any.r
 p_attn_pair_any:
+    call p_head_128
+    test eax,eax
+    jz .r
     xor eax,eax
-    cmp dword [rdi+ATA_HDIM],128        ; (dense_args.inc p_rope_plain)
-    jne .r
     test rdx,rdx
     jz .r
     mov ecx,[rdi+OPA_OUT]
@@ -1172,12 +1209,14 @@ p_kqd:
 .r: ret
 
 ; k_swiglu_quant_q8_batch: gate and up in one row of 2 M (LDY), up after gate
+; (as many values as p_w256 asks for)
 p_glu_rows:
-    xor eax,eax
     mov ecx,[rdi+OPA_M]
+    mov eax,ecx
     add ecx,ecx
     cmp ecx,[rdi+OPA_LDY]
-    sete al
+    je shape_w256
+    xor eax,eax
     ret
 
 ; k_swiglu_vec writes its gate in place
@@ -1549,7 +1588,9 @@ pack_regime:
     cmp dword [rel ops_ctx+OC_FAM],FAM_QWEN35
     je q4_regime
 %ifdef SASS_SM120
-    xor eax,eax
+    xor eax,eax                         ; (exact mode has one choice here)
+    test dword [rel ops_mode],PM_EXACT | PM_XTEST
+    jz hl_regime
     ret
 %else
     jmp hl_regime
@@ -1606,13 +1647,15 @@ pack_tail_batch:
 extern prog_gguf_meta
 extern g_ctx_fours
 pack_ctx_max:
+    cmp dword [rel g_arch_buf+4],'4exp' ; (nobody else reads the key)
+    jne .any
     lea rdi,[rel k_qsa_top]
     call prog_gguf_meta
     jc .any
     mov eax,eax
     add rax,3                           ; kpool 4 (families/qwen4.asm)
 %ifdef SASS_SM120
-    cmp dword [rel ops_ctx+OC_SMS],SMS_SPARK
+    cmp dword [rel g_card],CARD_SPARK
     je .dense                           ; (its own engine has no indexer, and its launches are held to this one's)
 %endif
     test dword [rel ops_mode],PM_XTEST | PM_FTEST
@@ -1621,8 +1664,8 @@ pack_ctx_max:
 .sms:
     cmp dword [rdx],0
     je .dense
-    mov ecx,[rel ops_ctx+OC_SMS]
-    cmp ecx,[rdx]
+    mov ecx,[rel ops_ctx+OC_SMS]        ; (what may start: cards.inc)
+    cmp cx,[rdx]
     je .past
     add rdx,4
     jmp .sms
@@ -1630,6 +1673,8 @@ pack_ctx_max:
     test dword [rel ops_mode],PM_EXACT | PM_XTEST
     jz .r
     and eax,-32
+    jnz .r
+    inc eax                             ; (not one tile: 1, for 0 says any, and a context of 1 answers nothing)
     ret
 .past:
     call q4_long
@@ -1730,9 +1775,9 @@ k_q4_nh:    db "@attention.head_count", 0
 k_q4_nkv:   db "@attention.head_count_kv", 0
 align 4
 %ifndef SASS_SM120
-q4_sms:     dd 58, 80, 142, 0           ; SMs (L4 58, A10G 80, L40S 142), then 0
+q4_sms:     RAN_QSA
 %else
-q4_sms:     dd 82, 0                    ; (RTX PRO 4500)
+q4_sms:     RAN_QSA120
 %endif
 k_qsa_top:  db "@attention.indexer.top_k", 0
 
@@ -1748,19 +1793,34 @@ pack_forms:
 ; pack_derive(rdi = tensor record, esi = family) -> eax = a layout the pack
 ; makes on the GPU for it (0: none), rdx = its bytes. None here.
 pack_derive:
+%ifdef OPS_MTP
+    call of_drafts                      ; the layer for drafts first: it reads exact mode's rows in either mode, and its types have no
+    jnc .drafts                         ; say in which of fast mode's programs the model's own layers take (r8_scan, kh_scan)
+%endif
 %ifdef SASS_SM120
     call r8_scan                        ; the ffn_down matrices (read120_args.inc)
 %endif
     call kh_scan                        ; and once more (kq128_args.inc)
-    cmp esi,FAM_QWEN35
+    call .to_make
     jne .none
     test dword [rel ops_mode],PM_EXACT | PM_XTEST
     jz q35_derive                       ; (its copies are the fast rows')
     jmp x35_inplace                     ; exact mode's Q8_0 rows of a file with experts
+%ifdef OPS_MTP
+.drafts:
+    call .to_make
+    je x35_block
+%endif
 .none:
     xor eax,eax
     ret
+.to_make:                               ; -> ZF: a Qwen3.5 file's matrix that isn't in that form already (q8_rows)
+    cmp esi,FAM_QWEN35
+    jne .m
+    cmp dword [rdi+TR_LAY],LAY_GGUF
+.m: ret
 
+%include "shape_args.inc"
 %include "qwen35_args.inc"
 %include "moe_args.inc"
 %include "qwen4_args.inc"
@@ -1768,7 +1828,7 @@ pack_derive:
 %include "exact_moe_args.inc"
 %include "exact_q35_args.inc"
 %include "exact_q4_args.inc"
-%ifdef OPS_DRAFT
+%ifdef OPS_MTP
 %include "draft_args.inc"
 %endif
 %include "dense_args.inc"
@@ -1783,6 +1843,8 @@ pack_derive:
 %include "gptoss_args.inc"
 %include "muse_args.inc"
 %include "ink_args.inc"
+%include "gemvn_args.inc"
+%include "fast35n_args.inc"
 %else                                   ; gpt-oss (moe120_rows.inc)
 %include "heads_args.inc"
 %include "moe_lists_args.inc"
@@ -1794,11 +1856,16 @@ pack_derive:
 %include "q5r_args.inc"
 %include "moe120_args.inc"
 %include "moe_fast_args.inc"
+%ifdef OPS_SLOTS
+%include "gemvn_args.inc"
+%include "fast35n_args.inc"
+%endif
 %endif
 %include "kq128_args.inc"
 %ifdef SASS_SM120
 %include "sm120_args.inc"
 %include "read120_args.inc"
+%include "gemv120_args.inc"
 %endif
 %include "exact_code.inc"
 %include "kq128_code.inc"               ; (kq_macros.inc: scripts/gpu/kq_macros.py)

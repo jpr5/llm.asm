@@ -148,7 +148,7 @@ def t_scanp(rng):
 
 def t_norm(rng):
     k, L, ok, eps = kern(), ref(), True, 1e-5
-    for M, G, B, ld in ((192, 2, 3, 448), (256, 1, 2, 640), (7680, 8, 1, 7744)):
+    for M, G, B, ld in ((192, 2, 3, 448), (256, 1, 2, 640), (7680, 8, 1, 7744), (3072, 1, 2, 3136), (2912, 1, 1, 2976)) + tuple((32 * i, 1, 1, 32 * i) for i in (17, 40, 56, 70, 81)):
         n = M // G
         z, y, w = noise(rng, (B, ld), -3, 5), noise(rng, (B, M)), (rng.random(M) + 0.5).astype(F)
         z[0, :4] = [0, -0.0, 100, -100]
@@ -170,11 +170,16 @@ def t_norm(rng):
         ok &= xtest.report("gated norm M=%d G=%d B=%d" % (M, G, B), mem.get(O, F, B * M), np.concatenate(want))
         ok &= bool((mem.get(O + 4 * B * M, np.uint8, 64) == 0xA5).all())
         # the same groups straight into FMT_Q8E; a row out of the short divisions' range too
-        for tag, scale in (("", 1), (", tiny", 1e-25), (", a group of zeros", 0)):
+        for tag, scale in (("", 1), (", tiny", 1e-25), (", a group of zeros", 0), (", a root of ones", 2), (", a small block", 3)):
             z1 = z.copy()
             z1[0, :n] = np.where(z1[0, :n] == 0, 0, 100) if scale != 1 else z1[0, :n]          # (silu(100) = 100)
             y1 = y.copy()
-            y1[0, :n] *= F(scale)
+            if scale == 2:                      # (silu(128) = 128)
+                z1[0, :n], y1[0, :n] = 128, F(2 - 2.0 ** -23)
+            elif scale == 3:
+                y1[0, :32] *= F(1e-22)
+            else:
+                y1[0, :n] *= F(scale)
             v = [c(z1[b, :M]) for b in range(B)]
             for b in range(B):
                 L.ref_silu_mul(P(v[b]), P(c(y1[b])), M)

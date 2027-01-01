@@ -13,7 +13,11 @@
 ; Kind 1, dense: kernels/sm86/dense's tokenizer (gguf_loader's gg_parse,
 ; tokenizer_gguf's gg_encode_prompt), as asm-llm-gpu runs it, so a program
 ; gets the ids that engine gets. Kind 2, qwen35: the qwen35 engine's tokenizer
-; (kernels/sm86/qwen35-moe host_tokenizer.asm, included here unmodified).
+; (kernels/sm86/qwen35-moe host_tokenizer.asm, as scripts/gpu/vocab_runs.py leaves it).
+; TOK_NO_TEXT (scripts/gpu/cut.py, for an image): neither, the vocabulary alone (kind 3) for every
+; file. The engine around it has the CPU engine's tokenizers (gpu/bm/front.asm) and gives ids.
+; TOK_NO_TEXT=2: a file of kind 2 is still read as that tokenizer reads it, and refused where it
+; refuses (tokens, merges, types, special tokens). 1: no file of kind 2 comes.
 ; ============================================================================
 bits 64
 default rel
@@ -40,6 +44,18 @@ global ops_encode_prompt, ops_is_eos, ops_bench_ids, vocab_check
 section .text
 ; tok_init(edi = kind) -> rax 0 | -1
 tok_init:
+%ifdef TOK_NO_TEXT
+%if TOK_NO_TEXT = 2
+    cmp edi,2
+    jne tok_vocab_init
+    call tok_q35_read
+    test rax,rax
+    jz tok_vocab_init
+    ret
+%else
+    jmp tok_vocab_init
+%endif
+%else
     mov [rel kind],edi
     cmp edi,1
     je .dense
@@ -61,6 +77,17 @@ tok_init:
     ret
 
 .q35:
+    jmp tok_q35_read
+%endif
+
+; tok_q35_read() -> rax 0 | -1: the file's tokenizer by the Qwen3.5 tokenizer's rules
+%ifndef TOK_NO_TEXT
+%define Q35_READ
+%elif TOK_NO_TEXT = 2
+%define Q35_READ
+%endif
+%ifdef Q35_READ
+tok_q35_read:
     push rbx
     push rbp
     push r12
@@ -81,6 +108,7 @@ tok_init:
     pop rbp
     pop rbx
     ret
+%endif
 
 ; fatal (host_tokenizer's error exit): ON_FATAL's place, with its stack
 fatal:
@@ -163,6 +191,10 @@ kv_lookup:
 
 ; tok_encode(rdi = text, rsi = bytes, rdx = ids out, rcx = room) -> rax = ids
 tok_encode:
+%ifdef TOK_NO_TEXT
+    xor eax,eax
+    ret
+%else
     push rbx
     push rbp
     push r12
@@ -181,9 +213,8 @@ tok_encode:
     je .r
     cmp dword [rel kind],2
     je .q35
-    mov ecx,TEXT_CAP_DENSE - 1
-    cmp rsi,rcx
-    cmova rsi,rcx
+    cmp rsi,TEXT_CAP_DENSE - 1          ; (this tool's texts are short: a longer one has no ids, it isn't cut)
+    ja .none
     mov rcx,rsi
     mov rsi,rdi
     lea rdi,[rel text_buf]
@@ -202,16 +233,13 @@ tok_encode:
     jmp .r
 .q35:
     ; as the Qwen3.5 engine's bm_llm_encode: at most min(bytes, room,
-    ; 65536) bytes (BPE emits at most one id per byte)
+    ; 65536) bytes (BPE emits at most one id per byte); a longer text has no ids here
     cmp rsi,rcx
     jbe .c1
     mov rsi,rcx
 .c1:
-    mov eax,65536
-    cmp rsi,rax
-    jbe .c2
-    mov rsi,rax
-.c2:
+    cmp rsi,65536
+    ja .none
     mov rbp,r12                         ; the ids' start (encode_text keeps rbp, as bm_llm_encode relies on)
     mov rdx,rsi
     mov rsi,rdi
@@ -232,6 +260,7 @@ tok_encode:
     pop rbp
     pop rbx
     ret
+%endif
 
 ; ops_encode_prompt: gg_encode_prompt's arguments and result
 ops_encode_prompt:
@@ -280,6 +309,9 @@ ops_bench_ids:
 
 ; tok_piece(edi = id) -> rax = bytes, rdx = length (0: no such token, or a text that can't be one's)
 tok_piece:
+%ifdef TOK_NO_TEXT
+    jmp tok_vocab_piece
+%else
     cmp dword [rel kind],KIND_VOCAB
     je tok_vocab_piece
     cmp dword [rel kind],2
@@ -322,9 +354,14 @@ tok_piece:
     pop rbp
     pop rbx
     ret
+%endif
 
 ; tok_special(rdi = NUL-terminated) -> eax = its id (0: none)
 tok_special:
+%ifdef TOK_NO_TEXT
+    xor eax,eax
+    ret
+%else
     push rbx
     push rbp
     push r12
@@ -370,6 +407,7 @@ tok_special:
     pop rbp
     pop rbx
     ret
+%endif
 
 vocab_check:
     ret
@@ -381,8 +419,12 @@ k_eos:          db "tokenizer.ggml.eos_token_id", 0
 
 section .bss
 alignb 8
-saved_rsp:      resq 1                  ; ON_FATAL
-saved_at:       resq 1
+section .data                           ; what is called through lies in front of every buffer
+align 8
+saved_rsp:      dq 0                    ; ON_FATAL
+saved_at:       dq 0
+section .bss
+alignb 8
 kind:           resd 1
 alignb 8
 v_count:        resq 1                  ; kind 3: the vocabulary's tokens
@@ -391,7 +433,7 @@ alignb 16
 text_buf:       resb TEXT_CAP_DENSE
 
 ; ---------------------------------------------------------------------------
-; upstream's Qwen3.5 tokenizer, unmodified (its g_ctx is the shared
+; upstream's Qwen3.5 tokenizer (its g_ctx is the shared
 ; tokenizer's context, which the dense tokenizer uses too: one at a time)
 ; ---------------------------------------------------------------------------
 section .text

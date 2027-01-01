@@ -24,9 +24,25 @@ R8ROW OP_QUANT, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F16P, PC_ANY, 0, 0, k
 R8ROW OP_MATMUL, WT_Q4_K, LP, MANY, FAM_QWEN3, FMT_Q8S, FMT_PAIR2(FMT_Q8 | FMT_Q8S), PC_ANY, r8_p_glu, OP_SWIGLU, k_kq4_glu_128, 232, 0xD000, 256, 1, r8_glu, 0, 0, 0
 R8ROW OP_MATMUL, WT_Q6_K, LP, MANY, FAM_QWEN3, FMT_Q8S, FMT_PAIR2(FMT_Q8 | FMT_Q8S), PC_ANY, r8_p_glu, OP_SWIGLU, k_kq6_glu_128, 248, 0xD400, 256, 1, r8_glu, 0, 0, 0
 R8ROW OP_FFN_GLU, WT_Q4_K, LAY_GGUF, MANY, FAM_QWEN35, FMT_Q8S, FMT_Q8 | FMT_Q8S, PC_ANY, r8_p_glu35, 0, k_kq4g_glu_128, 232, 0xD000, 256, 1, r8_glu35, 0, 0, 0
+; ... Gemma 4's gate, and its norms between two products (gemma_mix.inc), which write the int8 rows too
+R8ROW OP_MATMUL, WT_Q4_K, LP, MANY, FAM_QWEN3, FMT_Q8S, FMT_PAIR2(FMT_Q8 | FMT_Q8S), PC_ANY, r8_p_gelu, OP_GEGLU, k_kq4_gelu_128, 232, 0xD000, 256, 1, r8_glu, 0, 0, 0
+R8ROW OP_MATMUL, WT_Q6_K, LP, MANY, FAM_QWEN3, FMT_Q8S, FMT_PAIR2(FMT_Q8 | FMT_Q8S), PC_ANY, r8_p_gelu, OP_GEGLU, k_kq6_gelu_128, 248, 0xD400, 256, 1, r8_glu, 0, 0, 0
+; (a chunk of one row, the last of 2,048 k + 1 tokens: the matrix after the gate reads packed f16 rows, which come from f32 ones)
+R8ROW OP_GEGLU, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, r8_p_tail, 0, k_g_geglu, 24, 0x400, 256, 1, a_gm_geglu, 0, 0, 0
+%macro R8_MIX 3                         ; the length's name, its kernel and registers: with the norm behind it, and without
+R8ROW OP_NORM_MIX, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_PAIR2(FMT_F32 | FMT_Q8 | FMT_Q8S), PC_ANY, p_gm_mixn%1, OP_NORM, %2, %3, 0x6400, 512, 1, a_gm_mixs, 0, 26, 0
+R8ROW OP_NORM_MIX, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32 | FMT_Q8 | FMT_Q8S, PC_ANY, p_gm_mix%1, 0, %2, %3, 0x6400, 512, 1, a_gm_mixs, 0, 26, 0
+%endmacro
+R8_MIX 1, k_x_norm_mix1, 104
+R8_MIX _120, k_x_norm_mix1_120, 104
+R8_MIX _168, k_x_norm_mix1_168, 126          ; (all that a block of 512 threads can have here)
 ; every other matrix
 R8ROW OP_MATMUL, WT_Q4_K, LP, MANY, FAM_QWEN3, FMT_Q8S, FMT_F32, PC_ANY, r8_p_gemm, 0, k_kq4_imma_128, 232, 0xD000, 256, 1, r8_gemm, 0, 0, 0
 R8ROW OP_MATMUL, WT_Q6_K, LP, MANY, FAM_QWEN3, FMT_Q8S, FMT_F32, PC_ANY, r8_p_gemm, 0, k_kq6_imma_128, 248, 0xD400, 256, 1, r8_gemm, 0, 0, 0
+R8ROW OP_MATMUL, WT_Q5_K, LP, MANY, FAM_QWEN3, FMT_Q8S, FMT_F32, PC_ANY, r8_p_gemm, 0, k_kq5g_imma_128, 248, 0xD000, 256, 1, r8_gemm, 0, 0, 0
+; ... of 128 k + 64 rows (Nemotron 3 Nano 4B)
+R8ROW OP_MATMUL, WT_Q4_K, LP, MANY, FAM_QWEN3, FMT_Q8S, FMT_F32, PC_ANY, r8_p_half, 0, k_kq4_imma_128h, 232, 0xD000, 256, 1, r8_gemm, 0, 0, 0
+R8ROW OP_MATMUL, WT_Q6_K, LP, MANY, FAM_QWEN3, FMT_Q8S, FMT_F32, PC_ANY, r8_p_half, 0, k_kq6_imma_128h, 248, 0xD400, 256, 1, r8_gemm, 0, 0, 0
 R8ROW OP_MATMUL, WT_Q4_K, LAY_GGUF, MANY, FAM_QWEN35, FMT_Q8S, FMT_F32, PC_ANY, r8_p_gemm, 0, k_kq4g_imma_128, 232, 0xD000, 256, 1, r8_gemm, 0, 0, 0
 R8ROW OP_MATMUL, WT_Q5_K, LAY_GGUF, MANY, FAM_QWEN35, FMT_Q8S, FMT_F32, PC_ANY, r8_p_gemm, 0, k_kq5g_imma_128, 248, 0xD000, 256, 1, r8_gemm, 0, 0, 0
 R8ROW OP_MATMUL, WT_Q6_K, LAY_GGUF, MANY, FAM_QWEN35, FMT_Q8S, FMT_F32, PC_ANY, r8_p_gemm, 0, k_kq6g_imma_128, 248, 0xD400, 256, 1, r8_gemm, 0, 0, 0

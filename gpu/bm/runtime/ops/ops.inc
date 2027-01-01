@@ -28,6 +28,8 @@
 %ifndef OPS_INC
 %define OPS_INC
 
+%include "../../../../shared/modules.inc"
+
 ; ---------------------------------------------------------------------------
 ; Weight types: GGML's type numbers (the GGUF file's), or WT_NONE.
 ; ---------------------------------------------------------------------------
@@ -76,7 +78,7 @@
 ; wrote another form for the consumer that asked for it.
 ; ---------------------------------------------------------------------------
 %define FMT_F32         1       ; f32 rows
-%define FMT_Q8_1        2       ; int8 + {f32 d, f32 sum/8} per 32 (one row)
+%define FMT_Q8_1        2       ; int8 + {f32 d, f32 d * the codes' sum / 8} per 32 (one row)
 %define FMT_F16P        4       ; FP16 in the HMMA B-fragment order (B rows)
 %define FMT_Q8          8       ; int8 + f32 scale per 32 (B rows)
 %define FMT_Q8S         16      ; FMT_Q8 plus per-32 sums (q8_1-style, B rows)
@@ -170,7 +172,10 @@
                                 ;  A3: A2 = n(A3) * NRA_W, A4 = n(A3) * NXA_C * NXA_WR, A5 =
                                 ;  n(A3) * NXA_WE, each where the call names it
 %define OP_LANE         40      ; no launch: the calls after it are in lane M (graph.asm "Lanes")
-%define OP_COUNT        48      ; (graph.asm out_slots: ops 0 .. 47)
+%define OP_STEER        47      ; A2[B, K] = v, or with ADD A2 + v: v = A0 with the layer's directions taken out (STA_*)
+%define OP_FINITE       48      ; runtime only (finite.inc): ST_FIN = 1 + n for a group n of four values of A0's rows FNA_ROW .. that
+                                ;  isn't finite, any one of them (K a multiple of four), and nothing there when all are finite; ST_LOOKS[FNA_LOOK] = 1
+%define OP_COUNT        49      ; (graph.asm out_slots: ops 0 .. 48)
 %define OP_ADD_BIAS     28      ; A2[B, K] (+)= A0[B, K] + W0 [K] f32 (ADD: the sum is rounded first)
 %define OP_SGATE        30      ; A2 = A0 * sigmoid(A1) (M values a row, the stride of all three)
 %define OP_QSA_INDEX    26      ; Qwen4's QSA indexer: A0 (queries, nh x hd) normed by W0
@@ -195,6 +200,8 @@
 %define OPA_OUT         40      ; u32 A2
 %define OPA_LDY         44      ; u32 OUT row stride in elements (0: M)
 %define OPA_AUX         48      ; u64 x 16, op-specific
+%define FNA_ROW         OPA_AUX ; u32 (OP_FINITE) the first row that is looked at
+%define FNA_LOOK        (OPA_AUX+4) ; u32 which of ST_LOOKS it writes 1 into when it has run
 %define OPA_IN_VA       176     ; runtime: A0's VA (filled by ops_record)
 %define OPA_IN2_VA      184     ; A1's
 %define OPA_OUT_VA      192     ; A2's
@@ -212,6 +219,9 @@
 %define OPA_STATE       308     ; u32 runtime: what its kernels' state block is past OC_STATE (HEAD_STATE, for a
                                 ;  head's attention, which stands at the last row's position)
 %define OPA_SIZE        320
+%define ST_FIN          96      ; in the state block, behind what pack_state writes: OP_FINITE's answer
+%define ST_LOOKS        128     ; and a word for each of a graph's launches of it, which says that it ran (pass.inc)
+%define ST_LOOKS_N      224     ; so many of them at most: up to the blocks of a pass of several (slots.inc SL_STATE, draft.inc DR_STATE1)
 %define HEAD_STATE      32      ; the dense families' second state block: the last row's, as one token's
 %define OPA_NACT        8       ; activation slots: IN, IN2, OUT, A3..A7
 
@@ -269,7 +279,24 @@
 %define ATF_VNORM       64              ; ROPE_KV: v through an RMSNorm per head with weights 1
 %define ATF_VISK        128             ; ROPE_KV, Gemma 4's ATTENTION: no v rows: v is k before its norm and RoPE
 %define ATF_QALONE      256             ; ROPE_KV, ATTENTION (Gemma 4): the rows are q alone, K and V are in the caches already
+%define ATF_NOT_PLAIN   (ATF_BIAS | ATF_QGATE | ATF_GATE | ATF_PAIRS | ATF_VNORM | ATF_VISK | ATF_QALONE)
+                                        ; what a kernel for the plain form (Qwen3's, Llama's) knows nothing of
 
+; OP_STEER: filled in by the runtime (steer.inc)
+%define STA_SETS        (OPA_AUX + 0)   ; the layer's sets VA, STS_BYTES each; set 0 has no directions
+%define STA_ROWS        (OPA_AUX + 8)   ; u32 [B] VA: each row's set (0: set 1 for all)
+%define STA_SCALE       (OPA_AUX + 16)  ; VA of one f32, a factor for the rows that come out (0: none)
+%define STA_PLACE       (OPA_AUX + 24)  ; u32 the call's place: 1 after the layer, 2 the FFN, 3 the attention
+%define STA_COPIES      (OPA_AUX + 28)  ; u32 4: the rows are the four copies of each token's stream, one after the other; 0
+%define STS_READ        0               ; a set: f32 [STS_N][K] VA: what each direction reads
+%define STS_WRITE       8               ; ... and writes
+%define STS_COEF        16              ; {f32 -alpha, f32 -bias} [STS_N] VA; STF_ADD: alpha
+%define STS_N           24              ; u32 directions, 0 to 32
+%define STS_FLAGS       28              ; u32 STF_*
+%define STS_BYTES       32
+%define STF_RELU        1               ; (the plan's bits: shared/steercheck.inc)
+%define STF_ADD         4
+%define STF_COPIES      0xc00           ; how the copies of a stream are taken: 0x400 each, 0x800 their mean, 0xc00 the first
 ; OP_PLE_IN, OP_PLE_GATE: Gemma 4's per-layer inputs, PIA_N values a layer
 %define PIA_W           (OPA_AUX + 0)   ; f32 [PIA_N] VA
 %define PIA_EPS         (OPA_AUX + 8)   ; f32
@@ -497,7 +524,7 @@
 %define TR_USED         100             ; u32 1: a tensor the program reads
 %define TR_FTYPE        104             ; u32 the file's type, where the device rows are of
                                         ;   another (PL_AS; 0: TR_TYPE)
-%define TR_SRCT         108             ; u32 the file's type of a tensor rewritten as Q6_K (recode.inc), or 0
+%define TR_SRCT         108             ; u32 the file's type of a rewritten tensor, with RC_MARK (recode.inc), or 0
 %define TR_SIZE         112
 
 %define KQ_FX_BYTES     (256 * 128 * 64 * 4)    ; stream-K partial tiles (<= 256 CTAs)
@@ -543,6 +570,33 @@
 %define XATT_MOST       116508  ; slots at most: 256 MiB
 
 %define MAX_CHUNK       512     ; tokens per prefill chunk
+%ifdef OPS_DRAFT
+%define OPS_MTP                         ; drafting with the model's own layer (draft.inc): the sm86 build, and Blackwell's and gfx11's, which set it alone
+%endif
+%define DR_LANES        4       ; tokens that a pass takes side by side at most (draft.inc)
+%ifdef AMD_OPS                         ; the argmax's scratch of a lane: 512 waves' {f32, u32} (gfx11's k_argmax1)
+%define LANE_SCRATCH    4096
+%else
+%define LANE_SCRATCH    2048
+%endif
+; what of fast mode's own programs a Blackwell card takes by itself (cards120.inc)
+%define CARD_OSS        1               ; gpt-oss's programs for a prompt's experts and Q8_0 matrices (moe_fast_args.inc)
+%define CARD_EXPERTS    2               ; those for experts in 4 and 5 bits: Gemma 4, Qwen3.5, 3.6 and Qwen4 (the same)
+%define CARD_ATT8       4               ; the mixtures' attention and delta rule on 8-bit products (read120_args.inc); on a DGX Spark cards.s's g_next
+%define CARD_TOKEN      8               ; one token's Q4_K products (gemv120_args.inc)
+%define CARD_KEEP       16              ; a DGX Spark's: the experts' converted rows kept beside the model (gpu/arm64/moe.s)
+%define CARD_KEEP_FAST  32768           ; a DGX Spark's: ... in fast mode, where they are the Q6_K ones alone
+%define CARD_LONG       32              ; the longer chunks for gpt-oss and Qwen4's fast mode too: all but Lightning, which no DGX Spark has read so (cards.s)
+%define CARD_LONG_ALL   64              ; the longer chunks for every mixture.  Without it not for gpt-oss, Lightning and Qwen4's fast mode (gpu/arm64/cards.s)
+%define CARD_NEXT       256             ; a DGX Spark's CARD_ATT8: the newer attention of Qwen's mixtures, k_fx_q80 for their Q8_0 matrices, Qwen4's others in 8 bits
+%define CARD_WIDE       4096            ; Gemma 4's attention for a prompt with a group's heads together (gemma_args.inc, p_gw); not a DGX Spark's
+%define CARD_SHARE      16384           ; one token after a long prompt: its positions shared out among CTAs (heads_args.inc hl_card); not a DGX Spark's
+%define CARD_FEW4       2048            ; CARD_FEW for Qwen4 alone
+%define CARD_ONE        512             ; a DGX Spark's: one written token of Qwen's mixtures in even shares of the rows (gpu/arm64/moe.s, ONE_TOKEN)
+%define CARD_LANES      1024            ; a DGX Spark's: ... with branches of a layer side by side (gpu/arm64/rec.s, "Lanes")
+%define CARD_TILES      8192            ; a DGX Spark's: a prompt's router, F32 alpha and beta and 8-bit rows of Qwen's mixtures by the kernels that read a row once for many products (gpu/arm64/moe.s, IN_TILES)
+%define CARD_GUESS      65536           ; a DGX Spark's: guesses with the model's own layer by themselves; without it where --guess or --guess-layer asks (gpu/arm64/draft_nv.inc)
+%define CARD_FEW        128             ; fast mode's own programs for a prompt of 16 tokens on, not of 128 (gpu/arm64/moe.s)
 %define BIG_CHUNK       2048    ; ... of a file that OC_MAX_CHUNK is larger for (prog.asm rows_max)
 %ifdef OPS_DRAFT
 %define OPS_BIG                    ; a build that has such chunks: sm86, and sm120 (ops_sm120.sh)

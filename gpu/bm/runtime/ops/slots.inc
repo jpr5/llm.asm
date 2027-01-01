@@ -3,7 +3,7 @@
 ; (included by prog.asm with OPS_SLOTS: the sm86 build).  So far only tieops'
 ; "slots" command runs it, for Qwen3; without sl_n nothing here does anything.
 ;
-; A pass takes one row from each request that writes, and with them a piece of one new
+; A pass takes one row from each request that writes (or more: slots_guess.inc), and with them a piece of one new
 ; prompt: rows of one request at positions one after the other.  It is recorded like a
 ; prompt's chunk of so many tokens, in the chunk's buffers.  Products, norms and
 ; activations go by row and don't ask whose it is.  An op that reads or writes a request's
@@ -28,57 +28,82 @@
 %define SL_HEAD         96              ; last), which gets the token
 %define SL_FAST_MIN     33              ; fast mode: the kernels that give attention's rows as float32 take so many
 %define SL_FLD          8               ; state fields of a call at most
+%define SL_FENT         32              ; each: where in the OPA, a request's bytes; the first of its copies and the layer's bytes (slots_guess.inc)
 %define SL_AUTO         31              ; in sl_n, as the host sets it
-%define SL_LEAST        8192            ; positions that each of several requests has at least; where they don't fit, there are fewer
+%define SL_LEAST        4096            ; positions that each of several requests has at least; where they don't fit, there are fewer
 %define SL_TURN         512             ; ids of a prompt that are read alone while others wait to write, and so many more
 %define SL_TURN_REST    128             ; when the prompt ends with them
 %define SL_Q            2               ; calls recorded together, row by row (RoPE and its attention: one kernel in fast mode)
 
 extern ops_act_wrote, ops_has_f32, ops_want_f32, ops_take, ops_again, ops_dyn_n, ops_rows_x
-extern enc_prof_buf, enc_side, enc_lane, ops_lane, ops_side_part, ops_side_q8e, ops_lanes_off, x_q8e_n, hl_lanes, hl_lane, hl_among, x_list_rows
-global sl_n, sl_lists, sl_keep, sl_row, sl_tok, sl_out, sl_select, sl_step, sl_show, sl_room
-global sl_pc_n, sl_pc_slot, sl_pc_ids, sl_pc_end, sl_piece, sl_turn, sl_kept
+extern enc_prof_buf, enc_side, enc_lane, lane_home, ops_lane, ops_side_part, ops_side_q8e, ops_lanes_off, x_q8e_n, hl_lanes, hl_lane, hl_among, x_list_rows, x_beside, x_pk_fast
+%ifdef LANES_BW
+extern g_fam_turn
+%endif
+global sl_n, sl_any, sl_lists, sl_keep, sl_row, sl_tok, sl_out, sl_select, sl_step, sl_show, sl_room
+global sl_pc_n, sl_pc_slot, sl_pc_ids, sl_pc_end, sl_piece, sl_turn, sl_kept, sl_back, sl_guesses, sl_who
 %ifdef SL_FITS                          ; (scripts/gpu/slots_fits.asm)
-global sl_fits, sl_pos, sl_cur, sl_who, sl_ids, sl_sig, g_pos
+global sl_fits, sl_pos, sl_cur, sl_ids, sl_sig, g_pos, g_prog, pfx_ring
 %endif
 
 section .data
 align 4
 sl_n:           dd 0                    ; the host's: requests at a time at most (below 2: one, as ever)
-sl_lists:       dd 4                    ; mixtures: an expert's weights once for all rows that go to it, from so many rows on
+sl_any:         dd 0                    ; the host's (tieops, TIE_FAMILY=1): Qwen3.5's family on every card
+sl_lists:       dd 0                    ; mixtures: an expert's weights once for all rows that go to it, from so many rows on; 0: as the card has shown
 sl_keep:        dd 0                    ; the host's: 1: a pass keeps each row's logits (sl_show)
 ; what a host of several requests reads and calls (gpu/bm/many.inc, MS_*): the runtime's one symbol for it
 global ops_slots
 align 8
 ops_slots:      dq sl_n, sl_row, sl_tok, sl_out, sl_pc_n, sl_pc_slot, sl_pc_end, sl_pc_ids
-                dq sl_select, sl_step, sl_show, sl_piece, sl_turn
+                dq sl_select, sl_step, sl_show, sl_piece, sl_turn, sl_back, sl_guesses, sl_fell
+%ifdef OPS_MTP
+                dq sl_draft, sl_guess
+%else
+                dq 0, 0
+%endif
+                dq sl_want
 section .rodata
 align 4
 ; the models that have written for four requests at a time on a card through the container, prompts read in turns, with the answers
-; in exact mode that each has alone (26B-A4B side by side in exact mode on the L40S alone: with 24 GB there is room for one): the architecture's four letters (sl_card), the width, SMs (L4 58, A10G 80, L40S 142)
-sl_ran:         dd '3', 2560, 58,  '3', 2560, 80,  '3', 2560, 142       ; Qwen3-4B
-                dd '3', 4096, 58,  '3', 4096, 80,  '3', 4096, 142       ; Qwen3-8B
-                dd 'gpt-', 2880, 58,  'gpt-', 2880, 80,  'gpt-', 2880, 142  ; gpt-oss-20b
-                dd 'gemm', 2816, 58,  'gemm', 2816, 80,  'gemm', 2816, 142  ; Gemma 4 26B-A4B
-                dd 'gemm', 3840, 58,  'gemm', 3840, 80,  'gemm', 3840, 142,  0  ; and 12B
+; in exact mode that each has alone (26B-A4B side by side in exact mode on the L40S and the RTX PRO 4500: with 24 GB there is room for one): the architecture's four letters (sl_card), the width, SMs (L4 58, A10G 80, L40S 142;
+; other cards by their names: cards.inc)
+sl_ran:         RAN_SEVERAL             ; (ran.inc, from cards.tsv's rows "several")
+; Qwen3.5's family, whose state every token changes: the same three, for the only files and cards that take several requests, also when a number asks: in exact mode
+; each had the answers that it has alone, and both modes went through requests at random, some of them cancelled (Qwen3.5-4B and 9B, Qwen3.8-27B, Qwen3.6-35B-A3B).
+; Under test: any
+sl_ran_state:   RAN_SEVERAL_STATE
 s_sl_no:        db "ops: several requests at a time: not for this model, or more than 16", 10, 0
-s_sl_tried:     db "ops: up to 4 requests at a time: tested with this model on this GPU; SLOTS sets another number", 10, 0
-s_sl_untried:   db "ops: one request at a time: more aren't tested with this model on this GPU; SLOTS=2 to 16 asks for them", 10, 0
-; (no family with a running state: Qwen3.5's, 3.6's and 3.8's attention wrote past its part of FMT_Q8E's scratch in exact mode; the others never ran so)
-s_sl_archs:     db "qwen3", 0, "qwen3moe", 0, "gpt-oss", 0, "gemma4", 0, 0
-s_sl_few:       db "ops: requests at a time: ", 0
-s_sl_few2:      db ", as many as fit with ", 0
-s_sl_few3:      db " tokens each", 10, 0
-s_sl_shared:    db "@attention.shared_kv_layers", 0
-s_sl_fit:       db "ops: a pass that doesn't fit: too many requests or rows, one twice, or one past its context", 10, 0
+s_sl_tried:     db "ops: up to 4 requests at a time: tested with this model on this GPU; TIE_SLOTS sets another number", 10, 0
+s_sl_untried:   db "ops: one request at a time: more aren't tested with this model on this GPU; TIE_SLOTS=2 to 16 asks for them", 10, 0
+s_sl_state:     db "ops: several requests at a time: not with this model on this GPU, where it hasn't run so", 10, 0
+s_sl_archs:     db "qwen3", 0, "qwen3moe", 0, "qwen35", 0, "qwen35moe", 0, "gpt-oss", 0, "gemma4", 0, "llama", 0, 0
+s_sl_ops:       db "ops: ", 0
+s_sl_n:         db " requests at a time, ", 0
+s_sl_as:        db "as TIE_SLOTS asks, ", 0
+s_sl_each:      db " tokens each", 0
+s_sl_not:       db ": not ", 0
+s_sl_not2:      db ", there's no room for them with ", 0
+s_sl_one:       db "; TIE_SLOTS=1 gives ", 0
+s_sl_one2:      db " to one", 0
+s_sl_1:         db "one request at a time, ", 0
+s_sl_1b:        db " tokens: there's no room for two with ", 0
+s_sl_nl:        db 10, 0
+s_sl_head:      db "output.weight"
+s_sl_head_n     equ $ - s_sl_head
+s_sl_fit:       db "ops: a pass that doesn't fit: too many requests or rows, one twice, one past its context, or a token that there isn't", 10, 0
 
-section .bss
+section .data
+align 4
+global sl_mine
+sl_mine:        dd 1                    ; a bit for each request whose own memory (caches, states, what is kept for it) the launches from here on may
+section .bss                            ; touch: a test's driver writes it beside each (scripts/gpu/trace), and the emulator looks (replay.py --places)
 alignb 16
 sl_opa:         resb OPA_SIZE
 alignb 16
 sl_q:           resb OPA_SIZE * SL_Q    ; the calls held
-sl_qf:          resb 16 * SL_FLD * SL_Q ; their state fields
-sl_f:           resb 16 * SL_FLD        ; the call's at hand: where in the OPA, a request's bytes
+sl_qf:          resb SL_FENT * SL_FLD * SL_Q    ; their state fields
+sl_f:           resb SL_FENT * SL_FLD   ; the call's at hand
 sl_strd:        resq MAX_ACT            ; an activation's row in floats
 sl_now:         resq MAX_ACT            ; and as the last op that wrote it lays them (Gemma 4's q | k | v: by the layer)
 sl_log:         resq 1                  ; each row's logits
@@ -121,14 +146,42 @@ sl_sig:         resd 1 + SL_MAX * 2     ; the graph that stays: requests, each o
 sl_sig2:        resd 1 + SL_MAX * 2     ; the one asked for
 sl_sig_dyn:     resd 1                  ; ops_dyn_n as it was recorded (0: none stays)
 sl_auto:        resd 1                  ; 1: nobody asked for a number
+sl_runs:        resd 1                  ; 1: the model has a running state, so its requests have no guesses (sl_most)
 sl_least:       resd 1                  ; what sl_floor said for several
+sl_asked:       resd 1                  ; sl_n before the context was chosen (0: the host chose the context, or one request)
+sl_try:         resd 1                  ; 1: ctx_best is only asked (sl_alone)
+alignb 8
+sl_one:         resq 1                  ; what it said for one request
+sl_chunk:       resq 1                  ; g_chunk_max before ctx_best took shorter chunks for the requests asked for (0: it didn't)
 sl_kept:        resd 1                  ; passes that ran a graph again
 sl_turns:       resd 1                  ; 1: the calls held run one request after the other (sl_part_holds)
 
+%include "slots_guess.inc"
+%ifdef OPS_MTP
+%include "slots_draft.inc"
+%endif
+
 section .text
-; sl_card() -> ZF: this model on this GPU isn't in sl_ran
+; sl_card() -> ZF: this model on this GPU isn't in sl_ran; sl_card_state(): ... in sl_ran_state
+sl_card_state:
+    lea rcx,[rel sl_ran_state]
+    jmp sl_card.in
 sl_card:
+    lea rcx,[rel sl_ran]
+.in:
     push rbx
+    mov edx,12
+    call sl_find
+    pop rbx
+    ret
+
+; sl_find(rcx = a table, edx = bytes a row: the architecture's four letters, the width, SMs (sl_ran), ..; 0 behind the last) -> ZF: this model on
+; this GPU isn't in it; rbx = its row
+sl_find:
+    push r12
+    push r13
+    mov r12,rcx
+    mov r13d,edx
     mov rcx,[rel g_arch]                ; its first four letters, or for "qwen" what follows, up to four
     mov ebx,[rcx]
     cmp ebx,'qwen'
@@ -137,23 +190,27 @@ sl_card:
     test bh,bh
     jnz .w
     movzx ebx,bl
-.w: lea rdi,[rel s_k_dim]
+.w: test ebx,0xff0000                   ; ("35" and its end)
+    jnz .d
+    movzx ebx,bx
+.d: lea rdi,[rel s_k_dim]
     call meta_value
     jc .no
-    mov edi,[rel gpu_sm_count]
-    lea rcx,[rel sl_ran]
-.l: cmp dword [rcx],0
+    mov edi,[rel g_card]
+.l: cmp dword [r12],0
     je .r
-    cmp ebx,[rcx]
+    cmp ebx,[r12]
     jne .n
-    cmp eax,[rcx+4]
+    cmp eax,[r12+4]
     jne .n
-    cmp edi,[rcx+8]
+    cmp edi,[r12+8]
     jne .n
-    or ecx,1
-.r: pop rbx
+    mov rbx,r12
+    test r12,r12                        ; (never 0)
+.r: pop r13
+    pop r12
     ret
-.n: add rcx,12
+.n: add r12,r13
     jmp .l
 .no:
     xor eax,eax
@@ -164,12 +221,17 @@ sl_card:
 sl_ask:
     btr dword [rel sl_n],SL_AUTO
     setc [rel sl_auto]
+    mov dword [rel sl_runs],0
     cmp dword [rel sl_n],2
     jb .one
     cmp dword [rel sl_n],SL_MAX
     ja .no
+%ifndef OPS_DRAFT                      ; (Blackwell: the layer with several requests has run on no card)
+%ifdef OPS_MTP
     cmp dword [rel dr_on],0
     jne .no
+%endif
+%endif
     push rsi
     push rdi
     lea rsi,[rel s_sl_archs]            ; the families whose graphs have been through it (scripts/gpu/test_slots.sh)
@@ -187,12 +249,14 @@ sl_ask:
     pop rdi
     pop rsi
     mov rax,[rel g_arch]
+    cmp word [rax+4],'35'               ; ("qwen35", "qwen35moe")
+    je .state
     cmp dword [rax],'gemm'
     jne .yes
     push rsi
     push rdi
     sub rsp,8
-    lea rdi,[rel s_sl_shared]           ; E2B, E4B: the last layers are in the head's graph, attention too (sl_call .head)
+    lea rdi,[rel k_shared]              ; E2B, E4B: the last layers are in the head's graph, attention too (sl_call .head)
     call meta_value
     jc .own_kv
     test eax,eax
@@ -206,12 +270,39 @@ sl_ask:
     cmp byte [rel sl_auto],0
     je .y
     sub rsp,8
+    cmp dword [rel sl_runs],0
+    jne .runs
     call sl_card
     jz .untried
+.tried:
     lea rdi,[rel s_sl_tried]
     call say
     add rsp,8
 .y: ret
+.runs:                                  ; (a running state: one table for both, whoever asks)
+    call sl_card_state
+    jnz .tried
+    jmp .untried
+.state:
+    mov dword [rel sl_runs],1
+%ifdef NULL_MODEL                       ; (a test without a GPU)
+    jmp .yes
+%endif
+    cmp byte [rel sl_auto],0
+    jne .yes
+    test dword [rel ops_mode],PM_XTEST | PM_FTEST
+    jnz .yes
+    cmp dword [rel sl_any],0
+    jne .yes
+    sub rsp,8
+    call sl_card_state
+    lea rdi,[rel s_sl_state]
+    lea rsp,[rsp+8]
+    jnz .yes
+    sub rsp,8
+    call say
+    add rsp,8
+    jmp .one
 .untried:
     lea rdi,[rel s_sl_untried]
     call say
@@ -234,6 +325,56 @@ sl_ask:
     mov dword [rel sl_n],0
     ret
 
+; sl_head_rows(): once the tensors are placed: with several requests a head in Q6_K, in a file whose layout is kept, gets the pack's
+; rows, in its own place (they are as long), so that a pass reads it once for all of them: the file's blocks aren't aligned for
+; a kernel that does.  upload_weights writes them.  Fast mode alone: exact mode's head is the Q8_0 rows that the CPU engines make of these
+; (k_x_gv_q6kg), and the pack's kernels multiply the file's six bits
+sl_head_rows:
+    cmp dword [rel sl_n],2
+    jb .r
+    test dword [rel ops_mode],PM_EXACT | PM_XTEST
+    jnz .r
+    push rbx
+    lea rdi,[rel s_sl_head]
+    mov esi,s_sl_head_n
+    call t_find
+    mov rbx,rax
+    test rax,rax
+    jz .no
+    cmp dword [rbx+TR_TYPE],WT_Q6_K
+    jne .no
+    cmp dword [rbx+TR_LAY],LAY_GGUF
+    jne .no
+    mov ecx,[rbx+TR_STRIDE]             ; 16 bytes at a time, in rows that the converter may write 16 bytes past (cv_q6k)
+    test ecx,ecx
+    jz .no
+    test ecx,15
+    jnz .no
+    test dword [rbx+TR_OFF],15
+    jnz .no
+    mov eax,STAGE_BYTES
+    xor edx,edx
+    div ecx
+    cmp edx,32
+    jb .no
+    mov dword [rbx+TR_LAY],LAY_PACK
+.no:
+    pop rbx
+.r: ret
+
+; sl_most() -> eax: rows with a head, a token chosen, that a pass can have, for whatever there is one of for each: a request's own and guesses behind
+; it (slots_guess.inc), up to SL_MAX, or where a state has to go back as many as it has copies for.  Keeps the rest
+sl_most:
+    cmp dword [rel sl_runs],0
+    je .all
+    call sg_pooled
+    add eax,[rel sl_n]
+    cmp eax,SL_MAX
+    jbe .r
+.all:
+    mov eax,SL_MAX
+.r: ret
+
 ; sl_times(rdi) -> rdi: for all requests.  Keeps the rest
 sl_times:
     cmp dword [rel sl_n],2
@@ -245,12 +386,18 @@ sl_times:
 .r: ret
 
 ; sl_floor() -> rcx: a context that a request has at least where there are several: SL_LEAST positions, or as many as the
-; model has or were asked for (g_ctx_lim).  2048 for one alone.  Keeps the rest
+; model has or were asked for (g_ctx_lim).  Where somebody asked for a context (g_ctx_ask) and for no number of requests, each has all of that.
+; 2048 for one alone.  Keeps the rest
 sl_floor:
     mov ecx,2048
     cmp dword [rel sl_n],2
     jb .r
     mov ecx,SL_LEAST
+    cmp byte [rel sl_auto],0
+    je .least
+    cmp qword [rel g_ctx_ask],0
+    cmovne rcx,[rel g_ctx_lim]
+.least:
     cmp rcx,[rel g_ctx_lim]
     cmova rcx,[rel g_ctx_lim]
     mov [rel sl_least],ecx
@@ -267,27 +414,91 @@ sl_fewer:
     clc
 .r: ret
 
-; sl_said(edi = sl_n before the context was chosen): a line when there are fewer now.  Keeps rbx
-sl_said:
-    cmp edi,[rel sl_n]
+; sl_alone(rbx = positions at most, r12 = the program): before the context is chosen for several: what one request alone
+; would get, for the log (sl_tell).  Keeps rbx
+sl_alone:
+    mov eax,[rel sl_n]
+    cmp eax,2
+    jb .r
+    mov [rel sl_asked],eax
+    push rbx
+    push qword [rel ops_ctx+OC_MAX_CHUNK]
+    mov dword [rel sl_n],0
+    mov dword [rel sl_try],1
+    call ctx_best
+    mov dword [rel sl_try],0
+    mov [rel sl_one],rbx
+    pop rax
+    mov [rel ops_ctx+OC_MAX_CHUNK],eax
+    pop rbx
+    mov eax,[rel sl_asked]
+    mov [rel sl_n],eax
+.r: ret
+
+; sl_tell(): once the context is chosen: how many requests at a time, what each one has, and why
+sl_tell:
+    cmp dword [rel sl_asked],0
     je .r
-    sub rsp,8
-    lea rdi,[rel s_sl_few]
+    push rbx
+    mov ebx,[rel sl_n]
+    lea rdi,[rel s_sl_ops]
     call say
-    mov edi,[rel sl_n]
-    cmp edi,1
-    adc edi,0                           ; (0: one)
+    cmp ebx,2
+    jae .many
+    lea rdi,[rel s_sl_1]
+    call say
+    mov rdi,[rel g_max_seq]
     call say_dec
-    lea rdi,[rel s_sl_few2]
+    lea rdi,[rel s_sl_1b]
     call say
     mov edi,[rel sl_least]
     call say_dec
-    lea rdi,[rel s_sl_few3]
+    lea rdi,[rel s_sl_nl]
+    jmp .end
+.many:
+    mov edi,ebx
+    call say_dec
+    lea rdi,[rel s_sl_n]
     call say
-    add rsp,8
+    lea rdi,[rel s_sl_as]
+    cmp dword [rel sl_auto],0
+    jne .each
+    cmp ebx,[rel sl_asked]
+    jne .each
+    call say
+.each:
+    mov rdi,[rel g_max_seq]
+    call say_dec
+    lea rdi,[rel s_sl_each]
+    call say
+    cmp ebx,[rel sl_asked]
+    je .one
+    lea rdi,[rel s_sl_not]
+    call say
+    mov edi,[rel sl_asked]
+    call say_dec
+    lea rdi,[rel s_sl_not2]
+    call say
+    mov edi,[rel sl_least]
+    call say_dec
+.one:
+    mov rax,[rel sl_one]
+    cmp rax,[rel g_max_seq]
+    jbe .nl
+    lea rdi,[rel s_sl_one]
+    call say
+    mov rdi,[rel sl_one]
+    call say_dec
+    lea rdi,[rel s_sl_one2]
+    call say
+.nl:
+    lea rdi,[rel s_sl_nl]
+.end:
+    call say
+    pop rbx
 .r: ret
 
-%define SL_HEADS        (48 << 20)
+%define SL_HEADS        (3 << 20)       ; a request's row of the head: logits, the norm's
 ; sl_states(rax = what a context of g_max_seq positions takes for one request, r12 = the program) -> rax: for all of them.
 ; Each other one has all states of its own (alloc_buffers): the caches, and what has one size whatever the context, a
 ; recurrent layer's, which the program's reserve counts once.  Keeps rbx
@@ -300,8 +511,9 @@ sl_states:
     push r13
     push r14
     push r15
-    sub rsp,8
+    sub rsp,24                          ; [rsp] all, +8 of a request's bytes those of a running state
     mov [rsp],rax
+    mov qword [rsp+8],0
     xor r15d,r15d                       ; bytes
     xor ebx,ebx
 .s: cmp ebx,[r12+PH_NST]
@@ -329,6 +541,9 @@ sl_states:
     add rax,255
     and rax,-256
     add r15,rax
+    cmp dword [r13+8],0                 ; (zeroed at a text's start: every token changes it)
+    je .off
+    add [rsp+8],rax
 .off:
     inc r14d
     jmp .l
@@ -340,8 +555,26 @@ sl_states:
     dec eax
     imul rax,r15
     add [rsp],rax
+    call sg_pooled                      ; (and the copies of it for guesses)
+    imul rax,[rsp+8]
+    add [rsp],rax
+%ifdef OPS_MTP
+    cmp dword [rel dr_on],0             ; (and the outputs that wait for the layer: mt_alloc)
+    je .no_layer
+    mov eax,[r12+PH_AC]
+    mov edi,[r12+rax]
+    call eval
+    shl rax,2
+    mov ecx,[rel sl_n]
+    lea ecx,[rcx+rcx+1]
+    imul rax,rcx
+    add [rsp],rax
+.no_layer:
+%endif
     ; and more copies of what has no rows (sl_whole), and the head's rows, made with the first pass
-    add qword [rsp],SL_HEADS
+    call sl_most
+    imul rax,rax,SL_HEADS
+    add [rsp],rax
     xor ebx,ebx
 .a: cmp ebx,[r12+PH_NACT]
     jae .a_d
@@ -356,26 +589,46 @@ sl_states:
     shl rax,2
     add rax,255
     and rax,-256
-    imul rax,rax,SL_MAX
+    mov rcx,rax
+    call sl_most
+    imul rax,rcx
     add [rsp],rax
     jmp .a
 .a_d:
     mov rax,[rsp]
-    add rsp,8
+    add rsp,24
     pop r15
     pop r14
     pop r13
     pop rbx
     ret
 
-; sl_whole(rax = bytes of an activation that has no rows, a call's scratch) -> rax: one for each request of a pass
+; sl_whole(rax = bytes of an activation that has no rows, a call's scratch) -> rax: one for each row of a pass that has a head (sl_most)
 ; and one more, each of whole 256 bytes: a request's is at its first row's number.  Keeps the rest
 sl_whole:
     cmp dword [rel sl_n],2
     jb .r
     add rax,255
     and rax,-256
-    imul rax,rax,SL_MAX + 1
+    push rcx
+    mov rcx,rax
+    call sl_most
+    inc eax
+    imul rax,rcx
+    pop rcx
+.r: ret
+
+; sl_come_back(): a card in confidential mode: of what it writes the CPU sees what g_fam_back names, and nothing else, so the tokens of a pass
+; are named, too.  A range of its own: one token's short way (qmd3.asm enc_turn) goes by the state block's first bytes alone
+sl_come_back:
+    cmp dword [rel sl_n],2
+    jb .r
+    mov rdi,[rel ops_ctx+OC_STATE]
+    add rdi,SL_STATE
+    mov esi,SL_MAX * SL_BLOCK
+    sub rsp,8
+    call [rel g_fam_back]
+    add rsp,8
 .r: ret
 
 ; sl_alloc(): after alloc_buffers
@@ -385,7 +638,10 @@ sl_alloc:
     ret
 .go:
     mov eax,[rel sl_n]
+    cmp eax,[rel hl_lanes]              ; (draft.inc's lanes, too)
+    jbe .lanes
     mov [rel hl_lanes],eax
+.lanes:
     mov eax,[rel x_list_rows]
     mov [rel sl_lists_one],eax
     push rbx
@@ -406,8 +662,15 @@ sl_alloc:
     mov rax,[rcx+rax*8]
     jmp .st
 .own:
+%ifdef OPS_MTP
+    mov eax,[rel dr_on]                 ; (the layer's activations have their size with it)
+    mov [rel g_draft],eax
+%endif
     mov edi,[r13]
     call eval
+%ifdef OPS_MTP
+    mov dword [rel g_draft],0
+%endif
     cmp dword [r13+4],1
     je .st
     add rax,63                          ; (sl_whole)
@@ -418,12 +681,16 @@ sl_alloc:
     inc ebx
     jmp .a
 .a_d:
+    call sg_alloc
+%ifdef OPS_MTP
+    call mt_alloc
+%endif
     pop r13
     pop r12
     pop rbx
     ret
 
-; sl_state(rax = a state's VA for this layer, edi = the state, r15 = its field in the call)
+; sl_state(rax = a state's VA for this layer, edi = the state, ecx = its place in g_st_len, r15 = its field in the call)
 ; -> rax: the request's at hand; in a pass the first one's, and the field noted
 sl_state:
     cmp dword [rel sl_n],2
@@ -439,17 +706,31 @@ sl_state:
     add rax,rdx
     jmp .d
 .note:
-    mov ecx,[rel sl_nf]
-    cmp ecx,SL_FLD
+    push rsi
+    mov esi,[rel sl_nf]
+    cmp esi,SL_FLD
     jae .full
+    shl esi,5                           ; (SL_FENT)
     push rax
-    shl ecx,4
     lea rax,[rel sl_f]
-    add rax,rcx
-    mov [rax],r15
-    mov [rax+8],rdx
+    add rsi,rax
+    mov [rsi],r15
+    mov [rsi+8],rdx
+    lea rdx,[rel g_st_len]
+    mov rdx,[rdx+rcx*8]
+    mov [rsi+24],rdx
     pop rax
+    lea rcx,[rel sg_bak]
+    mov rcx,[rcx+rdi*8]
+    test rcx,rcx
+    jz .none
+    add rcx,rax
+    lea rdx,[rel g_st_va]
+    sub rcx,[rdx+rdi*8]
+.none:
+    mov [rsi+16],rcx
 .full:                                  ; (one too many: sl_flush says no)
+    pop rsi
     inc dword [rel sl_nf]
 .d: pop rdx
     pop rcx
@@ -468,9 +749,10 @@ sl_rope:
     cmp ecx,SL_FLD
     jae .full
     push rax
-    shl ecx,4
+    shl ecx,5                           ; (SL_FENT)
     lea rax,[rel sl_f]
     add rax,rcx
+    mov qword [rax+16],0
     mov rdx,[rel g_rope_dims]
     shl rdx,2
     bts rdx,63                          ; (by row, not by request)
@@ -515,6 +797,24 @@ sl_record:
     mov rbx,rdi
     cmp dword [rel g_head_mode],0
     jne .head
+%ifdef OPS_MTP
+    cmp dword [rel g_draft],0           ; the layer for drafts has its head in its forward: what goes into scores, and the choice
+    je .fwd
+    cmp dword [rbx+OPA_OP],OP_ARGMAX
+    je .head
+    cmp dword [rbx+OPA_OP],OP_MATMUL
+    jne .fwd
+    mov rax,[rel g_prog]
+    mov ecx,[rbx+OPA_OUT]
+    cmp ecx,[rax+PH_NACT]
+    jae .fwd
+    mov edx,[rax+PH_AC]
+    add rax,rdx
+    lea ecx,[rcx+rcx*2]
+    cmp dword [rax+rcx*4+4],0
+    je .head
+.fwd:
+%endif
     call sl_wrote
     cmp dword [rel sl_nf],0
     jne .own
@@ -668,7 +968,8 @@ sl_head:
     test rdi,rdi
     jz .bad
     shl rdi,2
-    imul rdi,rdi,SL_MAX
+    call sl_most                        ; (a pass has so many at most: sl_fits)
+    imul rdi,rax
     xor esi,esi
     call fam_alloc
     test rax,rax
@@ -704,7 +1005,7 @@ sl_head:
     lea rdi,[rel sl_opa]
     mov ecx,OPA_SIZE
     rep movsb
-    mov eax,[rbx+OPA_M]
+    mov eax,[rel vocab]                 ; (a row of logits: OPA_M is what is chosen among)
     imul rax,r12
     shl rax,2
     mov rdi,[rel sl_log]
@@ -824,7 +1125,9 @@ sl_mat2:
     cmp r13d,1
     sete al
     and eax,ebx
-    mov [rel ops_many],eax
+    call ops_as_chunk
+    test rax,rax
+    jnz .fail
     test r15d,r15d
     jz .mul
     lea rsi,[rel sl_opb]
@@ -858,7 +1161,7 @@ sl_mat2:
     call ops_settle
     test rax,rax
     jnz .fail
-    mov dword [rel ops_many],0
+    call ops_as_before
     inc ebx
     cmp ebx,2
     jb .kind
@@ -868,7 +1171,7 @@ sl_mat2:
     jmp .r
 .fail:
     mov rax,-1
-.r: mov dword [rel ops_many],0
+.r: call ops_as_before
     mov dword [rel sl_kind],0
     pop r15
     pop r14
@@ -990,11 +1293,11 @@ sl_hold:
     add rdi,rcx
     mov ecx,OPA_SIZE
     rep movsb
-    imul ecx,eax,16 * SL_FLD
+    imul ecx,eax,SL_FENT * SL_FLD
     lea rdi,[rel sl_qf]
     add rdi,rcx
     lea rsi,[rel sl_f]
-    mov ecx,16 * SL_FLD
+    mov ecx,SL_FENT * SL_FLD
     rep movsb
     lea rdi,[rel sl_qnf]
     mov ecx,[rel sl_nf]
@@ -1056,7 +1359,9 @@ sl_flush:
     sete al
     lea rcx,[rel sl_pkind]
     and eax,[rcx+r12*4]
-    mov [rel ops_many],eax
+    call ops_as_chunk
+    test rax,rax
+    jnz .fail
     xor ebx,ebx                         ; call
 .call:
     imul ecx,ebx,OPA_SIZE
@@ -1071,7 +1376,7 @@ sl_flush:
     imul eax,r12d,SL_BLOCK
     add eax,SL_STATE
     mov [r13+OPA_STATE],eax
-    imul ecx,ebx,16 * SL_FLD            ; its state: this request's
+    imul ecx,ebx,SL_FENT * SL_FLD       ; its state: this request's
     lea rsi,[rel sl_qf]
     add rsi,rcx
     lea rcx,[rel sl_qnf]
@@ -1088,7 +1393,7 @@ sl_flush:
     imul rdx,rax
     mov rdi,[rsi]
     add [r13+rdi],rdx
-    add rsi,16
+    add rsi,SL_FENT
     jmp .fld
 .rec:
     xor eax,eax                         ; a writer's: beside the others'
@@ -1099,7 +1404,8 @@ sl_flush:
     lea rcx,[rel sl_pkind]
     cmp dword [rcx+r12*4],0
     jne .lane
-    lea eax,[r12+1]
+    lea rcx,[rel sg_lane]
+    mov eax,[rcx+r12*4]
 .lane:
     mov [rel ops_lane],eax
     mov rdi,r13
@@ -1122,7 +1428,10 @@ sl_flush:
     call ops_has_f32
     test eax,eax
     jz .bad
-    mov dword [rel ops_many],0
+    call sg_keep                        ; (a guess comes next: what this row left of the state)
+    test rax,rax
+    jnz .fail
+    call ops_as_before
     inc r12d
     cmp r12d,[rel sl_segs]
     jb .seg
@@ -1153,7 +1462,7 @@ sl_flush:
     mov dword [rel ops_lane],0
     mov rax,-1
 .r: mov dword [rel sl_qn],0
-    mov dword [rel ops_many],0
+    call ops_as_before
     add rsp,8
     pop qword [rel ops_ctx+OC_START]
     pop r15
@@ -1287,8 +1596,14 @@ sl_select:
     mov eax,[rel sl_cur]
     cmp eax,edi
     je .r
+%ifdef OPS_MTP
+    push rdi
+    call dr_leave
+    pop rdi
+%endif
     call sl_put
     mov [rel sl_cur],edi
+    call sl_own
     mov dword [rel g_regime],-1         ; the decode graphs name a request's caches
     call pfx_slot                       ; (prefix.inc: what is kept of its prompts)
     call sl_get
@@ -1300,6 +1615,31 @@ sl_select:
     add rsp,8
     mov eax,-1
     ret
+; sl_own(): from here on the launches are the request's at hand; sl_all_own(): those of the pass in sl_who.  Keep all but rax, rcx, rdx
+sl_own:
+    mov ecx,[rel sl_cur]
+    xor eax,eax
+    bts eax,ecx
+    mov [rel sl_mine],eax
+    ret
+sl_all_own:
+    mov ecx,[rel sl_segs]
+    xor eax,eax
+.l: dec ecx
+    js .r
+    lea rdx,[rel sl_who]
+    mov edx,[rdx+rcx*4]
+    bts eax,edx
+    jmp .l
+.r: mov [rel sl_mine],eax
+    ret
+
+; sl_pc_seg() -> eax: which part of the pass is the prompt's piece, the last one
+sl_pc_seg:
+    mov eax,[rel sl_segs]
+    dec eax
+    ret
+
 ; sl_get, sl_put: the position (and finite.inc's finding) of the request at hand
 sl_get:
     mov eax,[rel sl_cur]
@@ -1309,7 +1649,11 @@ sl_get:
     lea rcx,[rel sl_fin]
     mov edx,[rcx+rax*4]
     mov [rel fin_hit],edx
+%ifdef OPS_MTP
+    jmp mt_text_in
+%else
     ret
+%endif
 sl_put:
     mov eax,[rel sl_cur]
     lea rcx,[rel sl_pos]
@@ -1318,15 +1662,72 @@ sl_put:
     lea rcx,[rel sl_fin]
     mov edx,[rel fin_hit]
     mov [rcx+rax*4],edx
+%ifdef OPS_MTP
+    jmp mt_text_out
+%else
+    ret
+%endif
+
+; sl_guesses() -> eax: guesses that a pass can have at most (0: this model's can't be taken back); rdx = what passes
+; take by their rows (sg_costs); ecx 1: on by default, since a card has shown with this model that nothing gets slower
+sl_guesses:
+    push rbx
+    push r12
+    mov r12d,SL_MAX-1
+    call pfx_can
+    jnz .most
+    cmp dword [rel sl_want],0           ; (the copies for the layer's guesses aren't enough for the text's)
+    mov r12d,0
+    cmovne r12d,[rel sg_pool]
+.most:
+    mov esi,r12d
+    call sg_can
+    mov eax,0
+    jc .r
+    test r12d,r12d
+    jz .r
+    cmp [rel sl_no_guess],eax           ; (slots_check.inc)
+    jne .r
+    cmp dword [rel sl_n],2
+    jb .r
+    lea rcx,[rel sg_costs]
+    mov edx,SGC_SIZE
+    call sl_find
+    mov ecx,0
+    lea rdx,[rel sg_any]
+    jz .got
+    lea rdx,[rbx+SGC_EXACT]
+    test dword [rel ops_mode],PM_EXACT | PM_XTEST
+    jnz .mode
+    add rdx,SGC_FAST-SGC_EXACT
+.mode:
+    mov ecx,[rdx]
+    add rdx,4
+.got:
+    mov eax,r12d
+.r: pop r12
+    pop rbx
     ret
 
 ; sl_piece(edi = tokens a prompt still has, esi = as many as a piece may have) -> eax: how many the
 ; next one takes, 0: none, the prompt has to be read alone (fast mode has no kernels for a few)
 sl_piece:
+    cmp dword [rel sl_no_piece],0       ; (slots_check.inc)
+    jne .alone
     mov eax,edi
     mov edx,[rel g_chunk_max]           ; no more than a prompt's chunk has: a ring (ring(w), opg.inc) has room for no more
     test dword [rel ops_mode],PM_EXACT | PM_XTEST
     jnz .few
+%ifdef LANES_BW                         ; (Blackwell: a dense Qwen3 file's attention gives a piece's rows as float32 with read120_rows.inc's
+    mov rcx,[rel g_arch]                ; kernel alone, which not every card takes)
+    cmp dword [rcx],'qwen'
+    jne .rows
+    cmp word [rcx+4],'3'                ; ("qwen3" and its end)
+    jne .rows
+    test dword [rel ops_mode],PM_R8
+    jz .alone
+.rows:
+%endif
     cmp esi,SL_FAST_MIN
     jae .big
     mov esi,SL_FAST_MIN
@@ -1360,7 +1761,7 @@ sl_piece:
     ret
 
 ; sl_turn(edi = tokens a prompt still has) -> eax: how many it reads alone before the others write again.  In fast mode a
-; whole chunk at least: only those are kept for the prompt's next one (prefix.inc)
+; whole chunk at least, which reads the most tokens a second
 sl_turn:
     mov eax,SL_TURN
     test dword [rel ops_mode],PM_EXACT | PM_XTEST
@@ -1373,8 +1774,9 @@ sl_turn:
     cmovbe eax,edi
     ret
 
-; sl_fits(edi = writers) -> eax 1: the pass asked for fits: requests there are, none of them twice, no
-; more than sl_n; beside writers at most a chunk's rows (MAX_CHUNK); every position below the context.  Else 0.  Keeps edi
+; sl_fits(edi = writers) -> eax 1: the pass asked for fits: requests there are, none of them twice but for its guesses, right behind
+; its own row, no more than sl_n; beside writers at most a chunk's rows (MAX_CHUNK); every position below the context; every
+; writer's token one that the embedding has a row for (lo_step).  Else 0.  Keeps edi
 sl_fits:
     push rbx
     push rdi
@@ -1388,10 +1790,20 @@ sl_fits:
     adc eax,0
     cmp edi,SL_MAX
     ja .no
-    add eax,edi
-    jz .no
-    cmp eax,SL_MAX
+    lea ecx,[rax+rdi]                   ; rows that have a block of their own
+    cmp ecx,SL_MAX
     ja .no
+    mov r10d,eax
+    call sg_more
+    mov r11d,edi                        ; (guesses: a copy of the state for each, where it can't go back)
+    sub r11d,eax
+    add eax,r10d
+    jz .no
+    cmp dword [rel sl_runs],0
+    je .copies
+    cmp r11d,[rel sg_pool]
+    ja .no
+.copies:
     mov ecx,[rel sl_n]                  ; (0: one, as ever)
     cmp ecx,1
     adc ecx,0
@@ -1424,15 +1836,41 @@ sl_fits:
     call .one
     jc .no
 .writers:
+    mov r10,[rel vocab]                 ; (0: a tool recorded no head)
+    dec r10
+    lea rsi,[rel sl_tok]
+    xor r9d,r9d
+.t: cmp r9d,edi
+    jae .rowed
+    mov eax,[rsi+r9*4]
+    inc r9d
+    cmp rax,r10
+    jbe .t
+    jmp .no
+.rowed:
     xor r9d,r9d
 .w: cmp r9d,edi
     jae .yes
     lea rdx,[rel sl_row]
     mov eax,[rdx+r9*4]
-    mov edx,1
+    xor r10d,r10d                       ; its rows
+.g: inc r9d
+    inc r10d
+    cmp r9d,edi
+    jae .rs
+    cmp [rdx+r9*4],eax
+    je .g
+.rs:
+    mov edx,r10d
     call .one
     jc .no
-    inc r9d
+    dec r10d
+    jz .w
+    push rcx
+    mov esi,r10d
+    call sg_can
+    pop rcx
+    jc .no
     jmp .w
 .yes:
     mov eax,1
@@ -1463,6 +1901,17 @@ sl_fits:
 ; (0: none; sl_pc_slot, sl_pc_ids; sl_pc_end 1: its last) -> sl_out: the ones after them.
 ; What doesn't fit (sl_fits) is refused before anything is written
 sl_step:
+    cmp dword [rel ops_lost],0
+    jne .lost
+    cmp dword [rel sg_lost],0           ; (sl_back: a state is another one than its text's.  Whoever writes ends with an error)
+    je .whole
+    mov dword [rel sg_lost],0
+    sub rsp,8
+    call run_failed
+    add rsp,8
+    mov eax,-1
+    ret
+.whole:
     call sl_fits
     test eax,eax
     jnz .fits
@@ -1471,6 +1920,9 @@ sl_step:
     call say
     call run_failed
     add rsp,8
+    mov eax,-1
+    ret
+.lost:
     mov eax,-1
     ret
 .fits:
@@ -1482,6 +1934,9 @@ sl_step:
     mov dword [rel sl_lone],1
     mov edi,[rel sl_row]
     call sl_select
+%ifdef OPS_MTP
+    call mt_to_one
+%endif
     mov edi,[rel sl_tok]
     call lo_step
     mov [rel sl_out],eax
@@ -1514,6 +1969,14 @@ sl_step:
     mov r12d,edi                        ; writers
     mov dword [rel sl_lone],0
     mov byte [rel g_stage_zero],0
+%ifdef OPS_MTP
+    rdtsc
+    shl rdx,32
+    or rax,rdx
+    mov [rel mt_clock],rax
+    mov dword [rel mt_kept],0
+    call dr_leave
+%endif
     call sl_put
     ; the requests of the pass: a row of each writer, then the piece
     xor ebx,ebx
@@ -1535,6 +1998,7 @@ sl_step:
     inc ebx
     cmp ebx,r12d
     jb .wr
+    call sg_lanes
     mov [rel sl_segs],r12d
     mov [rel sl_all],r12d
     mov [rel sl_heads],r12d
@@ -1562,6 +2026,7 @@ sl_step:
     mov ecx,eax
     rep movsd
 .segs:
+    call sl_all_own
     ; each one's blocks
     xor ebx,ebx
 .blk:
@@ -1569,11 +2034,9 @@ sl_step:
     mov eax,[rcx+rbx*4]
     lea rcx,[rel sl_pos]
     mov edx,[rcx+rax*4]
+    call sg_at
     lea rcx,[rel sl_start]
     mov [rcx+rbx*4],edx
-    lea rcx,[rel sl_fin]
-    mov ecx,[rcx+rax*4]
-    mov [rel fin_hit],ecx
     push rax
     push rdx
     lea rcx,[rel sl_first]
@@ -1590,6 +2053,8 @@ sl_step:
     lea rcx,[rel sl_fin]
     mov r8d,[rel fin_hit]
     mov [rcx+rax*4],r8d
+    lea rcx,[rel sg_fins]
+    mov [rcx+rbx*4],r8d
     mov esi,[rsi]
     imul r13d,ebx,SL_BLOCK
     add r13d,SL_STATE
@@ -1617,6 +2082,8 @@ sl_step:
     add ecx,eax
     mov r8d,[rel ops_ctx+OC_FAM]
     call pack_state
+    lea rdi,[r13+SL_HEAD]
+    call pass_begin
     inc ebx
     cmp ebx,[rel sl_segs]
     jb .blk
@@ -1627,6 +2094,7 @@ sl_step:
     mov r8d,[rel ops_ctx+OC_FAM]
     call pack_state
     mov rdi,[rel ops_ctx+OC_STATE]
+    mov dword [rdi+ST_FIN],0
     mov esi,SL_STATE + SL_MAX * SL_BLOCK
     call fam_send
     mov rdi,[rel ops_ctx+OC_IDS]
@@ -1637,6 +2105,7 @@ sl_step:
     mov esi,[rel sl_all]
     shl esi,2
     call fam_send
+    call steer_pass
     sfence
     lea rax,[rel sl_ids]
     mov [rel ops_run_ids],rax
@@ -1650,6 +2119,9 @@ sl_step:
     test rax,rax
     jnz .graph
     inc dword [rel sl_kept]
+%ifdef OPS_MTP
+    mov dword [rel mt_kept],1
+%endif
     jmp .run
 .record:
     mov dword [rel sl_sig_dyn],0
@@ -1673,8 +2145,7 @@ sl_step:
     mov ecx,MAX_ACT
     rep movsq
     mov dword [rel sl_on],1
-    mov eax,[rel sl_lists]              ; (a prompt that is read alone keeps the rows that an engine for one request has)
-    mov [rel x_list_rows],eax
+    call sl_lists_set
     xor eax,eax                         ; fast mode: what goes by row, in exact mode's rows (graph.asm ops_by_row)
     mov ecx,[rel ops_mode]
     test ecx,PM_EXACT | PM_XTEST
@@ -1685,13 +2156,33 @@ sl_step:
     cmovnz eax,edx
 .by_row:
     mov [rel ops_rows_x],eax
+    mov dword [rel x_beside],1
+    xor edx,edx
+    test ecx,PM_EXACT | PM_XTEST
+    setz dl
+    mov [rel x_pk_fast],edx
+    cmp dword [rel sl_mixed],0          ; a prompt's piece: its rows (the others' go to the head)
+    je .no_rows
+    call sl_pc_seg
+    lea rcx,[rel sl_first]
+    mov edi,[rcx+rax*4]
+    lea rcx,[rel sl_rows]
+    mov esi,[rcx+rax*4]
+    call fin_look
+.no_rows:
     mov edi,[rel sl_all]
     call record_forward
+    mov dword [rel fin_rows],0
     test rax,rax
     jnz .graph
     call sl_flush
     test rax,rax
     jnz .graph
+%ifdef OPS_MTP
+    call mt_keep
+    test rax,rax
+    jnz .graph
+%endif
     mov edi,1
     call acts_mode
     test rax,rax
@@ -1714,6 +2205,8 @@ sl_step:
     mov eax,[rel ops_dyn_n]             ; (a piece's kernels go by its position: that graph is for once)
     mov [rel sl_sig_dyn],eax
 .run:
+    cmp dword [rel sl_dry],0            ; (slots_check.inc: it's recorded, and that's all)
+    jne .dry
     lea rdi,[rel g_pf]
     call ops_run
     test eax,eax
@@ -1723,18 +2216,40 @@ sl_step:
 .ran:
     lfence
     call sl_side_off
+    cmp dword [rel sl_mixed],0
+    je .rows_ok
+    call fin_ran
+    test eax,eax
+    js .nobody
+    jz .rows_ok
+    call sl_pc_seg
+    lea rcx,[rel sg_fins]
+    mov dword [rcx+rax*4],1
+    mov eax,[rel sl_pc_slot]
+    lea rcx,[rel sl_fin]
+    mov dword [rcx+rax*4],1
+.rows_ok:
     mov edi,[rel ops_ctx+OC_FAM]
     call pack_out_tok
     mov r13d,eax
+%ifdef NULL_MODEL
+    call sl_null
+%endif
+    xor ebx,ebx                         ; one that nobody wrote: the pass's requests have no answer (pass.inc)
+.was:
+    imul ecx,ebx,SL_BLOCK
+    add rcx,[rel ops_ctx+OC_STATE]
+    cmp dword [rcx+r13+SL_STATE+SL_HEAD],PASS_NOBODY
+    je .nobody
+    inc ebx
+    cmp ebx,[rel sl_heads]
+    jb .was
     xor ebx,ebx
 .tok:
     lea rcx,[rel sl_who]
     mov eax,[rcx+rbx*4]
     lea rcx,[rel sl_rows]
     mov ecx,[rcx+rbx*4]
-%ifdef NULL_MODEL
-    call sl_null
-%endif
     lea rdx,[rel sl_pos]
     add [rdx+rax*4],ecx
     cmp ebx,[rel sl_heads]
@@ -1742,8 +2257,8 @@ sl_step:
     imul ecx,ebx,SL_BLOCK
     add rcx,[rel ops_ctx+OC_STATE]
     mov edx,[rcx+r13+SL_STATE+SL_HEAD]
-    lea rcx,[rel sl_fin]
-    cmp dword [rcx+rax*4],0
+    lea rcx,[rel sg_fins]
+    cmp dword [rcx+rbx*4],0
     je .tok_ok
     mov edx,-1
 .tok_ok:
@@ -1753,6 +2268,9 @@ sl_step:
     inc ebx
     cmp ebx,[rel sl_segs]
     jb .tok
+%ifdef OPS_MTP
+    call mt_ran
+%endif
     cmp dword [rel sl_mixed],0          ; (prefix.inc)
     je .no_piece
     mov edi,[rel sl_pc_slot]
@@ -1762,7 +2280,23 @@ sl_step:
     mov ecx,[rcx+rdi*4]
     sub ecx,edx
     call pfx_read
+%ifdef OPS_MTP
+    call mt_piece
+    jmp .piece_read
+%endif
 .no_piece:
+%ifdef OPS_MTP
+    mov edi,[rel sg_reqs]
+    mov rsi,[rel mt_clock]
+    mov eax,[rel mt_kept]
+    call mt_took
+%endif
+.piece_read:
+    call sl_get
+    xor eax,eax
+    jmp .r
+.dry:
+    call sl_side_off
     call sl_get
     xor eax,eax
     jmp .r
@@ -1770,6 +2304,21 @@ sl_step:
     mov dword [rel sl_on],0
     call sl_lists_back
     mov dword [rel ops_rows_x],0
+    cmp dword [rel sl_dry],0
+    je .said
+    call .dry_off
+    mov eax,-1
+    jmp .r
+.dry_off:
+    push rax
+    call sl_side_off
+    pop rax
+    jmp sl_get
+.nobody:
+    lea rdi,[rel s_nobody]
+    call say
+    jmp .fail
+.said:
     call say_graph
 .fail:
     call sl_side_off
@@ -1780,26 +2329,34 @@ sl_step:
     call sl_get
     call run_failed
     mov eax,-1
-.r: pop r13
+.r: push rax
+    call sl_own
+    pop rax
+    pop r13
     pop r12
     pop rbx
     ret
 
 %ifdef NULL_MODEL
-; sl_null(rbx = a request of the pass, eax = its slot, ecx = its rows, r13 as in sl_step): null_model.inc.  Keeps the registers
+; sl_null(r13 as in sl_step): what the requests of the pass read, and the tokens (null_model.inc)
 sl_null:
-    push rax
+    push rbx
+    xor ebx,ebx
+.l: lea rcx,[rel sl_who]
+    mov edi,[rcx+rbx*4]
+    lea rcx,[rel sl_rows]
+    mov ecx,[rcx+rbx*4]
+    push rdi
     push rcx
-    mov edi,eax
     lea rdx,[rel sl_pos]
-    mov edx,[rdx+rax*4]
+    mov edx,[rdx+rdi*4]
     lea rsi,[rel sl_first]
     mov esi,[rsi+rbx*4]
     lea r8,[rel sl_ids]
     lea rsi,[r8+rsi*4]
     call nm_feed
     cmp ebx,[rel sl_heads]
-    jae .r
+    jae .n
     mov edi,[rsp+8]
     lea rdx,[rel sl_pos]
     mov edx,[rdx+rdi*4]
@@ -1812,52 +2369,79 @@ sl_null:
     imul ecx,ebx,SL_BLOCK
     add rcx,[rel ops_ctx+OC_STATE]
     mov [rcx+r13+SL_STATE+SL_HEAD],eax
-.r: pop rcx
-    pop rax
+.n: pop rcx
+    pop rdi
+    lea rdx,[rel sl_pos]                ; a slot's rows one behind the other (guesses): sl_step moves them on later
+    add [rdx+rdi*4],ecx
+    inc ebx
+    cmp ebx,[rel sl_segs]
+    jb .l
+.back:
+    dec ebx
+    lea rcx,[rel sl_who]
+    mov edi,[rcx+rbx*4]
+    lea rcx,[rel sl_rows]
+    mov ecx,[rcx+rbx*4]
+    lea rdx,[rel sl_pos]
+    sub [rdx+rdi*4],ecx
+    test ebx,ebx
+    jnz .back
+    pop rbx
     ret
 %endif
+
+; sl_lists_set(): a pass's own (a prompt that is read alone keeps the rows that an engine for one request has).  Writes rax
+sl_lists_set:
+    mov eax,[rel sl_lists]
+    test eax,eax
+    jnz .lists
+    mov eax,4
+    cmp dword [rel g_card],CARD_PRO4500 ; (gpt-oss-20b there, a pass of 4 rows: 9.7 ms with lists and 9.0 without; of 5 the same, of 8 11.9 and 14.6)
+    jne .lists
+    mov eax,5
+.lists:
+    mov [rel x_list_rows],eax
+    ret
 
 ; sl_lists_back(): the lists' threshold of an engine for one request.  Keeps the registers
 sl_lists_back:
     push rax
     mov eax,[rel sl_lists_one]
     mov [rel x_list_rows],eax
+    mov dword [rel x_beside],0
+    mov dword [rel x_pk_fast],0
     pop rax
     ret
 
-; sl_side_on(): the requests' own calls of this pass run side by side: two or more write, no profile is taken
-; (a launch's time counts from the one before), and each finds room for what its kernels keep in
-; FMT_Q8E's scratch until they are done (exact mode's attention: at most a 32nd of a request's K)
+; sl_side_on(): the requests' own calls of this pass run side by side: two or more write, and no profile is taken
+; (a launch's time counts from the one before).  What a call's kernels keep in FMT_Q8E's scratch until they are done is in a part of it
+; for each request that there can be (sl_n); a call that needs more takes turns (sl_part_holds)
 sl_side_on:
     mov dword [rel enc_side],0
     cmp dword [rel ops_lanes_off],2
     jae .r
     cmp qword [rel enc_prof_buf],0
     jne .r
-    mov eax,[rel sl_segs]
-    sub eax,[rel sl_mixed]
-    cmp eax,2
+%ifdef LANES_BW
+    cmp qword [rel g_fam_turn],0        ; (a card in confidential mode: one chain, graph.asm)
+    jne .r
+%endif
+    cmp dword [rel sg_reqs],2
     jb .r
     mov eax,[rel x_q8e_n]
-    shr eax,4                           ; SL_MAX parts
+    xor edx,edx
+    div dword [rel sl_n]
     and eax,-256
     mov [rel ops_side_part],eax
+    call lane_home
     mov rcx,[rel ops_ctx+OC_Q8E]
     mov [rel ops_side_q8e],rcx
     mov rcx,[rel ops_ctx+OC_Q8E_XS]
     mov [rel ops_side_q8e+8],rcx
     mov rcx,[rel ops_ctx+OC_Q8E_XSUM]
     mov [rel ops_side_q8e+16],rcx
-    test dword [rel ops_mode],PM_EXACT | PM_XTEST
-    jz .on
-    mov rcx,[rel g_st_bytes]
-    shr rcx,5
-    cmp rcx,rax
-    ja .r
-.on:
     mov dword [rel enc_side],1
-    mov eax,[rel sl_segs]
-    sub eax,[rel sl_mixed]
+    mov eax,[rel sg_reqs]
     mov [rel hl_among],eax
 .r: ret
 ; sl_side_off(): the scratch is one again
@@ -1947,7 +2531,9 @@ sl_same:
     push r12
     sub rsp,8
     lea r12,[rel sl_sig2]
-    mov eax,[rel sl_segs]
+    mov eax,[rel steer_act]             ; (steer.inc: the files whose launches it has)
+    shl eax,8
+    or eax,[rel sl_segs]
     mov [r12],eax
     xor ebx,ebx
 .l: lea rcx,[rel sl_who]

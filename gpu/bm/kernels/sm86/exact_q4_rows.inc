@@ -35,3 +35,4 @@ EROW OP_MATMUL, WT_Q8_0, LQ8, MANY, F4, FMT_Q8E, FMT_F32, PC_ANY, p_x4_tail4, 0,
 ; whose routes are as many, else each route's own
 EROW OP_MOE_GLU, WT_IQ4_XS, LG, MANY, F4, FMT_Q8E, FMT_F32, PC_ANY, p_x4_mg_grp, 0, k_x_bucket, 48, 0x400, 128, 1, x_mg_grp, 0, 0, 0
 EROW OP_MOE_GLU, WT_IQ4_XS, LG, ANYB, F4, FMT_Q8E, FMT_F32, PC_ANY, p_x4_mg, 0, k_x_slots, 24, 0x400, 32, 1, a_x4_mg, 0, 0, 0
+TROW OP_MOE_GLU, WT_IQ4_XS, LG, ANYB, F4, FMT_Q8E, FMT_F32, PC_ANY, p_x4_mg, 0, k_x_slots, 24, 0x400, 32, 1, a_x4_mg, 0, 0, 0

@@ -7,7 +7,7 @@ sm86_emu.py, #507), the rules upstream's #508 fixed the dense kernels by:
     I2F, IDP4A: 5; other ALU: 4; INT_LAT if given) and every predicate (13
     cycles to a guard or select) against its first reader on every path from
     its producer (fall-through and branch targets), over the whole image
-  dynamic: test_xmath, test_xrows, test_xattn, test_xheads, test_xmoe, test_xk64, test_xgptoss, test_xmamba, test_xnmoe, test_xink, test_x35, test_xelem, test_x4 and test_x4i's cases, plus k_x_copy, (--only: test_xgemma,
+  dynamic: test_xmath, test_xrows, test_xattn, test_xheads, test_xmoe, test_xk64, test_xgptoss, test_xmamba, test_xnmoe, test_xink, test_x35, test_xelem, test_x4, test_x4i and test_xsteer's cases, plus k_x_copy, (--only: test_xgemma,
     test_gemma_fast and test_xmuse's too), run on
     sm86_emu with every hazard collected (memory-op sources: a scoreboard wait,
     no window), each case still checked byte for byte against the reference
@@ -18,6 +18,7 @@ CTAs of a launch are apart on a card; hazards, advisories and coverage are those
 --part: a share of the dynamic cases (PARTS below; gpu.yml runs each in a job of its own), after the static pass.
 Exit status 1 on any hazard site or a failed case."""
 import argparse
+import bisect
 import hashlib
 import os
 import pickle
@@ -29,6 +30,7 @@ import traceback
 import numpy as np
 
 import xtest
+import cover
 import xemu
 
 sys.path.insert(0, os.path.join(xtest.ROOT, "00-engine", "tools", "sass-toolchain"))
@@ -39,7 +41,7 @@ SRC = ('%include "exact_kernels.inc"\n%include "exact_gemm.inc"\n'
        '%include "exact_attn.inc"\n%include "exact_attnb.inc"\n%include "exact_attnd.inc"\n%include "exact_attnp.inc"\n%include "exact_cv.inc"\n%include "exact_cv5.inc"\n%include "exact_rope.inc"\n'
        '%include "exact_scale.inc"\n%include "exact_tail.inc"\n%include "exact_moe.inc"\n%include "exact_gemmg.inc"\n%include "exact_gemvg.inc"\n%include "exact_q35.inc"\n%include "exact_delta35.inc"\n%include "exact_attn35b.inc"\n%include "exact_q4.inc"\n'
        '%include "exact_heads.inc"\n%include "heads_fast.inc"\n%include "heads_long.inc"\n%include "heads_long256.inc"\n%include "q4_attn.inc"\n%include "heads_wide.inc"\n%include "exact_gemmt.inc"\n%include "exact_gemvt.inc"\n%include "exact_gemvr.inc"\n%include "exact_q5r.inc"\n%include "exact_gptoss.inc"\n%include "exact_gemms.inc"\n%include "exact_gemmw.inc"\n%include "exact_gemml.inc"\n%include "exact_elem.inc"\n%include "exact_gemmn.inc"\n%include "gemma_tile.inc"\n'
-       '%include "gemma_kernels.inc"\n%include "gemma_attn.inc"\n%include "gemma_attnb.inc"\n%include "gemma_fast.inc"\n%include "gemma_moe.inc"\n%include "gemma_mix.inc"\n%include "gemma_route.inc"\n%include "muse_kernels.inc"\n%include "exact_attn35q.inc"\n%include "exact_attnc.inc"\n%include "exact_dot4.inc"\n'
+       '%include "gemma_kernels.inc"\n%include "gemma_attn.inc"\n%include "gemma_attnb.inc"\n%include "gemma_fast.inc"\n%include "gemma_wide.inc"\n%include "gemma_long.inc"\n%include "gemma_moe.inc"\n%include "gemma_mix.inc"\n%include "gemma_route.inc"\n%include "muse_kernels.inc"\n%include "exact_attn35q.inc"\n%include "exact_attnc.inc"\n%include "exact_dot4.inc"\n'
        '%include "exact_mamba.inc"\n%include "exact_scanp.inc"\n%include "exact_nmoe.inc"\n%include "exact_ink.inc"\n%include "ink_fast.inc"\n')
 MACROS = emu.MACRO_FILES + [os.path.join(xtest.ROOT, "gpu", "bm", "kernels", "sm86", "exact_ext.inc"),
                             os.path.join(emu.DENSE, "..", "qwen35-moe", "sass_qwen35_ext.inc")]
@@ -50,7 +52,7 @@ MADE = []
 PARTS = {"attn": ["test_xattn"], "attn64": [], "q35": ["test_x35", "test_xelem"],
          "experts": ["test_xmoe", "test_xgptoss", "test_xnmoe", "test_xink"],
          "heads": ["test_xheads", "test_xk64"], "wide": [],
-         "rest": ["test_xrows", "test_xmath", "test_xmamba", "test_x4", "test_x4i"]}
+         "rest": ["test_xrows", "test_xmath", "test_xmamba", "test_x4", "test_x4i", "test_xsteer"]}
 
 
 def extend(cta):
@@ -86,7 +88,7 @@ extend(emu.Cta)
 def kernels(src, defines=()):
     code, syms = xemu.assemble(src, defines, extra_inc=[xtest.HERE + "/"])
     k = emu.Kernels(code, syms, MACROS, collect=True)
-    k.of, k.raw = (src, tuple(defines)), code
+    k.of, k.raw, k.cover = (src, tuple(defines)), code, cover.on(code)
     MADE.append(k)
     return k
 
@@ -139,7 +141,7 @@ class Kept:
         return self.memo.key("audit 1", mod.__name__, list(names), self.settings, sorted(m.items()))
 
     def get(self, mod, names):
-        v = self.memo.get(self.key(mod, names)) if self.memo.on() else None
+        v = self.memo.get(self.key(mod, names)) if self.memo.on() and not os.environ.get("KERNEL_COVER") else None
         if v and all(self.shas(*of).get(n) == h for of, n, h in v["kernels"]) and self.files(v["files"]) == v["files"]:
             return v
         return None
@@ -245,16 +247,17 @@ def walk(k, start, r, need, is_p):
 
 def top(k, pc):
     """The kernel (a top-level symbol) an image offset is in."""
-    memo = k.__dict__.setdefault("_top", {})
-    if pc not in memo:
-        best = None
-        for o, n in k.rsyms:
-            if o > pc:
-                break
-            if not n.startswith(".") and "." not in n:
-                best = n
-        memo[pc] = best
-    return memo[pc]
+    if "_top" not in k.__dict__:
+        k._top = [(o, n) for o, n in k.rsyms if "." not in n]
+        k._tops = [o for o, _ in k._top]
+    i = bisect.bisect_right(k._tops, pc)
+    return k._top[i - 1][1] if i else None
+
+
+def say(k, name):
+    """what a launch has reached, for scripts/gpu/xemu/ways.py (KERNEL_COVER)"""
+    if k.cover:
+        k.cover.said(k.syms[name])
 
 
 def share(jobs, ran, atomics):
@@ -272,6 +275,7 @@ def share(jobs, ran, atomics):
         def alone():
             t = time.monotonic()
             st = run(order)
+            say(self, name)
             takes[name] = (time.monotonic() - t) / max(len(order), 1)
             return st
         n = min(jobs, len(order))
@@ -292,6 +296,8 @@ def share(jobs, ran, atomics):
                 with replay.Own(mem) as own:
                     try:
                         s1 = run(part)
+                        if not atomics:         # (else all of it runs again)
+                            say(self, name)
                     except BaseException as e:
                         err = "%s: %s" % (type(e).__name__, e)
                 with os.fdopen(w, "wb") as p:
@@ -349,7 +355,7 @@ def side_by_side(jobs, todo, one, ran, made):
             x = left.pop(0)
             sys.stdout.flush()
             out, back = tempfile.TemporaryFile("w+"), tempfile.TemporaryFile()
-            pid = os.fork()
+            began, pid = time.monotonic(), os.fork()
             if pid == 0:
                 rc = 1
                 KEPT.launched.clear()
@@ -373,11 +379,13 @@ def side_by_side(jobs, todo, one, ran, made):
                     sys.stdout.flush()
                     sys.stderr.flush()
                     os._exit(0)
-            going[pid] = x, out, back
+            going[pid] = x, out, back, began
         pid, st = os.wait()
-        x, out, back = going.pop(pid)
+        x, out, back, began = going.pop(pid)
         out.seek(0)
         sys.stdout.write(out.read())
+        if time.monotonic() - began > 60:
+            print("(%s %s took %.0f s)" % (x[0].__name__, " ".join(x[1]), time.monotonic() - began))
         back.seek(0)
         b = back.read()
         if not b:
@@ -392,8 +400,7 @@ def side_by_side(jobs, todo, one, ran, made):
     return ok
 
 
-def k_x_copy():
-    k = kernels(SRC)
+def k_x_copy(k):
     ok = True
     for n in (1, 255, 256, 700):
         mem = xemu.Memory()
@@ -408,12 +415,33 @@ def k_x_copy():
     return ok
 
 
+def k_x_fin(k):
+    """groups of four: the largest finite numbers, the smallest and both zeros are none; an infinity or a NaN in each place is; nothing behind n is looked at;
+    and it says that it ran"""
+    ok = True
+    for n, at, value in [(1, None, 0), (700, None, 0)] + [(700, 4 * g + g % 4, v) for g, v in ((0, np.inf), (255, -np.inf), (257, np.nan), (699, np.nan), (430, np.inf))] + [(256, 4 * 256, np.nan)]:
+        mem = xemu.Memory()
+        x = np.random.default_rng(n).standard_normal(4 * n + 8).astype(np.float32)
+        x[:4] = 3.4028235e38, -3.4028235e38, 1e-45, -0.0
+        if at is not None:
+            x[at] = value
+        S, D = mem.put(x), mem.zeros(16, 0xAB)
+        p = xemu.Params().q(0x160, S).q(0x168, D + 4).d(0x170, n).q(0x178, D + 12)
+        k.launch("k_x_fin", ((n + 255) // 256, 1, 1), 256, p.bytes(), mem)
+        got = mem.get(D, np.uint32, 4)
+        want = 0xABABABAB if at is None or at >= 4 * n else at // 4 + 1
+        good = got[1] == want and got[3] == 1 and (got[[0, 2]] == 0xABABABAB).all()
+        print("%s x_fin n=%d, %s at %s: %#x" % ("PASS" if good else "FAIL", n, value if at is not None else "nothing", at, got[1]))
+        ok &= bool(good)
+    return ok
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--int-lat", type=int, help="latency of every integer-pipe result (sm86_emu.INT_LAT)")
     ap.add_argument("--jobs", type=int, default=os.cpu_count(), help="processes for the CTAs of a launch")
     ap.add_argument("--static-only", action="store_true")
-    ap.add_argument("--only", default="", help="these test modules alone (comma-separated)")
+    ap.add_argument("--only", default="", help="these test modules alone (comma-separated); MODULE:1/3 is the first, fourth .. of its groups")
     ap.add_argument("--part", choices=sorted(PARTS), help="this share of the test modules alone")
     a = ap.parse_args()
     global KEPT
@@ -446,12 +474,13 @@ def main():
     def exec_(self, w, ins, g, mask):
         kn = top(self.k, ins.pc)
         ran.add((kn, ins.pc - self.k.syms[kn]))
+        if self.k.cover and g.any():
+            self.k.cover.ran.add(ins.pc)
         if "ATOM" in ins.name:
             atomics.append(ins.name)
         return step(self, w, ins, g, mask)
     emu.Cta.exec = exec_
-    if a.jobs > 1:
-        share(a.jobs, ran, atomics)
+    share(max(a.jobs, 1), ran, atomics)
     xtest.kernels = kernels
     sys.argv = sys.argv[:1]             # (test_xmath reads its own)
     import test_xmath
@@ -467,16 +496,21 @@ def main():
     import test_xelem
     import test_x4
     import test_x4i
+    import test_xsteer
     import test_xheads
     import test_xgemma
     import test_gemma_fast
     import test_gemma_tile
     import test_xmuse
-    mods = (test_xmath, test_xrows, test_xattn, test_xheads, test_xmoe, test_xk64, test_xgptoss, test_xmamba, test_xnmoe, test_xink, test_x35, test_xelem, test_x4, test_x4i, test_xgemma, test_gemma_fast, test_gemma_tile, test_xmuse)
+    mods = (test_xmath, test_xrows, test_xattn, test_xheads, test_xmoe, test_xk64, test_xgptoss, test_xmamba, test_xnmoe, test_xink, test_x35, test_xelem, test_x4, test_x4i, test_xsteer, test_xgemma, test_gemma_fast, test_gemma_tile, test_xmuse)
     own = (test_xgemma, test_gemma_fast, test_gemma_tile, test_xmuse)
     if sorted(sum(PARTS.values(), [])) != sorted(m.__name__ for m in mods if m not in own):
         sys.exit("audit_exact.py: PARTS are not the modules of the whole run, each once")
-    only = a.only.split(",") if a.only else (PARTS[a.part] or [{"attn64": "test_xattn", "wide": "test_xheads"}[a.part]]) if a.part else []
+    shares = {m: tuple(int(x) for x in s.split("/")) for m, _, s in (x.partition(":") for x in a.only.split(",")) if s}      # {module: (I, N)}
+    for m, (i, n) in shares.items():
+        if not 1 <= i <= n or m not in [x.__name__ for x in mods if hasattr(x, "GROUPS")]:
+            sys.exit("audit_exact.py: no share %d/%d of %s" % (i, n, m))
+    only = [x.partition(":")[0] for x in a.only.split(",")] if a.only else (PARTS[a.part] or [{"attn64": "test_xattn", "wide": "test_xheads"}[a.part]]) if a.part else []
     todo = []
     for mod in mods:
         if mod.__name__ not in only if only else mod in own:
@@ -487,17 +521,27 @@ def main():
         # XEMU_COLLECT=1 test_x35.py gate, test_xmoe.py route gate, test_xmamba.py dt, test_xnmoe.py route, test_xink.py; Qwen4's: test_x4.py f64)
         names = ([g for g in mod.GROUPS if g != "gate"] if mod is test_x35 else [g for g in mod.TESTS if g not in mod.F64] if mod is test_xmoe else
                  [g for g in mod.GROUPS if g not in mod.F64] if mod in (test_xmamba, test_xnmoe, test_xink, test_x4) else names)
+        if mod.__name__ in shares:
+            i, n = shares[mod.__name__]
+            names = list(names or mod.GROUPS)[i - 1::n]
+            if not names:
+                sys.exit("audit_exact.py: %s has fewer than %d groups" % (mod.__name__, i))
         # (a group has random numbers of its own, but in those two modules; one without kern() would make its images in each process)
         apart = a.jobs > 1 and mod not in (test_xrows, test_x4i) and hasattr(mod, "GROUPS") and hasattr(mod, "kern")
-        todo += [(mod, [g]) for g in names or mod.GROUPS] if apart else [(mod, names)]
+        cut = getattr(mod, "SHARES", {})        # (a long group in shares of its cases: "attnr:2/8")
+        todo += [(mod, [g] if cut.get(g, 1) == 1 else ["%s:%d/%d" % (g, i + 1, cut[g])]) for g in names or mod.GROUPS for i in range(cut.get(g, 1))] if apart else [(mod, names)]
 
     def one(mod, names):
+        if len(names) == 1 and ":" in names[0]:
+            g, _, s = names[0].partition(":")
+            names, xtest.PART[:] = [g], [int(s.split("/")[0]) - 1, int(s.split("/")[1]), 0]
         if mod in (test_x35, test_xmoe, test_xmamba, test_xnmoe, test_xink, test_x4):
             return mod.main(names)
         sys.argv = [mod.__file__] + names
         return mod.main()
     ok &= side_by_side(a.jobs, todo, one, ran, MADE)
-    ok &= k_x_copy()
+    ok &= k_x_copy(k)
+    ok &= k_x_fin(k)
 
     hz, adv = {}, {}
     for kk in MADE:
@@ -514,8 +558,12 @@ def main():
     ok &= not hz
     # the instructions of each kernel of the full image that no case ran
     # (padding and S_END_KERNEL's tail aside)
+    of = {}                                 # (once over the image, not once for each kernel)
+    for pc in k.code:
+        if k.code[pc].name not in ("?", "S_END_KERNEL"):
+            of.setdefault(top(k, pc), []).append(pc)
     for kn in sorted(n for n in k.syms if n.startswith(("k_x_", "k_h_", "k_g_", "k_gm_t")) and "." not in n):
-        pcs = [pc for pc in k.code if top(k, pc) == kn and k.code[pc].name not in ("?", "S_END_KERNEL")]
+        pcs = of.get(kn, [])
         miss = [pc for pc in pcs if (kn, pc - k.syms[kn]) not in ran]
         movs_miss = [pc for pc in miss if k.code[pc].name == "S_MOV_C0"]
         print("coverage %-14s %4d of %4d instructions run; not run: %d (MOVs from c[0x0]: %d)"

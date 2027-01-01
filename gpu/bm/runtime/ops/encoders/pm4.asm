@@ -41,8 +41,13 @@ default rel
 %include "ops.inc"
 
 %define SLOT_BYTES      1024
+%ifdef OPS_MTP                        ; (a pass of four tokens has a decode step's launches four times)
+%define MAX_SLOTS       (DYN_SLOT0 + 4096)
+%define DYN_SLOT0       16384
+%else
 %define MAX_SLOTS       6144
 %define DYN_SLOT0       3072
+%endif
 %define IB_SLOT         384             ; IB bytes a slot (a launch needs 140, 180 profiled)
 %define ALLOC_SYS       (1 | 2 | 8)     ; coherent system memory, CPU-visible
 %define ALLOC_BARVRAM   (2 | 8 | 16)    ; CPU-visible VRAM (write-combined)
@@ -59,6 +64,7 @@ default rel
 %define LR_RSRC2        40
 %define LR_RSRC3        44
 %define LR_FLAGS        48              ; u32 1: no barrier before (independent)
+%define LR_OP           52              ; u32 OP_* of the call it is of
 %define LR_KCPU         56              ; u64 the descriptor's CPU address
 
 ; the kernel descriptor (isa.inc KD)
@@ -118,13 +124,17 @@ default rel
 
 %define MAX_IMAGES      4
 
+extern ops_lost
 extern pack_images, pack_images_end
 extern fam_alloc, fam_dma, fam_submit, fam_wait
-extern ops_ctx
+extern ops_ctx, ops_short
 
 global enc_init, enc_upload_code, enc_kernel_va, enc_reset, enc_begin, enc_slot
+%ifdef OPS_MTP
+global enc_end_lanes
+%endif
 global ops_qmd, ops_qmd_x, enc_end, enc_run, enc_flush, enc_cur_graph
-global enc_row_cfg, enc_row_pf, enc_split_at, enc_maybe_split, enc_submit
+global enc_row_cfg, enc_row_pf, enc_forget, enc_split_at, enc_maybe_split, enc_submit, enc_quiet
 global enc_row_op, enc_prof_buf, enc_prof_cap, enc_prof_n, enc_prof_meta
 
 section .text
@@ -320,7 +330,8 @@ enc_slot:
 
 ; ops_qmd(rdi = slot, rsi = kernel descriptor (CPU address), edx = registers
 ; (unused: the descriptor's rsrc1 has them), ecx = LDS bytes, r8d = threads)
-; -> rax 0 | -1: the launch record, grid (1, 1, 1). ops_qmd_x: the same
+; -> rax 0 | -1 (a kernel that no image has: ops_short 6 fails the call, also
+; where a row's further launch is asked for): the launch record, grid (1, 1, 1). ops_qmd_x: the same
 ; (the NVIDIA encoder's carveout and prefetch, r9d / r10d, mean nothing here)
 ops_qmd:
 ops_qmd_x:
@@ -355,6 +366,8 @@ ops_qmd_x:
     mov eax,[r12+KD_RSRC3]
     mov [rbx+LR_RSRC3],eax
     mov dword [rbx+LR_FLAGS],0
+    mov eax,[rel enc_row_op]
+    mov [rbx+LR_OP],eax
     cmp qword [rel g_stamps],0
     je .ok
     ; profiling: the slot's kernel and op for its record
@@ -370,6 +383,7 @@ ops_qmd_x:
     xor eax,eax
     jmp .r
 .bad:
+    mov dword [rel ops_short],6
     mov rax,-1
 .r: pop r14
     pop r13
@@ -394,11 +408,201 @@ dev_of:
 ; enc_end() -> rax 0 | -1: the graph's IB written (host), the slots' arguments
 ; and the IB copied to their device pools
 enc_end:
+    mov rdi,[rel g_cur]                 ; its launches as they were recorded, a barrier before each that isn't independent
+    mov ecx,[rdi+GRA_N]
+    mov eax,[rdi+GRA_SLOT0]
+    mov esi,eax
+    imul rsi,rsi,SLOT_BYTES
+    lea rdx,[rel g_host]
+    add rsi,rdx
+    lea rdi,[rel g_order]
+.o: test ecx,ecx
+    jz enc_write
+    mov edx,[rsi+LR_FLAGS]
+    shl edx,31
+    or edx,eax
+    mov [rdi],edx
+    inc eax
+    add rsi,SLOT_BYTES
+    add rdi,4
+    dec ecx
+    jmp .o
+
+%ifdef OPS_MTP
+; enc_end_lanes(edi = N, esi = copies behind a token, edx = lanes, 2 .. DR_LANES) -> rax 0 | -1 (the lanes are not
+; the same launches, or too many): enc_end for a graph of N launches of a first token, the same N of each other one
+; on its own buffers, and behind every token but the last a copy per recurrent state (draft.inc).  Launch j of
+; all lanes together, with one barrier before them: they read one matrix, which so comes from memory once.  A
+; token's keys and values lie where no other lane's launch writes, and the attention that reads them is a later j.
+; What goes through a recurrent state (CONV_L2, DELTA) runs lane by lane: the first's, the copy of what
+; it left, the second's ..  The copies of a lane are in the order of its operations with a state, one each
+%define LE_N        0
+%define LE_COPIES   4
+%define LE_LANES    8
+%define LE_COPY     12                  ; the operation with a state at hand, from 0
+enc_end_lanes:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp,24
+    mov rbx,[rel g_cur]
+    mov [rsp+LE_N],edi
+    mov [rsp+LE_COPIES],esi
+    mov [rsp+LE_LANES],edx
+    mov dword [rsp+LE_COPY],0
+    lea eax,[rdx-2]
+    cmp eax,DR_LANES - 2
+    ja .bad
+    lea eax,[rdi+rsi]
+    imul eax,edx
+    sub eax,esi
+    cmp [rbx+GRA_N],eax
+    jne .bad
+    mov r12d,[rbx+GRA_SLOT0]
+    lea r13,[rel g_order]
+    xor r14d,r14d                       ; j
+.j: cmp r14d,[rsp+LE_N]
+    jae .end
+    ; launches j .. ebp - 1, of one kind of operation; and every lane has the same kernels
+    lea eax,[r12+r14]
+    call .rec
+    mov r15d,[rcx+LR_OP]
+    lea ebp,[r14+1]
+.call:
+    cmp ebp,[rsp+LE_N]
+    jae .called
+    lea eax,[r12+rbp]
+    call .rec
+    cmp [rcx+LR_OP],r15d
+    jne .called
+    inc ebp
+    jmp .call
+.called:
+    mov edx,r14d
+.same:
+    lea eax,[r12+rdx]
+    call .rec
+    mov r8,[rcx+LR_PGM]
+    mov r9d,1
+.s: add eax,[rsp+LE_N]
+    call .rec
+    cmp [rcx+LR_PGM],r8
+    jne .bad
+    cmp [rcx+LR_OP],r15b
+    jne .bad
+    inc r9d
+    cmp r9d,[rsp+LE_LANES]
+    jb .s
+    inc edx
+    cmp edx,ebp
+    jb .same
+    cmp r15b,OP_CONV_L2
+    je .state
+    cmp r15b,OP_DELTA
+    je .state
+    ; side by side: launch j of each lane, j + 1 of each ..
+.k: xor r9d,r9d
+.w: mov eax,r9d
+    imul eax,[rsp+LE_N]
+    add eax,r14d
+    add eax,r12d
+    test r9d,r9d
+    jnz .nob
+    call .rec                           ; (what follows without a barrier in a lane does in all of them)
+    mov edx,[rcx+LR_FLAGS]
+    shl edx,31
+    or eax,edx
+    jmp .put
+.nob:
+    or eax,1 << 31
+.put:
+    mov [r13],eax
+    add r13,4
+    inc r9d
+    cmp r9d,[rsp+LE_LANES]
+    jb .w
+    inc r14d
+    cmp r14d,ebp
+    jb .k
+    jmp .j
+.state:
+    mov eax,[rsp+LE_COPY]
+    cmp eax,[rsp+LE_COPIES]
+    jae .bad
+    xor r9d,r9d                         ; lane by lane
+.l: mov edx,r14d
+.m: mov eax,r9d
+    imul eax,[rsp+LE_N]
+    add eax,edx
+    add eax,r12d
+    mov [r13],eax
+    add r13,4
+    inc edx
+    cmp edx,ebp
+    jb .m
+    inc r9d
+    cmp r9d,[rsp+LE_LANES]
+    jae .ld
+    lea eax,[r9-1]                      ; the copy behind it
+    imul eax,[rsp+LE_COPIES]
+    add eax,[rsp+LE_COPY]
+    mov ecx,[rsp+LE_N]
+    imul ecx,[rsp+LE_LANES]
+    add eax,ecx
+    add eax,r12d
+    mov [r13],eax
+    add r13,4
+    jmp .l
+.ld:
+    inc dword [rsp+LE_COPY]
+    mov r14d,ebp
+    jmp .j
+.end:
+    mov eax,[rsp+LE_COPY]
+    cmp eax,[rsp+LE_COPIES]
+    jne .bad
+    add rsp,24
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    jmp enc_write
+.bad:
+    mov rax,-1
+    add rsp,24
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+.rec:                                   ; eax = a slot -> rcx its launch record
+    mov ecx,eax
+    imul rcx,rcx,SLOT_BYTES
+    lea r11,[rel g_host]
+    add rcx,r11
+    ret
+%endif
+
+; enc_write() -> rax 0 | -1: the launches in g_order's order: a slot each, bit 31: no barrier before it
+enc_write:
+    cmp dword [rel ops_lost],0          ; (the GPU may still read that memory: enc_submit, too)
+    je .go
+    mov rax,-1
+    ret
+.go:
     push rbx
     push r12
     push r13
     push r14
     push r15
+    push rbp
     mov rbx,[rel g_cur]
     mov eax,[rbx+GRA_N]
     test eax,eax
@@ -446,16 +650,19 @@ enc_end:
 .noseg:
     ; the launches
     mov r13d,[rbx+GRA_N]
-    mov eax,r12d
-    imul rax,rax,SLOT_BYTES
-    lea r14,[rel g_host]
-    add r14,rax                         ; first slot
     xor ecx,ecx                         ; index
 .l:
+    lea rax,[rel g_order]
+    mov ebp,[rax+rcx*4]
+    mov eax,ebp
+    btr eax,31
+    imul rax,rax,SLOT_BYTES
+    lea r14,[rel g_host]
+    add r14,rax                         ; its slot
     test ecx,ecx
     jz .nob                             ; the prologue's flush serves the first
-    test dword [r14+LR_FLAGS],1
-    jnz .nob
+    bt ebp,31
+    jc .nob
     PUT PKT3(OP_EVENT_WRITE, 0)
     PUT CS_PARTIAL_FLUSH
     PUT PKT3(OP_ACQUIRE_MEM, 6)
@@ -514,13 +721,13 @@ enc_end:
     ; profiling: the launch's end
     PUT PKT3(OP_EVENT_WRITE, 0)
     PUT CS_PARTIAL_FLUSH
-    lea eax,[r12+rcx]
+    mov eax,ebp
+    btr eax,31
     shl rax,3
     add rax,[rel g_stamps]
     call put_ts
 .nots:
     inc ecx
-    add r14,SLOT_BYTES
     cmp ecx,r13d
     jb .l
     ; epilogue: the fence (its value patched at each submit)
@@ -566,6 +773,7 @@ enc_end:
     call stream
 .ok:
     xor eax,eax
+    pop rbp
     pop r15
     pop r14
     pop r13
@@ -613,6 +821,10 @@ put_ts:
 ; enc_submit(rdi = graph): its fence value patched, its IB to the queue.
 ; Does not wait.
 enc_submit:
+    cmp dword [rel ops_lost],0
+    je .go
+    ret
+.go:
     cmp dword [rdi+GRA_N],0
     je .r
     mov rsi,[rel g_stamps]
@@ -755,6 +967,26 @@ prof_collect:
     pop rbx
     ret
 
+; enc_forget(): the slots as they were at the start: a launch has only as many arguments as its kernel takes, and behind them stands what
+; the graph before had there (prompt_check.inc records many that never run).  When none is recorded that still counts
+enc_forget:
+    lea rdi,[rel g_host]
+    mov ecx,MAX_SLOTS * SLOT_BYTES / 8
+    xor eax,eax
+    rep stosq
+    ret
+
+; enc_quiet() -> eax 1 | 0: everything that was submitted has ended (a segment of a graph that could not be made whole, too)
+enc_quiet:
+    mov rdi,[rel g_ctrl]
+    test rdi,rdi
+    jz .y
+    mov rsi,[rel g_seq]
+    cmp [rdi],rsi
+    jb fam_wait
+.y: mov eax,1
+    ret
+
 ; enc_maybe_split(): a dynamic graph holding enc_split_at launches (and not
 ; split yet) goes to the GPU as a segment of its own; recording goes on into
 ; a second segment (its own IB, which begins with a flush)
@@ -773,6 +1005,8 @@ enc_maybe_split:
     mov rbx,rcx
     mov word [rbx+GRA_SPLIT+2],1
     call enc_end
+    test rax,rax
+    jnz .no
     mov rdi,rbx
     call enc_submit
     mov eax,[rel g_cur_next]
@@ -780,7 +1014,12 @@ enc_maybe_split:
     mov dword [rbx+GRA_N],0
     mov dword [rbx+GRA_CONT],1
     pop rbx
-.r: ret
+.r: xor eax,eax
+    ret
+.no:                                    ; (it isn't laid out: not submitted)
+    pop rbx
+    mov eax,-1
+    ret
 
 ; enc_flush() -> eax 1 | 0: every cache invalidated after the code is
 ; written: an IB of a full acquire and the fence
@@ -841,6 +1080,8 @@ alignb 64
 g_host:         resb MAX_SLOTS * SLOT_BYTES
 alignb 64
 g_ib:           resb MAX_SLOTS * IB_SLOT
+alignb 4
+g_order:        resd MAX_SLOTS          ; enc_write's
 alignb 8
 g_cur:          resq 1
 g_img_va:       resq MAX_IMAGES

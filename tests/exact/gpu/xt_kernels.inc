@@ -4,6 +4,7 @@
 ;   k_xt_div   out[i] = XDIV(a[i], b[i])
 ;   k_xt_sqrt  out[i] = XSQRT(a[i])
 ;   k_xt_exp   out[i] = XEXP(a[i])
+; and test_xmath.py's kernel for the division of whole numbers (DIVU: kq128.inc's macro or upstream's), out[i] = a[i] / b[i]
 %include "exact_math.inc"
 
 %macro XT_PROLOGUE 0
@@ -50,3 +51,16 @@ k_xt_exp:
     S_STG_E             R2, 0, R12, CTRL_ALU(4)
     S_EXIT              PRED_PT, CTRL_ALU(5)
     S_END_KERNEL
+
+%ifdef DIVU
+align 256
+k_xt_divu:
+    XT_PROLOGUE
+    DIVU                R12, R13, R10, R11, R32
+    S_IMAD_R            R14, R12, R11, R13, CTRL_ALU(6)        ; q b + r is a: the rest is right too
+    S_ISETP_S32_R       CMP_NE, P0, R14, R10, CTRL_YLD(13)
+    S_MOV_I             R12, -1, CTRL_ALU(6), PRED_P0
+    S_STG_E             R2, 0, R12, CTRL_ALU(4)
+    S_EXIT              PRED_PT, CTRL_ALU(5)
+    S_END_KERNEL
+%endif

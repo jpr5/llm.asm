@@ -6,6 +6,7 @@
 ; engine's (kernels/sm86/dense, asm-llm-gpu --kv-fp16) on the sm86 pack.
 ; ============================================================================
 %include "opg.inc"
+%include "families/steered.inc"
 
 family qwen3 1
 arch qwen3
@@ -80,13 +81,14 @@ graph forward
     matmul w=wq[L] w1=wk[L] w2=wv[L] in=xn out=qkv k=dim ldy=qkvd
     rope_kv in=qkv out=qkv qnorm=q_norm[L] knorm=k_norm[L] kcache=kc vcache=vc cos=rp sin=rp nh=nh nkv=nkv hdim=hd kvstride=MAXSEQ*hd*kvb scale=scale eps=eps flags=3
     attention in=qkv out=att qnorm=q_norm[L] knorm=k_norm[L] kcache=kc vcache=vc cos=rp sin=rp nh=nh nkv=nkv hdim=hd kvstride=MAXSEQ*hd*kvb scale=scale eps=eps flags=3 k=qd
-    matmul w=wo[L] in=att out=x add=1 m=dim k=qd
+    into_x 3, xn, matmul w=wo[L] in=att m=dim k=qd
     norm in=x out=xn weight=ffn_norm[L] eps=eps k=dim m=dim
     ; gate|up: one product, in a prompt chunk and in a decode step (one
     ; GEMV over both: a launch fewer per layer than the dense engine's two)
     matmul w=wgate[L] w1=wup[L] in=xn out=gu k=dim
     swiglu in=gu in2=up out=gu m=ff k=ff ldy=2*ff
-    matmul w=wdown[L] in=gu out=x add=1 m=dim k=ff
+    into_x 2, xn, matmul w=wdown[L] in=gu m=dim k=ff
+    after_layer
   end
 end
 

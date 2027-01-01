@@ -4,13 +4,14 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
-	"math/bits"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
 
+	"llm-asm/server/internal/cards"
 	"llm-asm/server/internal/modelcrc"
 )
 
@@ -51,13 +52,10 @@ func gpuEngines() map[string]*gpuEngine {
 var gpuHeads = map[string][]int64{"llama": {64, 128}, "qwen2": {64, 128}, "granite": {64, 128}, "phi3": {128}, "qwen3": {128}, "gemma4": {512}, "muse-glimmer": {128},
 	"gpt-oss": {64}}
 
-// gpuRan: a family of which GPUs have run some models only, by their width. The engine starts
-// with those alone.
-var gpuRan = map[string][]ranModel{"gemma4": {{2816, "26B-A4B"}, {3840, "12B"}, {5376, "31B"}}}
-
-type ranModel struct {
-	dim  int64
-	name string
+// cardsOf are the cards that a family of images is for.
+var cardsOf = map[string][]cards.Card{
+	GPULinux: {cards.L4, cards.A10G, cards.L40S, cards.PRO4500, cards.PRO6000, cards.V100}, gpuARM: {cards.Spark}, gpuAMD: {cards.V710},
+	"nvidia-ga10x": {cards.A10G}, "nvidia-ad10x": {cards.L4, cards.L40S}, gpuBlackwell: {cards.PRO4500, cards.PRO6000}, gpuConfidential: {cards.PRO6000},
 }
 
 // shape is what the GPU checks read of a report.
@@ -66,16 +64,58 @@ type shape struct {
 	layers, mtp, heads, kvHeads, headDim, dim int64
 	types                                     []string          // of all tensors, sorted
 	tensor                                    map[string]string // the type of each
+	vocab                                     int
+	scaled                                    bool // its RoPE
 }
 
 func (r *Report) shape(g *GGUF) *shape {
 	n := func(k string) int64 { v, _ := r.JSON.Get(k).(int64); return v }
 	mtp, _ := g.num(r.Arch + ".nextn_predict_layers")
-	s := &shape{r.Arch, r.Layers, mtp, n("heads"), n("kv_heads"), n("head_dim"), n("dim"), r.JSON.Get("tensor_types").(*Object).keys, map[string]string{}}
+	vocab, _ := r.JSON.Get("vocab").(int)
+	scaling := g.get(r.Arch + ".rope.scaling.type")
+	s := &shape{r.Arch, r.Layers, mtp, n("heads"), n("kv_heads"), n("head_dim"), n("dim"), r.JSON.Get("tensor_types").(*Object).keys, map[string]string{},
+		vocab, scaling != nil && scaling != "none"}
 	for _, t := range g.Tensors {
 		s.tensor[t.Name] = t.Type
 	}
 	return s
+}
+
+var firstExperts = regexp.MustCompile(`\.ffn_(gate|up|gate_up)_exps\.`)
+
+// file is the model as the table of cards tells files apart (scripts/gpu/cards.py, facts, does the same).
+func (s *shape) file() *cards.File {
+	heads := ""
+	if s.kvHeads > 0 {
+		heads = fmt.Sprint(s.heads / s.kvHeads)
+	}
+	var experts []string
+	for name, t := range s.tensor {
+		if firstExperts.MatchString(name) && t != "F32" && !slices.Contains(experts, t) {
+			experts = append(experts, t)
+		}
+	}
+	slices.Sort(experts)
+	return &cards.File{Family: s.arch, Types: s.types, Facts: map[string]string{
+		"width": fmt.Sprint(s.dim), "heads": heads, "headdim": fmt.Sprint(s.headDim), "vocab": fmt.Sprint(s.vocab), "ropescale": map[bool]string{true: "yes", false: "no"}[s.scaled],
+		"mtp": fmt.Sprint(s.mtp), "alpha": s.tensor["blk.0.ssm_alpha.weight"], "experts": strings.Join(experts, "+")}}
+}
+
+// startsIn refuses a file with which the engine starts on no card that a family of images is for.
+func (s *shape) startsIn(family, what string) error {
+	f := s.file()
+	switch {
+	case family == gpuARM && f.HasKernels(what, cards.Spark): // (built also where it doesn't start yet, which spark says)
+		return nil
+	case f.Any(what, family == gpuConfidential, cardsOf[family]...):
+		return nil
+	}
+	var l []string
+	for _, c := range cardsOf[family] {
+		l = append(l, c.String())
+	}
+	return refuse("a file of this kind has not run on a GPU for %s images yet (%s), so the engine does not start with it: %s.  The CPU images run it",
+		family, strings.Join(l, ", "), f)
 }
 
 // orNone is a type as the script names one that isn't there.
@@ -112,12 +152,7 @@ func (s *shape) tensors(e *gpuEngine) string {
 	}
 	if s.arch == "gemma4" {
 		if s.tensor["per_layer_token_embd.weight"] != "" {
-			return "this Gemma 4 has per-layer embeddings (E2B, E4B), the GPU engine runs those without (12B, 31B, 26B-A4B)"
-		}
-		for l := range s.layers {
-			if t := s.tensor[fmt.Sprintf("blk.%d.ffn_gate_up_exps.weight", l)]; t != "" && t != "Q4_K" {
-				return fmt.Sprintf("layer %d's experts have type %s, GPUs have run Gemma 4's with Q4_K ones only", l, t)
-			}
+			return "this Gemma 4 has per-layer embeddings (E2B, E4B), the GPU engine runs those without"
 		}
 	}
 	if s.arch != "qwen3moe" && s.arch != "qwen4exp" {
@@ -150,9 +185,9 @@ func (s *shape) tensors(e *gpuEngine) string {
 	return ""
 }
 
-// gpuCheck is what the GPU container's engine reads, before anything is built. It gives
-// that engine's description, for the manifest.
-func (s *shape) gpuCheck() (string, error) {
+// gpuCheck is what the GPU engine reads, before anything is built: what is cards.Start for a container, cards.Disk for a disk without an
+// operating system, for each of these families of images. It gives that engine's description, for the manifest.
+func (s *shape) gpuCheck(what string, families ...string) (string, error) {
 	engines := gpuEngines()
 	e := engines[s.arch]
 	if e == nil {
@@ -163,39 +198,11 @@ func (s *shape) gpuCheck() (string, error) {
 		slices.Sort(l)
 		return "", refuse("the GPU image runs %s GGUFs only; %s runs on the CPU images (server, raw)", strings.Join(l, ", "), s.arch)
 	}
-	if ran := gpuRan[s.arch]; ran != nil && !slices.ContainsFunc(ran, func(m ranModel) bool { return m.dim == s.dim }) {
-		var l []string
-		for _, m := range ran {
-			l = append(l, m.name)
-		}
-		names := l[len(l)-1]
-		if n := len(l) - 1; n > 0 {
-			names = strings.Join(l[:n], ", ") + " and " + names
-		}
-		return "", refuse("of %s, GPUs have run %s only, and the engine does not start with this one: the CPU images run it", s.arch, names)
-	}
 	about := fmt.Sprintf("TIE's op runtime (gpu/bm/runtime/ops/families/%s)", e.Programs)
-	q35 := s.arch == "qwen35" || s.arch == "qwen35moe"
-	b27 := false // the 27B's shape: not on every card, nor in both modes on each
-	if q35 {
-		why := ""
-		if s.mtp != 0 {
-			why = "it has an MTP block"
-		} else if s.kvHeads > 0 && s.heads > 0 && bits.OnesCount64(uint64(s.heads/s.kvHeads)) > 1 {
-			why = fmt.Sprintf("it has %d query heads to %d KV heads", s.heads, s.kvHeads)
-		}
-		b27 = why != "" && s.arch == "qwen35" && s.heads == 6*s.kvHeads
-		if b27 && s.tensor["blk.0.ssm_alpha.weight"] == "F32" {
-			b27, why = false, "a 27B file with F32 ssm_alpha"
-		}
-		if b27 {
-			about += "; this file starts in fast mode on an NVIDIA A10G, L4 or L40S, in exact mode on an L40S only"
-		} else if why == "" {
-			about += ", or upstream's bare-metal Qwen3.5 engine for a file that program does not serve (gpu/README.md)"
-		} else {
-			return "", refuse("a Qwen3.5 file of this kind (%s) has not run on a GPU yet, so the engine does not start with it "+
-				"(but with TIE_FAST=t, for a test): the CPU images run it", why)
-		}
+	// (a Qwen3.5 file that this program doesn't serve has the other engine; one with six query heads a KV head or an MTP block has this one alone)
+	upstream := (s.arch == "qwen35" || s.arch == "qwen35moe") && s.mtp == 0 && s.heads != 6*s.kvHeads
+	if upstream {
+		about += ", or upstream's bare-metal Qwen3.5 engine for a file that program does not serve (gpu/README.md)"
 	}
 	var bad []string
 	for _, t := range s.types {
@@ -206,7 +213,7 @@ func (s *shape) gpuCheck() (string, error) {
 	if len(bad) > 0 {
 		return "", refuse("the GPU engine for %s does not read tensors of type %s (it reads %s)", s.arch, strings.Join(bad, ", "), strings.Join(e.Types, ", "))
 	}
-	if b27 || !q35 { // those have the other engine
+	if !upstream {
 		if why := s.tensors(e); why != "" {
 			return "", refuse("%s: the CPU images run it", why)
 		}
@@ -231,50 +238,25 @@ func (s *shape) gpuCheck() (string, error) {
 			return "", refuse("the GPU kernels read rows of a multiple of %d values, this model's have %d: the CPU images run it", step, s.dim)
 		}
 	}
+	for _, f := range families {
+		if err := s.startsIn(f, what); err != nil {
+			return "", err
+		}
+	}
 	return about, nil
 }
 
-func (s *shape) onlyTypes(types ...string) bool {
-	return !slices.ContainsFunc(s.types, func(t string) bool { return !slices.Contains(types, t) })
+// says is on which cards of the container for NVIDIA's the engine starts with this file, for the person who builds it.
+func (s *shape) says() string {
+	return "this file starts " + s.file().Says(cards.Start, cardsOf[GPULinux]...)
 }
 
-// volta is what the container does with this file on a V100, whose kernels are fewer. The
-// engine decides when it starts; this says it at the build.
-func (s *shape) volta() string {
-	switch {
-	case s.arch != "qwen3" && s.arch != "llama" || !s.onlyTypes("F32", "Q4_K", "Q6_K") || s.headDim != 128:
-		return "does not start (its kernels run Q4_K_M files of Qwen3, and of Llama and Mistral in fast mode)"
-	case s.arch == "qwen3":
-		return "fast and exact mode"
+// spark is what the container for ARM64 does with this file on a DGX Spark.
+func (s *shape) spark() string {
+	if says := s.file().Says(cards.Start, cards.Spark); says != "" {
+		return "this file starts " + says + " (where a kernel is newer than the run that showed it, the engine says so and does not start)"
 	}
-	return "fast mode only"
-}
-
-// blackwell is the same for a Blackwell card.
-func (s *shape) blackwell() string {
-	switch {
-	case s.arch == "gemma4" && s.dim == 2816 && s.onlyTypes("F32", "Q4_K", "Q5_1", "Q8_0"):
-		return "fast and exact mode, on an RTX PRO 4500 alone"
-	case s.arch == "qwen4exp" && slices.Contains(s.types, "IQ4_XS") && s.onlyTypes("F32", "F16", "BF16", "IQ4_XS", "Q4_K", "Q5_K", "Q6_K", "Q8_0"):
-		return "fast and exact mode, on an RTX PRO 4500 alone"
-	case s.arch == "qwen35moe" && s.onlyTypes("F32", "Q4_K", "Q6_K"):
-		return "fast mode, on an RTX PRO 4500 exact mode too"
-	case s.arch == "qwen35moe" && s.onlyTypes("F32", "Q4_K", "Q5_K", "Q6_K", "Q8_0"):
-		return "fast and exact mode, on an RTX PRO 4500 alone"
-	case s.arch == "qwen35" && slices.Contains(s.types, "Q4_K") && s.onlyTypes("F32", "Q4_K", "Q5_K", "Q6_K", "Q8_0"):
-		return "fast and exact mode" // Unsloth's Q4_K_M has the recurrent layers' matrices in Q5_K and Q8_0
-	case s.arch != "qwen3" && s.arch != "qwen35" || !s.onlyTypes("F32", "Q4_K", "Q6_K"):
-		return "not tried (Q4_K_M files of Qwen3 and Qwen3.5 are, the UD-Q4_K_M files of Gemma 4 26B-A4B and Qwen3.6-35B-A3B, and the UD-IQ4_XS file of Qwen4-35B-A3B)"
-	}
-	return "fast and exact mode"
-}
-
-// only names the cards that a model is kept to, or is "".
-func (s *shape) only() string {
-	if s.arch == "muse-glimmer" {
-		return "Muse Glimmer starts on an A10G, an L4 or an L40S, the cards that have run it: any other GPU refuses it"
-	}
-	return ""
+	return fmt.Sprintf("this file does not start on %s: none has run one of its kind with this engine's programs (the CPU images run it)", cards.Spark)
 }
 
 // gpuContainer writes the image's archive and gives its line for the summary.
@@ -296,7 +278,7 @@ func (b *Build) gpuContainer(out, weights, sha string, size int64, side *modelcr
 	if err != nil {
 		return "", err
 	}
-	files := []layerFile{{name: "model.gguf", path: weights, size: size, mode: 0o555}}
+	files := []layerFile{{name: "model.gguf", path: weights, size: size, mode: 0o555, sum: sha}}
 	if b.PLE != "" {
 		st, err := os.Stat(b.PLE)
 		if err != nil {
@@ -308,7 +290,7 @@ func (b *Build) gpuContainer(out, weights, sha string, size int64, side *modelcr
 		}
 		pleSize := st.Size()
 		m.Get("model").(*Object).Set("ple", (&Object{}).Set("file", filepath.Base(b.PLE)).Set("sha256", pleSHA).Set("bytes", pleSize))
-		files = append(files, layerFile{name: "ple.gguf", path: b.PLE, size: pleSize, mode: 0o555})
+		files = append(files, layerFile{name: "ple.gguf", path: b.PLE, size: pleSize, mode: 0o555, sum: pleSHA})
 	}
 	files = append(files, layerFile{name: "model.gguf" + modelcrc.Suffix, b: side.Marshal(), mode: 0o555})
 
@@ -337,19 +319,23 @@ func (b *Build) gpuContainer(out, weights, sha string, size int64, side *modelcr
 
 	tag := "gpu-" + GPULinux + "-" + b.Name + "-v" + parts.tag()
 	c := b.config("server", tag, sha, size, digestOf(text), parts)
-	port := env("HTTP_PORT", "8080")
-	c["Env"] = append([]string{c["Env"].([]string)[0]}, "LISTEN=:"+port, "ENGINE_PATH=/tie-gpu", "ENGINE_DEFAULT_MODE=fast", "MODEL_PATH=/model/model.gguf",
-		"MODEL_NAME="+b.Name, "CTX_LEN=auto", "SLOTS=auto", "WORKERS=1")
+	port := setting("TIE_HTTP_PORT", "8080")
+	c["Env"] = append([]string{c["Env"].([]string)[0]}, "TIE_LISTEN=:"+port, "TIE_ENGINE_PATH=/tie-gpu", "TIE_ENGINE_DEFAULT_MODE=fast", "TIE_MODEL_PATH=/model/model.gguf",
+		"TIE_MODEL_NAME="+b.Name, "TIE_CTX_LEN=auto", "TIE_SLOTS=auto", "TIE_WORKERS=1")
 	if b.PLE != "" {
-		c["Env"] = append(c["Env"].([]string), "PLE_PATH=/model/ple.gguf")
+		c["Env"] = append(c["Env"].([]string), "TIE_PLE_PATH=/model/ple.gguf")
 	}
 	c["ExposedPorts"] = map[string]any{port + "/tcp": struct{}{}}
 	// this image's labels are its own (scripts/gpu/container.sh), under this project's prefix
 	labels := c["Labels"].(map[string]string)
 	delete(labels, b.names.labels+".build.attest")
+	for _, m := range all {
+		delete(labels, b.names.labels+".build."+m.Name)
+	}
 	delete(labels, b.names.labels+".build.run")
 	labels["org.opencontainers.image.title"] = "tie-gpu"
-	for k, v := range map[string]string{"form": "gpu-container-linux", "gpu-family": GPULinux, "program-sha256": program.SHA256, "model-sha256": sha} {
+	for k, v := range map[string]string{"form": "gpu-container-linux", "gpu-family": GPULinux, "program-sha256": program.SHA256, "model-sha256": sha,
+		"steering": map[bool]string{true: "1", false: "0"}[b.Steering]} {
 		labels["io.github.jpr5.tie."+k] = v
 	}
 	p.config = c
@@ -360,16 +346,12 @@ func (b *Build) gpuContainer(out, weights, sha string, size int64, side *modelcr
 	if !tagName.MatchString(tag) {
 		return "", refuse("%s is no tag", tag)
 	}
-	ref := env("REGISTRY", "localhost") + "/" + env("IMAGE_NAME", b.Name) + ":" + tag
+	ref := setting("TIE_REGISTRY", "localhost") + "/" + setting("TIE_IMAGE_NAME", b.Name) + ":" + tag
 	file := filepath.Join(out, b.Name+"-gpu-"+GPULinux+".oci.tar")
 	b.Say("# writing %s", file)
 	if err := img.writeArchive(file, ref, tag, parts.Created, when); err != nil {
 		return "", err
 	}
-	b.Say("# on a V100 (NVIDIA's driver 580): %s", s.volta())
-	b.Say("# on an RTX PRO 4500 or 6000 Blackwell: %s", s.blackwell())
-	if s.only() != "" {
-		b.Say("# %s", s.only())
-	}
+	b.Say("# %s", s.says())
 	return fmt.Sprintf("  GPU container (%s): %s (docker load -i; tag %s)", GPULinux, file, ref), nil
 }

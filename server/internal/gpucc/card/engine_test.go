@@ -10,13 +10,16 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 
 	"llm-asm/server/internal/gpucc"
+	"llm-asm/server/internal/gpucc/gpucctest"
 	"llm-asm/server/internal/gpucc/worker"
 )
 
@@ -124,8 +127,18 @@ func chain(d *driver, desc uint64) (slots [][]byte) {
 	}
 }
 
-// release does what the last launch of a chain does at its end.
+// release does what the last launch of a chain does at its end, and for each one what gpucctest.Written says.
 func release(d *driver, slots [][]byte) {
+	for _, s := range slots {
+		gpucctest.Written(s[v5:], func(va uint64, n int) []byte {
+			for _, m := range d.maps {
+				if all := uint64(len(m.o.mem)); va >= m.va && va-m.va < all && uint64(n) <= all-(va-m.va) {
+					return m.o.mem[va-m.va:][:n]
+				}
+			}
+			return nil
+		})
+	}
 	q := slots[len(slots)-1][v5:]
 	w, _ := d.at(uint64(g32(q, 60))|uint64(q[64])<<32, 8)
 	copy(w, q[68:76])
@@ -142,7 +155,12 @@ type run struct {
 
 // engine runs the program with args on a card of the model's.
 func engine(t *testing.T, bell bool, prepare func(*run), args ...string) *run {
-	prog := built(t, "build/gpu/ops_sm120/tieops")
+	return program(t, "build/gpu/ops_sm120/tieops", bell, prepare, args...)
+}
+
+// program does it with a program of one's own.
+func program(t *testing.T, path string, bell bool, prepare func(*run), args ...string) *run {
+	prog := built(t, path)
 	r := &run{d: fake(t, bell)}
 	was, wasOK, wasLong := takeCard, ok, LaunchPatience
 	takeCard, LaunchPatience = func() (int, error) { return -1, nil }, 5*time.Second
@@ -198,6 +216,9 @@ func ids(t *testing.T, s string) string {
 }
 
 func tokens(out string) string {
+	if strings.Contains(out, "AGAIN ") { // a line for each prompt, and how long it took, which is another's
+		return strings.Join(strings.Split(regexp.MustCompile(`again: read \d+ tokens us \d+\n`).ReplaceAllString(out[strings.Index(out, "AGAIN "):], ""), "\n"), " ")
+	}
 	_, s, _ := strings.Cut(out, "GEN_TOKENS:")
 	s, _, _ = strings.Cut(s, "\n")
 	return s
@@ -211,93 +232,115 @@ func TestSameMemory(t *testing.T) {
 	for _, c := range []struct {
 		model string
 		args  []string // of the engine's harness (gpu/bm/linux/main.asm)
+		env   string   // settings, a space between two
 	}{
-		{"synth-g4-mix", []string{"ids", ids(t, "1 5 9 200 77"), "12"}},
-		{"synth-g4-mix", []string{"ids", ids(t, long), "6"}},
-		{"synth-u3-q6k", []string{"ids", ids(t, "3 1 4 1 5"), "4"}},
-		{"synth-q3-q4km", []string{"ids", ids(t, "3 1 4 1 5"), "6"}},
+		{"synth-g4-mix", []string{"ids", ids(t, "1 5 9 200 77"), "12"}, ""},
+		{"synth-g4-mix", []string{"ids", ids(t, long), "6"}, ""},
+		{"synth-u3-q6k", []string{"ids", ids(t, "3 1 4 1 5"), "4"}, ""},
+		{"synth-q3-q4km", []string{"ids", ids(t, "3 1 4 1 5"), "6"}, ""},
 		// prompts between tokens, and more tokens than the queues are long
-		{"synth-g4-mix", []string{"bench", "250", "150", "5"}},
-		{"synth-q3-q4km", []string{"bench", "30", "20", "3"}},
+		{"synth-g4-mix", []string{"bench", "250", "150", "5"}, ""},
+		{"synth-q3-q4km", []string{"bench", "30", "20", "3"}, ""},
+		// what else the CPU writes for a pass: a position's angles, a new sequence's zeros, a prompt that goes on from one before it, and
+		// Qwen4's rows of a table that stays in the computer's memory.  (Blackwell's kernels run no other family that differs in this)
+		{"synth-q35-g4", []string{"ids", ids(t, "1 5 9 200 77"), "12"}, ""},
+		{"synth-q35-g4", []string{"ids", ids(t, long), "6"}, "TIE_EXACT=1"},
+		{"synth-q35-g4", []string{"score", ids(t, "1 5 9 200 77 3 1 4 1"), "3", "1", "1"}, "TIE_DUMP_LOGITS=/dev/null"},
+		{"synth-q35moe-f4", []string{"ids", ids(t, long), "8"}, ""},
+		{"synth-ll-g4", []string{"again", ids(t, long), "5", ids(t, long+" 8 9 10"), "5"}, ""},
+		{"qwen4-ud", []string{"ids", ids(t, "1 5 9 200 77 3 1 4 1"), "8"}, "TIE_EXACT=t TIE_LANES=0"}, // (rows under test have lanes, but not here)
 	} {
-		model := built(t, "build/gguf/"+c.model+".gguf")
-		args := append([]string{model}, c.args...)
-		cmd := exec.Command(rec, args...)
-		cmd.Dir, cmd.Env = t.TempDir(), append(os.Environ(), "TIE_CHUNK=200")
-		want, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("today's engine: %v\n%s", err, want)
-		}
-		b, err := os.ReadFile(cmd.Dir + "/trace.bin")
-		if err != nil {
-			t.Fatal(err)
-		}
-		tr, submits, launches, bad := &trace{t: t, b: b}, 0, 0, 0
-		differ := func(format string, a ...any) {
-			if bad++; bad < 10 {
-				t.Errorf("%s, submit %d: "+format, append([]any{c.model, submits}, a...)...)
+		t.Run(c.model+" "+c.args[0]+" "+c.env, func(t *testing.T) {
+			for _, e := range strings.Fields(c.env) {
+				name, value, _ := strings.Cut(e, "=")
+				t.Setenv(name, value)
 			}
-		}
-		var push, secret []byte
-		r := engine(t, true, func(r *run) {
-			r.d.compute = func(pb []byte) { push = append(push[:0], pb...) }
-			r.d.launch = func(desc uint64) {
-				submits++
-				if !tr.next() {
-					t.Fatal("more launches than today's engine makes")
+			if _, err := os.Stat(filepath.Join(top, "build/gguf", c.model+".gguf.ple")); err == nil {
+				t.Setenv("TIE_PLE_PATH", built(t, "build/gguf/"+c.model+".gguf.ple"))
+			}
+			model := built(t, "build/gguf/"+c.model+".gguf")
+			args := append([]string{model}, c.args...)
+			cmd := exec.Command(rec, args...)
+			cmd.Dir, cmd.Env = t.TempDir(), append(os.Environ(), "TIE_CHUNK=200")
+			want, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("today's engine: %v\n%s", err, want)
+			}
+			b, err := os.ReadFile(cmd.Dir + "/trace.bin")
+			if err != nil {
+				t.Fatal(err)
+			}
+			tr, submits, launches, bad := &trace{t: t, b: b}, 0, 0, 0
+			differ := func(format string, a ...any) {
+				if bad++; bad < 10 {
+					t.Errorf("%s, submit %d: "+format, append([]any{c.model, submits}, a...)...)
 				}
-				if !bytes.Equal(push, tr.push) {
-					differ("the pushbuffer is % x, not % x", push, tr.push)
-				}
-				slots := chain(r.d, desc)
-				launches += len(slots)
-				if len(slots) != len(tr.run) || desc-v5 != tr.run[0].va {
-					differ("%d launches at %#x, not %d at %#x", len(slots), desc-v5, len(tr.run), tr.run[0].va)
-					return
-				}
-				for i, s := range slots {
-					if !bytes.Equal(s[:v5], tr.run[i].slot) {
-						differ("launch %d differs from today's", i)
+			}
+			var push, secret []byte
+			r := engine(t, true, func(r *run) {
+				r.d.compute = func(pb []byte) { push = append(push[:0], pb...) }
+				r.d.launch = func(desc uint64) {
+					submits++
+					if !tr.next() {
+						t.Fatal("more launches than today's engine makes")
 					}
-					if h := r.b.Host(tr.run[i].va, slotN); h == nil || !bytes.Equal(s, h) {
-						differ("launch %d is not what the engine wrote", i)
+					if !bytes.Equal(push, tr.push) {
+						differ("the pushbuffer is % x, not % x", push, tr.push)
 					}
-				}
-				for i, a := range tr.mem {
-					if i < 3 {
-						continue // staging; semaphores and pushbuffers; the slots
+					slots := chain(r.d, desc)
+					launches += len(slots)
+					if len(slots) != len(tr.run) || desc-v5 != tr.run[0].va {
+						differ("%d launches at %#x, not %d at %#x", len(slots), desc-v5, len(tr.run), tr.run[0].va)
+						return
 					}
-					got, _ := r.d.at(a.va, len(a.b))
-					if !bytes.Equal(got, a.b) {
-						at := 0
-						for got[at] == a.b[at] {
-							at++
+					for i, s := range slots {
+						if !bytes.Equal(s[:v5], tr.run[i].slot) {
+							at := 0
+							for s[at] == tr.run[i].slot[at] {
+								at++
+							}
+							differ("launch %d differs from today's, at %#x: % x, not % x", i, at, s[at&^3:][:8], tr.run[i].slot[at&^3:][:8])
 						}
-						differ("allocation %d, %#x, %d bytes, differs from byte %d on", i, a.va, len(a.b), at)
+						if h := r.b.Host(tr.run[i].va, slotN); h == nil || !bytes.Equal(s, h) {
+							differ("launch %d is not what the engine wrote", i)
+						}
 					}
-					if secret == nil && len(a.b) > 1<<20 && !bytes.Equal(a.b[4096:4128], make([]byte, 32)) {
-						secret = bytes.Clone(a.b[4096:4128])
+					for i, a := range tr.mem {
+						if i < 3 {
+							continue // staging; semaphores and pushbuffers; the slots
+						}
+						got, _ := r.d.at(a.va, len(a.b))
+						if !bytes.Equal(got, a.b) {
+							at := 0
+							for got[at] == a.b[at] {
+								at++
+							}
+							differ("allocation %d, %#x, %d bytes, differs from byte %d on", i, a.va, len(a.b), at)
+						}
+						if secret == nil && len(a.b) > 1<<20 && !bytes.Equal(a.b[4096:4128], make([]byte, 32)) {
+							secret = bytes.Clone(a.b[4096:4128])
+						}
 					}
+					release(r.d, slots)
 				}
-				release(r.d, slots)
+			}, args...)
+			if r.err != nil || r.ended != nil {
+				t.Fatalf("%s: %v, %v\n%s", c.model, r.err, r.ended, r.out)
 			}
-		}, args...)
-		if r.err != nil || r.ended != nil {
-			t.Fatalf("%s: %v, %v\n%s", c.model, r.err, r.ended, r.out)
-		}
-		if tr.next() {
-			t.Errorf("%s: today's engine makes more launches", c.model)
-		}
-		if (tokens(r.out) == "") != (c.args[0] == "bench") || tokens(r.out) != tokens(string(want)) {
-			t.Errorf("%s: tokens %q, today's %q", c.model, tokens(r.out), tokens(string(want)))
-		}
-		if r.c.short == 0 {
-			t.Errorf("%s: no token went the short way", c.model)
-		}
-		if secret == nil || bytes.Contains(r.c.p.m, secret) {
-			t.Errorf("%s: weights in the clear in shared memory, or none seen", c.model)
-		}
-		t.Logf("%s %s: %d submits, %d launches, %d allocations the same; %d tokens the short way", c.model, c.args[0], submits, launches, len(tr.mem)-3, r.c.short)
+			if tr.next() {
+				t.Errorf("%s: today's engine makes more launches", c.model)
+			}
+			if (tokens(r.out) == "") == (c.args[0] == "ids" || c.args[0] == "again") || tokens(r.out) != tokens(string(want)) {
+				t.Errorf("%s: tokens %q, today's %q", c.model, tokens(r.out), tokens(string(want)))
+			}
+			if r.c.short == 0 {
+				t.Errorf("%s: no token went the short way", c.model)
+			}
+			if secret == nil || bytes.Contains(r.c.p.m, secret) {
+				t.Errorf("%s: weights in the clear in shared memory, or none seen", c.model)
+			}
+			t.Logf("%d submits, %d launches, %d allocations the same; %d tokens the short way", submits, launches, len(tr.mem)-3, r.c.short)
+		})
 	}
 }
 
@@ -330,6 +373,71 @@ func TestTokens(t *testing.T) {
 		}
 		if got := tokens(r.out); got != strings.Join(want[len(want)-40:], ",") {
 			t.Errorf("bell %v: tokens %s, the card chose %s", bell, got, want)
+		}
+	}
+}
+
+// TestTokensOfSeveral: two requests that share the model's passes (TIE_SLOTS) have the tokens that each of them has alone.  The card chooses
+// each one by what it finds in the request's own part of the state block: the last row's position, and the token when it is one that the
+// card gave (400 and up; a prompt's first id is there or isn't, by how it is read).
+func TestTokensOfSeveral(t *testing.T) {
+	const pass, block, head, last, out = 0x400, 192, 96, 32, 8 // (runtime/ops/slots.inc SL_STATE, SL_BLOCK, SL_HEAD; ops.inc HEAD_STATE; the token)
+	model := built(t, "build/gguf/synth-g4-mix.gguf")
+	t.Setenv("TIE_EXACT", "t")
+	files := []string{ids(t, "1 5 9 200 77 3"), ids(t, "7 21 300 42 5 6 8")}
+	first := []string{"3", "4"} // ids of its prompt, the rest are read as written ones
+	told := func(who ...int) map[int][]string {
+		args := []string{model, "slots"}
+		for _, q := range who {
+			args = append(args, "0", first[q], files[q])
+		}
+		r := engine(t, true, func(r *run) {
+			r.d.launch = func(desc uint64) {
+				slots := chain(r.d, desc)
+				for _, h := range r.d.maps {
+					if len(h.o.mem) != 16384 || h.va < engineVA || h.o.shared || r.b.Host(h.va, 96) == nil {
+						continue
+					}
+					choose := func(at, row int) {
+						tok, pos := binary.LittleEndian.Uint32(h.o.mem[row:]), binary.LittleEndian.Uint32(h.o.mem[row+4:])
+						pos += binary.LittleEndian.Uint32(h.o.mem[row+16:]) - 1 // (the first row's, and how many)
+						if tok < 400 {
+							tok = 0
+						}
+						p32(h.o.mem, at+out, 400+(tok*7+pos*13)%500)
+					}
+					choose(0, last)
+					for k := range 16 {
+						choose(pass+block*k+head, pass+block*k)
+					}
+				}
+				release(r.d, slots)
+			}
+		}, args...)
+		if r.err != nil || r.ended != nil {
+			t.Fatalf("%v, %v\n%s", r.err, r.ended, r.out)
+		}
+		n := regexp.MustCompile(`slots: (\d+) passes, (\d+) tokens written`).FindStringSubmatch(r.out)
+		if n == nil {
+			t.Fatalf("no passes counted:\n%s", r.out)
+		}
+		passes, _ := strconv.Atoi(n[1])
+		wrote, _ := strconv.Atoi(n[2])
+		if (wrote > passes) != (len(who) > 1) {
+			t.Errorf("%d requests: %d passes, %d tokens written\n%s", len(who), passes, wrote, r.out)
+		}
+		said := map[int][]string{}
+		for _, m := range regexp.MustCompile(`(?m)^SLOT (\d+) (\d+ \d+)$`).FindAllStringSubmatch(r.out, -1) {
+			q := who[int(m[1][0]-'0')]
+			said[q] = append(said[q], m[2])
+		}
+		return said
+	}
+	both := told(0, 1)
+	for q := range files {
+		alone := told(q)[q]
+		if len(alone) != 4 || strings.Join(both[q], ", ") != strings.Join(alone, ", ") {
+			t.Errorf("request %d beside another one: %q, alone: %q", q, both[q], alone)
 		}
 	}
 }
@@ -470,7 +578,7 @@ func TestForgedAnswer(t *testing.T) {
 	}
 	rings, held := ring, 0
 	forge := func() {
-		for i := 0; i < 64; i++ {
+		for i := 0; i < 3*64; i++ { // every channel's
 			copy(c.p.m[oDone+4*i:][:4], c.p.m[oNotes+4*i:])
 		}
 	}
@@ -518,6 +626,29 @@ func TestForgedAnswer(t *testing.T) {
 	}
 }
 
+// TestAnswersApart: two channels that count their answers for themselves don't take each other's for their own, however long
+// they go on. A model of some 400 MB on its way in used to be enough: the card had answered, and the other's number stood there.
+func TestAnswersApart(t *testing.T) {
+	fake(t, true)
+	was := takeCard
+	takeCard = func() (int, error) { return -1, nil }
+	defer func() { takeCard = was }()
+	c, err := Open(t.Logf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	va, err := c.Alloc(8192)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 1100; i++ { // the message channel asks the other for an answer now and then: every distance between the two counts
+		if err := c.Copy(va+4096, va, 4096); err != nil {
+			t.Fatalf("after %d copies: %v", i, err)
+		}
+	}
+}
+
 // TestOldAnswer: what comes out is not older than what went in, though the host says so.
 func TestOldAnswer(t *testing.T) {
 	if raced {
@@ -542,7 +673,7 @@ func TestOldAnswer(t *testing.T) {
 			rings(r, token)
 			return
 		}
-		for i := 0; i < 64; i++ {
+		for i := 0; i < 3*64; i++ { // every channel's
 			copy(c.p.m[oDone+4*i:][:4], c.p.m[oNotes+4*i:])
 		}
 		go func() {
@@ -627,6 +758,18 @@ func TestCopies(t *testing.T) {
 	}
 	if changes < 2 {
 		t.Errorf("new keys %d times", changes)
+	}
+}
+
+// TestOneGPU: with a second one in the machine nothing would say which of them the proof's report is from.
+func TestOneGPU(t *testing.T) {
+	d := fake(t, true)
+	d.two = true
+	was := takeCard
+	takeCard = func() (int, error) { return -1, nil }
+	defer func() { takeCard = was }()
+	if _, err := Open(t.Logf); err == nil || !strings.Contains(err.Error(), "2 NVIDIA GPUs") {
+		t.Error(err)
 	}
 }
 

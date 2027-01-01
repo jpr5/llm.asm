@@ -100,9 +100,10 @@ def gemm(k, nl, M, K, B, n, add):
     same = bool((out[:, M:] == y0[:, M:]).all())
     if n:                                                   # (B <= 128: a tile's last CTA writes Y, the others FX, as k_kq_fixup reads it)
         part, tiles, steps = np.frombuffer(mem.read(fx, n * 128 * 64 * 4), np.float32).reshape(n, 128, 64), M // 64, K // 64
+        rest = tiles % n                                    # (n tiles at a time are whole ones, one a CTA; the n share the rest)
         for c in range(n):
-            if (c + 1) * tiles * steps // n % steps:
-                t = ((c + 1) * tiles * steps // n) // steps
+            if (c + 1) * rest * steps // n % steps:
+                t = tiles - rest + ((c + 1) * rest * steps // n) // steps
                 out[:, 64 * t:64 * t + 64] += part[c, :B]
     return judge("%s, %d tokens, %d x %d%s%s" % ("IQ4_NL" if nl else "IQ4_XS", B, M, K, ", split" * bool(n), ", added" * add), out[:, :M],
                  x[:B] @ w.T + add * y0[:, :M], np.abs(x[:B]) @ np.abs(w.T) + 1) and same
@@ -128,7 +129,7 @@ def main():
     ok = static(code, syms, files)
     for nl in (0, 1):
         ok &= mv(k, nl, 5, 256, 0) & mv(k, nl, 3, 2560, 1) & mv(k, nl, 2, 1280, 0)
-        ok &= gemm(k, nl, 64, 256, 3, 0, 1) & gemm(k, nl, 128, 512, 130, 0, 0) & gemm(k, nl, 64, 768, 20, 2, 0) & gemm(k, nl, 256, 256, 3, 16, 0) & gemm(k, nl, 192, 512, 20, 5, 1)
+        ok &= gemm(k, nl, 64, 256, 3, 0, 1) & gemm(k, nl, 64, 256, 130, 0, 1) & gemm(k, nl, 128, 512, 130, 0, 0) & gemm(k, nl, 64, 768, 20, 2, 0) & gemm(k, nl, 256, 256, 3, 16, 0) & gemm(k, nl, 192, 512, 20, 5, 1) & gemm(k, nl, 256, 256, 20, 3, 0) & gemm(k, nl, 320, 256, 20, 2, 1)
     sys.exit(0 if ok else 1)
 
 

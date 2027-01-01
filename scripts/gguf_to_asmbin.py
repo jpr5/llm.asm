@@ -45,7 +45,6 @@ version 3 layout of Qwen3.5 holds Q8_0 only; both engines run such a file
 from the GGUF, its Q4_K matrices as Q4_K). rows_for() still gives any tensor's engine rows,
 and dequant() the float weights the engine computes with (scripts/gguf_ref.py).
 """
-import contextlib
 import math
 import os
 import re
@@ -54,20 +53,28 @@ import sys
 
 import numpy as np
 
+from atomic_output import atomic_output
+
 MAGIC = b"ASML"
 HT_BITS, FIB_MULT = 19, 0x9E3779B97F4A7C15
 HT_SIZE, HT_MASK = 1 << HT_BITS, (1 << HT_BITS) - 1
+MAX_ITEMS = 1 << 24                     # of an array in the metadata, and of tensors and keys: each becomes an object of Python's
 MAX_SEQ_LEN = 4096                      # export_weights.py's default
 T_F32, T_F16, T_Q8_0, T_Q2_K, T_Q3_K, T_Q4_K, T_Q5_K, T_Q6_K, T_BF16 = 0, 1, 8, 10, 11, 12, 13, 14, 30
-T_Q4_0, T_Q5_0, T_Q5_1, T_IQ4_NL, T_IQ4_XS, T_IQ3_S = 2, 6, 7, 20, 23, 21
+T_Q4_0, T_Q4_1, T_Q5_0, T_Q5_1, T_IQ4_NL, T_IQ4_XS, T_IQ3_S, T_MXFP4, T_NVFP4, T_Q1_0, T_Q2_0 = 2, 3, 6, 7, 20, 23, 21, 39, 40, 41, 42
+T_IQ2_XXS, T_IQ2_XS, T_IQ3_XXS, T_IQ1_S, T_IQ2_S, T_IQ1_M = 16, 17, 18, 19, 22, 29
 # bytes of a block in the file and weights in it
 BLOCK = {T_F32: (4, 1), T_F16: (2, 1), T_BF16: (2, 1), T_Q8_0: (34, 32), T_Q2_K: (84, 256), T_Q3_K: (110, 256),
-         T_Q4_K: (144, 256), T_Q5_K: (176, 256), T_Q6_K: (210, 256), T_Q4_0: (18, 32), T_Q5_0: (22, 32),
-         T_Q5_1: (24, 32), T_IQ4_NL: (18, 32), T_IQ4_XS: (136, 256), T_IQ3_S: (110, 256)}
+         T_Q4_K: (144, 256), T_Q5_K: (176, 256), T_Q6_K: (210, 256), T_Q4_0: (18, 32), T_Q4_1: (20, 32), T_Q5_0: (22, 32),
+         T_Q5_1: (24, 32), T_IQ4_NL: (18, 32), T_IQ4_XS: (136, 256), T_IQ3_S: (110, 256),
+         T_MXFP4: (17, 32), T_NVFP4: (36, 64), T_Q1_0: (18, 128), T_Q2_0: (18, 64), T_IQ2_XXS: (66, 256), T_IQ2_XS: (74, 256),
+         T_IQ3_XXS: (98, 256), T_IQ1_S: (50, 256), T_IQ2_S: (82, 256), T_IQ1_M: (56, 256)}
 IQ4_VALUES = np.array([-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113], dtype=np.float32)
+MX_VALUES = np.array([0, 1, 2, 3, 4, 6, 8, 12, 0, -1, -2, -3, -4, -6, -8, -12], dtype=np.int8)     # (twice the format's)
 SRC_ROW = {t: (lambda K, b=b, n=n: K // n * b) for t, (b, n) in BLOCK.items()}
-TYPE_NAMES = {0: "F32", 1: "F16", 2: "Q4_0", 6: "Q5_0", 7: "Q5_1", 8: "Q8_0", 10: "Q2_K", 11: "Q3_K", 12: "Q4_K", 13: "Q5_K", 14: "Q6_K",
-              20: "IQ4_NL", 21: "IQ3_S", 23: "IQ4_XS", 30: "BF16"}
+TYPE_NAMES = {0: "F32", 1: "F16", 2: "Q4_0", 3: "Q4_1", 6: "Q5_0", 7: "Q5_1", 8: "Q8_0", 10: "Q2_K", 11: "Q3_K", 12: "Q4_K", 13: "Q5_K", 14: "Q6_K",
+              20: "IQ4_NL", 21: "IQ3_S", 23: "IQ4_XS", 30: "BF16", 39: "MXFP4", 40: "NVFP4", 41: "Q1_0", 42: "Q2_0",
+              16: "IQ2_XXS", 17: "IQ2_XS", 18: "IQ3_XXS", 19: "IQ1_S", 22: "IQ2_S", 29: "IQ1_M"}
 SCALARS = {0: "<B", 1: "<b", 2: "<H", 3: "<h", 4: "<I", 5: "<i", 6: "<f", 7: "<?", 10: "<Q", 11: "<q", 12: "<d"}
 TOK_NORMAL, TOK_CONTROL, TOK_USER, TOK_UNUSED = 1, 3, 4, 5
 # texts of the template tokens, in the order of the v3 header fields (the newline tokens in the BPE alphabet)
@@ -84,6 +91,8 @@ class GGUF:
         self.p = 4
         self.version = self.u("<I")
         n_tensors, n_kv = self.u("<Q"), self.u("<Q")
+        if max(n_tensors, n_kv) > MAX_ITEMS:
+            raise SystemExit("%d tensors and %d keys: not a model file" % (n_tensors, n_kv))
         self.kv = {}
         for _ in range(n_kv):
             key = self.string().decode()
@@ -95,17 +104,28 @@ class GGUF:
             name = self.string().decode()
             if name in self.tensors:
                 raise SystemExit("the tensor %r is there twice" % name)
-            dims = [self.u("<Q") for _ in range(self.u("<I"))]
+            rank = self.u("<I")
+            if rank > 4:
+                raise SystemExit("%s: %d dimensions" % (name, rank))
+            dims = [self.u("<Q") for _ in range(rank)]
             self.tensors[name] = (dims, self.u("<I"), self.u("<Q"))
         align = self.kv.get("general.alignment", 32)
+        if type(align) is not int or not 0 < align <= 1 << 20:
+            raise SystemExit("general.alignment is %r" % (align,))
         self.data = (self.p + align - 1) // align * align
         for name, (dims, t, off) in self.tensors.items():                   # a slice past the end is a short one, not an error
             size, n = BLOCK.get(t, (0, 1))
             if self.data + off + math.prod(dims) // n * size > len(self.m):
                 raise SystemExit("%s: the tensor lies outside the file" % name)
+        spans = sorted((off, off + math.prod(dims) // BLOCK[t][1] * BLOCK[t][0], name) for name, (dims, t, off) in self.tensors.items() if t in BLOCK)
+        for (_, end, one), (start, _, two) in zip(spans, spans[1:]):
+            if start < end:
+                raise SystemExit("the tensors %s and %s share bytes" % (one, two))
 
     def u(self, fmt):
         n = struct.calcsize(fmt)
+        if self.p + n > len(self.m):
+            raise SystemExit("the file ends inside its header")
         v = struct.unpack(fmt, bytes(self.m[self.p:self.p + n]))[0]
         self.p += n
         return v
@@ -123,7 +143,11 @@ class GGUF:
             return self.string()
         if t == 9:
             et, n = self.u("<I"), self.u("<Q")
+            if n > MAX_ITEMS or et == 9:
+                raise SystemExit("an array of %d items of type %d in the metadata" % (n, et))
             return [self.value(et) for _ in range(n)]
+        if t not in SCALARS:
+            raise SystemExit("a value of type %d in the metadata" % t)
         return self.u(SCALARS[t])
 
     def raw(self, name, nbytes):
@@ -169,6 +193,8 @@ def tokenizer_blob(g, vocab_size):
     tok_bytes = b"".join(raw)
     ht = np.zeros(HT_SIZE, dtype=np.dtype([("key", "<u8"), ("merged_id", "<u4"), ("rank", "<u4")]))
     ht["rank"] = 0xFFFFFFFF
+    if len(merges) >= HT_SIZE:            # (the search below ends at an empty slot)
+        raise SystemExit("%d merges, and the table has %d slots" % (len(merges), HT_SIZE))
     for rank, m in enumerate(merges):
         a, b = m.split(b" ")
         key = (ids[a] << 32) | ids[b]
@@ -214,6 +240,36 @@ def q4_0_rows(blk):
     n, nb, _ = blk.shape
     v = (np.concatenate([blk[:, :, 2:] & 15, blk[:, :, 2:] >> 4], axis=2).astype(np.int16) - 8).astype(np.int8)
     return np.concatenate([v.reshape(n, nb * 32).view(np.uint8), blk[:, :, :2].reshape(n, nb * 2)], axis=1)
+
+
+def few_ints(blk):
+    """[n, blocks, 18] GGUF Q2_0 or Q1_0 blocks (an fp16 d, 16 bytes of codes) -> the codes' 128 bits, from the low end"""
+    return np.unpackbits(blk[:, :, 2:], axis=2, bitorder="little").astype(np.int8)
+
+
+def q2_0_rows(blk):
+    """Weight d * (c - 1), c two bits -> Q8_0 rows with no arithmetic: q8 = c - 1, the block's own scale for each 32."""
+    n, nb, _ = blk.shape
+    b = few_ints(blk)
+    v = b[:, :, 0::2] + 2 * b[:, :, 1::2] - 1
+    return np.concatenate([v.reshape(n, nb * 64).astype(np.int8).view(np.uint8), blk[:, :, :2].repeat(2, axis=1).reshape(n, nb * 4)], axis=1)
+
+
+def q1_0_rows(blk):
+    """Weight d where the bit is set, else -d -> Q8_0 rows with no arithmetic: 1 or -1, the block's own scale for each 32."""
+    n, nb, _ = blk.shape
+    v = 2 * few_ints(blk) - 1
+    return np.concatenate([v.reshape(n, nb * 128).astype(np.int8).view(np.uint8), blk[:, :, :2].repeat(4, axis=1).reshape(n, nb * 8)], axis=1)
+
+
+def mxfp4_rows(blk):
+    """[n, K/32, 17] GGUF MXFP4 blocks (a byte e, 16 bytes of codes; weight 2^(e - 128) * MX_VALUES[c]) -> Q8_0 rows with
+    no arithmetic: q8 = the value, the scale an fp16; below the smallest one zeros, above the largest power an infinity."""
+    n, nb, _ = blk.shape
+    e = blk[:, :, 0].astype(np.int32)
+    d = np.where(e > 143, 0x7C00, np.where(e > 113, (e - 113) << 10, np.where(e > 103, 1 << np.clip(e - 104, 0, 9), 0))).astype("<u2")
+    v = MX_VALUES[np.concatenate([blk[:, :, 1:] & 15, blk[:, :, 1:] >> 4], axis=2)] * (e > 103)[..., None].astype(np.int8)
+    return np.concatenate([v.reshape(n, nb * 32).view(np.uint8), d[..., None].view(np.uint8).reshape(n, nb * 2)], axis=1)
 
 
 def q5_0_rows(blk):
@@ -300,6 +356,54 @@ def half(b):
     return b.copy().view("<f2").astype(np.float32)
 
 
+def iq_grid(name):
+    """a table of shared/iq_grids.inc: [rows, digits of a row]"""
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "shared", "iq_grids.inc")) as f:
+        part = f.read().split("IQ_TAB  %s\n" % name)[1].split("IQ_TAB")[0]
+    rows = np.array([int(x, 16) for x in re.findall(r"0x([0-9a-f]{4})", part)], np.uint32)
+    n = 4 if name == "IQ3_XXS" else 8
+    return (rows[:, None] >> (16 // n * np.arange(n, dtype=np.uint32))) & (3 if n == 8 else 15)
+
+
+def iq_rows(b, t):
+    """[n, blocks, bytes] of IQ1_S, IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS -> d, s [.., 32] and v [.., 32, 8]: a weight is
+    (d * (2 s + 1) / 8) * v, no product of which is rounded. 32 rows of 8 weights (IQ3_XXS: 64 of 4)."""
+    g = np.arange(32)
+    bits = lambda x, at, n: (x.astype(np.uint32) >> np.asarray(at, np.uint32)) & np.uint32((1 << n) - 1)       # noqa: E731
+    u = lambda lo, hi, f: b[:, :, lo:hi].copy().view(f)                                                         # noqa: E731
+    d = half(b[:, :, 0:2])
+    if t in (T_IQ1_S, T_IQ1_M):         # digits -1, 0, 1, all eight an eighth more, or less where the bit is set
+        if t == T_IQ1_S:                # rows' low bytes; for four rows three more bits each, the scale, the bit
+            h = u(34, 50, "<u2")[:, :, g // 4]
+            i, s_, less = b[:, :, 2:34] | bits(h, 3 * (g % 4), 3) << 8, bits(h, 12, 3), bits(h, 15, 1)
+        else:                           # low bytes; for each row three more bits and the bit; four times four scales of three bits
+            sc = u(48, 56, "<u2")       # and a digit of d
+            d = (bits(sc, 12, 4) << np.array([0, 4, 8, 12], np.uint32)).sum(axis=2).astype("<u2").view("<f2").astype(np.float32)[..., None]
+            h = bits(b[:, :, 32:48][:, :, g // 2], 4 * (g % 2), 4)
+            i, s_, less = b[:, :, 0:32] | (h & 7) << 8, bits(sc[:, :, g // 8], 3 * (g // 2 % 4), 3), h >> 3
+        return d, s_, 8 * (iq_grid("IQ1")[i].astype(np.int32) - 1) + 1 - 2 * less[..., None].astype(np.int32)
+    seven = lambda x: x | (np.bitwise_xor.reduce((x[..., None] >> np.arange(7, dtype=np.uint32)) & 1, axis=-1) << 7)       # noqa: E731
+    if t == T_IQ2_XXS:                  # for four rows their numbers, then four times seven signs and the scale
+        q = u(2, 66, "<u4")
+        i, x = b[:, :, 2:66].reshape(b.shape[:2] + (8, 8))[..., :4].reshape(b.shape[:2] + (32,)), q[:, :, 2 * (g // 4) + 1]
+        s_, neg = bits(x, 28, 4), seven(bits(x, 7 * (g % 4), 7))
+    elif t == T_IQ3_XXS:                # numbers of rows of four, then as IQ2_XXS
+        i, x = b[:, :, 2:66], u(66, 98, "<u4")[:, :, g // 4]
+        s_, neg = bits(x, 28, 4), seven(bits(x, 7 * (g % 4), 7))
+    elif t == T_IQ2_XS:                 # nine bits of number and seven signs; a scale for two rows
+        x = u(2, 66, "<u2")
+        i, neg, s_ = bits(x, 0, 9), seven(bits(x, 9, 7)), bits(b[:, :, 66:74][:, :, g // 4], 4 * (g // 2 % 2), 4)
+    else:                               # IQ2_S: low bytes, signs, two more bits of each number, a scale for two rows
+        i, neg = b[:, :, 2:34] | bits(b[:, :, 66:74][:, :, g // 4], 2 * (g % 4), 2) << 8, b[:, :, 34:66].astype(np.uint32)
+        s_ = bits(b[:, :, 74:82][:, :, g // 4], 4 * (g // 2 % 2), 4)
+    if t == T_IQ3_XXS:
+        k = np.array([8, 24, 40, 56, 72, 88, 104, 124])[iq_grid("IQ3_XXS")[i]]
+    else:
+        k = np.array([8, 25, 43, 0])[iq_grid(TYPE_NAMES[t])[i]]
+    k = k.reshape(b.shape[:2] + (32, 8)).astype(np.int32)
+    return d, s_, np.where((neg[..., None] >> np.arange(8, dtype=np.uint32)) & 1, -k, k)
+
+
 def float_rows(blk, t):
     """Blocks [n, row bytes] of a type the loader takes through float32 -> the weights [n, K] float32,
     by the loader's operations in the loader's order."""
@@ -319,6 +423,21 @@ def float_rows(blk, t):
         hi = (qh[..., None] >> np.arange(32, dtype=np.uint32)) & 1
         q = (np.concatenate([qs & 15, qs >> 4], axis=2) | (hi << 4)).astype(np.float32)
         return (q * d + m).astype(np.float32).reshape(n, nsb * 32)
+    if t == T_MXFP4:                    # 2^(e - 128) * k
+        e = b[:, :, 0].astype(np.uint32)
+        d = np.where(e < 2, 0x200000 << np.minimum(e, 1), (e - np.uint32(1)) << np.uint32(23)).astype(np.uint32).view(np.float32)
+        k = MX_VALUES[np.concatenate([b[:, :, 1:] & 15, b[:, :, 1:] >> 4], axis=2)].astype(np.float32)
+        return (d[..., None] * k).astype(np.float32).reshape(n, -1)
+    if t == T_NVFP4:                    # s * k, a scale s for 16 weights: half of an unsigned E4M3
+        x = b[:, :, :4] & np.uint8(127)
+        s_ = np.where(x > 7, ((x.astype(np.uint32) << np.uint32(20)) + np.uint32(0x3B800000)).view(np.float32), x * np.float32(2.0 ** -10))
+        s_ = np.where(x == 127, np.float32(0), s_).astype(np.float32)
+        q = b[:, :, 4:].reshape(n, nsb, 4, 8)
+        return (s_[..., None] * MX_VALUES[np.concatenate([q & 15, q >> 4], axis=3)].astype(np.float32)).astype(np.float32).reshape(n, -1)
+    if t == T_Q4_1:                     # q * d + m, q four bits, as Q5_1
+        qs = b[:, :, 4:20]
+        q = np.concatenate([qs & 15, qs >> 4], axis=2).astype(np.float32)
+        return (q * half(b[:, :, 0:2]) + half(b[:, :, 2:4])).astype(np.float32).reshape(n, nsb * 32)
     if t in (T_IQ4_NL, T_IQ4_XS):       # d * k[q]; (d * (scale - 32)) * k[q]
         d, at = half(b[:, :, 0:2]), 2 if t == T_IQ4_NL else 8
         qs = b[:, :, at:].reshape(n, nsb, -1, 16)       # 16 low nibbles, then the 16 high ones
@@ -338,6 +457,10 @@ def float_rows(blk, t):
         sc = np.stack([b[:, :, 106:110] & 15, b[:, :, 106:110] >> 4], axis=3).reshape(n, nsb, 8)
         d = half(b[:, :, 0:2]) * (2 * sc.astype(np.float32) + 1)
         return (d[..., None] * np.where(neg, -1, 1) * (2 * k.astype(np.float32) + 1)).astype(np.float32).reshape(n, -1)
+    if t in (T_IQ1_S, T_IQ1_M, T_IQ2_XXS, T_IQ2_XS, T_IQ2_S, T_IQ3_XXS):
+        d, s_, v = iq_rows(b, t)
+        dl = d * (2 * s_.astype(np.float32) + 1) * np.float32(0.125)
+        return (dl[..., None] * v.astype(np.float32)).astype(np.float32).reshape(n, -1)
     if t in (T_Q4_K, T_Q5_K):
         d, dmin = half(b[:, :, 0:2]), half(b[:, :, 2:4])
         sc, mn = k4_scales(b[:, :, 4:16])
@@ -393,7 +516,8 @@ def ints_q8_rows(v, dbits):
     return np.concatenate([q8.reshape(n, K).view(np.uint8), sc.view(np.uint8).reshape(n, K // 16)], axis=1)
 
 
-ROWS = {T_Q8_0: q8_rows, T_Q4_K: q4k_rows, T_Q6_K: q6k_rows, T_Q3_K: q3k_rows, T_Q4_0: q4_0_rows, T_Q5_0: q5_0_rows}
+ROWS = {T_Q8_0: q8_rows, T_Q4_K: q4k_rows, T_Q6_K: q6k_rows, T_Q3_K: q3k_rows, T_Q4_0: q4_0_rows, T_Q5_0: q5_0_rows, T_MXFP4: mxfp4_rows,
+        T_Q1_0: q1_0_rows, T_Q2_0: q2_0_rows}
 
 
 def rows_for(g, name, M, K, r0=0, r1=None, q4k_to_q8=False):
@@ -425,6 +549,8 @@ def file_weights(g, name, M, K, r0=0, r1=None):
         return dequant(q4_0_rows(blk.reshape(r1 - r0, -1, 18)), 0, K)
     if t == T_Q5_0:
         return dequant(q5_0_rows(blk.reshape(r1 - r0, -1, 22)), 0, K)
+    if t in (T_Q1_0, T_Q2_0):
+        return dequant(ROWS[t](blk.reshape(r1 - r0, -1, 18)), 0, K)
     if t in (T_Q6_K, T_Q3_K):
         v, d = (q6k_ints if t == T_Q6_K else q3k_ints)(blk.reshape(r1 - r0, -1, BLOCK[t][0]))
         return d.astype("<u2").view("<f2").astype(np.float32).repeat(256, axis=1) * v.astype(np.float32)
@@ -458,19 +584,12 @@ def f32_vec(g, name, n):
     return g.raw(name, 4 * n).tobytes()
 
 
-@contextlib.contextmanager
-def output(path):
-    """The file under another name until it is whole: a conversion that ends early leaves nothing at path, and one whose
-    path is a second name of the model file doesn't write into what it reads"""
-    tmp = "%s.%d.tmp" % (path, os.getpid())
-    try:
-        with open(tmp, "xb") as f:
-            yield f
-        os.replace(tmp, path)
-    except BaseException:
-        if os.path.exists(tmp):
-            os.unlink(tmp)
-        raise
+def whole(kv, *sizes):
+    """The file's sizes are whole numbers above zero that a header can hold, and its vocabulary has a type for each token"""
+    if not all(type(v) is int and 0 < v < 1 << 31 for v in sizes):
+        raise SystemExit("a size in the metadata is zero, too large or no whole number: %r" % (sizes,))
+    if len(kv["tokenizer.ggml.tokens"]) != len(kv["tokenizer.ggml.token_type"]):
+        raise SystemExit("%d tokens and %d types of them" % (len(kv["tokenizer.ggml.tokens"]), len(kv["tokenizer.ggml.token_type"])))
 
 
 def convert(g, out_path, widen=False):
@@ -490,6 +609,7 @@ def convert(g, out_path, widen=False):
     untied = "output.weight" in g.tensors      # Qwen3-8B and larger: Q8_0 rows after the final norm
     if untied and g.tensors["output.weight"][1] == T_Q4_K:
         raise SystemExit("output.weight is Q4_K: not supported for the LM head")
+    whole(kv, dim, hidden, n_layers, n_heads, n_kv, head_dim)
     mats = (("attn_q", n_heads * head_dim, dim), ("attn_k", n_kv * head_dim, dim), ("attn_v", n_kv * head_dim, dim),
             ("attn_output", dim, n_heads * head_dim), ("ffn_gate", hidden, dim), ("ffn_up", hidden, dim),
             ("ffn_down", dim, hidden))
@@ -534,7 +654,7 @@ def convert(g, out_path, widen=False):
         for r in range(0, M, step):
             f.write(rows_for(g, name, M, K, r, min(M, r + step), q4k_to_q8)[0].tobytes())
 
-    with output(out_path) as f:
+    with atomic_output(out_path) as f:
         def pad64():
             f.write(b"\0" * (-f.tell() % 64))
             return f.tell()
@@ -637,14 +757,15 @@ def convert_q35(g, out_path, widen=False):  # (widen: nothing to widen, every ma
     interval = kv["qwen35.full_attention_interval"]
     lin_h, lin_d = kv["qwen35.ssm.group_count"], kv["qwen35.ssm.state_size"]
     n_lk, conv_k, val = kv["qwen35.ssm.time_step_rank"], kv["qwen35.ssm.conv_kernel"], kv["qwen35.ssm.inner_size"]
-    if val != lin_h * lin_d or n_lk != lin_h or interval < 1:
+    whole(kv, dim, hidden, n_layers, n_heads, n_kv, head_dim, lin_h, lin_d, conv_k, interval)
+    if val != lin_h * lin_d or n_lk != lin_h:
         raise SystemExit("unsupported Gated DeltaNet shape")
     conv = 2 * n_lk * lin_d + val
     vocab = len(kv["tokenizer.ggml.tokens"])
     qd, kvd = n_heads * head_dim, n_kv * head_dim
     ids = specials(g)
 
-    with output(out_path) as f:
+    with atomic_output(out_path) as f:
         def pad64():
             f.write(b"\0" * (-f.tell() % 64))
             return f.tell()
@@ -752,5 +873,8 @@ if __name__ == "__main__":
     args = [a for a in sys.argv[1:] if a != "--widen"]
     if len(args) != 2:
         raise SystemExit(__doc__)
-    gg = GGUF(args[0])
-    info(gg) if args[1] == "--info" else convert(gg, args[1], widen="--widen" in sys.argv[1:])
+    try:
+        gg = GGUF(args[0])
+        info(gg) if args[1] == "--info" else convert(gg, args[1], widen="--widen" in sys.argv[1:])
+    except (LookupError, TypeError, ValueError, AttributeError, ArithmeticError, struct.error, MemoryError) as e:
+        raise SystemExit("%s: not a model that can be converted: %s: %s" % (args[0], type(e).__name__, str(e)[:300]))      # (somebody else made the file)

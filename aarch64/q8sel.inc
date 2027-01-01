@@ -345,6 +345,10 @@ matmul_q8_0_range:
         ldr     w9, [x16, :lo12:q8_wtype]
         cmp     w9, #3
         b.eq    q6_dispatch
+        .ifndef A64_PORTABLE
+        cmp     w9, #CR_C5
+        b.eq    cr5k_dispatch                   // Q5_K rows (cr.inc)
+        .endif
         b       q6m_dispatch                    // 4: q | k Q4_K + v Q6_K
 81:
         mov     w9, #0
@@ -411,11 +415,7 @@ matmul_q8_0_range:
         adrp    x16, q4kb_mm                    // i8mm on the q4il copy
         ldr     x16, [x16, :lo12:q4kb_mm]
         cbnz    x16, q4kb_range
-        adrp    x16, q8b_n                      // else sdot on the copy: 8 vectors
-        ldr     x16, [x16, :lo12:q8b_n]         // at a time from 4 on (q4kq8)
-        cmp     x16, #4
-        b.hs    q4kq8_range
-        b       q4kq_range
+        b       q4kq_range                      // else sdot on the copy
 96:
         cbnz    w9, 99f                         // Q8_0 in a model with Q4 matrices:
         adrp    x16, q8b_q4p                    // the pair copy of the inputs
@@ -432,12 +432,17 @@ matmul_q8_0_range:
         b.ne    98f
         adrp    x16, q8b_n
         ldr     x16, [x16, :lo12:q8b_n]
-        cmp     x16, #4
+        adrp    x17, q8b_q4p
+        ldr     x17, [x17, :lo12:q8b_q4p]
+        cbz     x17, 97f
+        cmp     x16, #2                         // (a few: q4cp)
         b.lo    98f
-        adrp    x16, q8b_q4p
-        ldr     x16, [x16, :lo12:q8b_q4p]
-        cbnz    x16, q4cm_range
-        b       q4ck_range
+        cmp     x16, #Q4CP_MOST
+        b.ls    q4cp_range
+        b       q4cm_range
+97:
+        cmp     x16, #4
+        b.hs    q4ck_range
 98:
         cbnz    x1, q8b_plain                   // other kernels: one vector at a time
         b       q8b_range                       // il8mmla
@@ -1261,13 +1266,28 @@ q8_numa_init:
 // q8_load_policy(x0 on): around a streaming load (loader.s). With the NUMA
 // copy on, the weights are allocated and first written under the interleave
 // policy (on = 1) and the default policy is restored afterwards (on = 0).
+// Returns the mask of nodes for on = 1 with the copy on, else 0, and x1 = 1
+// where the kernel refused (a container with Docker's default rights): the
+// loader then spreads the memory itself (spread.inc).
 // ----------------------------------------------------------------------------
         .global q8_load_policy
         .type q8_load_policy, %function
 q8_load_policy:
         adrp    x9, q8_numa_on
         ldr     x9, [x9, :lo12:q8_numa_on]
-        cbnz    x9, q8_mempolicy
+        cbz     x9, 1f
+        mov     x10, x0
+        mov     x11, x30
+        bl      q8_mempolicy
+        mov     x30, x11
+        cbz     x10, 1f
+        lsr     x1, x0, #63
+        adrp    x9, q8_numa_mask
+        ldr     x0, [x9, :lo12:q8_numa_mask]
+        ret
+1:
+        mov     x0, #0
+        mov     x1, #0
         ret
         .size q8_load_policy, . - q8_load_policy
 

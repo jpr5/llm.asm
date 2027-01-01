@@ -61,8 +61,10 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "..", "scripts"))
 sys.path.insert(0, HERE)
+sys.path.insert(0, os.path.join(HERE, "..", "..", "tests", "gate"))
 import arch_ref  # noqa: E402
 import gguf_to_asmbin as ga  # noqa: E402
+import refusal  # noqa: E402
 from gen_gguf import ARR, F32, I32, STR, T_F32, T_Q8_0, U32, b2u, kv, q8_tensor, s  # noqa: E402
 
 T_MXFP4 = 39
@@ -226,15 +228,11 @@ def build(rng, dim=192, heads=4, kvh=2, hd=64, layers=4, experts=8, used=4, ffn=
         else:
             data += q8_tensor(rng, dims[1], dims[0])
         if name == retype:
-            t = retype_to(t)
+            t = 29                                  # (a type that no loader reads)
         infos += s(name.encode()) + struct.pack("<I", len(dims)) + b"".join(struct.pack("<Q", d) for d in dims)
         infos += struct.pack("<IQ", t, off)
     head = b"GGUF" + struct.pack("<IQQ", 3, len(tens), len(keys)) + b"".join(kv(*k) for k in keys) + infos
     return head + b"\0" * (-len(head) % 32) + bytes(data)
-
-
-def retype_to(t):
-    return T_MXFP4 if t == T_Q8_0 else T_Q8_0
 
 
 # ---------------------------------------------------------------- reference
@@ -458,18 +456,16 @@ REFUSE = {
                           E_ + "file asks for RoPE scaling (rope.scaling.type), which is not supported"),
     "bad-go-nokey.gguf": (dict(drop_key="gpt-oss.attention.sliding_window"),
                           E_ + "metadata key gpt-oss.attention.sliding_window is missing or has an unexpected type"),
-    "bad-go-keytype.gguf": (dict(key_as_string="gpt-oss.expert_count"),
-                            E_ + "metadata key gpt-oss.expert_count is missing or has an unexpected type"),
+    "bad-go-keytype.gguf": (dict(key_as_string="gpt-oss.expert_count"), "gate:KEYTYPE"),
     "bad-go-sinks.gguf": (dict(drop_tensor="blk.1.attn_sinks.weight"), E_ + "tensor blk.1.attn_sinks.weight is missing"),
     "bad-go-obias.gguf": (dict(drop_tensor="blk.0.attn_output.bias"), E_ + "tensor blk.0.attn_output.bias is missing"),
-    "bad-go-dense.gguf": (dict(retype="blk.0.attn_q.weight"),
-                          E_ + "tensor blk.0.attn_q.weight has type MXFP4, which is not supported"),
+    "bad-go-dense.gguf": (dict(retype="blk.0.attn_q.weight"), "gate:BLOCKS"),          # (IQ1_M's blocks have 256 weights)
     "bad-go-experts.gguf": (dict(experts=300, used=4),
                             "error: unsupported mixture of experts (needs 1 to 256 experts, 1 to 16 of them per "
                             "token, expert widths a multiple of 32 up to 4096)"),
     "bad-go-template.gguf": (dict(template=b"{% for m in messages %}{{ m['content'] }}{% endfor %}"),
                              "error: the chat template in the GGUF file is none the engine knows "
-                             "(Llama 3, ChatML, DeepSeek-R1, Mistral, Granite, Phi-4-mini, gpt-oss, Muse Glimmer, Inkling 2)"),
+                             "(Llama 3, ChatML, DeepSeek-R1, Mistral, Granite, Phi-4-mini, gpt-oss, Muse Glimmer, Inkling 2): its form, if TIE has it, is --chat-form N (docs/USAGE.md)"),
 }
 
 
@@ -605,7 +601,7 @@ def main():
             for name, eng in bins:
                 rc, so, se = run(eng + ["-m", p, "-p", "x", "-n", "1"])
                 msg = se.decode(errors="replace").strip()
-                if rc != 2 or msg.splitlines()[-1:] != [line]:
+                if rc != 2 or not refusal.is_((msg.splitlines() or [""])[-1], line):
                     print("FAIL refuse %s %s: exit %d, %r (want %r)" % (fname, name, rc, msg[-300:], line))
                     fails += 1
                 else:

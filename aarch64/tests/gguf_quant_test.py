@@ -26,18 +26,37 @@ import gguf_to_asmbin as ga  # noqa: E402
 
 K, ROWS = 512, 24
 HALVES = {ga.T_Q2_K: (80, 82), ga.T_Q3_K: (108,), ga.T_Q4_K: (0, 2), ga.T_Q5_K: (0, 2), ga.T_Q6_K: (208,),
-          ga.T_Q8_0: (0,), ga.T_Q4_0: (0,), ga.T_Q5_0: (0,), ga.T_Q5_1: (0, 2), ga.T_IQ4_NL: (0,), ga.T_IQ4_XS: (0,), ga.T_IQ3_S: (0,)}
+          ga.T_Q8_0: (0,), ga.T_Q4_0: (0,), ga.T_Q5_0: (0,), ga.T_Q5_1: (0, 2), ga.T_Q4_1: (0, 2), ga.T_Q1_0: (0,), ga.T_Q2_0: (0,), ga.T_IQ4_NL: (0,), ga.T_IQ4_XS: (0,), ga.T_IQ3_S: (0,),
+          **{t: (0,) for t in (ga.T_IQ1_S, ga.T_IQ2_XXS, ga.T_IQ2_XS, ga.T_IQ2_S, ga.T_IQ3_XXS)}}
+
+IQ = (ga.T_IQ1_S, ga.T_IQ1_M, ga.T_IQ2_XXS, ga.T_IQ2_XS, ga.T_IQ2_S, ga.T_IQ3_XXS)
 
 
 def blocks(rng, t):
     """ROWS rows of K weights of type t as the file has them: random codes, plausible fp16 scales."""
     rs = ga.SRC_ROW[t](K)
+    if t in (ga.T_MXFP4, ga.T_NVFP4):
+        b = rng.integers(0, 256, (ROWS, rs // ga.BLOCK[t][0], ga.BLOCK[t][0]), dtype=np.uint8)
+        if t == ga.T_MXFP4:
+            b[:, :, 0] = rng.integers(96, 132, b.shape[:2])     # (under 104: no fp16 for the scale)
+            b[0, :4, 0] = 103, 104, 113, 114
+        else:
+            b[:, :, :4] &= 127
+            b[0, 0, :4] = 0, 7, 8, 127
+        return b.reshape(ROWS, rs)
     if t in HALVES:
         b = rng.integers(0, 256, (ROWS, rs // ga.BLOCK[t][0], ga.BLOCK[t][0]), dtype=np.uint8)
         for p in HALVES[t]:
             d = rng.uniform(1e-4, 1e-2, b.shape[:2] + (1,)).astype("<f2")
             b[:, :, p:p + 2] = d.view(np.uint8).reshape(b.shape[:2] + (2,))
         b[0, 0, HALVES[t][0]:HALVES[t][0] + 2] = 0              # a block whose scale is zero
+        return b.reshape(ROWS, rs)
+    if t == ga.T_IQ1_M:                                         # (its scale: four bits in each of the last halfwords)
+        b = rng.integers(0, 256, (ROWS, rs // 56, 56), dtype=np.uint8)
+        d = rng.uniform(1e-4, 1e-2, b.shape[:2] + (1,)).astype("<f2").view("<u2")
+        d[0, 0] = 0
+        sc = b[:, :, 48:].copy().view("<u2") & 0xFFF | ((d >> np.array([0, 4, 8, 12], np.uint16)) & 15) << 12
+        b[:, :, 48:] = sc.astype("<u2").view(np.uint8).reshape(b.shape[:2] + (8,))
         return b.reshape(ROWS, rs)
     w = (rng.standard_normal((ROWS, K)) * rng.uniform(1e-3, 3, (ROWS, 1))).astype(np.float32)
     w[1, :64] = 0
@@ -55,6 +74,8 @@ def decoded(blk, t):
         return ga.dequant(ga.q4_0_rows(blk.reshape(ROWS, -1, 18)), 0, K)
     if t == ga.T_Q5_0:
         return ga.dequant(ga.q5_0_rows(blk.reshape(ROWS, -1, 22)), 0, K)
+    if t in (ga.T_Q1_0, ga.T_Q2_0):
+        return ga.dequant(ga.ROWS[t](blk.reshape(ROWS, -1, 18)), 0, K)
     if t in (ga.T_Q6_K, ga.T_Q3_K):
         v, d = (ga.q6k_ints if t == ga.T_Q6_K else ga.q3k_ints)(blk.reshape(ROWS, -1, ga.BLOCK[t][0]))
         return d.astype("<u2").view("<f2").astype(np.float32).repeat(256, axis=1) * v.astype(np.float32)
@@ -82,7 +103,9 @@ def main():
         name = ga.TYPE_NAMES[t]
         blk = blocks(rng, t)
         w = decoded(blk, t)
-        if quants:
+        if quants and t in (ga.T_Q1_0, ga.T_Q2_0):
+            print("SKIP  %-5s the gguf package doesn't decode it" % name)
+        elif quants:
             ref = quants.dequantize(blk.reshape(-1), GGMLQuantizationType[name]).reshape(ROWS, K) \
                 if t != ga.T_F32 else blk.view("<f4")
             ulp = np.spacing(np.abs(ref).astype(np.float32))
@@ -90,7 +113,11 @@ def main():
             check("%-5s decoded weights equal the gguf package's (%s)" % (name, "bit for bit" if exact else
                   "largest difference %.2g units in the last place" % (np.abs(w - ref) / ulp).max()),
                   exact or (t in (ga.T_Q3_K, ga.T_Q6_K) and bool((np.abs(w - ref) <= 2 * ulp).all())))
-        if t in (ga.T_Q8_0, ga.T_Q4_K, ga.T_Q4_0, ga.T_Q5_0):
+            if t in IQ:                         # (enough blocks that every row of the tables comes: 2,048 of them at most)
+                many = [blocks(rng, t) for _ in range(32)]
+                check("%-5s and so do %d blocks more" % (name, 32 * ROWS * K // 256),
+                      all(np.array_equal(decoded(b, t), quants.dequantize(b.reshape(-1), GGMLQuantizationType[name]).reshape(ROWS, K)) for b in many))
+        if t in (ga.T_Q8_0, ga.T_Q4_K, ga.T_Q4_0, ga.T_Q5_0, ga.T_Q1_0, ga.T_Q2_0):
             continue                                # moved, not recomputed (Q4_K to Q8_0: below)
         rows = (ga.ROWS[t](blk.reshape(ROWS, -1, ga.BLOCK[t][0])) if t in ga.ROWS else ga.f32_q8_rows(w))
         got = ga.dequant(rows, 0, K)

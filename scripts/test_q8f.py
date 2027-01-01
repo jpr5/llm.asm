@@ -102,7 +102,7 @@ def main():
         print("rows x K, tokens: batched fast / exact ms; 1 token fast / exact us (fastest of --reps, one thread)")
         for mode in (0, 2):
             for M, K in ((2048, 1024), (1024, 3072), (6144, 1024)):
-                for n in (128, 32):
+                for n in (128, 32, 8, 4, 3, 2, 1):
                     if n * M > (1 << 18):
                         continue
                     x = make_x(rng, n, K)

@@ -39,7 +39,9 @@ reported (the weights of the two files differ, so this is no failure).
 """
 import argparse
 import json
+import math
 import os
+import re
 import shlex
 import struct
 import subprocess
@@ -49,8 +51,11 @@ import tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, "..", "..", "scripts"))
+sys.path.insert(0, os.path.join(HERE, "..", "..", "tests", "gate"))
 import e2e  # noqa: E402
 import gguf_to_asmbin  # noqa: E402
+import refusal  # noqa: E402
+from state_memory_test import cgroup  # noqa: E402
 
 PROMPTS = ["hello world", "The quick brown fox\n\njumps over the lazy dog.",
            "def f(x):\n    return x  # café ☕"]
@@ -150,6 +155,25 @@ def main():
             for f in files["good"]:
                 for _ in pair(os.path.join(a.dir, f), PROMPTS, (1, 3), KERNELS, a.n):
                     pass
+            # --fast writes from the file's Q6_K rows, as --fast-native does, where the memory is ample, else as
+            # --fast-prompt does; and it starts wherever that starts, with what it says to need and with more
+            differ = []
+            for f in [x for x in files["good"] if a.dual and native_q6(os.path.join(a.dir, x))]:
+                m = os.path.join(a.dir, f)
+
+                def got(extra, mib=0):
+                    r = run(runner, a.dual, m, PROMPTS[1], 8, 2, extra + (["--cgroup-root", cgroup(os.path.join(tmp, "room"), mib)] if mib else []), tmp, "q6")
+                    return r[0], r[1], r[3], r[2]
+                native, prompt = got(["--fast-native"])[:3], got(["--fast-prompt"])[:3]
+                need = re.search(rb"the model needs (\d+) MiB", got(["--fast"], 1)[3])
+                need = int(need.group(1)) if need else 1
+                more = [got(["--fast"], need * k // 8)[:3] for k in range(8, 24, 2)]
+                check("%s --fast: writes from the file's Q6_K rows if there is room, else from 8-bit ones" % f,
+                      native[0] == 0 and got(["--fast"], 8 * max(need, os.path.getsize(m) >> 20) + 256)[:3] == native
+                      and got(["--fast", "--no-mem-check"], 1)[:3] == prompt and all(x in (native, prompt) for x in more),
+                      repr((need, native[0], prompt[0], [x[0] for x in more])))
+                differ.append(native != prompt)     # (synth-w1-wide.gguf ends its answer before it writes from a matrix)
+            check("--fast-native and --fast-prompt give different logits, so that the lines above can turn red", any(differ) or not a.dual, repr(differ))
             # types converted at load: the conversion does not depend on the prompt or the thread count, so
             # one prompt, with a kernel that reads the rows as converted and one that repacks them
             for f in files.get("conv", []):
@@ -243,8 +267,8 @@ def main():
                         q = struct.unpack("<%df" % (len(out["q2"][2]) // 4), out["q2"][2])
                         o = struct.unpack("<%df" % (len(out["one"][2]) // 4), out["one"][2])
                         r = struct.unpack("<%df" % (os.path.getsize(rf) // 4), open(rf, "rb").read())
-                        dev = max(abs(x - y) for x, y in zip(q, o)) / max(abs(v) for v in o)
-                        dref = max(abs(x - y) for x, y in zip(q, r)) / max(abs(v) for v in r)
+                        dev = max(abs(x - y) for x, y in zip(q, o)) / max(abs(v) for v in o) if all(map(math.isfinite, q + o)) else math.inf
+                        dref = max(abs(x - y) for x, y in zip(q, r)) / max(abs(v) for v in r) if all(map(math.isfinite, q + r)) else math.inf
                     check("%s fast: q4kb prompt chunks equal at 2 and 3 threads, %.4f of the largest logit from "
                           "q4kb_ref.py (%.4f from one at a time)" % (f, dref, dev),
                           ok and bool(pt) and out["q2"][1] == len(pt[0].split(",")) - 1
@@ -307,7 +331,7 @@ def main():
                     on, off = outs
                     check("%s %s: prompt read in chunks (%s) gives the tokens and logits of one token at a time"
                           % (f, name, b" ".join(on[2]).decode()),
-                          on[0] == 0 and off[0] == 0 and on[2] == [b"PROMPT_CHUNKED:69"] and on[1] == off[1]
+                          on[0] == 0 and off[0] == 0 and on[2] == [b"PROMPT_CHUNKED:70"] and on[1] == off[1]
                           and len(on[1]) == 1 and on[3] == off[3] and len(on[3]) > 0)
                     if name != "fast" or b"i8mm" in subprocess.run(
                             runner + [binary, "--kernel", "il8mmla", "-m", m, "-n", "1"],
@@ -361,7 +385,7 @@ def main():
                     p = subprocess.run(runner + [binary, "-m", os.path.join(a.dir, f), "-p", "hello", "-n", "2"],
                                        stdin=subprocess.DEVNULL, capture_output=True, timeout=600)
                     check("%s %s: exit 2, %r" % (f, name, line),
-                          p.returncode == 2 and p.stdout == b"" and p.stderr == line.encode() + b"\n",
+                          p.returncode == 2 and p.stdout == b"" and p.stderr.count(b"\n") == 1 and refusal.is_(p.stderr.decode(errors="replace")[:-1], line),
                           "rc %d stderr %r" % (p.returncode, p.stderr))
         if a.real:
             exp = a.real_asmbin

@@ -9,9 +9,9 @@
 #          comma-separated, as the CPU engine's PROMPT_TOKENS line);
 #          CHUNK: TIE_CHUNK, prompt chunks of at most CHUNK (default 512)
 #          LEN[:CHUNK]+N (--emu alone, N 1 .. 9): the prompt's logits and
-#          those after each of N decode steps, of id 0 (what the host reads
-#          back from the tracing NVRM, which runs nothing); the CPU engine
-#          reads the prompt with as many ids 0 at its end, so the file must
+#          those after each of N decode steps, of the ids that the host reads
+#          back from the tracing NVRM, which runs nothing (tieops' GEN_TOKENS
+#          line); the CPU engine reads the prompt with those at its end, so the file must
 #          be one whose prompts and generated tokens read the same rows
 #          (docs/EXACT.md: no Q6_K matrix but the LM head, or phi3, qwen35);
 #          STEPS_REF=1: the generated tokens' logits are the contract's own model's
@@ -31,11 +31,13 @@
 #          no GPU; its submits run on the wave32 emulator as they come
 #          (gpu/bm/kernels/gfx11/tests/hw/cosim.py), the LM head's first
 #          EMU_GROUPS workgroups (default 64), the first EMU_LOGITS logits
-#          compared (default 2048); TIE_MAX_SEQ default 64
+#          compared (default 2048); TIE_MAX_SEQ default 64.  EMU_HEAD_ROWS=N, for a
+#          file whose head's rows are made at load: N of them, and N logits compared
 #   --cosim-gfx10, --cosim-gfx12  --cosim with the gfx10 (gfx12) tieops
 #          (scripts/gpu/ops_gfx10.sh, ops_gfx12.sh) and that pack's image
 #          (gpu/bm/kernels/gfx10/tests/hw/cosim.py, gfx12's);
 #          TIE_EXACT default t with all three
+# STEER_PLAN=PATH: both engines steered by that plan (docs/STEERING.md; tie steer --plan)
 # A line per case (md5 of the logits compared, SAME or DIFF); exit 1 if any
 # case differs or fails. Needs python3 with numpy.
 set -u
@@ -56,7 +58,8 @@ abs() { case $1 in /*) echo "$1" ;; *) echo "$PWD/$1" ;; esac; }
 tie=$(abs "$1"); cpu=$(abs "$2"); model=$(abs "$3"); shift 3
 # (Qwen4's table of n-gram rows, beside the model: MODEL.ple)
 ple=
-if [ -f "$model.ple" ]; then ple=$model.ple; export TIE_PLE="$ple"; fi
+if [ -f "$model.ple" ]; then ple=$model.ple; export TIE_PLE_PATH="$ple"; fi
+[ -z "${STEER_PLAN:-}" ] || export TIE_STEER_PLAN="$STEER_PLAN"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 rc=0
@@ -87,10 +90,10 @@ for c in "$@"; do
 		cmpn=${EMU_LOGITS:-512}
 	elif [ $cosim = 1 ]; then
 		( cd "$d" && TIE_MAX_SEQ=${TIE_MAX_SEQ:-64} TIE_CHUNK=$ch TIE_EXACT=${TIE_EXACT:-1} TIE_DUMP_LOGITS="$d/gpu.f32" \
-			python3 "$cosim_py" --max-groups "${EMU_GROUPS:-64}" -- \
+			python3 "$cosim_py" --max-groups "${EMU_GROUPS:-64}" ${EMU_HEAD_ROWS:+--head-rows "$EMU_HEAD_ROWS"} -- \
 			"$tie" "$model" ids "$d/ids" 1 > tie.out 2> tie.err ) ||
 			{ echo "exact_prompts: $c: tieops on cosim.py failed"; tail -3 "$d/tie.err"; rc=1; continue; }
-		cmpn=${EMU_LOGITS:-2048}
+		cmpn=${EMU_LOGITS:-${EMU_HEAD_ROWS:-2048}}
 	else
 		TIE_CHUNK=$ch TIE_EXACT=${TIE_EXACT:-1} TIE_DUMP_LOGITS="$d/gpu.f32" \
 			"$tie" "$model" ids "$d/ids" 1 > "$d/tie.out" 2> "$d/tie.err" ||
@@ -99,18 +102,18 @@ for c in "$@"; do
 	fi
 	# (the CPU engine's context is 2048 positions unless -c says more)
 	ctx=2048; [ "$len" -gt 2000 ] && ctx=$((len + 64))
-	k=0
+	k=0; made=$(sed -n 's/^GEN_TOKENS://p' "$d/tie.out")
 	if [ -n "${STEPS_REF:-}" ] && [ $step != 0 ]; then
-		python3 "$top/tests/exact/gpu/ref_steps.py" "$model" "$d/ids" $step "$d/cpu.f32" > "$d/cpu.out" 2> "$d/cpu.err" && k=1
+		python3 "$top/tests/exact/gpu/ref_steps.py" "$model" "$d/ids" $step "$d/cpu.f32" "$made" > "$d/cpu.out" 2> "$d/cpu.err" && k=1
 		"$cpu" -m "$model" -c $ctx --tokens "$(cat "$d/ids")" -n 1 --exact --dump-logits "$d/cpu.f32.1" -t 4 >> "$d/cpu.out" 2>> "$d/cpu.err" &&
 			[ $k = 1 ] && k=$((step + 1)) || k=0
 		[ $k != 0 ] || { echo "exact_prompts: $c: no reference"; tail -3 "$d/cpu.err"; rc=1; continue; }
 	fi
 	while [ $k -le $step ]; do
 		out=$d/cpu.f32.$((k + 1)); [ $k = $step ] && out=$d/cpu.f32
-		"$cpu" -m "$model" ${ple:+--ple "$ple"} -c $ctx --tokens "$(cat "$d/ids")" -n 1 --exact --dump-logits "$out" -t 4 > "$d/cpu.out" 2> "$d/cpu.err" || break
-		echo "$(cat "$d/ids"),0" > "$d/ids"
+		"$cpu" -m "$model" ${ple:+--ple "$ple"} ${STEER_PLAN:+--steer "$STEER_PLAN"} -c $ctx --tokens "$(cat "$d/ids")" -n 1 --exact --dump-logits "$out" -t 4 > "$d/cpu.out" 2> "$d/cpu.err" || break
 		k=$((k + 1))
+		[ $k -gt $step ] || echo "$(cat "$d/ids"),$(echo "$made" | cut -d, -f$k)" > "$d/ids"
 	done
 	[ $k -gt $step ] || { echo "exact_prompts: $c: the CPU engine failed"; tail -3 "$d/cpu.err"; rc=1; continue; }
 	python3 - "$d" "$cmpn" "$c: $len ids, chunks of $ch" $step <<'EOF' || rc=1

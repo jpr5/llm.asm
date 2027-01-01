@@ -27,6 +27,7 @@ default rel
 ; ---- Worker mode (--worker): framed protocol on stdin/stdout ----
 %include "wproto.inc"
 %include "pickrec.inc"
+%include "guess.inc"
 ; the running request's record; worker slots: put together for each token
 ; (ws_pick), a grammar's arena by slot (w_gram_arenas)
 %define opt_temp            w_pick + PK_TEMP
@@ -39,17 +40,70 @@ default rel
 %define EXIT_WORKER         5           ; exit code after a fatal protocol error
 
 ; ---- Worker slots (--slots N): requests side by side, decoded together ----
-; Needs batched decode (transformer_decode_batch): the default build
-; (FAST_Q8=1, AVX2), Qwen3 layers, Q8_0 weights. Elsewhere one slot.
-%ifdef QWEN35
+; Needs batched decode (transformer_decode_batch), so AVX2 and FAST_Q8=1, and in the
+; Qwen3.5 build its batches (transformer.asm Q35B). Elsewhere one slot.
 %define WS_ON               0
+%ifdef QWEN35
+%ifndef BARE_METAL
+%ifndef NO_Q35B
+%if FAST_Q8 && AVX1 == 0
+%define WS_ON               1
+%endif
+%endif
+%endif
 %elif FAST_Q8 && AVX1 == 0
 %define WS_ON               1
 %else
 %define WS_ON               0
 %endif
+; GR_ON: guess-ahead (guess_rows.inc); GR_ST: with models whose running state has to go back after a wrong guess (Qwen3.5's layers,
+; Mamba-2's); GR_LY: with the model's own guessing layer (mtp.inc)
+%define GR_ON               WS_ON
+%ifdef QWEN35
+%define GR_ON               0
+%ifndef BARE_METAL
+%if FAST_Q8 && AVX1 == 0
+%ifndef NO_Q35B
+%define GR_ON               1
+%ifdef SSE2
+%if SSE2
+%define GR_ON               0
+%endif
+%endif
+%endif
+%endif
+%endif
+%endif
+%ifdef QWEN35
+%define GR_ST               GR_ON
+%define GR_LY               GR_ON
+%else
+%define GR_ST               (GR_ON && GH_ON)
+%define GR_LY               GR_ST
+; (names of their own here: an image for a model without Mamba-2's layers has none of them, scripts/image_parts_x86.tsv; Qwen3.5's build needs its own)
+%define gr_room             gr_room_m2
+%define gr_state            gr_state_m2
+%define gr_keep             gr_keep_m2
+%define gr_verify           gr_verify_m2
+%define gr_back             gr_back_m2
+%define gr_kept_all         gr_kept_all_m2
+%define gr_layer            gr_layer_m2
+%define gr_lbegin           gr_lbegin_m2
+%define gr_lend             gr_lend_m2
+%define gr_saw              gr_saw_m2
+%define gr_follow           gr_follow_m2
+%define gr_outs             gr_outs_m2
+%endif
+; Several kept prompts (keep_many.inc)
+%ifdef BARE_METAL
+%define KM_ON               0
+%elif FAST_Q8 && AVX1 == 0 && KEPT
+%define KM_ON               1
+%else
+%define KM_ON               0
+%endif
 %define WS_MAX              16          ; slots at most
-%define WS_PF               32          ; prompt tokens a slot reads per step
+%define WS_PF               32          ; prompt tokens a slot reads per step while another one writes, if it has many
 %define SL_STATE            0           ; u32 0 free, 1 reading its prompt, 2 generating, 3 SCORE / POINT
 %define SL_FLAGS            4           ; u32 DONE flags
 %define SL_POS              8           ; KV position (tokens in its cache)
@@ -68,6 +122,7 @@ default rel
 %define SL_KVTAB            96          ; its KV block table (CTX_KV_TABLE)
 %define SL_KVNBLK           104         ; blocks mapped in it (CTX_KV_NBLK)
 %define SL_PROMPT           112         ; its prompt buffer
+%define SL_NALL             120         ; the tokens in it, with those behind the prompt for the guesser
 %define SL_MODE             128         ; u32 1 SCORE, 2 POINT
 %define SL_PHASE            132         ; u32 WD_*: what the run is for
 %define SL_NMARKS           136         ; u32 markers (in sl_marks)
@@ -81,6 +136,10 @@ default rel
 %define SL_GPOS             184         ; KV position at the end of the group
 %define SL_HW               192         ; highest KV position written
 %define SL_GRAM             200         ; its grammar (jgram.asm arena), or 0
+%define SL_RS               208         ; where the run began (ws_piece)
+%define SL_KM               216         ; u32 the cache that its request has (keep_many.inc), or its number
+%define SL_SNAP             220         ; u32 SCORE: 1 the state at the group's end is in w_snap
+%define SL_DNST             224         ; its running state (transformer.asm seq_state), for a model that has one
 %define SL_SZ               256
 %define WD_PFX              0           ; phases: the shared prefix
 %define WD_GROUP            1           ; SCORE: a group's own tokens
@@ -88,19 +147,68 @@ default rel
 %define WD_MARK             3           ; POINT: the tokens up to a MARK
 %define WS_MARKS_SZ         (W_MAX_MARKS * 8)
 %define W_FEAT_SCORE_IN_SLOT 1          ; READY feature word: SCORE and POINT in a slot
+; What is kept of a prompt: the numbers that all engines have (keep_rules.inc)
+%macro KP_NOTE 0-1+
+%endmacro
+%macro KP_RULE 2
+%xdefine %1 %2
+%endmacro
+%include "keep_rules.inc"
+; what this file calls of the module that keeps them, or what stands there without it (KEPT=0)
+%if KEPT
+%include "keep_calls.inc"
+%else
+%include "keepnone.inc"
+%endif
+%include "steer_rules.inc"
+%include "file_rules.inc"
+%include "family_rules.inc"
+%macro PV_NOTE 0-1+
+%endmacro
+%macro PV_RULE 2
+%xdefine %1 %2
+%endmacro
+%include "prove_rules.inc"
+; What one request sets (request_rules.inc): the numbers here, the record in .bss below
+%macro RQ_NOTE 0-1+
+%endmacro
+%macro RQ_RULE 2
+%xdefine %1 %2
+%endmacro
+%macro RQ_FIELD 2
+%endmacro
+%include "request_rules.inc"
+; what a guess-ahead's sequence keeps from step to step (kept_rules.inc), the same way
+%macro KS_NOTE 0-1+
+%endmacro
+%macro KS_RULE 2
+%define %1 %2
+%endmacro
+%macro KS_FIELD 2
+%endmacro
+%include "kept_rules.inc"
+%define RQ_LEFT             0xA5A5A5A5  ; (a token of it: no vocabulary has one)
+%if KP_STEP % PREFILL_SLICE || PREFILL_SLICE != 128      ; (transformer.asm PF_PIECE)
+%error "KP_STEP isn't a multiple of PREFILL_SLICE"
+%endif
 %define WS_BIAS_SZ          (W_MAX_BIAS * 8)
 
 %ifndef FAST_Q8
 %define FAST_Q8 1
 %endif
 
-extern g_ctx
+%ifdef QWEN35
+extern g_tpl_calls
+%endif
+extern g_ctx, g_tpl_form
 extern state_bytes, state_copy          ; shared/state.inc
 extern sys_openat_wr
 %ifdef QWEN35
 extern q35_moe_dump_fd
 %ifndef BARE_METAL
-extern g_q4_on                          ; shared/qwen4.inc: a Qwen4 model
+extern g_q4_on                          ; a Qwen4 model (steerload.inc, keep_many.inc)
+extern g_q4_tpl                         ; shared/qwen4.inc: a Qwen4 model with its own chat template
+extern q35_moe_e                        ; shared/moe.inc: its experts, 0: none
 extern g_tpl_new                        ; tokenizer.asm
 global g_chat_pos
 %endif
@@ -120,36 +228,63 @@ extern parse_f32
 extern write_cstr
 extern g_mem_div
 extern g_mem_share
+extern g_mem_copies
+extern g_mem_guess
 extern g_mem_low
 extern g_ctx_auto
 extern g_ctx_least
 extern g_mem_any
+extern g_any_weights
 extern write_u64
 extern write_f64_2dp
 
 extern argmax_f32
-extern all_finite
+extern result_ok
 extern softmax_avx2
 extern log_f64
 extern sys_mmap_anon
 extern sample_top_p
 extern tp_init
 extern tp_shutdown
+%if SPLIT
+extern sp_flag                          ; --split and its options (shared/split_open.asm)
+extern sp_parse
+extern sp_open
+extern sp_start
+extern g_map_must
+extern sp_agree                         ; (shared/split.inc)
+extern sp_least
+extern sp_false
+extern sp_blame
+extern sp_n
+%if WS_ON
+extern go_split_ok
+%endif
+extern g_gg_part                        ; the loader's share (shared/gguf.asm)
+%endif
 extern tp_n_threads
 extern tp_set_cpus
+extern numa_load
+extern numa_mode
+extern numa_list
 extern tp_set_sysfs_cpu
 extern tp_place_report
 extern tp_set_cgroup_root
 extern tp_set_proc_cgroup
 extern tok_build_chat_prompt
 extern g_tok_pretok
-extern tok_encode_bpe
+extern tok_encode_bpe, tok_room_at, req_room
 extern tok_write_stdout
 extern model_init
 extern g_model_err
 extern model_free
 extern transformer_forward
+%if LR_ON
+extern lr_start, lr_same, lr_copy, lr_end
+%endif
 extern transformer_prefill
+extern pf_whole
+extern pf_more
 extern g_prefill_batch
 extern g_kv_f16
 extern g_kv_f16_ok
@@ -160,26 +295,56 @@ extern matmul_isa_init
 %if FAST_Q8 && AVX1 == 0
 extern g_q8vnni
 extern g_gg_mxg
+%if MTP_ON
+extern g_gg_mtpw
+%endif
+%ifdef QWEN35
+extern g_gg_cr
+extern g_q4kf_cr
+%endif
 %endif
 extern q4k_kernel_lookup
 extern g_q4k_force
 extern matmul_kernel_name
-extern g_gg_q4any
 extern g_q4kf_off
 extern g_q6_able
 %ifdef QWEN35
-extern g_q4_ple_path                    ; Qwen4's --ple FILE (shared/qwen4.inc)
+%define PLE_ARG 1
+%else
+%define PLE_ARG GM_ON
 %endif
+%if PLE_ARG
+extern g_ple_path                       ; --ple FILE: Qwen4's or DeepSeek V4.1's table (shared/ple.inc)
+extern g_mtp_no
+extern g_mtp_path                       ; --mtp FILE: the model's guessing layer (shared/parts_mtp.inc)
+%endif
+extern fm_can
 %if WS_ON
 extern transformer_forward_batch
 extern transformer_q4kf_ok
 extern transformer_decode_batch
+extern one_at_a_time
+extern slots_ready
+extern seq_state
+extern seq_state_set
+%ifndef QWEN35
 extern g_gm_on
+extern g_mu_on
+extern g_gm_ple
+extern g_gm_ne
 extern g_gh_on
-extern kv_reserve
+%endif
 extern kv_discard
 %elif ARCH_GG
 extern g_gh_on
+%endif
+%if KM_ON
+extern kv_reserve
+extern mem_avail
+extern mem_strict
+extern g_kv_rb
+%elif WS_ON
+extern kv_reserve
 %endif
 
 ; CPUID.1:ECX bits the build needs; OSXSAVE(27) and AVX(28) in both builds
@@ -189,17 +354,17 @@ CPU_NEED_ECX equ 0x18080200             ; SSSE3(9) | SSE4.1(19) | OSXSAVE(27) | 
 CPU_NEED_ECX equ 0x38001000             ; FMA(12) | OSXSAVE(27) | AVX(28) | F16C(29)
 %endif
 
-%define CHAT_LINE_CAP 65536
 %define STDIN_BUF_SIZE 4096
 
 section .text
 
 global _start
-global mode_pick, mode_settle, cpu_has_isa
+global mode_pick, mode_settle, mode_exact, cpu_has_isa
 %if ARCH_GG
 global g_chat_pos
 global g_q6mode
 extern tok_tpl_close
+extern tpl_eom
 extern g_tok_tpl
 extern g_tpl_seq
 extern g_tpl_force
@@ -211,6 +376,10 @@ _start:
     mov     r12, [rsp]                  ; argc
     lea     r13, [rsp + 8]              ; argv
     and     rsp, -16                    ; 16-byte align stack for all calls
+%ifndef BARE_METAL
+    lea     rsi, [r13 + r12*8 + 8]      ; envp
+    call    pv_env
+%endif
 %if ARCH_GG
     lea     rsi, [r13 + r12*8 + 8]      ; envp: TIE_DATE=YYYY-MM-DD, gpt-oss's
 .env_lp:                                ; system message date (tpl_date)
@@ -256,6 +425,7 @@ _start:
     mov     [rel opt_prompt], rax
     mov     qword [rel opt_max_tok], 128
     mov     qword [rel opt_threads], 0  ; 0 = auto-detect available CPUs
+    KEPT_SETTINGS
     mov     qword [rel opt_ctx_len], 2048
     mov     dword [rel opt_think], 4    ; as the file's template has it (tok_build_chat_prompt)
     mov     dword [rel opt_raw], 0
@@ -269,7 +439,7 @@ _start:
     mov     dword [rel opt_temp], 0     ; 0.0f = greedy argmax
     mov     eax, 0x3F733333             ; 0.95f
     mov     [rel opt_topp], eax
-    mov     qword [rel opt_rng], 42
+    mov     qword [rel opt_rng], RQ_SEED
 
     ; Parse argv[1 .. argc-1]
     mov     rbx, 1
@@ -317,10 +487,7 @@ _start:
     jae     .err_missing_value
     mov     rdi, [r13 + rbx*8]
     call    parse_u64
-    mov     ecx, MAX_GEN_TOKENS         ; capacity of CTX_BUF_GEN
-    cmp     rax, rcx
-    cmova   rax, rcx
-    mov     [rel opt_max_tok], rax
+    mov     [rel opt_max_tok], rax      ; (.mem_ok: at most g_prompt_cap)
     jmp     .arg_next
 
 .chk_t:
@@ -750,13 +917,105 @@ _start:
     lea     rsi, [rel flg_memshare]
     call    str_eq
     test    eax, eax
-    jz      .chk_least
+    jz      .chk_keepmem
     inc     rbx
     cmp     rbx, r12
     jae     .err_missing_value
     mov     rdi, [r13 + rbx*8]
     call    parse_u64
     mov     [rel opt_mem_share], rax
+    jmp     .arg_next
+.chk_keepmem:
+    KEPT_ASKED_MEM
+.chk_form:
+    ; --chat-form N: the form of the prompt, from a front end that ran the file's chat template (gguf.asm gg_form)
+    mov     rdi, r14
+    lea     rsi, [rel flg_form]
+    call    str_eq
+    test    eax, eax
+    jz      .chk_maxreq
+    inc     rbx
+    cmp     rbx, r12
+    jae     .err_missing_value
+    mov     rdi, [r13 + rbx*8]
+    call    parse_u64
+    mov     [rel g_tpl_form], rax
+    jmp     .arg_next
+
+.chk_maxreq:
+    ; --max-request BYTES: the largest request of the worker, where that is more than the context asks for (req_room)
+    mov     rdi, r14
+    lea     rsi, [rel flg_maxreq]
+    call    str_eq
+    test    eax, eax
+    jz      .chk_guess
+    inc     rbx
+    cmp     rbx, r12
+    jae     .err_missing_value
+    mov     rdi, [r13 + rbx*8]
+    call    parse_u64
+    mov     [rel w_max_req], rax
+    jmp     .arg_next
+.chk_guess:
+    KEPT_ASKED_SHARES
+.chk_guess1:
+    ; --guess-layer off | auto | N: the model's own guessing layer as a source of them (mtp.inc); N: always so many where the
+    ; text has none (tests)
+    mov     rdi, r14
+    lea     rsi, [rel flg_guessl]
+    call    str_eq
+    test    eax, eax
+    jz      .chk_guess2
+    inc     rbx
+    cmp     rbx, r12
+    jae     .err_missing_value
+    mov     r14, [r13 + rbx*8]
+    mov     rdi, r14
+    lea     rsi, [rel gv_auto]
+    call    str_eq
+    test    eax, eax
+    mov     eax, GR_AUTO
+    jnz     .guessl_set
+    mov     rdi, r14
+    call    parse_u64
+    cmp     rax, GR_LMOST
+    jbe     .guessl_set
+    mov     eax, GR_LMOST
+.guessl_set:
+%if GR_ON
+%if GR_LY
+    mov     [rel gs_lmode], eax
+%endif
+    mov     dword [rel gr_asked], 1
+%endif
+    jmp     .arg_next
+.chk_guess2:
+    ; --guess off | auto | N: guess-ahead (guess_rows.inc): no, as many as pay, or always N (tests)
+    mov     rdi, r14
+    lea     rsi, [rel flg_guess]
+    call    str_eq
+    test    eax, eax
+    jz      .chk_least
+    inc     rbx
+    cmp     rbx, r12
+    jae     .err_missing_value
+    mov     r14, [r13 + rbx*8]
+    mov     rdi, r14
+    lea     rsi, [rel gv_auto]
+    call    str_eq
+    test    eax, eax
+    mov     eax, GR_AUTO
+    jnz     .guess_set
+    mov     rdi, r14
+    call    parse_u64                   ; ("off" is 0)
+    cmp     rax, GR_ROWS - 1
+    jbe     .guess_set
+    mov     eax, GR_ROWS - 1
+.guess_set:
+%if GR_ON
+    mov     [rel gs_mode], eax
+    mov     dword [rel gr_asked], 1
+%endif
     jmp     .arg_next
 .chk_least:
     ; --ctx-least N: -c auto takes no fewer tokens, whatever the memory (the no-OS image)
@@ -783,6 +1042,15 @@ _start:
     jmp     .arg_next
 
 .chk_cpus:
+    ; --any-weights: a GGUF file with an infinity or a NaN starts, too (gguf.asm gg_look): for the tests of what comes after
+    mov     rdi, r14
+    lea     rsi, [rel flg_anyw]
+    call    str_eq
+    test    eax, eax
+    jz      .chk_cpus2
+    mov     dword [rel g_any_weights], 1
+    jmp     .arg_next
+.chk_cpus2:
     mov     rdi, r14
     lea     rsi, [rel flg_cpus]
     call    str_eq
@@ -811,9 +1079,90 @@ _start:
     jmp     .arg_next
 
 .chk_ple:
-%ifdef QWEN35
-    mov     rdi, r14                    ; Qwen4: its PLE table (shared/qwen4.inc)
+%if PLE_ARG
+    mov     rdi, r14                    ; the model's table of n-gram rows (shared/ple.inc)
     lea     rsi, [rel flg_ple]
+    call    str_eq
+    test    eax, eax
+    jz      .chk_mtp
+    inc     rbx
+    cmp     rbx, r12
+    jae     .err_missing_value
+    mov     rax, [r13 + rbx*8]
+    mov     [rel g_ple_path], rax
+    jmp     .arg_next
+%endif
+.chk_mtp:
+%if PLE_ARG
+    mov     rdi, r14                    ; the file with the model's guessing layer (shared/parts_mtp.inc)
+    lea     rsi, [rel flg_mtp]
+    call    str_eq
+    test    eax, eax
+    jz      .chk_split
+    inc     rbx
+    cmp     rbx, r12
+    jae     .err_missing_value
+    mov     rax, [r13 + rbx*8]
+    mov     [rel g_mtp_path], rax
+    jmp     .arg_next
+%endif
+
+.chk_split:
+    cmp     word [r14], '--'            ; the model's products split over machines: --split, --split-..
+    jne     .chk_steer                  ; (only such a word goes there: an image can be without that part)
+    cmp     byte [r14 + 2], 's'
+    jne     .chk_steer
+    cmp     byte [r14 + 3], 'p'
+    jne     .chk_steer
+    mov     rdi, r14
+%if SPLIT
+    call    sp_flag
+    cmp     rax, 1
+    jb      .chk_steer
+    mov     dword [rel opt_split], 1
+    je      .arg_next                   ; a switch
+    inc     rbx
+    cmp     rbx, r12
+    jae     .err_missing_value
+    mov     rcx, [r13 + rbx*8]
+    mov     [rax], rcx
+    jmp     .arg_next
+%else
+    call    split_none                  ; without the module: refused, not passed over (splitnone.inc)
+%endif
+
+.chk_steer:
+    mov     rdi, r14                    ; a direction to take out after layers (steerload.inc)
+    lea     rsi, [rel flg_steer]
+    call    str_eq
+    test    eax, eax
+    jz      .chk_numa0
+    inc     rbx
+    cmp     rbx, r12
+    jae     .err_missing_value
+    mov     rax, [r13 + rbx*8]
+    mov     [rel opt_steer], rax
+    jmp     .arg_next
+
+.chk_numa0:
+    mov     rdi, r14
+    lea     rsi, [rel flg_numa0]
+    call    str_eq
+    test    eax, eax
+    jz      .chk_numa1
+    mov     qword [rel numa_mode], 0
+    jmp     .arg_next
+.chk_numa1:
+    mov     rdi, r14
+    lea     rsi, [rel flg_numa1]
+    call    str_eq
+    test    eax, eax
+    jz      .chk_numa_online
+    mov     qword [rel numa_mode], 1
+    jmp     .arg_next
+.chk_numa_online:                           ; test hook
+    mov     rdi, r14
+    lea     rsi, [rel flg_numa_online]
     call    str_eq
     test    eax, eax
     jz      .chk_proc_cg
@@ -821,9 +1170,8 @@ _start:
     cmp     rbx, r12
     jae     .err_missing_value
     mov     rax, [r13 + rbx*8]
-    mov     [rel g_q4_ple_path], rax
+    mov     [rel numa_list], rax
     jmp     .arg_next
-%endif
 
 .chk_proc_cg:
     mov     rdi, r14
@@ -918,6 +1266,20 @@ _start:
 %if FAST_Q8 && AVX1 == 0
     mov     eax, [rel g_q8vnni]             ; gpt-oss's experts: the rows of its kernel
     mov     [rel g_gg_mxg], eax             ; (gguf.asm ET_MXG)
+%if GR_LY
+    mov     ecx, [rel gs_mode]              ; the guessing layer is read where it may guess
+    test    ecx, ecx
+    cmovnz  ecx, [rel gs_lmode]
+    xor     edx, edx
+    test    ecx, ecx
+    setnz   dl
+    mov     [rel g_gg_mtpw], edx
+%endif
+%ifdef QWEN35
+    and     eax, [rel g_q6mode]             ; --fast-native: matrices in the file's 4 to 6 bits
+    mov     [rel g_gg_cr], eax              ; (compact_rows.inc)
+    mov     [rel g_q4kf_cr], eax
+%endif
 %endif
     ; KV cache precision: --kv, else 16-bit in fast mode, 32-bit in exact
     ; (g_kv_f16: 0 f32, 1 f16 by default, 2 --kv f16; model_init settles it)
@@ -971,16 +1333,65 @@ _start:
     cmp     rdx, 1
     cmovbe  rdx, rcx
     mov     [rel g_mem_share], rdx
+    KEPT_COPIES
+%if GR_ST
+    xor     ecx, ecx                    ; and guess-ahead's (gr_batch_ok), which only the worker does
+    cmp     dword [rel opt_worker], 0
+    je      .no_gs
+    cmp     dword [rel gs_mode], 0
+    je      .no_gs
+    mov     ecx, DN_ROOM
+.no_gs:
+    mov     [rel g_mem_guess], rcx
+%endif
     imul    rax, rdx
     mov     [rel g_mem_div], rax
 
+%if SPLIT
+    cmp     dword [rel opt_split], 0
+    je      .sp_none
+    call    sp_parse                    ; --split: which part of the products is this machine's
+    test    rax, rax
+    jnz     .sp_err
+    mov     [rel g_gg_part], rdx
+    mov     [rel g_gg_part + 8], rcx
+    mov     rdi, [rel opt_ctx_len]      ; who is there, before anybody loads
+    mov     esi, [rel opt_kv]           ; what else decides about the numbers
+    shl     esi, 8
+    or      esi, [rel opt_fast]
+    call    sp_open
+    mov     rcx, [rel g_gg_part + 8]
+%if WS_ON
+    test    rcx, rcx                    ; guess-ahead goes by each machine's clock, and all have to
+    jz      .guess_ok                   ; run the same passes: off, unless --guess N says how many
+    cmp     dword [rel gs_mode], GR_AUTO
+    jne     .guess_ok
+    mov     dword [rel gs_mode], 0
+.guess_ok:
+%endif
+.sp_none:
+    mov     rdi, [rel opt_model]
+%endif
     ; Load & mmap model
     mov     rsi, [rel opt_ctx_len]
     xor     eax, eax
     test    rsi, rsi                        ; -c auto, or 0
     setz    al
     mov     [rel g_ctx_auto], rax
+    push    rdi                             ; on every memory node (shared/numa.inc)
+    push    rsi
+    mov     edi, 1
+    mov     rsi, [rel opt_threads]
+    call    numa_load
+    pop     rsi
+    pop     rdi
     call    model_init
+    push    rax
+    push    rax
+    xor     edi, edi
+    call    numa_load
+    pop     rax
+    pop     rax
     test    rax, rax
     js      .err_model
     mov     edi, 2                          ; the cpu line, once the model is in
@@ -1003,15 +1414,110 @@ _start:
     lea     rsi, [rel msg_memcap3]
     call    write_cstr
 .mem_ok:
+    mov     rax, [rel g_prompt_cap]     ; -n: CTX_BUF_GEN has room for as many tokens
+    cmp     [rel opt_max_tok], rax
+    jbe     .n_ok
+    mov     [rel opt_max_tok], rax
+.n_ok:
+    mov     rdi, [rel g_ctx + CTX_MAX_SEQ] ; room for the largest request: the tokenizers', the frame and
+    mov     rsi, [rel w_max_req]        ; a text of it; touched only as far as one needs it
+    call    req_room
+    mov     [rel w_max_req], rax
+    mov     rsi, rax
+    xor     edi, edi
+    call    tok_room_at
+    mov     rdi, [rel w_max_req]
+    lea     rdi, [rax + rdi*2 + 128]
+    call    sys_mmap_anon
+    test    rax, rax
+    js      .err_room
+    mov     rdi, rax
+    mov     rsi, [rel w_max_req]
+    call    tok_room_at
+    add     rax, 63
+    and     rax, -64
+    mov     [rel w_rx], rax
+    add     rax, [rel w_max_req]
+    mov     [rel w_text], rax
+    mov     rdi, [rel opt_steer]
+    test    rdi, rdi
+    jz      .not_steered
+    call    steer_load
+.not_steered:
 
     ; Start thread pool
     mov     rdi, [rel opt_threads]
     call    tp_init
     mov     [rel opt_threads], rax
+%if SPLIT
+    cmp     qword [rel g_gg_part + 8], 0 ; --split: the other machines
+    je      .sp_ok
+    lea     rax, [rel msg_err_split]
+%ifdef QWEN35
+    cmp     dword [rel q35_moe_e], 0    ; Qwen3.5's and Qwen4's mixtures of experts (moe.inc)
+    je      .sp_never
+%else
+%if WS_ON
+    cmp     qword [rel g_gm_on], 0      ; the families whose products all go through tp_matmul_q8_0,
+    je      .sp_fam
+    cmp     qword [rel g_gm_on], 2      ; and gpt-oss and DeepSeek V4.1 (4), whose experts' jobs know of the split
+    je      .sp_go
+    cmp     qword [rel g_gm_on], 4
+    je      .sp_go
+    cmp     qword [rel g_gm_on], 1      ; Gemma 4 (1, as Muse Glimmer), whose experts' jobs do too
+    jne     .sp_never
+    mov     rcx, [rel g_mu_on]          ; (not those with a small embedding for each layer: E2B, E4B)
+    or      rcx, [rel g_gm_ple]
+    jz      .sp_fam
+    jmp     .sp_never
+.sp_go:
+    call    go_split_ok
+    test    eax, eax
+    lea     rax, [rel msg_err_split]
+    jz      .sp_never
+.sp_fam:
+%endif
+    cmp     dword [rel g_gh_on], 0
+    jne     .sp_never
+%endif
+    lea     rdi, [rel g_ctx]
+    xor     esi, esi
+%if STEERING
+    mov     esi, [rel steer_sum]
+%endif
+    xor     edx, edx                    ; (dense models exchange alike on every processor)
+%if FAST_Q8 && AVX1 == 0
+%ifndef QWEN35
+    cmp     qword [rel g_gm_ne], 0
+    je      .sp_way
+%endif
+    mov     edx, [rel g_gg_mxg]
+    inc     edx
+.sp_way:
+%endif
+    call    sp_start
+    jmp     .sp_ok
+.sp_never:                              ; (no start with this model goes better)
+    mov     ebx, EXIT_WRONG_AT_START
+    jmp     .sp_end
+.sp_err:
+    mov     ebx, 1
+.sp_end:
+    mov     edi, 2
+    mov     rsi, rax
+    call    write_cstr
+    mov     edi, ebx
+    jmp     sys_exit_group
+.sp_ok:
+%endif
 
     lea     rbp, [rel g_ctx]
     cmp     dword [rel opt_worker], 0
     jne     worker_main
+%if SPLIT
+    mov     rax, [rel sp_n]             ; (a worker: before READY)
+    mov     [rel g_map_must], rax
+%endif
     cmp     dword [rel opt_chat], 0
     jne     .enter_chat
 
@@ -1097,8 +1603,9 @@ _start:
     lea     rsi, [rel msg_chat_prompt]
     call    write_cstr
 
-    lea     rdi, [rel g_line_buf]
-    mov     esi, CHAT_LINE_CAP
+    mov     rdi, [rel w_text]           ; (room for the largest request, and its NUL)
+    mov     rsi, [rel w_max_req]
+    inc     rsi
     call    read_stdin_line
     cmp     rax, -2
     je      .bad_line
@@ -1106,7 +1613,7 @@ _start:
     js      .shutdown                   ; EOF / Ctrl-D
 
     ; Trim leading spaces/tabs
-    lea     r12, [rel g_line_buf]
+    mov     r12, [rel w_text]
 .trim_lead:
     mov     al, [r12]
     cmp     al, ' '
@@ -1244,6 +1751,7 @@ _start:
     jmp     .chat_loop
 
 .shutdown:
+    call    gr_say
     call    tp_shutdown
     call    model_free
     xor     edi, edi
@@ -1275,6 +1783,8 @@ _start:
     xor     edi, edi
     call    sys_exit_group
 
+.err_room:
+    mov     rax, -4
 .err_model:
     mov     edi, 2
     lea     rsi, [rel msg_err_mem]
@@ -1287,6 +1797,11 @@ _start:
 .err_model_msg:
     call    write_cstr
     mov     edi, 2
+%if PLE_ARG
+    cmp     dword [rel g_mtp_no], 0     ; --mtp's file isn't this model's: no start will be another one (the server ends)
+    mov     eax, 78
+    cmovne  edi, eax
+%endif
     call    sys_exit_group
 
 .err_prompt:
@@ -1410,7 +1925,9 @@ mode_pick:
 
 ; mode_settle() -> eax = 1: Q6_K matrices keep the file's rows in this mode.
 ; After the options, before the model is read; the no-OS image's engine_load
-; calls it too, before this program starts (as aarch64/main.s).
+; calls it too, before this program starts (as aarch64/main.s). The model is then laid out for a
+; mode, and the options have to come to the same one: engine_load knows the modes' names alone, and
+; one can also stand where another option's value is (-p --exact). Clobbers rcx
 mode_settle:
     ; Exact mode (docs/EXACT.md): generating reads a GGUF file's Q6_K matrices
     ; (and the q|k|v groups whose v is Q6_K) as the file's rows, with the
@@ -1439,6 +1956,30 @@ mode_settle:
     cmp     dword [rel opt_fast], 0
     setne   al
     and     eax, [rel g_q6mode]
+    mov     ecx, [rel opt_fast]         ; 0 to 2
+    lea     ecx, [rcx * 2 + 8]
+    or      ecx, [rel opt_exq6]
+    shl     ecx, 1
+    or      ecx, eax
+    xchg    ecx, [rel g_mode_was]
+    test    ecx, ecx
+    jz      .r
+    cmp     ecx, [rel g_mode_was]
+    jne     .two
+.r: ret
+.two:
+    mov     edi, 2
+    lea     rsi, [rel msg_err_modes]
+    call    write_cstr
+    mov     edi, 1
+    call    sys_exit_group
+
+; mode_exact() -> eax = 1: exact mode, once it is settled. Leaf
+mode_exact:
+    xor     eax, eax
+    cmp     dword [rel opt_fast], 0
+    sete    al
+    or      eax, [rel opt_exq6]
     ret
 
 ; ============================================================================
@@ -1452,6 +1993,8 @@ mode_settle:
 ; r14 = prompt token count, r15 = segments left.
 ; ============================================================================
 worker_main:
+    mov     rax, [rel opt_rng]          ; --seed, the engine's own
+    mov     [rel w_seed], rax
     mov     dword [rel opt_chat], 1
     mov     dword [rel opt_print_toks], 0
     mov     qword [rel opt_dump_logits], 0
@@ -1460,7 +2003,25 @@ worker_main:
     mov     dword [rel w_nslots], 1
 %if WS_ON
     call    ws_init
+%if SPLIT
+    mov     eax, [rel w_nslots]         ; one may have no memory for some
+    SP_CALL sp_least
+    mov     [rel w_nslots], eax
 %endif
+%endif
+    KEPT_READY
+%if SPLIT
+    mov     eax, [rel pv_first]
+    SP_CALL sp_agree                    ; (machine 0's environment is everybody's)
+    mov     [rel pv_first], eax
+    mov     rax, [rel sp_n]             ; all have the same slots and kept prompts now: from here on no memory is the end (sys_mmap_anon)
+    mov     [rel g_map_must], rax
+%endif
+    cmp     dword [rel pv_first], 0     ; started again after a wrong answer to the known prompt: it comes first
+    je      .ready
+    mov     dword [rel pv_state], PV_DUE
+    jmp     .loop
+.ready:
 
     ; READY: {u32 version, vocab, max_seq, max_prompt, max_gen, eos1, eos2,
     ;         threads (as threads=), pool threads}
@@ -1472,7 +2033,7 @@ worker_main:
     mov     [rbx + 16], eax
     mov     eax, [rel g_prompt_cap]
     mov     [rbx + 20], eax
-    mov     dword [rbx + 24], MAX_GEN_TOKENS
+    mov     [rbx + 24], eax             ; (max_gen: as many)
     mov     rax, [rbp + CTX_EOS_1]
     mov     [rbx + 28], eax
     mov     rax, [rbp + CTX_EOS_2]
@@ -1487,7 +2048,7 @@ worker_main:
     ; Qwen4: 28 more bytes (64 in all), its template's kind and special-token
     ; ids, 0-padded to 6 (as aarch64/main.s, g_tok_tpl 18): <|im_start|>,
     ; <|im_end|>, <think>, </think>
-    cmp     qword [rel g_q4_on], 0
+    cmp     qword [rel g_q4_tpl], 0
     je      .ready_v3
     mov     dword [rbx + 44], 18
     xor     ecx, ecx
@@ -1515,6 +2076,11 @@ worker_main:
     mov     rax, [rbp + CTX_SAMPLE_N]
     mov     [rbx + 76], eax
     mov     rax, [rbp + CTX_TPL_THINK_NL]
+    mov     rcx, [rel g_tpl_calls]      ; (5, 6: 2, and calls as Qwen3-Coder-Next and Qwen3-Coder-30B write them)
+    test    ecx, ecx
+    jz      .ready_calls
+    lea     eax, [rax + rcx + 2]
+.ready_calls:
     mov     [rbx + 80], eax
     mov     esi, 76
 .ready_tail:
@@ -1560,30 +2126,76 @@ worker_main:
 .ready_tpl_done:
 %endif
 %endif
+    xor     eax, eax
+%ifndef BARE_METAL
+    push    rsi
+    push    rdi
+    call    files_read                  ; what it read of the files beside the model
+    pop     rdi
+    pop     rsi
+%endif
+    mov     edx, eax
     cmp     dword [rel opt_slots], 0        ; --slots: one more u32, the slots
-    je      .ready_send
+    jne     .ready_slots
+    test    edx, edx
+    jz      .ready_send
+    mov     dword [rbx + 8 + rsi], 1    ; (the feature word stands behind the slots)
+    add     esi, 4
+    mov     ecx, edx
+    jmp     .ready_word
+.ready_slots:
     mov     eax, [rel w_nslots]
     mov     [rbx + 8 + rsi], eax
     add     esi, 4
-    cmp     eax, 1                      ; more than one: the feature word,
-    jbe     .ready_send                 ; SCORE and POINT run in a slot
-    mov     dword [rbx + 8 + rsi], W_FEAT_SCORE_IN_SLOT
+    xor     ecx, ecx                    ; the feature word, where it says something: more than
+    cmp     eax, 1                      ; one slot: SCORE and POINT run in a slot
+    seta    cl
+    KEPT_FEATURES
+%if STEERING
+    cmp     dword [rel steer_n], 0
+    je      .ready_steer
+    or      ecx, W_FEAT_STEER           ; a request may pick a steering file
+.ready_steer:
+%endif
+    or      ecx, edx
+    jz      .ready_send
+.ready_word:
+    mov     [rbx + 8 + rsi], ecx
     add     esi, 4
 .ready_send:
     call    w_send_tx
 
 .loop:
+    cmp     dword [rel rq_open], 0      ; every way out of a request leads here: its end
+    je      .ended
+    call    rq_end
+.ended:
+    cmp     dword [rel pv_state], PV_NONE
+    je      .next
+    call    pv_turn                     ; the known prompt (prove.inc)
+    cmp     eax, PT_FRAME
+    je      .known
+    cmp     eax, PT_AGAIN
+    je      .loop
+    cmp     eax, PT_READY
+    je      .ready
+.next:
+    KEPT_TRIM
 %if WS_ON
     cmp     dword [rel w_active], 0     ; slots at work: step them until a
-    je      .read                       ; frame comes in
+    je      .idle                       ; frame comes in
     call    ws_pending
     test    eax, eax
     jnz     .read
     call    ws_step
     jmp     .loop
-.read:
+.idle:
 %endif
-    mov     dword [rel w_tag], 0
+%if SPLIT
+    mov     qword [rel sp_false], 0     ; (what a machine gave in a request that has ended isn't why the line ends later)
+%endif
+.read:
+    call    rq_new
     lea     rdi, [rel w_rx_hdr]
     mov     esi, 8
     call    w_read_exact
@@ -1601,21 +2213,24 @@ worker_main:
     mov     edi, WE_VERSION
     jmp     .fatal
 .ver_ok:
-    cmp     r12d, W_MAX_REQUEST
+    cmp     r12, [rel w_max_req]
     jbe     .len_ok
     mov     edi, WE_TOO_LARGE
     jmp     .fatal
 .len_ok:
     test    r12d, r12d
     jz      .have_payload
-    lea     rdi, [rel w_rx]
+    mov     rdi, [rel w_rx]
     mov     rsi, r12
     call    w_read_exact
     test    eax, eax
     jz      .have_payload
     mov     edi, WE_TRUNCATED
     jmp     .fatal
+.known:                                 ; (pv_turn's own frame)
+    call    rq_new
 .have_payload:
+    mov     [rel rq_len], r12
     lea     rax, [rel w_rx_hdr]
     mov     edi, WE_FRAME
     movzx   ecx, word [rax + 6]         ; reserved: 0, or with slots the slot
@@ -1642,6 +2257,9 @@ worker_main:
 %endif
     jmp     .loop
 .not_cancel:
+    mov     rax, [rel spec_on]          ; (a guess-ahead's sequence goes on with a step of its own alone)
+    mov     [rel spec_was], rax
+    mov     qword [rel spec_on], 0      ; (a step that comes through opens it again)
     cmp     ecx, WT_SPEC
     je      .spec
     mov     dword [rel w_mode], 1       ; 1 SCORE, 2 POINT: same fixed part and segment list
@@ -1654,8 +2272,6 @@ worker_main:
     cmp     ecx, WT_GENERATE
     jne     .err
     mov     dword [rel w_mode], 0
-    mov     dword [rel w_nbias], 0
-    mov     qword [rel w_gram], 0
 %if WS_ON
     cmp     dword [rel w_nslots], 1
     jbe     .gen_fixed
@@ -1673,10 +2289,19 @@ worker_main:
     mov     edi, WE_FIELD
     cmp     r12d, W_REQ_FIXED
     jb      .err
-    lea     rbx, [rel w_rx]
-    test    dword [rbx], ~(WF_RESET | WF_THINK | WF_SEED | WF_LOGPROBS | WF_BIAS | WF_GRAMMAR | WF_PROMPT)
+    mov     rbx, [rel w_rx]
+    mov     eax, [rbx]
+    test    eax, ~(WF_RESET | WF_THINK | WF_SEED | WF_LOGPROBS | WF_BIAS | WF_GRAMMAR | WF_PROMPT | WF_KEPT | WF_STEER)
     jnz     .err
-    cmp     dword [rbx + 4], MAX_GEN_TOKENS
+    KEPT_OWNER
+    mov     edi, [rel w_tag]
+    mov     esi, W_REQ_FIXED
+    call    steer_ask
+    mov     edi, WE_FIELD
+    test    eax, eax
+    jz      .err
+    mov     eax, [rbx + 4]
+    cmp     rax, [rel g_prompt_cap]     ; (max_gen)
     ja      .err
     vmovss  xmm0, [rbx + 8]             ; temperature: 0 <= t <= 100
     vxorps  xmm1, xmm1, xmm1
@@ -1701,13 +2326,18 @@ worker_main:
     mov     r15d, [rbx + 24]            ; n_segments
     test    r15d, r15d
     jz      .err
-    cmp     r15d, W_MAX_SEGMENTS
+    lea     rax, [r15*8]                ; (each has 8 bytes of the payload at least)
+    cmp     rax, r12
     ja      .err
 
     ; ---- segments -> prompt tokens in CTX_BUF_PROMPT ----
     mov     r13d, W_REQ_FIXED
+.segs:
     xor     r14d, r14d
+    mov     rax, [rbp + CTX_BUF_PROMPT]
+    mov     [rel rq_buf], rax
 .seg:
+    mov     [rel rq_n], r14
     test    r15, r15
     jz      .seg_done
     mov     edi, WE_SEGMENT
@@ -1716,6 +2346,7 @@ worker_main:
     ja      .err
     mov     ecx, [rbx + r13]            ; kind
     mov     edx, [rbx + r13 + 4]        ; count (tokens) or length (bytes)
+    mov     [rel w_segat], r13
     mov     r13, rax                    ; -> segment data
     cmp     ecx, SEG_NAMED
     je      .seg_named
@@ -1723,7 +2354,7 @@ worker_main:
     je      .seg_quoted
     cmp     ecx, SEG_GROUP
     jae     .seg_mark
-    cmp     rdx, W_MAX_REQUEST
+    cmp     rdx, [rel w_max_req]
     ja      .err
     cmp     ecx, SEG_TOKENS
     jne     .seg_text
@@ -1780,15 +2411,19 @@ worker_main:
 .seg_chat:
     cmp     ecx, SEG_CHAT
     jne     .err
-    ; user turn through the CLI chat template (tok_build_chat_prompt): it
-    ; reserves 16 slots and would silently truncate longer text.
+    ; user turn through the CLI chat template (tok_build_chat_prompt), which needs 32 slots for what
+    ; stands around the text, and says itself whether the text's tokens fit (.err below)
     mov     edi, WE_PROMPT_LEN
-    lea     rax, [rdx + r14 + 16]
+    lea     rax, [r14 + 32]
     cmp     rax, [rel g_prompt_cap]
     ja      .err
     mov     edi, WE_FIELD               ; NUL bytes are not allowed
     lea     rsi, [rbx + r13]
-    lea     r9, [rel w_text]
+    lea     rax, [rdx + 1]              ; (as many of w_text have a request's bytes)
+    cmp     rax, [rel rq_text]
+    cmovb   rax, [rel rq_text]
+    mov     [rel rq_text], rax
+    mov     r9, [rel w_text]
     xor     eax, eax
 .seg_chat_cp:
     cmp     rax, rdx
@@ -1846,12 +2481,46 @@ worker_main:
 %ifdef QWEN35
     mov     dword [rel g_tpl_new], 0
 %endif
-    mov     edi, WE_PROMPT_LEN          ; TOK_TOO_LONG: a GGUF template gives the
-    test    rax, rax                    ; text less room than the 16 above
+    mov     edi, WE_PROMPT_LEN          ; TOK_TOO_LONG
+    test    rax, rax
     js      .err
     add     r14, rax
     jmp     .seg_next
+.seg_shown:                             ; without a text: the prompt ends here.  What follows is for the guesser (gs_show)
+    mov     eax, [rel w_mode]
+    or      eax, [rel w_shown]
+    jnz     .err
+    lea     eax, [r14 + 1]
+    mov     [rel w_shown], eax
+    lea     rdi, [rel s_gr_hole]        ; in it a character of its own stands where a value goes (tools.rules, HOLE)
+    mov     esi, 1
+    call    pick_named
+    mov     [rel gr_hole], eax          ; (-1: this vocabulary has no token for it)
+    jmp     .seg_next
+.seg_drop:                              ; there's no room for all of that: none of it, and the prompt as it is
+    mov     r14d, [rel w_shown]
+    dec     r14d
+    mov     dword [rel w_shown], 0
+    mov     r13, [rel w_segat]
+.seg_over:
+    mov     edi, WE_SEGMENT
+    lea     rax, [r13 + 8]
+    cmp     rax, r12
+    ja      .err
+    mov     edx, [rbx + r13 + 4]
+    cmp     dword [rbx + r13], SEG_TOKENS
+    jne     .seg_bytes
+    shl     rdx, 2
+.seg_bytes:
+    lea     r13, [rax + rdx]
+    cmp     r13, r12
+    ja      .err
+    dec     r15
+    jnz     .seg_over
+    jmp     .seg_done
 .seg_named:                             ; one token, by its text
+    test    edx, edx
+    jz      .seg_shown
     lea     r8, [r13 + rdx]
     cmp     r8, r12
     ja      .err
@@ -1953,11 +2622,22 @@ worker_main:
     dec     r15
     jmp     .seg
 .seg_done:
+    xor     eax, eax
+    mov     ecx, [rel w_shown]
+    test    ecx, ecx
+    jz      .seg_nshown
+    dec     ecx
+    mov     eax, r14d
+    sub     eax, ecx
+    mov     r14d, ecx
+    mov     dword [rel w_shown], 0
+.seg_nshown:
+    mov     [rel gr_nshown], eax
     ; GENERATE: the bias and the grammar after the segments (shared/pick.inc);
     ; the bias entries stay in w_rx, the grammar is in the slot's arena
     cmp     dword [rel w_mode], 0
     jne     .gram_done
-%if WS_ON
+%if WS_ON && STRUCTURED
     call    ws_arena
     mov     rax, [rcx]
     mov     [rel w_pick + PK_ARENA], rax
@@ -1968,7 +2648,7 @@ worker_main:
     mov     ecx, r13d
     call    pick_fields
     mov     edi, eax
-%if WS_ON
+%if WS_ON && STRUCTURED
     call    ws_arena
     mov     rax, [rel w_pick + PK_ARENA]
     mov     [rcx], rax
@@ -1983,6 +2663,8 @@ worker_main:
     mov     edi, WE_SEGMENT
     cmp     r13, r12                    ; no trailing bytes
     jne     .err
+    mov     [rel rq_n], r14
+    mov     dword [rel rq_whole], 1     ; (the last that is written of it)
     cmp     dword [rel w_mode], 3
     je      .spec_run
     cmp     dword [rel w_mode], 0
@@ -2002,6 +2684,11 @@ worker_main:
     mov     esi, 1                      ; what the tools' schemas had to give up
     mov     edi, WT_NOTES
     call    w_send_told
+    call    rq_take
+    mov     edi, eax
+    test    eax, eax
+    jnz     .err
+    mov     r14, rdx
 %if WS_ON
     cmp     dword [rel w_nslots], 1
     jbe     .apply
@@ -2026,25 +2713,25 @@ worker_main:
     inc     eax
 .lp_set:
     mov     [rel w_lp_on], eax
-    test    dword [rbx], WF_SEED        ; reseed (0 -> 1, as --seed)
-    jz      .no_seed
-    mov     rax, [rbx + 16]
-    test    rax, rax
-    jnz     .store_seed
-    mov     eax, 1
-.store_seed:
-    mov     [rel opt_rng], rax
-.no_seed:
     test    dword [rbx], WF_RESET       ; new conversation
     jz      .no_reset
     mov     qword [rel g_chat_pos], 0
 .no_reset:
-    mov     dword [rel w_stop], 0
-    mov     dword [rel w_flags], 0
-    mov     dword [rel w_exit], 0
+    mov     rdi, rbx                    ; its generator: only a conversation that goes on has the one from before
+    call    rq_seed
+    jc      .seeded
+    KEPT_IF_OWNER .seeded          ; (an owner's prompt is all there)
+    cmp     qword [rel g_chat_pos], 0
+    jne     .drawn
+.seeded:
+    mov     [rel opt_rng], rax
+.drawn:
+    KEPT_BEGIN
     mov     rdi, r14
     call    run_tokens
+    KEPT_RAN
     mov     qword [rel w_gram], 0
+    KEPT_END
 .w_done:
     mov     edi, WE_NOT_FINITE          ; ERROR in place of DONE
     cmp     dword [rel w_stop], WS_NOT_FINITE
@@ -2076,6 +2763,7 @@ worker_main:
     mov     [rbx + 44], eax
     mov     edi, WT_DONE
     mov     esi, 40
+    KEPT_SAID
     call    w_send_tx
     mov     eax, [rel w_exit]
     test    eax, eax
@@ -2104,7 +2792,13 @@ worker_main:
     mov     edi, WE_FIELD
     cmp     r12d, W_SCORE_FIXED
     jb      .err
-    lea     rbx, [rel w_rx]
+    mov     rbx, [rel w_rx]
+    mov     edi, [rel w_tag]
+    mov     esi, W_SCORE_FIXED
+    call    steer_ask
+    mov     edi, WE_FIELD
+    test    eax, eax
+    jz      .err
     test    dword [rbx], ~WF_THINK
     jnz     .err
     cmp     qword [rbx + 8], 0          ; reserved
@@ -2113,12 +2807,11 @@ worker_main:
     mov     r15d, [rbx + 4]             ; n_segments
     test    r15d, r15d
     jz      .err
-    cmp     r15d, W_MAX_SEGMENTS
+    lea     rax, [r15*8]                ; (each has 8 bytes of the payload at least)
+    cmp     rax, r12
     ja      .err
-    mov     dword [rel w_nmarks], 0
     mov     r13d, W_SCORE_FIXED
-    xor     r14d, r14d
-    jmp     .seg
+    jmp     .segs
 .score_run:
 %if WS_ON
     cmp     dword [rel w_nslots], 1
@@ -2134,15 +2827,31 @@ worker_main:
     mov     edi, eax
     test    eax, eax
     jnz     .err
+    call    rs_snap_map
+    mov     edi, eax
+    test    eax, eax
+    jnz     .err
+    call    rq_take
+    mov     edi, eax
+    test    eax, eax
+    jnz     .err
     mov     edi, [rel w_tag]
-    mov     rsi, r14
+    mov     rsi, rdx
     call    ws_dbegin
     jmp     .loop
 .score_alone:
 %endif
-    mov     dword [rel w_stop], 0
-    mov     dword [rel w_flags], 0
-    mov     dword [rel w_exit], 0
+    call    rq_take
+    mov     edi, eax
+    test    eax, eax
+    jnz     .err
+    mov     r14, rdx
+    KEPT_OTHER                      ; its passes write over what is kept
+%if LR_ON
+    KEPT_CACHE r12d
+    mov     r13, r14
+    call    kp_long
+%endif
     mov     rdi, r14
     cmp     dword [rel w_mode], 2
     je      .point_run
@@ -2165,10 +2874,17 @@ worker_main:
     mov     edi, WE_FIELD
     cmp     r12d, W_REQ_FIXED
     jb      .err
-    lea     rbx, [rel w_rx]
+    mov     rbx, [rel w_rx]
+    xor     edi, edi
+    mov     esi, W_REQ_FIXED
+    call    steer_ask
+    mov     edi, WE_FIELD
+    test    eax, eax
+    jz      .err
     test    dword [rbx], ~(WF_RESET | WF_THINK | SF_PROMPT | SF_DRAFT)
     jnz     .err
-    cmp     dword [rbx + 4], MAX_GEN_TOKENS
+    mov     eax, [rbx + 4]
+    cmp     rax, [rel g_prompt_cap]     ; (max_gen)
     ja      .err
     cmp     dword [rbx + 12], 0x3F800000 ; p_min: 0 <= p <= 1 (no NaN, no -0)
     ja      .err
@@ -2180,15 +2896,19 @@ worker_main:
     mov     r15d, [rbx + 24]            ; n_segments
     test    r15d, r15d
     jz      .err
-    cmp     r15d, W_MAX_SEGMENTS
+    lea     rax, [r15*8]                ; (each has 8 bytes of the payload at least)
+    cmp     rax, r12
     ja      .err
     mov     dword [rel w_mode], 3
-    mov     dword [rel w_nbias], 0
     mov     r13d, W_REQ_FIXED
-    xor     r14d, r14d
-    jmp     .seg
+    jmp     .segs
 .spec_run:
-    mov     dword [rel w_mode], 0
+    call    rq_take
+    mov     edi, eax
+    test    eax, eax
+    jnz     .err
+    mov     r14, rdx
+    KEPT_OTHER
     mov     rdi, r14
     call    run_spec
     mov     edi, eax
@@ -2203,6 +2923,11 @@ worker_main:
     jmp     .fatal
 
 .err:                                   ; edi = code; request rejected
+    cmp     edi, WE_PROMPT_LEN
+    jne     .err_so
+    cmp     dword [rel w_shown], 0
+    jne     .seg_drop
+.err_so:
 %if WS_ON
     mov     rax, [rel ws_prompt0]       ; slots: slot 0's prompt buffer back
     test    rax, rax
@@ -2266,6 +2991,7 @@ run_tokens:
     ; Multi-turn KV-cache bounds check (chat mode only)
     cmp     dword [rel opt_chat], 0
     je      .ctx_room_ok
+    KEPT_IF_RUNS .ctx_room_ok       ; the whole prompt is here, its start in the cache too
     mov     rax, [rel g_chat_pos]
     test    rax, rax
     jz      .ctx_room_ok
@@ -2280,11 +3006,29 @@ run_tokens:
     lea     rsi, [rel msg_ctx_full]
     call    write_cstr
 .ctx_room_ok:
-    mov     rax, [rbp + CTX_MAX_SEQ]
-    cmp     r12, rax
+    mov     r13, [rbp + CTX_MAX_SEQ]    ; the command line's prompt is cut to the context, and
+    cmp     r12, r13                    ; says so (a worker's is not longer)
     jbe     .prompt_len_ok
-    mov     r12, rax
+    mov     edi, 2
+    lea     rsi, [rel msg_cut_a]
+    call    write_cstr
+    mov     edi, 2
+    mov     rsi, r12
+    sub     rsi, r13
+    call    write_u64
+    mov     edi, 2
+    lea     rsi, [rel msg_cut_b]
+    call    write_cstr
+    mov     edi, 2
+    mov     rsi, r13
+    call    write_u64
+    mov     edi, 2
+    lea     rsi, [rel msg_nl_z]
+    call    write_cstr
+    mov     r12, r13
 .prompt_len_ok:
+    mov     rdi, r12
+    call    gr_start
 
     ; Print PROMPT_TOKENS if requested
     cmp     dword [rel opt_print_toks], 0
@@ -2309,12 +3053,23 @@ run_tokens:
     test    rdi, rdi
     jz      .prefill_init
     call    sys_openat_wr
+    test    rax, rax
+    js      .dump_err
     mov     [rel dump_all_fd], rax
 .prefill_init:
     mov     edi, 1
     call    q8_prompt                   ; --fast-prompt: fast kernels while reading
     mov     r13, [rel g_chat_pos]       ; pos = g_chat_pos
+%if LR_ON
+    test    r13, r13
+    jnz     .lr_on
+    mov     rdi, [rbp + CTX_KV_TABLE]   ; a new text: how long it is (longrope.inc)
+    mov     rsi, r12
+    call    lr_start
+.lr_on:
+%endif
     xor     ebx, ebx                    ; i = 0
+    KEPT_FROM
     mov     r14, [rbp + CTX_BUF_PROMPT]
     cmp     qword [rel opt_embed], 0
     jne     .embed_run
@@ -2335,6 +3090,7 @@ run_tokens:
     add     r13, r12                    ; pos = g_chat_pos + n_prompt
     jmp     .prefill_done
 .pf_slice:
+    KEPT_COPY rbx
     cmp     rbx, r12
     jae     .prefill_done
     call    w_poll_cancel
@@ -2346,6 +3102,11 @@ run_tokens:
     jbe     .pf_slice_n
     mov     esi, PREFILL_SLICE
 .pf_slice_n:
+    KEPT_SLICE
+    mov     eax, r12d
+    sub     eax, ebx
+    sub     eax, esi
+    mov     [rel pf_more], eax          ; so much of the prompt comes behind this slice
     lea     rdi, [r14 + rbx*4]
     mov     rdx, r13
     push    rsi
@@ -2353,6 +3114,8 @@ run_tokens:
     call    transformer_prefill
     add     rsp, 8
     pop     rsi
+    mov     qword [rel pf_whole], 0
+    mov     dword [rel pf_more], 0
     add     rbx, rsi
     add     r13, rsi
     jmp     .pf_slice
@@ -2397,7 +3160,9 @@ run_tokens:
     jz      .embed_last
     mov     rdi, r14
     mov     rdx, r13
+    mov     dword [rel pf_more], 1
     call    transformer_prefill
+    mov     dword [rel pf_more], 0
 .embed_last:
     mov     edi, [r14 + r12*4 - 4]
     lea     rsi, [r13 + r12 - 1]
@@ -2450,6 +3215,11 @@ run_tokens:
 .embed_err:
     mov     edi, 2
     lea     rsi, [rel msg_embed_open]
+    jmp     .out_err
+.dump_err:                                      ; (whoever compares the file would compare an old one)
+    mov     edi, 2
+    lea     rsi, [rel msg_dump_open]
+.out_err:
     call    write_cstr
     mov     edi, 1
     call    sys_exit_group
@@ -2466,7 +3236,7 @@ run_tokens:
     jz      .sample_first
     call    sys_openat_wr
     test    rax, rax
-    js      .sample_first
+    js      .dump_err
     mov     r15, rax                    ; dump fd
     mov     edi, r15d
     mov     rsi, [rbp + CTX_BUF_LOGITS]
@@ -2541,11 +3311,12 @@ run_tokens:
     cmp     r13, [rbp + CTX_MAX_SEQ]
     jae     .stop_ctx
 
-    ; Forward pass for generated token at position r13
+    ; Forward pass for generated token at position r13 (or its scores, from a guess)
     mov     rdi, r14
     mov     rsi, r13
-    mov     edx, 1                      ; compute_logits = 1
-    call    transformer_forward
+    mov     rdx, rbx
+    sub     rdx, r15
+    call    gr_forward
     inc     r13
 
     call    pick_next_token
@@ -2567,6 +3338,7 @@ run_tokens:
 .decode_done_unfed:
     mov     dword [rsp], 1
 .decode_done:
+    call    gr_end
     mov     [rel w_next], r14           ; SPEC: the next token, not fed
     call    sys_clock_ns
     mov     [rel tm_decode_end], rax
@@ -2583,6 +3355,7 @@ run_tokens:
     ; In --chat mode, close assistant turn in KV-cache with <|im_end|> + \n
     cmp     dword [rel opt_chat], 0
     je      .after_kv_close
+    KEPT_IF_RUNS .after_kv_close    ; (nothing goes on from here: the next request brings all of it)
 
     cmp     dword [rsp], 0
     je      .close_eot
@@ -2795,6 +3568,7 @@ run_tokens:
     je      .not_finite_exit
     mov     dword [rel w_stop], WS_NOT_FINITE
 .drop:
+    call    gr_end
     xor     r13d, r13d
     mov     qword [rel g_chat_pos], 0
     jmp     .rt_worker_ret
@@ -2854,6 +3628,158 @@ run_tokens:
 %else
 %define SPEC_LIMIT CTX_VOCAB_SIZE
 %endif
+; The request's record (shared/request_rules.inc). Every end of a request is a way back to the worker's loop, and the loop calls
+; rq_end: nobody else has to remember what a request may have left.
+; rq_fill(rdi at, rsi bytes, a multiple of 4): what a request had there is over. Clobbers rax, rcx, rdi
+rq_fill:
+    mov     rcx, rsi
+    shr     rcx, 2
+%if RQ_PLANTED
+    mov     eax, RQ_LEFT
+%else
+    xor     eax, eax
+%endif
+    cld
+    rep     stosd
+    ret
+
+; rq_new(): a frame comes, and nothing is known of it. Clobbers rax, rcx, rdi
+rq_new:
+    lea     rdi, [rel rq_rec]
+    mov     ecx, (rq_rec_end - rq_rec) / 4
+    xor     eax, eax
+    cld
+    rep     stosd
+    mov     dword [rel rq_open], 1
+    ret
+
+; rq_take() -> eax 0 and rdx = its tokens in rq_buf, or eax = WE_SEGMENT: it wasn't read to its end. Whoever answers the request
+; calls it first, and only once
+rq_take:
+    mov     eax, WE_SEGMENT
+    cmp     dword [rel rq_whole], 0
+    je      .ret
+    mov     dword [rel rq_whole], 0
+    cmp     dword [rel w_mode], 3
+    je      .taken
+    cmp     dword [rel w_nslots], 1
+    jbe     .taken
+    mov     qword [rel rq_buf], 0       ; (the slot has them now: rq_slot_end)
+.taken:
+    mov     rdx, [rel rq_n]
+    xor     eax, eax
+.ret:
+    ret
+
+; rq_seed(rdi = a GENERATE's fixed part) -> rax = its seed (0 -> 1, as --seed), carry; or the engine's own, no carry. Leaf
+rq_seed:
+    mov     rax, [rel w_seed]
+    test    dword [rdi], WF_SEED        ; (no carry)
+    jz      .ret
+    mov     rax, [rdi + 16]
+    cmp     rax, 1
+    adc     rax, 0
+    stc
+.ret:
+    ret
+
+; rq_end(): the request in the record is over. What it said goes, its tokens and its text
+rq_end:
+    mov     rdi, [rel w_rx]
+    mov     rsi, [rel rq_len]
+    add     rsi, 3
+    and     rsi, -4
+    call    rq_fill
+    mov     rdi, [rel w_text]
+    mov     rsi, [rel rq_text]
+    add     rsi, 3
+    and     rsi, -4
+    call    rq_fill
+    mov     rdi, [rel rq_buf]
+    test    rdi, rdi
+    jz      .lists
+    mov     rsi, [rel rq_n]             ; those counted, and what the segment at hand may have written behind them: a token
+    add     rsi, [rel rq_len]           ; a byte at most, and 32 around a message
+    add     rsi, 32
+    cmp     rsi, [rel g_prompt_cap]
+    cmova   rsi, [rel g_prompt_cap]
+    shl     rsi, 2
+    call    rq_fill
+.lists:
+%if GR_ON
+    cmp     dword [rel w_nslots], 1     ; (with several slots it's theirs)
+    ja      .marks
+    xor     edi, edi
+    call    gr_forget
+.marks:
+%endif
+    lea     rdi, [rel w_marks]
+    mov     esi, W_MAX_MARKS * 8
+    call    rq_fill
+    lea     rdi, [rel w_lps]
+    mov     esi, W_MAX_MARKS * 8
+    call    rq_fill
+    lea     rdi, [rel rq_rec]
+    mov     esi, rq_rec_end - rq_rec
+    call    rq_fill
+    mov     dword [rel rq_open], 0
+    cmp     qword [rel spec_on], 0      ; a guess-ahead's sequence that this request didn't leave open is over
+    je      spec_ends
+    ret
+
+%if WS_ON
+; rq_slot_end(rdi = its entry in sl_tab): the same for a slot's request. Its cache, its buffer and its state's place stay
+rq_slot_end:
+    push    rbx
+    push    qword [rdi + SL_KVTAB]
+    push    qword [rdi + SL_KVNBLK]
+    push    qword [rdi + SL_PROMPT]
+    push    qword [rdi + SL_DNST]
+    mov     eax, [rdi + SL_KM]          ; and the cache that its tables name: ws_kv_in reads it for a free slot, too
+    push    rax
+    mov     rbx, rdi
+    mov     rsi, [rbx + SL_NALL]
+    shl     rsi, 2
+    mov     rdi, [rbx + SL_PROMPT]
+    call    rq_fill
+    lea     rax, [rel sl_tab]           ; its number
+    mov     r8, rbx
+    sub     r8, rax
+    shr     r8, 8
+%if SL_SZ != 256
+%error a slot's number is its place / SL_SZ
+%endif
+    imul    rdx, r8, WS_BIAS_SZ
+    lea     rdi, [rel sl_bias]
+    add     rdi, rdx
+    mov     esi, WS_BIAS_SZ
+    call    rq_fill
+    imul    rdx, r8, WS_MARKS_SZ
+    lea     rdi, [rel sl_marks]
+    add     rdi, rdx
+    mov     esi, WS_MARKS_SZ
+    call    rq_fill
+    lea     rdi, [rel sl_lps]
+    add     rdi, rdx
+    call    rq_fill
+%if GR_ON
+    mov     edi, r8d
+    call    gr_forget
+%endif
+    mov     rdi, rbx
+    mov     esi, SL_SZ
+    call    rq_fill
+    mov     dword [rbx + SL_STATE], 0
+    pop     rax
+    mov     [rbx + SL_KM], eax
+    pop     qword [rbx + SL_DNST]
+    pop     qword [rbx + SL_PROMPT]
+    pop     qword [rbx + SL_KVNBLK]
+    pop     qword [rbx + SL_KVTAB]
+    pop     rbx
+    ret
+%endif
+
 run_spec:
     push    rbx
     push    rbp
@@ -2863,15 +3789,10 @@ run_spec:
     push    r15
     sub     rsp, 24                     ; 6 pushes + 24 + ret = 80
     mov     r12, rdi                    ; n
-    lea     rbx, [rel w_rx]
+    mov     rbx, [rel w_rx]
     lea     rbp, [rel g_ctx]
     xor     eax, eax
-    mov     [rel w_stop], eax
-    mov     [rel w_flags], eax
-    mov     [rel w_exit], eax
-    mov     [rel w_lp_on], eax
     mov     [rel opt_temp], eax         ; greedy
-    mov     [rel w_gram], rax           ; no grammar
     mov     [rel spec_nemit], rax
     mov     [rel spec_acc], rax
     mov     [rsp + 8], rax
@@ -2880,8 +3801,8 @@ run_spec:
     cmp     qword [rel g_gh_on], 0      ; Mamba-2 state cannot go back to a KV position)
     jne     .err
 %if GM_ON
-    cmp     qword [rel g_gm_on], 3      ; Inkling 2: nor can its conv histories
-    je      .err
+    cmp     qword [rel g_gm_on], 3      ; Inkling 2: nor can its conv histories, nor DeepSeek V4.1's
+    jae     .err                        ; windows (4)
 %endif
 %endif
     test    dword [rbx], SF_PROMPT
@@ -2897,8 +3818,8 @@ run_spec:
     mov     eax, WE_PROMPT_LEN
     cmp     r12, [rbp + CTX_MAX_SEQ]
     ja      .err
+    call    spec_begin
     xor     eax, eax
-    mov     [rel spec_on], rax
     mov     [rel g_chat_pos], rax
     mov     [rel opt_max_tok], rax      ; prefill and the first pick only
     mov     eax, [rel opt_raw]          ; nothing fed after it
@@ -2918,14 +3839,14 @@ run_spec:
     jnz     .gen
     mov     eax, [rbx + 4]
     mov     [rel spec_max], rax
-    mov     qword [rel spec_ngen], 0
     mov     rdi, r14
     mov     rsi, r13
     call    spec_emit
     test    eax, eax
     jnz     .stopped
     mov     [rel spec_pend], r14
-    mov     qword [rel spec_on], 1
+    mov     eax, KS_TARGET
+    call    spec_opens
     ; SPECD's accepted field of a prompt: the drafts one pass can check (0:
     ; none; a recurrent state, or no batched path, which would make a pass
     ; cost a token each)
@@ -2946,9 +3867,9 @@ run_spec:
 
     ; ---- target: verify drafts d1..dk after the pending token g ----
     mov     eax, WE_FIELD
-    cmp     qword [rel spec_on], 0
-    je      .err
-    mov     r13, [rel g_chat_pos]       ; pos (< max_seq)
+    cmp     qword [rel spec_was], KS_TARGET
+    jne     .err
+    mov     r13, [rel spec_at]          ; pos (< max_seq)
     cmp     r13, [rbp + CTX_MAX_SEQ]
     jae     .err
     mov     r14, [rel spec_pend]        ; g
@@ -2957,7 +3878,13 @@ run_spec:
     jbe     .k1
     mov     r15d, W_SPEC_MAX - 1
 .k1:
+%if LR_ON
+    mov     rdi, [rbp + CTX_KV_TABLE]
+    mov     rsi, r13
+    call    lr_end
+%else
     mov     rax, [rbp + CTX_MAX_SEQ]
+%endif
     sub     rax, r13
     dec     rax
     cmp     r15, rax
@@ -3068,6 +3995,8 @@ run_spec:
     dec     r15
     mov     [rel spec_acc], r15
     mov     [rel spec_pend], r14
+    mov     eax, KS_TARGET
+    call    spec_opens
     jmp     .reply
 
     ; ---- draft: back to keep, feed the tokens, then generate ----
@@ -3076,8 +4005,10 @@ run_spec:
     test    r12, r12
     jz      .err
     mov     eax, WE_FIELD
+    cmp     qword [rel spec_was], KS_DRAFT
+    jne     .err                        ; (behind a draft's own PROMPT alone)
     mov     r13d, [rbx + 8]             ; keep
-    cmp     r13, [rel g_chat_pos]
+    cmp     r13, [rel spec_at]
     ja      .err
 %ifdef QWEN35
     jb      .err                        ; recurrent state: no way back yet
@@ -3165,6 +4096,8 @@ run_spec:
     jmp     .gen_lp
 .gen_done:
     mov     [rel g_chat_pos], r13
+    mov     eax, KS_DRAFT
+    call    spec_opens
     mov     [rsp + 8], r15
     xor     r14d, r14d
     jmp     .reply
@@ -3176,11 +4109,10 @@ run_spec:
 .stopped:                               ; eax = stop reason
     cmp     eax, WS_NOT_FINITE
     je      .not_finite
-    mov     qword [rel spec_on], 0
     mov     r13, [rel g_chat_pos]
     xor     r14d, r14d
     jmp     .send
-.reply:
+.reply:                                 ; it goes on
     xor     eax, eax
 .send:
     lea     rdi, [rel w_tx]
@@ -3210,7 +4142,7 @@ run_spec:
     lea     rsi, [rcx*4 + 24]
     call    w_send_tx
     xor     eax, eax
-.ret:
+.err:                                   ; (not opened again: rq_end clears it)
     add     rsp, 24
     pop     r15
     pop     r14
@@ -3219,9 +4151,31 @@ run_spec:
     pop     rbp
     pop     rbx
     ret
-.err:
+
+; The record of a guess-ahead's sequence (shared/kept_rules.inc).
+; spec_begin(): a PROMPT comes, and nothing is known of its sequence. Clobbers rax, rcx, rdi
+spec_begin:
+    lea     rdi, [rel ks_rec]
+    mov     ecx, (ks_rec_end - ks_rec) / 4
+    xor     eax, eax
+    cld
+    rep     stosd
+    ret
+
+; spec_opens(eax = KS_TARGET or KS_DRAFT): a step came through, and the next one may go on from g_chat_pos. Clobbers rcx
+spec_opens:
+    mov     rcx, [rel g_chat_pos]
+    mov     [rel spec_at], rcx
+    mov     [rel spec_on], rax
+    ret
+
+; spec_ends(): no sequence runs. Clobbers rax, rcx, rdi, rsi
+spec_ends:
+    lea     rdi, [rel ks_rec]
+    mov     esi, ks_rec_end - ks_rec
+    call    rq_fill
     mov     qword [rel spec_on], 0
-    jmp     .ret
+    ret
 
 ; uint32 spec_pick(const float *logits in rdi) -> eax = the greedy token, or -1
 ; when a logit is not finite
@@ -3230,7 +4184,7 @@ spec_pick:
     mov     rbx, rdi
     lea     rsi, [rel g_ctx]
     mov     rsi, [rsi + SPEC_LIMIT]
-    call    all_finite
+    call    result_ok
     mov     rdi, rbx
     lea     rsi, [rel g_ctx]
     mov     rsi, [rsi + SPEC_LIMIT]
@@ -3287,14 +4241,17 @@ spec_emit:
 %if WS_ON
 ; void *spec_batch_ok(void) -> the logits rows of a verify pass (W_SPEC_MAX
 ; rows, mapped at the first call), or 0 when it runs token by token: no
-; batched buffers, --no-batch, or a Q4 LM head (transformer_decode_batch
-; reads the LM head as Q8_0).
+; batched buffers, or --no-batch; or a running state, which has no way back.
 spec_batch_ok:
+%ifdef QWEN35
+    xor     eax, eax
+    ret
+%else
     sub     rsp, 8
     lea     rcx, [rel g_ctx]
     xor     eax, eax
 %if ARCH_GG
-    cmp     qword [rel g_gm_on], 0      ; Gemma 4: its prompt chunks keep no logits but the last
+    cmp     qword [rel g_gm_on], 0      ; Gemma 4, gpt-oss: guesses only (gr_batch_ok)
     jne     .r
     cmp     qword [rel g_gh_on], 0      ; Granite 4.0-H: no speculative steps
     jne     .r
@@ -3303,8 +4260,7 @@ spec_batch_ok:
     je      .r
     cmp     dword [rel g_prefill_batch], 1
     je      .r
-    cmp     dword [rcx + CTX_Q4_EMBED], 0
-    jne     .r
+.have:
     mov     rax, [rel spec_lbuf]
     test    rax, rax
     jnz     .r
@@ -3321,6 +4277,55 @@ spec_batch_ok:
 .r:
     add     rsp, 8
     ret
+
+; void *gr_batch_ok(void): the same for guesses (guess_rows.inc).  Gemma 4 and gpt-oss read a pass's rows as
+; a prompt chunk of theirs, with scores for each (transformer_decode_batch); Inkling 2's state can't go back
+gr_batch_ok:
+%if ARCH_GG
+%if GH_ON
+    cmp     qword [rel g_gh_on], 0      ; Mamba-2's layers: with a copy of the state to go back to
+    je      .no_gh
+    lea     rcx, [rel g_ctx]
+    xor     eax, eax
+    cmp     [rcx + CTX_BB_X], rax
+    je      .none
+    cmp     dword [rel g_prefill_batch], 1
+    jne     gr_room
+.none:
+    ret
+.no_gh:
+%endif
+    cmp     qword [rel g_gm_on], 0
+    je      spec_batch_ok
+    sub     rsp, 8
+    xor     eax, eax
+    cmp     qword [rel g_gm_on], 3
+    jae     spec_batch_ok.r
+    cmp     dword [rel g_prefill_batch], 1
+    je      spec_batch_ok.r
+    lea     rcx, [rel g_ctx]
+    jmp     spec_batch_ok.have
+%else
+    jmp     spec_batch_ok
+%endif
+%endif
+
+%ifdef QWEN35
+%if GR_ON
+; void *gr_batch_ok(void): the logits rows of a pass with guesses, or 0.  Qwen3.5's layers (Qwen3.6-35B too): the tokens
+; side by side as a prompt's (q35b_verify).  A running state stays behind each request's own
+; token, and what the right guesses change comes in behind the pass (dn_replay.inc)
+extern q35b_ok, q35b_verify, q35b_chunk
+gr_batch_ok:
+    sub     rsp, 8
+    call    q35b_ok
+    add     rsp, 8
+    test    eax, eax
+    jnz     gr_room
+    xor     eax, eax
+    ret
+%endif
+%endif
 %endif
 
 %if ARCH_GG
@@ -3331,7 +4336,10 @@ spec_batch_ok:
 ; is written, and with --think the other channels' text too, each between
 ; "<think>\n" and "\n</think>\n\n" (the shape a Qwen3 reply with thinking
 ; has). Control tokens are never written. Every other reply:
-; tok_write_stdout. An Inkling 2 reply (template 22) is messages too:
+; tok_write_stdout. A Gemma 4 reply (templates 11, 12) with --think: its
+; thought channel framed the same way (server/archtmpl.go gemmaFilter;
+; go_state: 0 text, 1 the channel's name, 2 thoughts; go_hdr: the last byte
+; written). An Inkling 2 reply (template 22) is messages too:
 ; <|message_model|> <|content_text|> TEXT <|end_message|>, thoughts with
 ; <|content_thinking|>, other contents never written.
 ; go_state: 0 outside a message, 1 after <|channel|> (its
@@ -3350,7 +4358,11 @@ go_emit:
     je      .muse
     cmp     qword [rel g_tok_tpl], TPL_INK
     je      .own
-    cmp     qword [rel g_tok_tpl], 13
+    cmp     qword [rel g_tok_tpl], TPL_GEMMA4
+    je      .gemma
+    cmp     qword [rel g_tok_tpl], TPL_GEMMA4N
+    je      .gemma
+    cmp     qword [rel g_tok_tpl], TPL_OSS
     jne     tok_write_stdout
 .own:
     cmp     dword [rel opt_raw], 0
@@ -3358,7 +4370,7 @@ go_emit:
     push    rbx
     mov     rbx, rdi
     lea     rcx, [rel g_tpl_seq]
-    cmp     qword [rel g_tok_tpl], 13
+    cmp     qword [rel g_tok_tpl], TPL_OSS
     je      .harmony
     cmp     rbx, [rcx + 1 * GO_SEQ + 24] ; <|content_text|>
     je      .text
@@ -3525,6 +4537,75 @@ go_emit:
 .mu_end:
     mov     qword [rel go_hdr], 0
     jmp     .end
+.gemma:                                 ; <|channel>thought LF THOUGHTS <channel|> TEXT, framed with --think
+    cmp     dword [rel opt_raw], 0
+    jne     tok_write_stdout
+    cmp     dword [rel opt_think], 1
+    jne     tok_write_stdout
+    push    rbx
+    mov     rbx, rdi
+    lea     rax, [rel g_ctx]
+    mov     rcx, [rax + CTX_TOK_OFFS_PTR]
+    mov     esi, [rcx + rbx*4]
+    mov     edx, [rcx + rbx*4 + 4]
+    sub     rdx, rsi
+    add     rsi, [rax + CTX_TOK_BYTES_PTR]
+    cmp     rdx, 10
+    jne     .gm_text
+    mov     rax, [rsi]
+    movzx   ecx, word [rsi + 8]
+    cmp     cx, [rel go_chan_start + 8]
+    jne     .gm_end
+    cmp     rax, [rel go_chan_start]
+    jne     .gm_end
+    mov     qword [rel go_state], 1
+    mov     qword [rel go_hdr], 10      ; (the last byte written)
+    lea     rsi, [rel go_think_open]
+    mov     edx, 8
+    jmp     .gm_write
+.gm_end:
+    cmp     cx, [rel go_chan_end + 8]
+    jne     .gm_text
+    cmp     rax, [rel go_chan_end]
+    jne     .gm_text
+    cmp     qword [rel go_state], 0
+    mov     qword [rel go_state], 0
+    je      .ret
+    lea     rsi, [rel go_think_close]
+    mov     edx, 11
+    cmp     qword [rel go_hdr], 10      ; the thoughts end a line themselves
+    jne     .gm_write
+    inc     rsi
+    dec     edx
+.gm_write:
+    mov     edi, 1
+    call    sys_write_all
+    jmp     .ret
+.gm_text:
+    cmp     qword [rel go_state], 1
+    jne     .gm_whole
+.gm_name:                               ; the channel's name, up to its line's end
+    test    rdx, rdx
+    jz      .ret
+    mov     al, [rsi]
+    inc     rsi
+    dec     rdx
+    cmp     al, 10
+    jne     .gm_name
+    mov     qword [rel go_state], 2
+    test    rdx, rdx
+    jz      .ret
+    movzx   eax, byte [rsi + rdx - 1]
+    mov     [rel go_hdr], rax
+    jmp     .gm_write
+.gm_whole:
+    test    rdx, rdx
+    jz      .ret
+    movzx   eax, byte [rsi + rdx - 1]
+    mov     [rel go_hdr], rax
+    mov     rdi, rbx
+    call    tok_write_stdout
+    jmp     .ret
 %endif
 
 ; ----------------------------------------------------------------------------
@@ -3586,6 +4667,14 @@ read_stdin_line:
     ret
 
 %include "pick.inc"
+%if STEERING
+%include "steerload.inc"
+%else
+%include "steernone.inc"
+%endif
+%if SPLIT == 0
+%include "splitnone.inc"
+%endif
 
 ; What the rest of this file calls, over the logits of the last pass:
 ; pick_here() -> rdi = the running request's record with them (keeps the rest,
@@ -3624,7 +4713,7 @@ hidden_ok:
     lea     rax, [rel g_ctx]
     mov     rdi, [rax + CTX_BUF_X]
     mov     rsi, [rax + CTX_DIM]
-    jmp     all_finite
+    jmp     result_ok
 
 ; ----------------------------------------------------------------------------
 ; void write_tok_csv_stderr(const uint32 *toks, uint64 count)
@@ -3660,6 +4749,8 @@ write_tok_csv_stderr:
     pop     r12
     pop     rbx
     ret
+
+%include "prove.inc"                    ; a known prompt after a result that isn't finite
 
 ; ----------------------------------------------------------------------------
 ; int64 w_read_exact(void *buf in rdi, uint64 n in rsi) -> rax
@@ -3702,6 +4793,7 @@ w_read_exact:
 ; error (front end gone).
 ; ----------------------------------------------------------------------------
 w_send_tx:
+    PV_HIDE pv_answer
     sub     rsp, 8
     lea     rax, [rel w_tx]
     mov     [rax], esi
@@ -3772,6 +4864,12 @@ w_write_failed:
 ; w_send_error_msg(edi = code, rsi = NUL-terminated message, cut to 239 bytes)
 ; ----------------------------------------------------------------------------
 w_send_error:
+    cmp     edi, WE_NOT_FINITE
+    jne     .known
+    push    rdi
+    call    pv_note                     ; does the engine still compute?
+    pop     rdi
+.known:
     lea     rcx, [rel w_err_tab]
     mov     eax, edi
     mov     rsi, [rcx + rax*8]          ; message (code < table size)
@@ -3870,6 +4968,7 @@ w_emit_token:
     sub     esi, edx
     mov     r13d, esi
 .hdr:
+    PV_HIDE .poll
     lea     rsi, [rel w_tx]
     lea     eax, [r13 + 8]
     mov     [rsi], eax
@@ -3927,8 +5026,16 @@ w_poll_cancel:
     xor     r8d, r8d
     mov     eax, SYS_ppoll
     syscall
+    cmp     dword [rel pv_state], PV_RUNS ; (the next request's frame waits for the end of the known prompt)
+    je      .none
     test    rax, rax
-    jle     .none                       ; nothing pending (or EINTR / error)
+    setg    al
+    movzx   eax, al
+%if SPLIT
+    SP_CALL sp_agree                    ; machine 0's look is everybody's: the frame comes to all
+%endif
+    test    eax, eax
+    jz      .none                       ; nothing pending (or EINTR / error)
     lea     rdi, [rel w_rx_hdr]
     mov     esi, 8
     call    w_read_exact
@@ -3958,712 +5065,8 @@ w_poll_cancel:
     add     rsp, 40
     ret
 
-; uint32 rs_check(uint64 n_tokens in rdi) -> eax = 0, or the WE_* code that
-; refuses the SCORE in w_marks / the prompt buffer (sets rs_plen)
-rs_check:
-    push    rbx
-    push    rbp
-    push    r12
-    push    r13
-    push    r14
-    push    r15
-    sub     rsp, 8                      ; 6 pushes + 8 + ret(8) = 64 -> 16B aligned
-    mov     r12, rdi
-    lea     rbp, [rel g_ctx]
-    mov     r14, [rbp + CTX_BUF_PROMPT]
-    lea     r8, [rel w_marks]
-    mov     r9d, [rel w_nmarks]
-
-    ; ---- validation: GROUP (CAND+) (GROUP (CAND+))* ----
-    mov     eax, WE_SEGMENT
-    cmp     r9, 2
-    jb      .ret
-    cmp     dword [r8], SEG_GROUP
-    jne     .ret
-    mov     r10d, [r8 + 4]              ; prefix length
-    mov     [rel rs_plen], r10
-    xor     ebx, ebx
-    xor     r11d, r11d                  ; prefix + the group's own tokens
-.v:
-    cmp     rbx, r9
-    jae     .v_done
-    mov     ecx, [r8 + rbx*8]           ; kind
-    mov     esi, [r8 + rbx*8 + 4]       ; first token
-    mov     rdx, r12                    ; end of its tokens
-    lea     rdi, [rbx + 1]
-    cmp     rdi, r9
-    jae     .v_end
-    mov     edx, [r8 + rbx*8 + 12]
-.v_end:
-    mov     r15, rdx
-    sub     r15, rsi                    ; token count
-    cmp     ecx, SEG_GROUP
-    jne     .v_cand
-    mov     eax, WE_SEGMENT
-    cmp     rdi, r9                     ; a group needs a candidate
-    jae     .ret
-    cmp     dword [r8 + rbx*8 + 8], SEG_CAND
-    jne     .ret
-    lea     r11, [r10 + r15]
-    test    r15, r15
-    jnz     .v_group_ok
-    test    rbx, rbx                    ; only the first group may add nothing
-    jnz     .ret
-.v_group_ok:
-    mov     eax, WE_EMPTY
-    test    r11, r11
-    jz      .ret
-    mov     eax, WE_PROMPT_LEN
-    cmp     r11, [rbp + CTX_MAX_SEQ]
-    ja      .ret
-    jmp     .v_next
-.v_cand:
-    mov     eax, WE_EMPTY
-    test    r15, r15
-    jz      .ret
-    mov     eax, WE_PROMPT_LEN          ; all but its last token are fed
-    lea     rcx, [r11 + r15 - 1]
-    cmp     rcx, [rbp + CTX_MAX_SEQ]
-    ja      .ret
-    mov     eax, WE_TOKEN               ; ids the engine can generate
-    mov     rcx, [rbp + CTX_SCORE_N]
-.v_tok:
-    cmp     rsi, rdx
-    jae     .v_next
-    mov     edi, [r14 + rsi*4]
-    cmp     rdi, rcx
-    jae     .ret
-    inc     rsi
-    jmp     .v_tok
-.v_next:
-    inc     rbx
-    jmp     .v
-.v_done:
-    xor     eax, eax
-.ret:
-    add     rsp, 8
-    pop     r15
-    pop     r14
-    pop     r13
-    pop     r12
-    pop     rbp
-    pop     rbx
-    ret
-
-; uint32 rp_check(uint64 n_tokens in rdi) -> eax = 0, or the WE_* code that
-; refuses the POINT in w_marks / the prompt buffer (sets rs_plen)
-rp_check:
-    push    rbx
-    push    rbp
-    push    r12
-    push    r13
-    push    r14
-    push    r15
-    sub     rsp, 8                      ; 6 pushes + 8 + ret(8) = 64 -> 16B aligned
-    mov     r12, rdi
-    lea     rbp, [rel g_ctx]
-    mov     r14, [rbp + CTX_BUF_PROMPT]
-    lea     r8, [rel w_marks]
-    mov     r9d, [rel w_nmarks]
-
-    mov     eax, WE_FIELD               ; a HIDDEN frame must fit
-    mov     rcx, [rbp + CTX_DIM]
-    lea     rcx, [rcx*4 + 16]
-    cmp     rcx, W_MAX_PAYLOAD
-    ja      .ret
-    mov     eax, WE_SEGMENT
-    cmp     r9, 2
-    jb      .ret
-    cmp     dword [r8], SEG_GROUP
-    jne     .ret
-    mov     r10d, [r8 + 4]              ; prefix length
-    mov     [rel rs_plen], r10
-    mov     eax, WE_PROMPT_LEN          ; the prefix leaves room for a token
-    cmp     r10, [rbp + CTX_MAX_SEQ]
-    jae     .ret
-    xor     ebx, ebx
-    mov     r11, r10                    ; token offset of the marker before
-    mov     r13, r10                    ; token offset of the group
-    mov     edx, SEG_MARK               ; kind of the marker before
-.v:
-    cmp     rbx, r9
-    jae     .v_done
-    mov     ecx, [r8 + rbx*8]           ; kind
-    mov     esi, [r8 + rbx*8 + 4]       ; token offset
-    mov     eax, WE_SEGMENT
-    cmp     ecx, SEG_GROUP
-    jne     .v_mark
-    cmp     edx, SEG_MARK               ; the group before ended with a MARK
-    jne     .ret
-    cmp     rsi, r11                    ; and has no token after it
-    jne     .ret
-    mov     r13, rsi
-    jmp     .v_next
-.v_mark:
-    cmp     rsi, r11                    ; a MARK reports a token of its own
-    jbe     .ret
-    mov     eax, WE_PROMPT_LEN          ; prefix + the group's tokens fit
-    mov     rdi, rsi
-    sub     rdi, r13
-    add     rdi, r10
-    cmp     rdi, [rbp + CTX_MAX_SEQ]
-    ja      .ret
-.v_next:
-    mov     r11, rsi
-    mov     edx, ecx
-    inc     rbx
-    jmp     .v
-.v_done:
-    xor     eax, eax
-.ret:
-    add     rsp, 8
-    pop     r15
-    pop     r14
-    pop     r13
-    pop     r12
-    pop     rbp
-    pop     rbx
-    ret
-
-; ----------------------------------------------------------------------------
-; uint64 run_score(uint64 n_tokens in rdi) -> eax = 0 (ran, DONE fields
-; stored) or a WE_* code (nothing ran).
-; SCORE: one forward pass per prompt token, no generation. The prompt buffer
-; holds the shared prefix, then per group its own prompt tokens and its
-; candidates' tokens; w_marks says where each starts. Per candidate the
-; log-probabilities of its tokens are summed; a candidate of one token costs
-; no pass of its own. Always starts at KV position 0 and leaves it there.
-; Same arithmetic, in the same order, as aarch64/main.s.
-; rbx = mark index, rbp = g_ctx, r12 = n_tokens, r13 = pos, r14 = prompt
-; buffer, r15 = token index
-; ----------------------------------------------------------------------------
-run_score:
-    push    rbx
-    push    rbp
-    push    r12
-    push    r13
-    push    r14
-    push    r15
-    sub     rsp, 8                      ; 6 pushes + 8 + ret(8) = 64 -> 16B aligned
-    mov     r12, rdi
-    lea     rbp, [rel g_ctx]
-    mov     r14, [rbp + CTX_BUF_PROMPT]
-    lea     r8, [rel w_marks]
-    mov     r9d, [rel w_nmarks]
-
-    mov     rdi, r12
-    call    rs_check
-    test    eax, eax
-    jnz     .ret
-.v_done:
-    call    rs_snap_map
-    test    eax, eax
-    jnz     .ret
-    mov     edi, 1                      ; every token is a prompt's
-    call    q8_prompt
-    call    sys_clock_ns
-    mov     [rel tm_prefill_start], rax
-    mov     [rel tm_prefill_end], rax
-    mov     [rel tm_decode_start], rax
-    mov     qword [rel w_n_prompt], 0
-    mov     qword [rel w_n_gen], 0
-    mov     dword [rel rs_gidx], -1
-
-    ; ---- shared prefix; logits only if the first group adds nothing ----
-    lea     r8, [rel w_marks]
-    mov     eax, [r8 + 4]
-    cmp     eax, [r8 + 12]
-    sete    al
-    movzx   eax, al
-    mov     [rel rs_g0e], eax
-    xor     r15d, r15d
-.pfx:
-    cmp     r15, [rel rs_plen]
-    jae     .pfx_done
-    mov     rax, [rel rs_plen]
-    sub     rax, r15
-    sub     rax, 1
-    cmp     rax, 2
-    jb      .pfx_one
-    cmp     rax, PREFILL_SLICE
-    jbe     .pfx_one_n
-    mov     eax, PREFILL_SLICE
-.pfx_one_n:
-    lea     rdi, [r14 + r15*4]
-    mov     rsi, rax
-    mov     rdx, r15
-    call    rs_chunk
-    test    eax, eax
-    jnz     .cancel
-    add     r15, rdx
-    jmp     .pfx
-.pfx_one:
-    lea     rax, [r15 + 1]
-    xor     edx, edx
-    cmp     rax, [rel rs_plen]
-    sete    dl
-    and     edx, [rel rs_g0e]
-    mov     edi, [r14 + r15*4]
-    mov     rsi, r15
-    call    rs_forward
-    test    eax, eax
-    jnz     .cancel
-    inc     r15
-    jmp     .pfx
-.pfx_done:
-    call    sys_clock_ns
-    mov     [rel tm_prefill_end], rax
-    mov     [rel tm_decode_start], rax
-    xor     edi, edi
-    xor     esi, esi
-    call    rs_state_copy
-
-    xor     ebx, ebx
-.m:
-    cmp     ebx, [rel w_nmarks]
-    jae     .finish_ok
-    lea     r8, [rel w_marks]
-    mov     ecx, [r8 + rbx*8]           ; kind
-    mov     r15d, [r8 + rbx*8 + 4]      ; first token
-    mov     rdx, r12
-    lea     rax, [rbx + 1]
-    cmp     eax, [rel w_nmarks]
-    jae     .m_end
-    mov     edx, [r8 + rbx*8 + 12]
-.m_end:
-    mov     [rel rs_end], rdx
-    cmp     ecx, SEG_GROUP
-    jne     .cand
-
-    ; ---- group: back to the end of the prefix, then its own tokens ----
-    inc     dword [rel rs_gidx]
-    mov     dword [rel rs_cidx], 0
-    cmp     dword [rel rs_gidx], 0
-    je      .g_tok
-    xor     edi, edi
-    mov     esi, 1
-    call    rs_state_copy
-.g_tok:
-    mov     r13, [rel rs_plen]
-.g_lp:
-    cmp     r15, [rel rs_end]
-    jae     .g_done
-    mov     rax, [rel rs_end]
-    sub     rax, r15
-    sub     rax, 1
-    cmp     rax, 2
-    jb      .g_one
-    cmp     rax, PREFILL_SLICE
-    jbe     .g_one_n
-    mov     eax, PREFILL_SLICE
-.g_one_n:
-    lea     rdi, [r14 + r15*4]
-    mov     rsi, rax
-    mov     rdx, r13
-    call    rs_chunk
-    test    eax, eax
-    jnz     .cancel
-    add     r15, rdx
-    add     r13, rdx
-    jmp     .g_lp
-.g_one:
-    lea     rax, [r15 + 1]
-    xor     edx, edx
-    cmp     rax, [rel rs_end]
-    sete    dl
-    mov     edi, [r14 + r15*4]
-    mov     rsi, r13
-    call    rs_forward
-    test    eax, eax
-    jnz     .cancel
-    inc     r15
-    inc     r13
-    jmp     .g_lp
-.g_done:
-    mov     [rel rs_gpos], r13
-    call    logits_ok
-    test    eax, eax
-    jz      .not_finite
-    call    rs_prep
-    ; first token of every candidate of the group, from these logits
-    lea     r15, [rbx + 1]
-    mov     dword [rel rs_multi], 0     ; candidates of more than one token
-.g_first:
-    cmp     r15d, [rel w_nmarks]
-    jae     .g_first_done
-    lea     r8, [rel w_marks]
-    cmp     dword [r8 + r15*8], SEG_CAND
-    jne     .g_first_done
-    mov     esi, [r8 + r15*8 + 4]
-    mov     rdx, r12
-    lea     rax, [r15 + 1]
-    cmp     eax, [rel w_nmarks]
-    jae     .g_first_end
-    mov     edx, [r8 + r15*8 + 12]
-.g_first_end:
-    sub     rdx, rsi
-    cmp     rdx, 1
-    jbe     .g_first_one
-    inc     dword [rel rs_multi]
-.g_first_one:
-    mov     edi, [r14 + rsi*4]
-    call    rs_lp
-    lea     rax, [rel w_lps]
-    vmovsd  [rax + r15*8], xmm0
-    inc     r15
-    jmp     .g_first
-.g_first_done:
-    cmp     dword [rel rs_multi], 0
-    je      .m_next
-    mov     edi, 1
-    xor     esi, esi
-    call    rs_state_copy
-    jmp     .m_next
-
-    ; ---- candidate: its further tokens, one pass each ----
-.cand:
-    mov     rax, [rel rs_end]
-    sub     rax, r15
-    cmp     rax, 1
-    jbe     .send
-    mov     edi, 1
-    mov     esi, 1
-    call    rs_state_copy
-    mov     r13, [rel rs_gpos]
-.c_lp:
-    lea     rax, [r15 + 1]
-    cmp     rax, [rel rs_end]           ; the last token is not fed
-    jae     .send
-    mov     edi, [r14 + r15*4]
-    mov     rsi, r13
-    mov     edx, 1
-    call    rs_forward
-    test    eax, eax
-    jnz     .cancel
-    inc     r13
-    call    logits_ok
-    test    eax, eax
-    jz      .not_finite
-    call    rs_prep
-    inc     r15
-    mov     edi, [r14 + r15*4]
-    call    rs_lp
-    lea     rax, [rel w_lps]
-    vmovsd  xmm1, [rax + rbx*8]
-    vaddsd  xmm1, xmm1, xmm0
-    vmovsd  [rax + rbx*8], xmm1
-    jmp     .c_lp
-.send:
-    ; SCORED {u32 group, u32 candidate, u32 n_tokens, u32 first token, f64 log-probability}
-    lea     r8, [rel w_marks]
-    mov     esi, [r8 + rbx*8 + 4]
-    lea     rcx, [rel w_tx]
-    mov     eax, [rel rs_gidx]
-    mov     [rcx + 8], eax
-    mov     eax, [rel rs_cidx]
-    mov     [rcx + 12], eax
-    inc     dword [rel rs_cidx]
-    mov     rax, [rel rs_end]
-    sub     rax, rsi
-    mov     [rcx + 16], eax
-    mov     eax, [r14 + rsi*4]
-    mov     [rcx + 20], eax
-    lea     rax, [rel w_lps]
-    mov     rax, [rax + rbx*8]
-    mov     [rcx + 24], rax
-    mov     edi, WT_SCORED
-    mov     esi, 24
-    call    w_send_tx
-    inc     qword [rel w_n_gen]
-.m_next:
-    inc     rbx
-    jmp     .m
-
-.not_finite:                            ; ERROR in place of DONE
-    mov     dword [rel w_stop], WS_NOT_FINITE
-    jmp     .finish
-.cancel:                                ; w_stop is set
-    or      dword [rel w_flags], WD_KV_DISCARDED
-    jmp     .finish
-.finish_ok:
-    mov     dword [rel w_stop], WS_SCORED
-.finish:
-    xor     edi, edi
-    call    q8_prompt
-    call    sys_clock_ns
-    mov     [rel tm_decode_end], rax
-    mov     qword [rel w_pos], 0
-    mov     qword [rel g_chat_pos], 0
-    xor     eax, eax
-.ret:
-    add     rsp, 8
-    pop     r15
-    pop     r14
-    pop     r13
-    pop     r12
-    pop     rbp
-    pop     rbx
-    ret
-
-
-; ----------------------------------------------------------------------------
-; uint64 run_point(uint64 n_tokens in rdi) -> eax = 0 (ran, DONE fields
-; stored) or a WE_* code (nothing ran).
-; POINT: the shared prefix once from KV position 0, then per GROUP its
-; tokens after the prefix; after every token that a MARK follows, the
-; final-norm hidden vector goes out in a HIDDEN frame. No LM head, no logits.
-; Marks: GROUP (MARK+) (GROUP (MARK+))*; every MARK has at least one token
-; since the marker before it, and a group's last token carries a MARK.
-; Same checks and passes, in the same order, as aarch64/main.s.
-; rbx = mark index, rbp = g_ctx, r12 = n_tokens, r13 = pos, r14 = prompt
-; buffer, r15 = token index
-; ----------------------------------------------------------------------------
-run_point:
-    push    rbx
-    push    rbp
-    push    r12
-    push    r13
-    push    r14
-    push    r15
-    sub     rsp, 8                      ; 6 pushes + 8 + ret(8) = 64 -> 16B aligned
-    mov     r12, rdi
-    lea     rbp, [rel g_ctx]
-    mov     r14, [rbp + CTX_BUF_PROMPT]
-    lea     r8, [rel w_marks]
-    mov     r9d, [rel w_nmarks]
-
-    mov     rdi, r12
-    call    rp_check
-    test    eax, eax
-    jnz     .ret
-.v_done:
-    mov     eax, WE_SEGMENT
-    cmp     edx, SEG_MARK
-    jne     .ret
-    cmp     r11, r12                    ; no token after the last MARK
-    jne     .ret
-    call    rs_snap_map
-    test    eax, eax
-    jnz     .ret
-    mov     edi, 1                      ; every token is a prompt's
-    call    q8_prompt
-    call    sys_clock_ns
-    mov     [rel tm_prefill_start], rax
-    mov     [rel tm_prefill_end], rax
-    mov     [rel tm_decode_start], rax
-    mov     qword [rel w_n_prompt], 0
-    mov     qword [rel w_n_gen], 0
-    mov     dword [rel rs_gidx], -1
-
-    xor     r15d, r15d                  ; ---- shared prefix ----
-.pfx:
-    cmp     r15, [rel rs_plen]
-    jae     .pfx_done
-    mov     rax, [rel rs_plen]
-    sub     rax, r15
-    sub     rax, 1
-    cmp     rax, 2
-    jb      .pfx_one
-    cmp     rax, PREFILL_SLICE
-    jbe     .pfx_one_n
-    mov     eax, PREFILL_SLICE
-.pfx_one_n:
-    lea     rdi, [r14 + r15*4]
-    mov     rsi, rax
-    mov     rdx, r15
-    call    rs_chunk
-    test    eax, eax
-    jnz     .cancel
-    add     r15, rdx
-    jmp     .pfx
-.pfx_one:
-    mov     edi, [r14 + r15*4]
-    mov     rsi, r15
-    xor     edx, edx
-    call    rs_forward
-    test    eax, eax
-    jnz     .cancel
-    inc     r15
-    jmp     .pfx
-.pfx_done:
-    call    sys_clock_ns
-    mov     [rel tm_prefill_end], rax
-    mov     [rel tm_decode_start], rax
-    xor     edi, edi
-    xor     esi, esi
-    call    rs_state_copy
-
-    xor     ebx, ebx
-.m:
-    cmp     ebx, [rel w_nmarks]
-    jae     .finish_ok
-    lea     r8, [rel w_marks]
-    mov     ecx, [r8 + rbx*8]           ; kind
-    mov     eax, [r8 + rbx*8 + 4]       ; token offset
-    mov     [rel rs_end], rax
-    cmp     ecx, SEG_GROUP
-    jne     .mark
-    ; ---- group: back to the end of the prefix ----
-    inc     dword [rel rs_gidx]
-    mov     dword [rel rs_cidx], 0
-    cmp     dword [rel rs_gidx], 0
-    je      .g_first
-    xor     edi, edi
-    mov     esi, 1
-    call    rs_state_copy
-.g_first:
-    mov     r13, [rel rs_plen]
-    mov     r15, [rel rs_end]
-    jmp     .m_next
-    ; ---- mark: the tokens up to it; the last one through the final norm ----
-.mark:
-    cmp     r15, [rel rs_end]
-    jae     .send
-    mov     rax, [rel rs_end]
-    sub     rax, r15
-    sub     rax, 1
-    cmp     rax, 2
-    jb      .mark_one
-    cmp     rax, PREFILL_SLICE
-    jbe     .mark_one_n
-    mov     eax, PREFILL_SLICE
-.mark_one_n:
-    lea     rdi, [r14 + r15*4]
-    mov     rsi, rax
-    mov     rdx, r13
-    call    rs_chunk
-    test    eax, eax
-    jnz     .cancel
-    add     r15, rdx
-    add     r13, rdx
-    jmp     .mark
-.mark_one:
-    lea     rax, [r15 + 1]
-    xor     edx, edx
-    cmp     rax, [rel rs_end]
-    sete    dl
-    shl     edx, 1
-    mov     edi, [r14 + r15*4]
-    mov     rsi, r13
-    call    rs_forward
-    test    eax, eax
-    jnz     .cancel
-    inc     r15
-    inc     r13
-    jmp     .mark
-.send:
-    call    hidden_ok
-    test    eax, eax
-    jz      .not_finite
-    ; HIDDEN {u32 group, u32 mark, u32 dim, u32 position, dim x f32}
-    lea     rsi, [rel w_tx]
-    mov     rcx, [rbp + CTX_DIM]
-    lea     eax, [rcx*4 + 16]
-    mov     [rsi], eax
-    mov     eax, [rel w_tag]
-    shl     eax, 16
-    or      eax, W_VERSION | (WT_HIDDEN << 8)
-    mov     [rsi + 4], eax
-    mov     eax, [rel rs_gidx]
-    mov     [rsi + 8], eax
-    mov     eax, [rel rs_cidx]
-    mov     [rsi + 12], eax
-    inc     dword [rel rs_cidx]
-    mov     [rsi + 16], ecx
-    lea     rax, [r13 - 1]
-    mov     [rsi + 20], eax
-    mov     edi, 1
-    mov     edx, 24
-    call    sys_write_all
-    test    rax, rax
-    jnz     w_write_failed
-    mov     edi, 1
-    mov     rsi, [rbp + CTX_BUF_X]
-    mov     rdx, [rbp + CTX_DIM]
-    shl     rdx, 2
-    call    sys_write_all
-    test    rax, rax
-    jnz     w_write_failed
-    inc     qword [rel w_n_gen]
-.m_next:
-    inc     ebx
-    jmp     .m
-
-.not_finite:                            ; ERROR in place of DONE
-    mov     dword [rel w_stop], WS_NOT_FINITE
-    jmp     .finish
-.cancel:                                ; w_stop is set
-    or      dword [rel w_flags], WD_KV_DISCARDED
-    jmp     .finish
-.finish_ok:
-    mov     dword [rel w_stop], WS_POINTED
-.finish:
-    xor     edi, edi
-    call    q8_prompt
-    call    sys_clock_ns
-    mov     [rel tm_decode_end], rax
-    mov     qword [rel w_pos], 0
-    mov     qword [rel g_chat_pos], 0
-    xor     eax, eax
-.ret:
-    add     rsp, 8
-    pop     r15
-    pop     r14
-    pop     r13
-    pop     r12
-    pop     rbp
-    pop     rbx
-    ret
-
-; uint64 rs_forward(token in edi, pos in rsi, compute_logits in edx) -> eax = 1
-; when a CANCEL (or the end of stdin) arrived instead; counts the pass.
-; uint64 rs_chunk(tokens in rdi, n in rsi, pos in rdx) -> eax = 0 and rdx = n
-; (fed through transformer_prefill: the batched prompt path, the same bytes
-; as one token at a time), or eax = the cancel code (nothing fed)
-rs_chunk:
-    push    rbx
-    push    r12
-    push    r13                         ; 3 pushes + ret(8) = 32 -> 16B aligned
-    mov     rbx, rdi
-    mov     r12, rsi
-    mov     r13, rdx
-    call    w_poll_cancel
-    test    eax, eax
-    jnz     .out
-    mov     rdi, rbx
-    mov     rsi, r12
-    mov     rdx, r13
-    call    transformer_prefill
-    add     [rel w_n_prompt], r12
-    mov     rdx, r12
-    xor     eax, eax
-.out:
-    pop     r13
-    pop     r12
-    pop     rbx
-    ret
-
-rs_forward:
-    push    rbx
-    push    r12
-    push    r13                         ; 3 pushes + ret(8) = 32 -> 16B aligned
-    mov     ebx, edi
-    mov     r12, rsi
-    mov     r13d, edx
-    call    w_poll_cancel
-    test    eax, eax
-    jnz     .out
-    mov     edi, ebx
-    mov     rsi, r12
-    mov     edx, r13d
-    call    transformer_forward
-    inc     qword [rel w_n_prompt]
-    xor     eax, eax
-.out:
-    pop     r13
-    pop     r12
-    pop     rbx
-    ret
+%assign SC_PART 1
+%include "scores.inc"
 
 ; void w_emit_logprobs(token in rdi): its LOGPROBS frame (shared/pick.inc), sent
 w_emit_logprobs:
@@ -4681,45 +5084,17 @@ w_emit_logprobs:
     add     rsp, 8
     ret
 
-; int rs_snap_map(void) -> 0, or WE_NOMEM: room for two copies of the state that
-; the model keeps outside the KV cache (shared/state.inc), once.
-rs_snap_map:
-    sub     rsp, 8
-    cmp     qword [rel rs_snapb], 0
-    jne     .ok
-    call    state_bytes
-    test    rax, rax
-    jz      .ok                         ; none
-    js      .oom
-    mov     [rel rs_snapb], rax
-    lea     rdi, [rax*2]
-    call    sys_mmap_anon
-    test    rax, rax
-    js      .oom_map
-    mov     [rel w_snap], rax
-.ok:
-    xor     eax, eax
-    add     rsp, 8
-    ret
-.oom_map:
-    mov     qword [rel rs_snapb], 0
-.oom:
-    mov     eax, WE_NOMEM
-    add     rsp, 8
-    ret
+%assign SC_PART 2
+%include "scores.inc"
 
-; void rs_state_copy(slot in edi, restore in esi): that state to (0) or from (1)
-; copy `slot` of w_snap. Nothing to do for a model without any.
-rs_state_copy:
-    mov     rax, [rel rs_snapb]
-    test    rax, rax
-    jz      .out
-    mov     edi, edi
-    imul    rdi, rax
-    add     rdi, [rel w_snap]
-    jmp     state_copy
-.out:
-    ret
+%if KEPT
+%include "keep.inc"                 ; what a slot keeps of its last prompt, and several of them for a model that runs one request at a time
+%else
+%include "keep_code_none.inc"
+%if LR_ON
+%include "longrope_marks.inc"
+%endif
+%endif
 
 %if WS_ON
 ; ============================================================================
@@ -4736,7 +5111,7 @@ rs_state_copy:
 ; ============================================================================
 
 ; void ws_init(void): w_nslots = the slots --slots asks for, or 1 where
-; batched decode does not apply (Q4 weights, no batched buffers) or the
+; batched decode does not apply (no batched buffers) or the
 ; slots' buffers cannot be mapped. Slot 0 is g_ctx's own KV cache and
 ; prompt buffer; slots 1.. get a block table, a prompt buffer and, as
 ; model_init does for g_ctx, KV blocks for the whole context (kv_reserve:
@@ -4753,27 +5128,24 @@ ws_init:
     mov     r12d, [rel opt_slots]
     cmp     r12d, 2
     jb      .out
-    cmp     qword [rel g_gm_on], 0      ; Gemma 4: one sequence (gemma.inc)
-    jne     .out
-    cmp     qword [rel g_gh_on], 0      ; Granite 4.0-H: one sequence (one Mamba-2 state)
-    jne     .out
-    cmp     qword [rbx + CTX_BB_X], 0   ; batched buffers (transformer_forward_batch)
-    je      .out
-    mov     eax, [rbx + CTX_Q4_LAYERS]  ; the batched matmul is Q8_0 only (and the
-    test    eax, eax                    ; Q6_K copies of fast mode, whose Q8_0 slots
-    jz      .q8only                     ; make a Q4-free file per-layer: gguf.asm)
-    cmp     eax, Q4C_PL
-    jne     .out
-    cmp     dword [rel g_gg_q4any], 0
-    jne     .out
-.q8only:
-    cmp     dword [rbx + CTX_Q4_EMBED], 0
-    jne     .out
+    call    one_at_a_time
+    test    eax, eax
+    jnz     .out
+    call    slots_ready                 ; the batches' buffers
+    test    eax, eax
+    jz      .out
     ; one mapping: n logits rows, then per slot 1.. a block table and a
     ; prompt buffer
     mov     r13, [rbx + CTX_VOCAB_SIZE]
     shl     r13, 2
-    imul    r13, r12
+%if GR_ON
+    mov     eax, WS_MAX                 ; (guesses have rows too)
+    cmp     dword [rel gs_mode], 0
+    cmove   eax, r12d
+%else
+    mov     eax, r12d
+%endif
+    imul    r13, rax
     add     r13, 63
     and     r13, -64                    ; logits rows
     mov     r14, [rbx + CTX_KV_MAX_BLOCKS]
@@ -4798,6 +5170,8 @@ ws_init:
     mov     rax, [rbx + CTX_BUF_PROMPT]
     mov     [r8 + SL_PROMPT], rax
     mov     [rel ws_prompt0], rax
+    call    seq_state                   ; (keeps r8)
+    mov     [r8 + SL_DNST], rax
     mov     r13d, 1                     ; slot
 .slot:
     cmp     r13d, r12d
@@ -4809,6 +5183,20 @@ ws_init:
     lea     rcx, [rbp + r14]
     mov     [rax + SL_PROMPT], rcx
     add     rbp, r15
+    push    rax
+    sub     rsp, 8
+    call    seq_state
+    mov     rdi, rcx
+    xor     eax, eax
+    test    rcx, rcx
+    jz      .no_state
+    call    sys_mmap_anon
+.no_state:
+    add     rsp, 8
+    pop     rcx
+    test    rax, rax
+    js      .slots_done                 ; fewer slots
+    mov     [rcx + SL_DNST], rax
     mov     edi, r13d
     call    ws_kv_in
     mov     rdi, [rbx + CTX_MAX_SEQ]
@@ -4832,11 +5220,9 @@ ws_init:
     jb      .out
     mov     [rel w_nslots], r13d
     lea     r8, [rel sl_tab]
-    mov     rax, [rel opt_rng]
     xor     ecx, ecx
 .st:
     mov     dword [r8 + SL_STATE], 0
-    mov     [r8 + SL_RNG], rax
     add     r8, SL_SZ
     inc     ecx
     cmp     ecx, r13d
@@ -4859,14 +5245,35 @@ ws_slot_ptr:
     add     rax, rcx
     ret
 
-; void ws_kv_in(edi slot): the slot's KV block table into g_ctx, where
-; transformer_forward and transformer_forward_batch read it (leaf)
+; void ws_state_in(edi slot): the slot's running state is the one that transformer_forward goes on with (leaf; keeps rdi)
+ws_state_in:
+    mov     eax, edi
+    imul    eax, eax, SL_SZ
+    lea     rcx, [rel sl_tab]
+    mov     rax, [rcx + rax + SL_DNST]
+    test    rax, rax
+    jnz     seq_state_set
+    ret
+
+; void ws_kv_in(edi slot): the slot's KV block table and state into g_ctx, where
+; transformer_forward and transformer_forward_batch read them, and its request's steering
 ws_kv_in:
+%if STEERING
+    cmp     dword [rel steer_n], 0
+    je      .kv
+    lea     rcx, [rel steer_slots]
+    mov     eax, edi
+    mov     rax, [rcx + rax * 8]
+    mov     [rel g_steer_cur], rax
+.kv:
+%endif
+    call    ws_state_in
     mov     eax, edi
     imul    eax, eax, SL_SZ
     lea     rcx, [rel sl_tab]
     add     rcx, rax
     lea     rdx, [rel g_ctx]
+    KEPT_KV_IN
     mov     rax, [rcx + SL_KVTAB]
     mov     [rdx + CTX_KV_TABLE], rax
     mov     rax, [rcx + SL_KVNBLK]
@@ -4893,8 +5300,15 @@ ws_pending:
     test    rax, rax
     setg    cl
     mov     eax, ecx
+%if SPLIT
+    SP_CALL sp_agree
+%endif
     add     rsp, 40
     ret
+
+%if KEPT
+%include "keep_cache.inc"
+%endif
 
 ; void ws_begin(edi slot, rsi prompt tokens): the GENERATE in w_rx
 ; (validated, its prompt in the slot's buffer) becomes the slot's request.
@@ -4906,7 +5320,7 @@ ws_begin:
     mov     r13, rsi
     call    ws_slot_ptr
     mov     rbx, rax
-    lea     r9, [rel w_rx]
+    mov     r9, [rel w_rx]
     mov     eax, [r9 + 4]
     mov     [rbx + SL_MAXTOK], rax
     mov     eax, [r9 + 8]
@@ -4920,15 +5334,9 @@ ws_begin:
     inc     eax
 .lp:
     mov     [rbx + SL_LP], eax
-    test    dword [r9], WF_SEED         ; reseed (0 -> 1, as --seed)
-    jz      .seeded
-    mov     rax, [r9 + 16]
-    test    rax, rax
-    jnz     .seed
-    mov     eax, 1
-.seed:
+    mov     rdi, r9
+    call    rq_seed
     mov     [rbx + SL_RNG], rax
-.seeded:
     mov     ecx, [rel w_nbias]          ; the bias entries, out of w_rx
     mov     [rbx + SL_NBIAS], ecx
     mov     eax, r12d
@@ -4941,12 +5349,34 @@ ws_begin:
     mov     rax, [rel w_gram]
     mov     [rbx + SL_GRAM], rax
     mov     [rbx + SL_NPROMPT], r13
-    xor     eax, eax
+    mov     eax, [rel gr_nshown]
+    add     rax, r13
+    mov     [rbx + SL_NALL], rax
+    KEPT_SLOT_BEGIN
     mov     [rbx + SL_DONEP], rax
     mov     [rbx + SL_POS], rax
+    xor     eax, eax
     mov     [rbx + SL_NGEN], rax
     mov     [rbx + SL_HW], rax
     mov     [rbx + SL_FLAGS], eax
+%if GR_ON
+    mov     edi, r12d
+    call    gr_ptr
+    mov     rdi, rax
+    mov     rsi, [rbx + SL_PROMPT]
+    mov     rdx, r13
+    lea     rcx, [rel g_ctx]
+    mov     rcx, [rcx + CTX_MAX_SEQ]
+    call    gs_begin
+    mov     edi, r12d
+    call    gr_ptr
+    mov     rdi, rax
+    mov     rsi, [rbx + SL_PROMPT]
+    lea     rsi, [rsi + r13 * 4]
+    mov     edx, [rel gr_nshown]
+    mov     ecx, [rel gr_hole]
+    call    gs_show
+%endif
     call    sys_clock_ns
     mov     [rbx + SL_T0], rax
     mov     [rbx + SL_T1], rax
@@ -4960,6 +5390,7 @@ ws_begin:
     pop     rbx
     ret
 
+%if STRUCTURED
 ; ws_arena() -> rcx = where the grammar arena of the slot being read is kept
 ; (clobbers rax)
 ws_arena:
@@ -4971,6 +5402,7 @@ ws_arena:
     lea     rcx, [rel w_gram_arenas]
     lea     rcx, [rcx + rax*8]
     ret
+%endif
 
 ; rax = the next token of slot edi from the logits in CTX_BUF_LOGITS, with
 ; the slot's sampling settings and generator
@@ -5060,6 +5492,7 @@ ws_after:
     cmp     rax, [rcx + CTX_MAX_SEQ]
     jae     .fin
     mov     dword [rbx + SL_STATE], 2
+    KEPT_WROTE
     jmp     .ret
 .fin:
     mov     edi, r12d
@@ -5073,7 +5506,7 @@ ws_after:
 ; void ws_finish(edi slot, esi stop reason): DONE for the slot (WS_NOT_FINITE,
 ; WS_FAILED: that ERROR in its place), the pages of
 ; the KV blocks it wrote given back (madvise MADV_DONTNEED: the next request
-; reads zeros), the slot free.
+; reads zeros), but for the prompt of one with an owner (kp_*), the slot free.
 ws_finish:
     push    rbx
     push    r12
@@ -5084,6 +5517,7 @@ ws_finish:
     mov     r13d, esi
     call    ws_slot_ptr
     mov     rbx, rax
+    KEPT_SLOT_ENDS
     mov     [rel w_tag], r12d
     mov     edi, WE_FAILED
     cmp     r13d, WS_FAILED
@@ -5120,21 +5554,25 @@ ws_finish:
     lea     rcx, [rel g_ctx]
     mov     rax, [rcx + CTX_MAX_SEQ]
     mov     [r9 + 44], eax
+    KEPT_SLOT_SAID
     mov     edi, WT_DONE
-    mov     esi, 40
     call    w_send_tx
 .sent:
-    mov     rsi, [rbx + SL_POS]         ; blocks written: the highest
-    cmp     rsi, [rbx + SL_HW]          ; position a SCORE / POINT reached
-    jae     .blocks
-    mov     rsi, [rbx + SL_HW]
-.blocks:
+    KEPT_SLOT_STAYS
+.give:                                  ; the pages behind it given back, those that only guesses or a SCORE's or POINT's runs reached too
+    mov     rsi, [rbx + SL_POS]
+    cmp     rsi, [rbx + SL_HW]
+    cmovb   rsi, [rbx + SL_HW]
+    KEPT_SLOT_HIGH
     add     rsi, KV_BLOCK_MASK
     shr     rsi, KV_BLOCK_SHIFT
+    lea     rdx, [r14 + KV_BLOCK_MASK]
+    shr     rdx, KV_BLOCK_SHIFT
     mov     rdi, [rbx + SL_KVTAB]
-    xor     edx, edx
     call    kv_discard
-    mov     dword [rbx + SL_STATE], 0
+    KEPT_SLOT_END
+    mov     rdi, rbx
+    call    rq_slot_end
     dec     dword [rel w_active]
     add     rsp, 8
     pop     r14
@@ -5142,6 +5580,10 @@ ws_finish:
     pop     r12
     pop     rbx
     ret
+
+%if KM_ON
+%include "keep_ended.inc"
+%endif
 
 ; void ws_cancel(edi slot): CANCEL; during the prompt its KV cache is
 ; discarded (DONE flag bit 1, position 0), as in run_tokens. A free slot:
@@ -5188,397 +5630,50 @@ ws_cancel_all:
     pop     rbx
     ret
 
-; void ws_dbegin(edi slot, rsi prompt tokens): the SCORE or POINT of w_mode
-; and w_marks (checked; its tokens in the slot's prompt buffer) becomes the
-; slot's request. Its first run is the shared prefix from KV position 0;
-; that run's last pass gives logits when the first group of a SCORE adds no
-; tokens (as run_score).
-ws_dbegin:
-    push    rbx
-    push    r12
-    push    r13                         ; 3 pushes + ret = 32
-    mov     r12d, edi
-    mov     r13, rsi
-    call    ws_slot_ptr
-    mov     rbx, rax
-    mov     ecx, [rel w_nmarks]         ; the markers, out of w_marks (2 or more)
-    mov     [rbx + SL_NMARKS], ecx
-    mov     eax, r12d
-    imul    eax, eax, WS_MARKS_SZ
-    lea     rdi, [rel sl_marks]
-    add     rdi, rax
-    lea     rsi, [rel w_marks]
-    cld
-    rep movsq
-    mov     eax, [rel w_mode]
-    mov     [rbx + SL_MODE], eax
-    lea     r8, [rel w_marks]
-    mov     ecx, [r8 + 4]               ; prefix length
-    mov     [rbx + SL_PFX], rcx
-    mov     [rbx + SL_TEND], rcx
-    xor     edx, edx
-    mov     [rbx + SL_TI], rdx
-    cmp     ecx, [r8 + 12]              ; SCORE whose first group adds nothing:
-    sete    dl                          ; logits at the prefix's last pass
-    cmp     eax, 1
-    je      .out
-    xor     edx, edx
-.out:
-    mov     [rbx + SL_OUT], edx
-    mov     dword [rbx + SL_PHASE], WD_PFX
-    mov     dword [rbx + SL_GIDX], -1
-    xor     eax, eax
-    mov     [rbx + SL_CIDX], eax
-    mov     [rbx + SL_FLAGS], eax
-    mov     [rbx + SL_MI], rax
-    mov     [rbx + SL_GPOS], rax
-    mov     [rbx + SL_DONEP], rax
-    mov     [rbx + SL_POS], rax
-    mov     [rbx + SL_NGEN], rax
-    mov     [rbx + SL_HW], rax
-    mov     [rbx + SL_NPROMPT], r13
-    call    sys_clock_ns
-    mov     [rbx + SL_T0], rax
-    mov     [rbx + SL_T1], rax
-    mov     dword [rbx + SL_STATE], 3
-    inc     dword [rel w_active]
-    mov     rax, [rel ws_prompt0]       ; slot 0's prompt buffer back
-    lea     rcx, [rel g_ctx]
-    mov     [rcx + CTX_BUF_PROMPT], rax
-    pop     r13
-    pop     r12
-    pop     rbx
-    ret
+%assign SC_PART 3
+%include "scores.inc"
 
-; eax = 1 when the run of slot edi (its KV table in g_ctx) is done, the
-; output of its last pass in g_ctx; 0 after one chunk of it. As a slot's
-; prompt in ws_step: the run's tokens but the last in chunks of up to WS_PF
-; while there are two or more of them, the rest one pass each (SL_OUT at
-; the last).
-wd_feed:
-    push    rbx
-    push    r12
-    push    r13
-    push    r14
-    push    r15                         ; 5 pushes + ret = 48
-    call    ws_slot_ptr
-    mov     rbx, rax
-    mov     r15, [rbx + SL_PROMPT]
-.lp:
-    mov     r12, [rbx + SL_TI]
-    mov     r13, [rbx + SL_TEND]
-    cmp     r12, r13
-    jae     .done
-    mov     r14, r13
-    sub     r14, r12
-    sub     r14, 1                      ; all but the last
-    cmp     r14, 2
-    jb      .one
-    cmp     r14, WS_PF
-    jbe     .chunk
-    mov     r14d, WS_PF
-.chunk:
-    lea     rdi, [r15 + r12*4]
-    mov     rsi, r14
-    mov     rdx, [rbx + SL_POS]
-    call    transformer_prefill
-    add     [rbx + SL_TI], r14
-    add     [rbx + SL_POS], r14
-    add     [rbx + SL_DONEP], r14
-    call    .hw
-    xor     eax, eax
-    jmp     .ret
-.one:
-    mov     edi, [r15 + r12*4]
-    mov     rsi, [rbx + SL_POS]
-    lea     rax, [r12 + 1]
-    xor     edx, edx
-    cmp     rax, r13
-    jne     .one_out
-    mov     edx, [rbx + SL_OUT]
-.one_out:
-    call    transformer_forward
-    inc     qword [rbx + SL_TI]
-    inc     qword [rbx + SL_POS]
-    inc     qword [rbx + SL_DONEP]
-    call    .hw
-    jmp     .lp
-.done:
-    mov     eax, 1
-.ret:
-    pop     r15
-    pop     r14
-    pop     r13
-    pop     r12
-    pop     rbx
-    ret
-.hw:                                    ; SL_HW = max(SL_HW, SL_POS) (local)
-    mov     rax, [rbx + SL_POS]
-    cmp     rax, [rbx + SL_HW]
-    jbe     .hw_r
-    mov     [rbx + SL_HW], rax
-.hw_r:
-    ret
-
-; void wd_step(edi slot; its KV table in g_ctx): one step of a SCORE or
-; POINT in a slot. A chunk of its run, or the rest of the run and then what
-; the run's last pass is for, in run_score's and run_point's order and
-; arithmetic, and the markers after it up to the next run (or DONE).
-; rbx = slot entry, rbp = marker index, r12 = slot, r13 = its markers,
-; r14 = its prompt buffer, r15 = its log-probabilities; [rsp + 8] token offset, [rsp + 16] end of the marker's tokens,
-; [rsp + 24] kind / candidate index
-wd_step:
-    push    rbx
-    push    rbp
-    push    r12
-    push    r13
-    push    r14
-    push    r15
-    sub     rsp, 40                     ; 6 pushes + 40 + ret = 96
-    mov     r12d, edi
-    call    ws_slot_ptr
-    mov     rbx, rax
-    mov     eax, r12d
-    imul    eax, eax, WS_MARKS_SZ
-    lea     r13, [rel sl_marks]
-    add     r13, rax
-    lea     r15, [rel sl_lps]
-    add     r15, rax
-    mov     r14, [rbx + SL_PROMPT]
-    mov     [rel w_tag], r12d
-    mov     edi, r12d
-    call    wd_feed
-    test    eax, eax
-    jz      .ret
-    mov     rbp, [rbx + SL_MI]
-    mov     eax, [rbx + SL_PHASE]
-    cmp     eax, WD_GROUP
-    je      .group
-    cmp     eax, WD_CAND
-    je      .cand
-    cmp     eax, WD_MARK
-    je      .mark
-    call    sys_clock_ns                ; the prefix is read
-    mov     [rbx + SL_T1], rax
-    jmp     .enter
-
-    ; ---- SCORE group read: every candidate's first token from its logits ----
-.group:
-    mov     rax, [rbx + SL_POS]
-    mov     [rbx + SL_GPOS], rax
-    call    logits_ok
-    test    eax, eax
-    jz      .not_finite
-    call    rs_prep
-    lea     rcx, [rbp + 1]
-    mov     [rsp + 24], rcx
-.g_lp:
-    mov     rcx, [rsp + 24]
-    cmp     ecx, [rbx + SL_NMARKS]
-    jae     .g_done
-    cmp     dword [r13 + rcx*8], SEG_CAND
-    jne     .g_done
-    mov     eax, [r13 + rcx*8 + 4]
-    mov     edi, [r14 + rax*4]
-    call    rs_lp
-    mov     rcx, [rsp + 24]
-    vmovsd  [r15 + rcx*8], xmm0
-    inc     qword [rsp + 24]
-    jmp     .g_lp
-.g_done:
-    inc     rbp
-    jmp     .enter
-
-    ; ---- SCORE candidate pass at token t: ln p of token t + 1 ----
-.cand:
-    call    logits_ok
-    test    eax, eax
-    jz      .not_finite
-    call    rs_prep
-    mov     rax, [rbx + SL_TI]
-    mov     [rsp + 8], rax
-    mov     edi, [r14 + rax*4]
-    call    rs_lp
-    vmovsd  xmm1, [r15 + rbp*8]
-    vaddsd  xmm1, xmm1, xmm0
-    vmovsd  [r15 + rbp*8], xmm1
-    call    .end_of
-    mov     rcx, [rsp + 8]
-    inc     rcx
-    cmp     rcx, rax
-    jae     .c_last
-    mov     [rbx + SL_TEND], rcx        ; the next token, one pass
-    jmp     .ret
-.c_last:
-    call    .send_scored                ; its last token is not fed
-    inc     rbp
-    jmp     .enter
-
-    ; ---- POINT: the vector at the token before the MARK ----
-    ; HIDDEN {u32 group, u32 mark, u32 dim, u32 position, dim x f32}
-.mark:
-    call    hidden_ok
-    test    eax, eax
-    jz      .not_finite
-    lea     rsi, [rel w_tx]
-    lea     r9, [rel g_ctx]
-    mov     rcx, [r9 + CTX_DIM]
-    lea     eax, [rcx*4 + 16]
-    mov     [rsi], eax
-    mov     eax, r12d
-    shl     eax, 16
-    or      eax, W_VERSION | (WT_HIDDEN << 8)
-    mov     [rsi + 4], eax
-    mov     eax, [rbx + SL_GIDX]
-    mov     [rsi + 8], eax
-    mov     eax, [rbx + SL_CIDX]
-    mov     [rsi + 12], eax
-    inc     dword [rbx + SL_CIDX]
-    mov     [rsi + 16], ecx
-    mov     rax, [rbx + SL_POS]
+; ws_piece(rdi = tokens of a prompt (or a SCORE's or POINT's run) that are read, rsi = tokens to read in pieces, 1 or
+; more) -> rax = the next piece: PREFILL_SLICE tokens, or WS_PF while another request writes, whose next token waits
+; for it, and more than PREFILL_SLICE are left (a chat's next message is read at once: its first word waits, too). In fast mode a token read alone has the arithmetic of a written one, a piece's tokens another. A prompt gives
+; the same answer whoever else is there, so its pieces end where those of PREFILL_SLICE do, or before, and none leaves
+; one token alone that wouldn't be alone there. Leaf; clobbers rcx, rdx, r8
+ws_piece:
+    mov     eax, edi
+    and     eax, PREFILL_SLICE - 1
+    mov     edx, PREFILL_SLICE
+    sub     edx, eax
+    cmp     rdx, rsi
+    cmova   rdx, rsi                    ; to the end of that piece
+    mov     eax, PREFILL_SLICE
+    cmp     rsi, rax
+    jbe     .piece
+    lea     rcx, [rel sl_tab]
+    mov     r8d, [rel w_nslots]
+.busy:
+    cmp     dword [rcx + SL_STATE], 2
+    jne     .next
+    mov     eax, WS_PF
+.next:
+    add     rcx, SL_SZ
+    dec     r8d
+    jnz     .busy
+.piece:
+    cmp     rax, rdx
+    cmova   rax, rdx
+    sub     rdx, rax
+    cmp     rdx, 1
+    jne     .ret
     dec     rax
-    mov     [rsi + 20], eax
-    mov     edi, 1
-    mov     edx, 24
-    call    sys_write_all
-    test    rax, rax
-    jnz     w_write_failed
-    mov     edi, 1
-    lea     r9, [rel g_ctx]
-    mov     rsi, [r9 + CTX_BUF_X]
-    mov     rdx, [r9 + CTX_DIM]
-    shl     rdx, 2
-    call    sys_write_all
-    test    rax, rax
-    jnz     w_write_failed
-    inc     qword [rbx + SL_NGEN]
-    inc     rbp
-
-    ; ---- marker rbp: set up its run, or answer it from what is there ----
-.enter:
-    mov     [rbx + SL_MI], rbp
-    cmp     ebp, [rbx + SL_NMARKS]
-    jae     .end
-    mov     ecx, [r13 + rbp*8]          ; kind
-    mov     eax, [r13 + rbp*8 + 4]      ; token offset
-    mov     [rsp + 24], rcx
-    mov     [rsp + 8], rax
-    call    .end_of
-    mov     [rsp + 16], rax
-    cmp     dword [rbx + SL_MODE], 2
-    je      .enter_p
-    cmp     dword [rsp + 24], SEG_GROUP
-    jne     .enter_c
-    inc     dword [rbx + SL_GIDX]       ; group: its own tokens after the
-    mov     dword [rbx + SL_CIDX], 0    ; prefix, logits at the last
-    mov     rax, [rbx + SL_PFX]
-    mov     [rbx + SL_POS], rax
-    mov     rax, [rsp + 8]
-    mov     [rbx + SL_TI], rax
-    mov     rcx, [rsp + 16]
-    mov     [rbx + SL_TEND], rcx
-    mov     dword [rbx + SL_OUT], 1
-    mov     dword [rbx + SL_PHASE], WD_GROUP
-    cmp     rax, rcx                    ; none (the first group only): the
-    je      .group                      ; prefix's last pass gave them
-    jmp     .ret
-.enter_c:
-    mov     rax, [rsp + 16]             ; candidate of one token: its score
-    sub     rax, [rsp + 8]              ; is there already
-    cmp     rax, 1
-    ja      .c_more
-    call    .send_scored
-    inc     rbp
-    jmp     .enter
-.c_more:
-    mov     rax, [rbx + SL_GPOS]        ; more: one pass per token but the
-    mov     [rbx + SL_POS], rax         ; last, from the end of the group
-    mov     rax, [rsp + 8]
-    mov     [rbx + SL_TI], rax
-    inc     rax
-    mov     [rbx + SL_TEND], rax
-    mov     dword [rbx + SL_OUT], 1
-    mov     dword [rbx + SL_PHASE], WD_CAND
-    jmp     .ret
-.enter_p:
-    cmp     dword [rsp + 24], SEG_GROUP
-    jne     .p_mark
-    inc     dword [rbx + SL_GIDX]       ; group: back to the end of the prefix
-    mov     dword [rbx + SL_CIDX], 0
-    mov     rax, [rbx + SL_PFX]
-    mov     [rbx + SL_POS], rax
-    mov     rax, [rsp + 8]
-    mov     [rbx + SL_TI], rax
-    inc     rbp
-    jmp     .enter
-.p_mark:
-    mov     rax, [rsp + 8]              ; MARK: the tokens up to it, the
-    mov     [rbx + SL_TEND], rax        ; last through the final norm
-    mov     dword [rbx + SL_OUT], 2
-    mov     dword [rbx + SL_PHASE], WD_MARK
-    jmp     .ret
-
-.not_finite:                            ; ERROR in place of DONE
-    mov     esi, WS_NOT_FINITE
-    jmp     .fin
-.end:                                   ; all answered: DONE, KV position 0
-    mov     qword [rbx + SL_POS], 0
-    mov     esi, WS_SCORED
-    cmp     dword [rbx + SL_MODE], 2
-    jne     .fin
-    mov     esi, WS_POINTED
-.fin:
-    mov     edi, r12d
-    call    ws_finish
 .ret:
-    add     rsp, 40
-    pop     r15
-    pop     r14
-    pop     r13
-    pop     r12
-    pop     rbp
-    pop     rbx
     ret
+%if PREFILL_SLICE & (PREFILL_SLICE - 1)
+%error "PREFILL_SLICE isn't a power of two"
+%endif
 
-; rax = end of marker rbp's tokens: the next marker's offset, or the last
-; token (local to wd_step; rcx)
-.end_of:
-    mov     rax, [rbx + SL_NPROMPT]
-    lea     rcx, [rbp + 1]
-    cmp     ecx, [rbx + SL_NMARKS]
-    jae     .end_of_r
-    mov     eax, [r13 + rcx*8 + 4]
-.end_of_r:
-    ret
-
-; SCORED for candidate marker rbp (local to wd_step)
-; {u32 group, u32 candidate, u32 n_tokens, u32 first token, f64 log-probability}
-.send_scored:
-    sub     rsp, 8
-    call    .end_of
-    mov     ecx, [r13 + rbp*8 + 4]      ; first token
-    lea     r9, [rel w_tx]
-    mov     edx, [rbx + SL_GIDX]
-    mov     [r9 + 8], edx
-    mov     edx, [rbx + SL_CIDX]
-    mov     [r9 + 12], edx
-    inc     dword [rbx + SL_CIDX]
-    sub     rax, rcx
-    mov     [r9 + 16], eax
-    mov     edx, [r14 + rcx*4]
-    mov     [r9 + 20], edx
-    mov     rax, [r15 + rbp*8]
-    mov     [r9 + 24], rax
-    mov     edi, WT_SCORED
-    mov     esi, 24
-    call    w_send_tx
-    inc     qword [rbx + SL_NGEN]
-    add     rsp, 8
-    ret
-
-; void ws_step(void): every slot reading its prompt reads up to WS_PF tokens
-; of it (a transformer_forward_batch chunk of all but its last token, or one
-; token at a time with --no-batch); its last token goes through
+; void ws_step(void): every slot reading its prompt reads one piece of it
+; (ws_piece: a transformer_forward_batch chunk of all but its last token, or
+; one token at a time with --no-batch); its last token goes through
 ; transformer_forward for logits, then the first token is picked. Then every
 ; generating slot advances one token: one alone through transformer_forward,
 ; two or more in one transformer_decode_batch.
@@ -5616,36 +5711,40 @@ ws_step:
     jne     .pf_next
     mov     edi, r12d
     call    ws_kv_in
-    mov     r13d, WS_PF
+    mov     r13d, WS_PF                 ; (--no-batch: so many of them in a step)
 .pf_tok:
+    KEPT_COPY [rbx + SL_DONEP]
     mov     rax, [rbx + SL_NPROMPT]
     sub     rax, [rbx + SL_DONEP]       ; >= 1
     cmp     rax, 1
     je      .pf_last
     test    r13, r13
     jz      .pf_swap                    ; this step's share read
-    lea     r14, [rax - 1]              ; all but the last prompt token
-    cmp     r14, r13
-    jbe     .pf_c
-    mov     r14, r13
-.pf_c:
     cmp     dword [rel g_prefill_batch], 1  ; --no-batch: one at a time
     je      .pf_one
-    cmp     r14, 2
-    jae     .pf_b
-    call    transformer_q4kf_ok         ; q4kf: a lone token as a chunk too,
-    test    eax, eax                    ; so the bytes do not depend on how
-    jz      .pf_one                     ; the prompt was split
-.pf_b:
+    xor     r13d, r13d                  ; one piece a step
+    mov     rdi, [rbx + SL_DONEP]
+    lea     rsi, [rax - 1]              ; all but the last prompt token
+    KEPT_SLOT_SLICE
+.pf_piece:
+    call    ws_piece
+    mov     r14, rax
+    cmp     r14, 1
+    je      .pf_lone
     mov     rdi, [rbx + SL_PROMPT]
     mov     rax, [rbx + SL_DONEP]
     lea     rdi, [rdi + rax*4]
     mov     rsi, [rbx + SL_POS]
     mov     rdx, r14
     xor     ecx, ecx                    ; no logits
+    mov     rax, [rbx + SL_NPROMPT]
+    mov     [rel pf_whole], rax
     call    transformer_forward_batch
+    mov     qword [rel pf_whole], 0
     jmp     .pf_adv
 .pf_one:
+    dec     r13
+.pf_lone:
     mov     r14d, 1
     mov     rax, [rbx + SL_PROMPT]
     mov     rcx, [rbx + SL_DONEP]
@@ -5656,7 +5755,6 @@ ws_step:
 .pf_adv:
     add     [rbx + SL_DONEP], r14
     add     [rbx + SL_POS], r14
-    sub     r13, r14
     jmp     .pf_tok
 .pf_last:
     mov     rax, [rbx + SL_PROMPT]
@@ -5704,6 +5802,15 @@ ws_step:
     lea     rcx, [rel ws_kv]
     mov     rdx, [rax + SL_KVTAB]
     mov     [rcx + r13*8], rdx
+    lea     rcx, [rel ws_st]
+    mov     rdx, [rax + SL_DNST]
+    mov     [rcx + r13*8], rdx
+%if STEERING
+    lea     rcx, [rel steer_slots]
+    mov     rdx, [rcx + r12*8]
+    lea     rcx, [rel ws_steer]
+    mov     [rcx + r13*8], rdx
+%endif
     inc     r13
 .dc_next:
     inc     r12d
@@ -5711,7 +5818,10 @@ ws_step:
 .dc_done:
     test    r13, r13
     jz      .ret
-    cmp     r13, 1
+    mov     edi, r13d
+    call    gr_add                      ; with guesses, behind the slots' own rows
+    mov     r14d, eax
+    cmp     eax, 1
     jne     .batch
     mov     r12, [rel ws_rows]          ; one: the single-sequence pass
     mov     edi, r12d
@@ -5723,22 +5833,49 @@ ws_step:
     mov     rsi, [rbx + SL_POS]
     mov     edx, 1
     call    transformer_forward
+    call    gr_pass
     inc     qword [rbx + SL_POS]
     mov     edi, r12d
     call    ws_pick
     mov     edi, r12d
     mov     rsi, rax
     call    ws_after
+    mov     edi, r12d
+    xor     esi, esi
+    call    gr_more
     xor     edi, edi
     call    ws_kv_in
     jmp     .ret
 .batch:
+%if GR_ST
+    cmp     dword [rel gr_st], 0        ; one request's, with guesses
+    je      .rows
+    mov     rdi, [rel ws_rows]
+    call    ws_kv_in
+    call    gr_state
+    jmp     .passed
+.rows:
+%endif
     lea     rdi, [rel ws_tok]
     lea     rsi, [rel ws_pos]
-    mov     rdx, r13
+    mov     edx, r14d
     lea     rcx, [rel ws_kv]
     mov     r8, [rel ws_logits]
+    lea     r9, [rel ws_st]
+%if STEERING
+    cmp     dword [rel steer_n], 0      ; each row by its own request's steering
+    je      .bs
+    lea     rax, [rel ws_steer]
+    mov     [rel g_steer_rows], rax
+.bs:
     call    transformer_decode_batch
+.passed:
+    mov     qword [rel g_steer_rows], 0
+%else
+    call    transformer_decode_batch
+.passed:
+%endif
+    call    gr_pass
     mov     r15, [rbp + CTX_BUF_LOGITS]
     xor     r14d, r14d
 .br:
@@ -5759,10 +5896,15 @@ ws_step:
     mov     edi, r12d
     mov     rsi, rax
     call    ws_after
+    mov     edi, r12d
+    mov     esi, r14d
+    call    gr_more
     inc     r14
     jmp     .br
 .br_done:
     mov     [rbp + CTX_BUF_LOGITS], r15
+    xor     edi, edi
+    call    ws_kv_in
 .ret:
     add     rsp, 8
     pop     r15
@@ -5772,6 +5914,11 @@ ws_step:
     pop     rbp
     pop     rbx
     ret
+%endif
+
+%include "guess_rows.inc"
+%ifndef BARE_METAL
+%include "files_read.inc"
 %endif
 
 
@@ -6019,6 +6166,7 @@ cpu_line:
     ret
 
 section .rodata
+s_gr_hole:      db 0x7F                 ; the character of gr_hole, in an engine without guess-ahead too: its worker takes the same requests
 cl_s_head:      db "cpu: x86-64 ", 0xC2, 0xB7, " ", 0
 cl_s_intel:     db "Intel", 0
 cl_s_amd:       db "AMD", 0
@@ -6050,7 +6198,7 @@ w_e0:           db "ok", 0
 w_e1:           db "bad frame header", 0
 w_e2:           db "unsupported protocol version", 0
 w_e3:           db "frame too large", 0
-w_e4:           db "unknown frame type", 0
+w_e4:           db SC_UNKNOWN, 0        ; (scores.inc)
 w_e5:           db "invalid request field", 0
 w_e6:           db "malformed segment list", 0
 w_e7:           db "token id out of range", 0
@@ -6080,6 +6228,7 @@ flg_seed:       db "--seed", 0
 flg_dump:       db "--dump-logits", 0
 flg_embed:      db "--embed", 0
 msg_embed_open: db "error: cannot open the --embed output file", 10, 0
+msg_dump_open:  db "error: cannot open the output file of --dump-logits or --dump-all-logits", 10, 0
 flg_dump_all:   db "--dump-all-logits", 0
 %ifdef QWEN35
 flg_dump_exp:   db "--dump-experts", 0
@@ -6090,9 +6239,16 @@ flg_ptoks:      db "--print-tokens", 0
 flg_chat:       db "--chat", 0
 flg_worker:     db "--worker", 0
 flg_slots:      db "--slots", 0
+flg_maxreq:     db "--max-request", 0
 flg_memshare:   db "--mem-share", 0
+flg_form:       db "--chat-form", 0
 flg_least:      db "--ctx-least", 0
+    KEPT_FLAGS
+flg_guess:      db "--guess", 0
+flg_guessl:     db "--guess-layer", 0
+gv_auto:        db "auto", 0
 flg_memany:     db "--no-mem-check", 0
+flg_anyw:       db "--any-weights", 0
 msg_memcap1:    db "[asm-llm] context: ", 0
 msg_memcap2:    db " tokens, what the memory available holds of the KV cache (asked for ", 0
 msg_memcap3:    db ")", 10, 0
@@ -6118,14 +6274,20 @@ kv_f16n:        db "f16", 0
 kv_f32n:        db "f32", 0
 kv_q8n:         db "q8", 0
 flg_noq4kb:     db "--no-q4k-batch", 0
+msg_err_modes:  db "error: the name of a mode (--exact, --fast, --fast-prompt, --fast-native) stands where another option's value is", 10, 0
 msg_err_kexact: db "error: --kernel vnni selects kernels that are not certified for exact mode (docs/EXACT.md); use --fast, or --kernel avx2", 10, 0
 msg_err_fast:   db "error: --fast, --fast-prompt and --fast-native need AVX-512 VNNI (AVX512F, DQ, BW, VL and AVX512_VNNI) and no --kernel avx2", 10, 0
 flg_nobatch_prompt: db "--no-batch-prompt", 0
 flg_h:          db "-h", 0
 flg_help:       db "--help", 0
 flg_cpus:       db "--cpus", 0
+flg_numa0:      db "--numa-interleave=0", 0
+flg_numa1:      db "--numa-interleave=1", 0
+flg_numa_online: db "--numa-online", 0
 flg_cg_root:    db "--cgroup-root", 0
 flg_ple:        db "--ple", 0
+flg_mtp:        db "--mtp", 0
+flg_steer:      db "--steer", 0
 flg_proc_cg:    db "--proc-cgroup", 0
 flg_sysfs:      db "--sysfs-cpu", 0
 flg_ptest:      db "--placement-test", 0
@@ -6145,11 +6307,16 @@ env_date:       db "TIE_DATE=", 0
 go_to_self: db "to=self", 0
 go_think_open:  db "<think>", 10
 go_think_close: db 10, "</think>", 10, 10
+go_chan_start:  db "<|channel>"
+go_chan_end:    db "<channel|>"
 %endif
 msg_nl:         db 10
 msg_comma:      db ","
 msg_slash:      db "/", 0
 msg_ptoks:      db "PROMPT_TOKENS:", 0
+msg_cut_a:      db "[asm-llm] prompt too long: its last ", 0
+msg_cut_b:      db " tokens are left out, the context holds ", 0
+msg_nl_z:       db 10, 0
 msg_gtoks:      db "GEN_TOKENS:", 0
 msg_prefill:    db "[asm-llm] prefill: ", 0
 msg_decode:     db "[asm-llm] decode : ", 0
@@ -6168,11 +6335,14 @@ msg_think_off:  db "[mode] think=0", 10, 0
 msg_err_option: db "error: unknown option: ", 0
 msg_err_operand: db "error: unexpected argument: ", 0
 msg_err_missing_value: db "error: missing value for ", 0
+%if SPLIT
+msg_err_split:  db "error: --split: only dense models of the Qwen3 and Llama kind, Qwen's mixtures of experts, Gemma 4 26B and 31B, and gpt-oss and DeepSeek V4.1 with FP4 experts (on x86-64: with AVX-512 VNNI) are split yet", 10, 0
+%endif
 msg_err_model:  db "error: failed to load .asmbin model", 10, 0
 msg_err_mem:    db "error: not enough memory for the model", 10, 0
 msg_err_finite: db "error: the model's output is not finite", 10, 0
 msg_err_prompt: db "error: empty prompt", 10, 0
-msg_err_line: db "error: chat line too long (>65535 bytes) or contains NUL", 10, 0
+msg_err_line: db "error: chat line too long (more than 1 MiB, or 16 bytes for each token of the context) or contains NUL", 10, 0
 msg_err_prompt_long: db "error: prompt too long: its tokens do not fit in the context or the prompt buffer (the larger of 8192 and -c)", 10, 0
 msg_err_token_range: db "error: --tokens id out of range: ", 0
 msg_err_vocab_is:   db " (vocab size ", 0
@@ -6209,28 +6379,35 @@ msg_usage:
     db "  --dump-logits <path> Dump float32 prefill logits to file", 10
     db "  --print-tokens       Print prompt & generated token IDs to stderr", 10
     db "  --exact              Exact arithmetic: the same bytes on every machine (default)", 10
-    db "  --fast               Faster Q4_K prompts (8-bit blocks of 256), not exact", 10
-    db "  --fast-prompt        The same as --fast", 10
-    db "  --fast-native        --fast-prompt, and generating reads Q6_K rows as the file has them", 10
+    db "  --fast               Faster Q4_K prompts (8-bit blocks of 256), not exact; on ARM64 it also writes from the file's 5- and 6-bit rows", 10
+    db "  --fast-prompt        --fast, but writing reads the 8-bit rows that prompts read (x86-64: the same as --fast)", 10
+    db "  --fast-native        --fast-prompt, and generating reads Q6_K rows (x86-64, Qwen3.5 to 4: 4- and 5-bit ones too) as the file has them", 10
     db "  --exact-q6           The same as --exact (kept for scripts)", 10
     db "  --kv f16|f32|q8      KV cache in 16- or 32-bit floats or 8-bit blocks (default: f16 with --fast, f32 with --exact)", 10
+    db "  --guess off|auto|N   Guess-ahead: check tokens copied from the text beside the next one; same answer (default: auto)", 10
+    db "  --guess-layer off|auto|N   The same with the model's own guessing layer, if its file has one (default: auto)", 10
+    db "  --mtp <path>         That layer from a file of its own beside the model's (mtp-*.gguf)", 10
+%if STEERING
+    db "  --steer <path>       Steering plan, made by tie steer (docs/STEERING.md)", 10
+%endif
     db "  -h, --help           Show this help", 10, 0
 
 section .bss
 alignb 8
 opt_model:        resq 1
 opt_prompt:       resq 1
-opt_max_tok:      resq 1
 opt_threads:      resq 1
 opt_ptest:        resq 1
 opt_ctx_len:      resq 1
 opt_tokens_csv:   resq 1
 bad_tok:          resq 1
 opt_dump_logits:  resq 1
+opt_steer:        resq 1                ; --steer: its plan's path
 opt_embed:        resq 1
 opt_dump_all:     resq 1
 dump_all_fd:      resq 1
 g_chat_pos:       resq 1
+w_seed:           resq 1                ; the engine's own seed (rq_seed)
 %if ARCH_GG
 w_close_n:        resq 1                ; --chat: tokens that end an assistant turn (tok_tpl_close)
 w_close_i:        resq 1
@@ -6252,28 +6429,25 @@ opt_worker:       resd 1
 opt_isa_mode:     resd 1                  ; --kernel: 0 auto, 1 avx2, 2 vnni
 opt_cpuinfo:      resd 1                  ; --cpu-info
 cl_buf:           resb 256                ; cpu_line
+g_mode_was:       resd 1                  ; what mode_settle came to the last time, 0: not called yet
 opt_exq6:         resd 1                  ; 1: --exact-q6 (exact output: certified kernels only)
 opt_fast:         resd 1                  ; 0 --exact, 1 --fast, 2 --fast-prompt (FAST_DEFAULT)
 opt_kv:           resd 1                  ; 0 default, 1 --kv f32, 2 --kv f16, 3 --kv q8
 opt_slots:        resd 1
+%if SPLIT
+opt_split:        resd 1                  ; 1: --split or one of its options was given
+%endif
                   resd 1
 opt_mem_share:    resq 1
+pv_state:         resd 1                ; PV_* (prove.inc)
+pv_slot:          resd 1                ; the slot that the known prompt runs in
+pv_first:         resd 1                ; TIE_PROVE=1: it comes before READY
+                  resd 1
+pv_next:          resq 1                ; not again before then
 w_nslots:         resd 1                ; worker slots (1 without --slots)
 w_active:         resd 1                ; slots with a request
-w_tag:            resd 1                ; slot in the header of every frame sent
 alignb 8
-tm_prefill_start: resq 1
-tm_prefill_end:   resq 1
-tm_decode_start:  resq 1
-tm_decode_end:    resq 1
 tm_tmp:           resq 1
-w_n_prompt:       resq 1
-w_n_gen:          resq 1
-w_next:           resq 1                ; run_tokens: the token after the last one fed
-spec_on:          resq 1                ; SPEC: a target sequence is running
-spec_pend:        resq 1                ; its pending token (emitted, not fed)
-spec_max:         resq 1                ; its max_tokens
-spec_ngen:        resq 1                ; tokens it emitted
 spec_nemit:       resq 1                ; tokens this step emitted
 spec_acc:         resq 1                ; drafts this step accepted
 spec_lbuf:        resq 1                ; logits rows of a verify pass
@@ -6281,43 +6455,68 @@ spec_rpos:        resq W_SPEC_MAX       ; positions of its rows
 spec_rkv:         resq W_SPEC_MAX       ; their block tables
 spec_tok:         resd W_SPEC_MAX       ; g, d1..dk
 spec_ids:         resd W_SPEC_MAX       ; the pick after each
-w_pos:            resq 1
-w_stop:           resd 1
-w_flags:          resd 1
-w_exit:           resd 1
-w_mode:           resd 1                ; 0 GENERATE, 1 SCORE, 2 POINT
 alignb 8
-w_pick:           resb PK_SIZE          ; the running request's record (pickrec.inc)
-%if WS_ON
+alignb 16
+                  resq 1
+w_pick:           resb PK_TEMP          ; what belongs to the request in the choice of its tokens (pickrec.inc): the engine's two buffers and the
+                                        ; generator, which goes on, and behind them, in the record, the rest
+rq_rec:                                 ; the request that is read or answered: rq_new, rq_take, rq_end
+                  resb PK_SIZE - PK_TEMP
+%unmacro RQ_RULE 2
+%macro RQ_RULE 2
+%endmacro
+%unmacro RQ_FIELD 2
+%macro RQ_FIELD 2
+%if (%2) > 4
+alignb 8
+%endif
+%1:               resb %2
+%endmacro
+%include "request_rules.inc"
+; (and what this engine has besides)
+RQ_FIELD w_quote, 4                     ; a QUOTED segment's token, where its data end, and its next mark
+RQ_FIELD w_qend, 8
+RQ_FIELD w_qnext, 8
+RQ_FIELD rs_g0e, 4
+RQ_FIELD rs_multi, 4
+RQ_FIELD rs_plen, 8
+RQ_FIELD rs_end, 8
+alignb 4
+rq_rec_end:
+alignb 16
+ks_rec:                                 ; a guess-ahead's sequence, from one step to the next: spec_begin, spec_opens, spec_ends
+%unmacro KS_RULE 2
+%macro KS_RULE 2
+%endmacro
+%unmacro KS_FIELD 2
+%macro KS_FIELD 2
+%1: resb %2
+%endmacro
+%include "kept_rules.inc"
+alignb 16
+ks_rec_end:
+alignb 8
+%if WS_ON && STRUCTURED
 w_gram_arenas:    resq WS_MAX           ; each slot's grammar arena (jgram.asm), made at its first
 %endif
-w_nmarks:         resd 1
-w_quote:          resd 1                ; a QUOTED segment's token, where its data end, and its next mark
+    KEPT_BSS
 alignb 8
-w_qend:           resq 1
-w_qnext:          resq 1
 alignb 8
-rs_gidx:          resd 1
-rs_cidx:          resd 1
-rs_g0e:           resd 1
-rs_multi:         resd 1
 alignb 8
-w_snap:           resq 1                ; 2 x rs_snapb bytes, mapped at the first SCORE or POINT
+w_snap:           resq 1                ; 2 x rs_snapb bytes a slot, mapped at the first SCORE or POINT
 rs_snapb:         resq 1                ; one copy of the state outside the KV cache (state_bytes)
-rs_plen:          resq 1
-rs_end:           resq 1
-rs_gpos:          resq 1
 w_marks:          resb W_MAX_MARKS * 8  ; {u32 kind, u32 token offset}
 w_lps:            resb W_MAX_MARKS * 8  ; f64 log-probability per CAND mark
 alignb 16
 w_rx_hdr:         resb 16
 w_tx:             resb 256
-w_rx:             resb W_MAX_REQUEST
-w_text:           resb W_MAX_REQUEST + 16
+alignb 8
+w_max_req:        resq 1                ; bytes of the largest payload (req_room); before that --max-request
+w_rx:             resq 1                ; -> room for it,
+w_text:           resq 1                ; and for a text of it with its NUL
 g_stdin_pos:      resq 1
 g_stdin_end:      resq 1
 g_stdin_buf:      resb STDIN_BUF_SIZE
-g_line_buf:       resb CHAT_LINE_CAP
 %if WS_ON
 alignb 8
 ws_prompt0:       resq 1                ; slot 0's prompt buffer (g_ctx's)
@@ -6325,6 +6524,10 @@ ws_logits:        resq 1                ; logits rows of a batched step
 ws_rows:          resq WS_MAX           ; batched step: slot of each row
 ws_pos:           resq WS_MAX           ; ... position of each row
 ws_kv:            resq WS_MAX           ; ... KV block table of each row
+ws_st:            resq WS_MAX           ; ... running state of each row
+%if STEERING
+ws_steer:         resq WS_MAX             ; their steering (steer_slots)
+%endif
 ws_tok:           resd WS_MAX           ; ... token of each row
 sl_tab:           resb WS_MAX * SL_SZ
 sl_bias:          resb WS_MAX * WS_BIAS_SZ

@@ -61,7 +61,8 @@ type channel struct {
 	g     *group
 	h     uint32
 	token uint32
-	note  []byte // the driver's notifiers: 0 is the error
+	note  []byte // the driver's notifiers: 0 is the error, 2 (Hopper) that new keys are due
+	count []byte // in which the driver is told what the channel has encrypted, or nil
 }
 
 func (r *rm) params(n int) []byte {
@@ -87,8 +88,21 @@ var (
 		return syscall.Mmap(fd, 0, n, syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_SHARED)
 	}
 	closeFile = syscall.Close
-	ring      = func(r *rm, token uint32) { atomic.StoreUint32(r.doorbell, token) }
+	ring      = func(r *rm, token uint32) { store(r.doorbell, token) }
 )
+
+var fence uint32
+
+// store writes a doorbell with an ordinary store. atomic.StoreUint32 is an XCHG on x86-64, which locks the bus for the
+// card's register: a card behind an Intel CPU doesn't take that. The locked additions, on ordinary memory, keep the
+// order: what was written before is there first, and nothing of the store waits in a write-combining buffer.
+//
+//go:noinline
+func store(p *uint32, v uint32) {
+	atomic.AddUint32(&fence, 1)
+	*p = v
+	atomic.AddUint32(&fence, 1)
+}
 
 func realIoctl(fd int, req uint32, b []byte) error {
 	_, _, e := syscall.Syscall(syscall.SYS_IOCTL, uintptr(fd), uintptr(req), uintptr(unsafe.Pointer(&b[0])))
@@ -103,10 +117,17 @@ func status(what string, err error, s uint32) error {
 		return fmt.Errorf("%s: %w", what, err)
 	}
 	if s != 0 {
-		return fmt.Errorf("%s: status %#x", what, s)
+		return fmt.Errorf("%s: %w", what, rmStatus(s))
 	}
 	return nil
 }
+
+// rmStatus is what the driver answered.
+type rmStatus uint32
+
+func (s rmStatus) Error() string { return fmt.Sprintf("status %#x", uint32(s)) }
+
+const changing rmStatus = 0x7d // the channel's keys are being changed
 
 func (r *rm) alloc(parent, class uint32, params []byte) (uint32, error) {
 	b := r.arena[:32]
@@ -218,14 +239,19 @@ func newRM() (*rm, error) {
 		return nil, fmt.Errorf("card info: %w", err)
 	}
 	var id uint32
-	for i := 0; i < 64 && r.node == ""; i++ {
+	n := 0
+	for i := 0; i < 64; i++ {
 		if c := cards[72*i:]; c[0] != 0 {
+			n++
 			id = g32(c, 16)
 			r.node = fmt.Sprintf("/dev/nvidia%d", g32(c, 56))
 		}
 	}
 	if r.node == "" {
 		return nil, fmt.Errorf("no NVIDIA GPU")
+	}
+	if n != 1 { // the proof has the report of one (nvgpu): it has to be this one
+		return nil, fmt.Errorf("%d NVIDIA GPUs, and which of them signs for the proof isn't known: give this machine one", n)
 	}
 	if r.dev, err = r.openDev(); err != nil {
 		return nil, err
@@ -245,7 +271,11 @@ func newRM() (*rm, error) {
 	if r.sub, err = r.alloc(r.device, 0x2080, r.params(4)); err != nil {
 		return nil, err
 	}
-	um, err := r.alloc(r.sub, 0xc461, nil)
+	if b = nil; len(doorbellParams) > 0 {
+		b = r.params(len(doorbellParams))
+		copy(b, doorbellParams)
+	}
+	um, err := r.alloc(r.sub, gpucc.ClassDoorbell, b)
 	if err != nil {
 		return nil, err
 	}
@@ -312,6 +342,22 @@ func (r *rm) protected(n, pg uint64) (uint32, error) {
 	p64(b, 72, pg)
 	p64(b, 88, n-1)
 	return r.alloc(r.device, 0x40, b)
+}
+
+// fullClocks has the driver raise the card's clocks to the maximum, and hold
+// them there until this process gives the card back; it returns once they are
+// up. Any user may ask for it (NV2080_CTRL_CMD_PERF_BOOST).
+//
+// The clocks of a card at rest go up by themselves, a moment after its work
+// begins. On an RTX PRO 6000 in confidential mode the security engine stopped
+// for good in that moment, in more than half of the first loads after a start
+// (docs/GPU-CC.md). The no-OS driver asks for the same (tie_boost).
+func (r *rm) fullClocks() error {
+	const toMax, always = 2, ^uint32(0)
+	b := r.params(8)
+	p32(b, 0, toMax)
+	p32(b, 4, always)
+	return r.control(r.sub, 0x2080200a, b)
 }
 
 // others lists the processes, but this one, that have work on the GPU.
@@ -512,16 +558,19 @@ func (r *rm) channel(name string, g *group, class uint32, queueVA uint64, entrie
 
 // takeKeys asks for a channel's keys. counters, the first time, is the object
 // in which the driver is told what the channel has encrypted; the driver
-// clears it at every call. limit: the work after which new keys are due.
-func (r *rm) takeKeys(c *channel, counters uint32) (k *gpucc.Keys, limit uint64, err error) {
+// clears it at every call. limit: the work after which new keys are due; most:
+// what a key may do at all.
+func (r *rm) takeKeys(c *channel, counters uint32) (k *gpucc.Keys, limit, most uint64, err error) {
 	b := r.params(144)
 	p32(b, 124, counters)
 	if err := r.control(c.h, 0xc56f010b, b); err != nil {
-		return nil, 0, err
+		return nil, 0, 0, err
 	}
-	limit = binary.LittleEndian.Uint64(b[128:])
-	k, err = gpucc.ParseKeys(b)
-	return k, limit, err
+	limit, most = g64(b, 128), g64(b, 136)
+	if k, err = gpucc.ParseKeys(b); err == nil && c.count != nil {
+		k.Report(c.count)
+	}
+	return k, limit, most, err
 }
 
 // newIV rotates one direction's IV on both sides. The channel must be idle.
@@ -546,7 +595,11 @@ func (r *rm) newKeys(cs ...*channel) error {
 		p32(b, 260+4*i, c.h)
 	}
 	b[516] = 1
-	return r.control(r.sub, 0x2080111c, b)
+	cmd := uint32(0x2080111c)
+	if driverCounts {
+		cmd = 0x2080111a // these are idle; the driver changes the keys once every channel that has them is
+	}
+	return r.control(r.sub, cmd, b)
 }
 
 // close gives everything back, the channel that failed first: reset, then

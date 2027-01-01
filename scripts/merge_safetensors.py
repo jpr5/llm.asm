@@ -25,7 +25,10 @@ import struct
 import sys
 import tempfile
 
+from atomic_output import acl_of, keep_access
+
 CHUNK = 1 << 24
+MAX_HEADER = 32 << 20           # as scripts/export_weights.py: it is read into memory
 
 # Preserve pass-through for future dtypes whose storage layout we do not know.
 ELEMENT_BYTES = {
@@ -91,10 +94,13 @@ def merge(opened) -> int:
         if len(prefix) != 8 or n > size - 8:
             print(f"truncated shard header in {path!r}", file=sys.stderr)
             return 2
+        if n > MAX_HEADER:
+            print(f"shard header of {n} bytes in {path!r}, more than {MAX_HEADER}", file=sys.stderr)
+            return 2
         # Keep duplicate names visible and distinguish objects from JSON arrays.
         try:
             header = json.loads(f.read(n), object_pairs_hook=tuple)
-        except ValueError as exc:
+        except (ValueError, RecursionError) as exc:
             print(f"invalid shard header in {path!r}: {exc}", file=sys.stderr)
             return 2
         layouts[path] = (size - (8 + n), [])
@@ -189,7 +195,7 @@ def merge(opened) -> int:
                         out.write(buf[:count])
                         left -= count
             if existing is not None:
-                os.chmod(tmp_path, existing.st_mode & 0o777)
+                keep_access(out.fileno(), existing, acl_of(target))
             out.flush()
             os.fsync(out.fileno())
         # Two stats per shard, no second pass over the data. The open file must be

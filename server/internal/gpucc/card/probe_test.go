@@ -33,6 +33,10 @@ type driver struct {
 	freed   []uint32
 	reset   uint32
 	noKeys  bool // refuses to change them
+	two     bool // two GPUs in the machine
+	full    bool // the clocks are held at their maximum
+	noClock bool // refuses to
+	hopper  hopperKeys
 }
 
 type object struct {
@@ -61,6 +65,7 @@ type gpuChannel struct {
 	bundle   []byte
 	counters []byte
 	note     []byte
+	off      bool // reported idle, for new keys
 }
 
 func raw(p uint64, n int) []byte {
@@ -91,6 +96,9 @@ func (d *driver) ioctl(fd int, req uint32, b []byte) error {
 	switch req {
 	case escCardInfo:
 		b[72], b[72+16], b[72+56] = 1, 9, 3
+		if d.two {
+			b[2*72], b[2*72+16], b[2*72+56] = 1, 10, 4
+		}
 	case escRegister, uvmInit, uvmMMInit, uvmRegGPU, uvmRegSpace, uvmRegChan, uvmExtRange:
 	case uvmUnregChan:
 		*d.channel(g32(b, 4)).group.on = false
@@ -160,6 +168,14 @@ func (d *driver) idle(c *gpuChannel) {
 func (d *driver) control(h, cmd uint32, p []byte) uint32 {
 	switch cmd {
 	case 0x205, 0x2080014a:
+	case 0x2080200a:
+		if len(p) != 8 || g32(p, 0) != 2 || g32(p, 4) != ^uint32(0) {
+			return 0x1f
+		}
+		if d.noClock {
+			return 0x56
+		}
+		d.full = true
 	case 0x20802a03:
 		if p32At := g32(p, 0); p32At == engCopy0+4 {
 			p[4], p[5] = 0xe4, 7
@@ -178,6 +194,9 @@ func (d *driver) control(h, cmd uint32, p []byte) uint32 {
 			p32(l, 4, 97<<20) // KiB
 		}
 	case 0xa06c0101:
+		if !d.full && !d.noClock {
+			d.t.Error("work for the card before its clocks are up")
+		}
 		*d.objects[h].on = p[0] == 1
 	case 0xc36f0108:
 		p32(p, 0, d.channel(h).token)
@@ -191,18 +210,31 @@ func (d *driver) control(h, cmd uint32, p []byte) uint32 {
 				return 0x40
 			}
 		}
-		if (c.counters != nil) != (c.kind == gpucctest.Security) {
+		if driverCounts {
+			if c.counters == nil { // the driver goes on, with failed assertions in its log, and can't count
+				d.t.Error("a channel without a count buffer")
+			}
+			if c.off || c.kind == gpucctest.Copy && d.hopper.due {
+				return uint32(changing)
+			}
+		} else if (c.counters != nil) != (c.kind == gpucctest.Security) {
 			d.t.Error("the security engine's channel, and no other, needs a count buffer")
 		}
 		clear(c.counters[:min(32, len(c.counters))])
 		copy(p, c.bundle)
-		p64(p, 128, 23e9)
-		p64(p, 136, 24e9)
+		lower, upper := d.limits()
+		p64(p, 128, lower)
+		p64(p, 136, upper)
 	case 0xc56f010c:
 		c := d.channel(h)
 		d.idle(c)
 		c.side.NewIV(p[4:], g32(p, 0) == 0)
+	case 0x2080111a:
+		return d.reportIdle(p)
 	case 0x2080111c:
+		if driverCounts {
+			return 0x1b // for the kernel's own channels alone
+		}
 		if d.noKeys {
 			return 0x56
 		}
@@ -310,6 +342,28 @@ func TestProbe(t *testing.T) {
 			t.Error("who rings")
 		}
 		p.r.close(nil)
+	}
+}
+
+// The clocks are up before the card's first work (the driver above looks), and
+// a driver that doesn't raise them is told of, not a reason to end.
+func TestClocks(t *testing.T) {
+	for _, refuses := range []bool{false, true} {
+		d := fake(t, true)
+		d.noClock = refuses
+		var said strings.Builder
+		was := ok
+		ok = func(f string, a ...any) { fmt.Fprintf(&said, f+"\n", a...) }
+		p := &probe{alone: true}
+		err := p.open()
+		ok = was
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.r.close(nil)
+		if d.full == refuses || strings.Contains(said.String(), "clocks can't be held") != refuses {
+			t.Errorf("refuses %v: full %v, %q", refuses, d.full, said.String())
+		}
 	}
 }
 

@@ -31,7 +31,7 @@ case ${1:-} in
 	for v in 11 10 12; do
 		echo "gfx$v"
 		sh scripts/gpu/ops_gfx$v.sh "$top/build/gpu/g11run/emuamd.o" > /dev/null
-		python3 $t --cosim gpu/bm/kernels/gfx$v/tests/hw/cosim.py build/gpu/ops_gfx$v/tieops
+		python3 $t --looks $((v == 11)) --cosim gpu/bm/kernels/gfx$v/tests/hw/cosim.py build/gpu/ops_gfx$v/tieops
 	done ;;
 *) echo "usage: test_finite.sh [sm86 | sm120 | sm70 | --amd]" >&2; exit 2 ;;
 esac

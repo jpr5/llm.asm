@@ -1,0 +1,28 @@
+# The switches by which tests make a GPU engine go a second way, and what shows that it is one (scripts/gpu/test_card_ways.py).
+# SWITCHES => SWITCHES | packs | file, mode | command | what goes (-) or comes (+) with the second: kernels; launches; args; submits; same | who compares by it
+
+# --- a prompt in smaller chunks
+ => TIE_CHUNK=40 | * | Qwen3-4B-Q4_K_M, fast | ids 300 | launches | test_tails.py, exact_prompts.sh, test_left.py
+ => TIE_CHUNK=40 | * | Qwen3-4B-Q4_K_M, exact | ids 300 | launches | exact_prompts.sh, test_prefix.py
+# --- the work divided for another number of the card's cores
+ => TIE_SMS=20 | l4 a10g l40s blackwell | Qwen3-4B-Q4_K_M, fast | ids 300 | launches | scripts/quality/gpu_accuracy.py
+ => TIE_SMS=20 | hopper | Qwen3-4B-Q4_K_M, fast | ids 300 | args | scripts/quality/gpu_accuracy.py
+ => TIE_SMS=20 | v100 gfx* | Qwen3-4B-Q4_K_M, fast | ids 300 | same | no launch of these packs is divided by the number of cores, and no test compares by it there
+# --- several requests in one pass: the other packs' engines take one at a time and end when asked for more
+TIE_SLOTS=1 => TIE_SLOTS=3 | l4 a10g l40s blackwell | Qwen3-4B-Q4_K_M, exact | slots 9 12 15 | launches +k_x_g2_* | test_slots.py --alone
+ => TIE_GUESS=2 | l4 a10g l40s blackwell | Qwen3-4B-Q4_K_M, exact | slots 9 12 | launches | test_slots.py, slots of guess-ahead
+TIE_FAMILY=1 TIE_FAST=t => TIE_FAMILY=1 TIE_EXACT=t | blackwell | Qwen3.5-4B-Q4_K_M, fast | slots 40 44 48 | -k_f4_q4kg -k_kq4g_imma_128 | a pass of a few tokens has its own kernels, whatever tiles the prompts before it took (read120_args.inc r8_p_shape)
+ => TIE_PIECE=0 | l4 a10g l40s blackwell | Qwen3-4B-Q4_K_M, exact | slots 9 200 | launches | test_slots.py --alone
+ => TIE_LISTS=64 | l4 a10g l40s | gpt-oss-20b-MXFP4, exact | slots 9 12 15 | launches | test_slots.sh
+ => TIE_LISTS=64 | blackwell | gpt-oss-20b-MXFP4, exact | slots 9 12 15 | same | the switch is in the three cards' build above alone (OPS_DRAFT), as test_slots.sh is
+# --- a kept prompt, from another place on
+ => TIE_STEP=8 | * | Qwen3-4B-Q4_K_M, exact | again 100 150 | args | test_prefix.py
+# --- launches side by side, and the first part of a prompt's graph by itself
+ => TIE_LANES=0 | l4 a10g l40s | Qwen3.5-4B-Q4_K_M, exact | slots 9 12 | args | test_slots.sh, prof_slots.sh
+ => TIE_LANES=1 | l4 a10g l40s | gemma-4-26B-A4B-it-UD-Q4_K_M, exact | ids 60 | args | a prompt's launches one after the other, written tokens' side by side
+ => TIE_PARTS=0 | l4 a10g l40s blackwell hopper | Qwen3.5-4B-Q4_K_M, fast | ids 1000 | args | a chunk's graph in one part
+# --- tokens that are drafted, and the experts' rows on the card or made again
+ => TIE_DRAFT=1 | l4 a10g l40s | Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002, exact | ids 60 | launches | draft.sh, test_early_end.py
+ => TIE_DRAFT=1 | blackwell hopper | Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002, exact | ids 60 | same | these packs draft nothing (OPS_DRAFT); draft_test.py wants the same answers with it
+TIE_DRAFT=1 => TIE_DRAFT=1 TIE_DRAFT_ROWS=2 | l4 a10g l40s | Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002, exact | ids 60 | launches | draft.sh
+ => TIE_KEEP_MB=0 | l4 a10g l40s blackwell hopper | Qwen3.6-35B-A3B-UD-Q4_K_M, exact | ids 60 | launches | the rows that are kept and those that are made for each launch

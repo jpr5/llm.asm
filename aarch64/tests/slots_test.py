@@ -21,17 +21,14 @@ ARM: any mode (--engine-args) and kernel (--kernel). x86: --kernel "" (the defau
 """
 import argparse, os, random, shlex, struct, subprocess, sys, tempfile, time, select
 
-import numpy as np
-
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import gen_gguf, granite_test, nemotron_test
-from worker_test import (frame, generate_payload, score_payload, point_payload, seg_tokens, seg_text, seg_chat,
-                         template_segments, mutate, T_GENERATE, T_CANCEL, T_SCORE, T_POINT, T_READY, T_TOKEN,
+from worker_test import (frame, generate_payload, score_payload, point_payload, bad_scores, bad_points, VOCAB, seg_tokens, seg_text, seg_chat,
+                         template_segments, mutate, T_GENERATE, T_CANCEL, T_SCORE, T_POINT, T_READY, ready_more, T_TOKEN,
                          T_DONE, T_ERROR, T_LOGPROBS, T_SCORED, T_HIDDEN, S_EOS, S_MAX, S_CANCEL, S_SCORED,
                          S_POINTED, D_KV_DISCARDED, E_FRAME, EXIT_WORKER)
 
 E_BUSY = 13
-FEAT_SCORE_IN_SLOT = 1
+FEAT_SCORE_IN_SLOT, FEAT_KEEPS, FEAT_KEYED, FEAT_SHARES = 1, 2, 32, 16
 FAILS = []
 
 
@@ -43,7 +40,7 @@ def check(cond, msg):
 
 
 class SlotWorker:
-    def __init__(self, cfg, model, slots=None, threads=2, binary=None, extra=()):
+    def __init__(self, cfg, model, slots=None, threads=2, binary=None, extra=(), pass_fds=()):
         argv = cfg.run + [binary or cfg.bin, "-m", model, "-t", str(threads)]
         if cfg.kernel:
             argv += ["--kernel", cfg.kernel]
@@ -53,15 +50,13 @@ class SlotWorker:
         self.cfg = cfg
         self.errf = tempfile.TemporaryFile()
         self.p = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.errf,
-                                  cwd=cfg.models)
+                                  cwd=cfg.models, pass_fds=pass_fds)
         self.buf = b""
         f = self.read()
         assert f and f[0] == T_READY, "no READY"
         self.ready = f[2]
-        # 36 / 76 bytes, + u32 slots with --slots, + u32 features with more than one
-        n = len(self.ready)
-        self.features = struct.unpack("<I", self.ready[-4:])[0] if n in (44, 84) else 0
-        self.slots = struct.unpack("<I", self.ready[(-8 if n in (44, 84) else -4):][:4])[0] if n in (40, 44, 80, 84) else 1
+        # 36 / 76 bytes, + u32 slots with --slots, + u32 features where there are any
+        self.slots, self.features = ready_more(self.ready)
 
     def scores_in_slot(self):
         return self.slots > 1 and self.features & FEAT_SCORE_IN_SLOT != 0
@@ -180,7 +175,7 @@ def equal_model(cfg, model, sets):
     for slots, threads in sets:
         w = SlotWorker(cfg, model, slots, threads)
         check(w.slots == slots and len(w.ready) in (40, 44), "READY slots field (%d slots)" % slots)
-        check(len(w.ready) == 40 or w.features == FEAT_SCORE_IN_SLOT, "READY features %#x" % w.features)
+        check(len(w.ready) == 40 or w.features & ~(FEAT_KEEPS | FEAT_KEYED | FEAT_SHARES) == FEAT_SCORE_IN_SLOT * (slots > 1), "READY features %#x" % w.features)
         # all at once, as many as there are slots
         n = min(slots, len(reqs))
         for i in range(n):
@@ -290,26 +285,32 @@ def g_cancel(cfg):
 
 
 def g_unsupported(cfg):
-    # Qwen3.5 (DeltaNet), hybrids (one Mamba-2 state) or Q4 models: one slot; READY still says so
-    models = [(os.path.join(cfg.models, "synth-q1-q4k.asmbin"), cfg.bin)]
+    # Qwen4 and Inkling: one slot, and READY says so. Q4 models, and those with a running state for every request, have all of them
+    sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "tests", "exact"))
+    import models_test
+    q35 = cfg.q35_bin or cfg.bin
+    models = [(os.path.join(cfg.models, "synth-q1-q4k.asmbin"), cfg.bin, 4)]
     if cfg.q35_models:
-        models.append((os.path.join(cfg.q35_models, "synth-q1-v3.asmbin"), cfg.q35_bin or cfg.bin))
+        models.append((os.path.join(cfg.q35_models, "synth-q1-v3.asmbin"), q35, 4))
     d = tempfile.TemporaryDirectory()
-    for name, m in (("granite4h", granite_test), ("nemotron", nemotron_test)):
-        rng = np.random.default_rng(5)
-        vocab = gen_gguf.arch_vocabulary(rng, "granite", 4099) if m == granite_test else m.vocabulary(rng)
-        models.append((os.path.join(d.name, name + ".gguf"), cfg.bin))
-        with open(models[-1][0], "wb") as f:
-            f.write(m.build(rng, vocab=vocab))
-    for model, binary in models:
+    for name, binary, slots in (("granite4h", cfg.bin, 4), ("nemotron", cfg.bin, 4), ("gemma4", cfg.bin, 4), ("gpt-oss", cfg.bin, 4),
+                                ("inkling", cfg.bin, 1)) + ((("qwen35", q35, 4), ("qwen4", q35, 1)) if cfg.q35_models else ()):
+        models.append((os.path.join(d.name, name + ".gguf"), binary, slots))
+        files = models_test.CASES[name]["build"]()                       # (Qwen4: the model and its table of n-grams)
+        for tail, b in zip(("", ".ple"), files if isinstance(files, tuple) else (files,)):
+            with open(models[-1][0] + tail, "wb") as f:
+                f.write(b)
+    for model, binary, slots in models:
         check(os.path.exists(model), "missing " + model)
-        w = SlotWorker(cfg, model, 4, binary=binary)
-        check(len(w.ready) in (40, 68, 80) and w.ready[-4:] == struct.pack("<I", 1), "%s: READY slots %r" % (model, w.ready[-4:]))
+        w = SlotWorker(cfg, model, 4, binary=binary, extra=["--ple", model + ".ple"] if os.path.exists(model + ".ple") else ())
+        check(w.slots == slots, "%s: %d slots, not %d" % (model, w.slots, slots))
         w.gen(0, [seg_tokens([5, 6])], max_tokens=3)
         r = w.collect([0])[0]
         check(r.get("kind") == "done", "%s: request" % model)
-        w.gen(1, [seg_tokens([5, 6])], max_tokens=3)
-        check(w.collect([0])[0].get("code") == E_FRAME, "%s: slot 1 refused" % model)
+        if w.slots == 1:
+            check(not w.scores_in_slot(), "%s: READY %r" % (model, w.ready[-8:]))
+            w.gen(1, [seg_tokens([5, 6])], max_tokens=3)
+            check(w.collect([0])[0].get("code") == E_FRAME, "%s: slot 1 refused" % model)
         check(w.stop() == 0, "%s: exit" % model)
 
 
@@ -450,6 +451,14 @@ def g_exclusive(cfg):
             break
     check(t == T_DONE and struct.unpack("<I", p[:4])[0] == S_CANCEL, "SCORE on slot 2 cancelled: %r" % ((t, p[:8]),))
     check(w.stop() == 0, "exclusive: exit")
+    # what is refused without slots is refused in one, with the same code, and the slot is free again
+    w = SlotWorker(cfg, model, 4, extra=("-c", "64"))
+    for kind, bad in ((T_SCORE, bad_scores(VOCAB)), (T_POINT, bad_points())):
+        for name, payload, code in bad:
+            t, p = exclusive_run(w, kind, payload, 1)[1]
+            got = struct.unpack("<I", p[:4])[0] if t == T_ERROR else "taken"
+            check(got == code, "in a slot: %s %s: ERROR %s, not %d" % ("SCORE" if kind == T_SCORE else "POINT", name, got, code))
+    check(w.stop() == 0, "refused in a slot: exit")
 
 
 WORDS = b"alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu "

@@ -1,0 +1,15 @@
+# What an engine keeps from one step to the next that isn't one request's own (tests/exact/carry_test.py finds it).
+#   engine (x86, a64, *) | models (a pattern) | places | why nothing of a request gets into another by it
+# A place: NAME, a variable; *NAME+N, the memory that the pointer at byte N of it leads to; with :FROM-TO its bytes, with %SIZE those of each
+# SIZE bytes in it.
+x86 | * | tp_gen tp_rng tp_yields | the thread pool's own: the number of the job, how far each thread is with its units, and how often one had to wait for the others
+a64 | * | tp_ctl tp_rng | the thread pool's own: the job as the main thread wrote it down, and how far each thread is with its units
+* | * | gr_gs:0-23%208 | by slot: the addresses of its buffers for guesses.  gs_begin sets how much is in them to 0 for each request
+x86 | * | km_cur sl_tab:216-219%256 | which of the kept prompts' caches the engine and each slot have: numbers, no text
+x86 | * | g_ctx:328-335 g_ctx:384-399 gh_conv gm_rgp q35b_ascr | addresses: the table of the running request's cache, its running state and the attention's scratch, set anew before each request's step or pass; no text
+a64 | * | km_cur sl_tab:192-195%208 tfb_slots:120-135%208 | which of the kept prompts' caches the engine and each slot have, and its address in the buffers of a row: numbers and addresses, no text
+a64 | *gemma4* | *tfb_slots+344 | slot 1's prompt, its own: the test writes ids beyond the vocabulary there, and the engine ends, which doesn't say whose they were
+a64 | *muse* | *tfb_slots+344 | the same
+a64 | gpt-oss-wide | tfb_slots:280-287 tfb_slots:312-327 tfb_slots:344-351 tfb_slots:360-367 | the addresses of slot 1's buffers, no text
+x86 | qwen35-layer | mtp_recs:16-23%208 mtp_recs:72-79%208 mtp_wait | by slot: where the outputs lie that its guessing layer has yet to read, and how many wait there; any other number ends the engine.  gr_follow sets it to 0 for each request (mtp_new), and what lies there is wiped at a request's end (test_left.py)
+a64 | qwen35-layer | mtp_recs:24-31%208 mtp_recs:72-79%208 mtp_wait | by slot: where the outputs lie that its guessing layer has yet to read, and how many wait there; any other number ends the engine.  gr_follow sets it to 0 for each request (mtp_new), and what lies there is wiped at a request's end (test_left.py)

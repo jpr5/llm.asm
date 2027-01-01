@@ -32,6 +32,11 @@ class TestTokenLogCLI(unittest.TestCase):
                     p = run(log, stdin)
                     self.assertEqual(p.returncode, 0, p.stderr)
                     self.assertEqual(p.stdout, expected)
+            # what a terminal would do something with, in a conversation: none of it gets there
+            sys.path.insert(0, str(repo / 'tools'))
+            import tlog2txt
+            shown = tlog2txt.printable('a\x1b[2J\x07\x7f\u009b31m\u202eb\n\t\u6771'.encode() + b'\x9b')
+            self.assertEqual(shown.decode(), 'a\\x1b[2J\\x07\\x7f\\x9b31m\\u202eb\n\t\u6771\\x9b')
             bad = run('-', b'not a log\n')
             self.assertNotEqual(bad.returncode, 0)
 

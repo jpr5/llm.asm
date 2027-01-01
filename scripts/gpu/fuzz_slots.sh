@@ -15,7 +15,7 @@ mv "$o/prog.o" "$out/prog-kept.o"
 trap 'mv "$out/prog-kept.o" "$o/prog.o"' EXIT
 plant() { # NAME FLAG
 	nasm -Werror -f elf64 -DOPS_DRAFT -DOPS_SLOTS -DSTATE_VRAM "$2" -I"$o/" -I"$top/gpu/bm/runtime/ops/" -I"$top/gpu/bm/kernels/sm86/" \
-		-I"$k/dense/" -I"$k/qwen35-moe/" -I"$s/shared/" -o "$o/prog.o" "$top/gpu/bm/runtime/ops/prog.asm"
+		-I"$k/dense/" -I"$k/qwen35-moe/" -I"$s/shared/" -I"$top/shared/" -o "$o/prog.o" "$top/gpu/bm/runtime/ops/prog.asm"
 	TRACE_DATA=1 sh "$top/scripts/gpu/trace/link.sh" ops "$out/tieops-$1" > /dev/null
 }
 plant pair -DSL_PLANT_PAIR

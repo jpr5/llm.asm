@@ -386,8 +386,8 @@ def main():
             asm_g = asm_g0[off : off + n].reshape(pt_g.shape)
             off += n
             max_d, mean_d, cos = tensor_metrics(asm_g, pt_g)
-            worst_grad_abs = max(worst_grad_abs, max_d)
-            min_grad_cos = min(min_grad_cos, cos)
+            worst_grad_abs = float(np.maximum(worst_grad_abs, max_d))    # (max() loses a NaN)
+            min_grad_cos = float(np.minimum(min_grad_cos, cos))
             passed = (cos > 0.99999) and (max_d < 1e-4)
             ok_grads = ok_grads and passed
             st = "PASS" if passed else "FAIL"
@@ -411,8 +411,8 @@ def main():
         for s in range(meta["steps"]):
             ld = abs(float(asm_losses[s]) - float(pt_losses[s]))
             rd = abs(float(asm_lrs[s]) - float(pt_lrs[s]))
-            max_loss_diff = max(max_loss_diff, ld)
-            max_lr_diff = max(max_lr_diff, rd)
+            max_loss_diff = float(np.maximum(max_loss_diff, ld))
+            max_lr_diff = float(np.maximum(max_lr_diff, rd))
             print(
                 f"    {s:4d} {asm_lrs[s]:11.7f} {pt_lrs[s]:11.7f} "
                 f"{asm_losses[s]:12.7f} {pt_losses[s]:12.7f} {ld:11.3e}"

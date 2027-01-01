@@ -11,13 +11,15 @@ cd "$top"
 make -s build/server/server tie
 make -s BUILD=build/choice AFLAGS="-f elf64 -DFAST_Q8=1 -DAVX1=0 -DAVX_VNNI=0 -Ishared/ -DPICK_TEE" \
 	Q35_AFLAGS="-f elf64 -DFAST_Q8=1 -DQWEN35=1 -Ishared/ -DPICK_TEE" build/choice/asm-llm build/choice/asm-llm-qwen35
-BM_FAMFLAGS="-DNULL_LOGITS -DNULL_SMS=80" sh scripts/gpu/null_linux.sh
+# (null_model.inc: its GPU chooses a token by itself, too.  One that always said 0 would have its logits looked at, engine.asm choose)
+OPS_TEST=-DNULL_MODEL BM_FAMFLAGS="-DNULL_LOGITS -DNULL_SMS=80" sh scripts/gpu/null_linux.sh
 cp build/gpu/vfio/null-linux/tie-gpu build/choice/tie-gpu
 rm -rf build/gpu/bm/null build/gpu/vfio/null-linux	# (nothing of the test left in the objects)
+python3 gpu/vfio/embed_width_test.py build/choice/tie-gpu --copied	# (and the numbers of an embedding model)
 m=$(mktemp -d)
 trap 'rm -rf "$m"' EXIT
 set --
-for f in ${CHOICE_MODELS:-phi3-g4 gr-g4 ll-g4 q35-g4 gptoss q3-tools q35-tools mu-g16 gm-g16 gm-tools nl-tools}; do
+for f in ${CHOICE_MODELS:-phi3-g4 gr-tools ll-tools q35-g4 gptoss q3-tools q35-tools mu-g16 gm-g16 gm-tools nl-tools}; do
 	python3 tests/exact/gpu/gen_fam_gguf.py --out "$m" --only synth-$f.gguf
 	set -- "$@" "$m/synth-$f.gguf"
 done

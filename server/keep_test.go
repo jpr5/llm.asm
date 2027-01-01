@@ -1,3 +1,5 @@
+//go:build !nokept
+
 package main
 
 import (
@@ -6,9 +8,11 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/binary"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 )
@@ -16,8 +20,7 @@ import (
 const longKey = "0123456789abcdef0123456789abcdef"
 
 // Whose prompt a request brings: two requests have the same owner only with the same token,
-// certificate and key; with PROMPT_CACHE=key there is none without a key. On a server that asks for
-// neither token nor certificate the address counts.
+// certificate and key; with TIE_PROMPT_CACHE=key there is none without a key. (The address and the user: TestOwnerIsOneClient.)
 func TestOwnerOf(t *testing.T) {
 	cert := func(raw string) *tls.ConnectionState {
 		return &tls.ConnectionState{VerifiedChains: [][]*x509.Certificate{{{Raw: []byte(raw)}}}}
@@ -30,7 +33,7 @@ func TestOwnerOf(t *testing.T) {
 		for _, h := range headers {
 			r.Header.Add("Cache-Control", h)
 		}
-		o, e := (&Server{cfg: Config{PromptCache: mode, APIKey: token}}).ownerOf(r, key)
+		o, e := (&Server{eng: newFake(""), cfg: Config{PromptCache: mode, APIKey: token}}).ownerOf(r, key)
 		if e != nil {
 			t.Fatal(e)
 		}
@@ -74,13 +77,13 @@ func TestOwnerOf(t *testing.T) {
 		}
 		seen[*o] = name
 	}
-	if *of("key", "tok", cert("one"), str("k")) != *of("token", "tok", cert("one"), str("k")) {
+	if *of("key", "tok", cert("one"), str("k")) != *of("key", "tok", cert("one"), str("k")) {
 		t.Error("the same request has another owner the second time")
 	}
 	from := func(addr string, key *string) [32]byte {
 		r := httptest.NewRequest("POST", "/v1/chat/completions", nil)
 		r.RemoteAddr = addr
-		o, e := (&Server{cfg: Config{PromptCache: "token"}}).ownerOf(r, key)
+		o, e := (&Server{eng: newFake(""), cfg: Config{PromptCache: "token"}}).ownerOf(r, key)
 		if e != nil || o == nil {
 			t.Fatal(o, e)
 		}
@@ -92,6 +95,76 @@ func TestOwnerOf(t *testing.T) {
 	}
 	if _, e := (&Server{}).ownerOf(httptest.NewRequest("POST", "/", nil), str(strings.Repeat("k", maxCacheKey+1))); e == nil || e.param != "prompt_cache_key" {
 		t.Errorf("a key that is too long: %v", e)
+	}
+}
+
+// Somebody at another address finds nothing of what a client has asked, whatever he knows and writes; the client himself does. The
+// rows are requests of the client's and of somebody else's, or of his own again.
+func TestOwnerIsOneClient(t *testing.T) {
+	const him, other, lb = "203.0.113.7:5000", "198.51.100.9:5000", "10.0.0.2:5000"
+	type req struct{ addr, header, cert, key, user, safety string }
+	for _, c := range []struct {
+		name, mode, token, proxies string
+		a, b                       req
+		same                       bool
+	}{
+		{"another connection of his", "client", "tok", "", req{addr: him}, req{addr: "203.0.113.7:6000"}, true},
+		{"another address, one token", "client", "tok", "", req{addr: him}, req{addr: other}, false},
+		{"another address, an open server", "client", "", "", req{addr: him}, req{addr: other}, false},
+		{"another address, a short key", "client", "tok", "", req{addr: him, key: "k"}, req{addr: other, key: "k"}, false},
+		{"another address, a short key, TIE_PROMPT_CACHE=key", "key", "tok", "", req{addr: him, key: "k"}, req{addr: other, key: "k"}, false},
+		{"another address, his long key", "client", "tok", "", req{addr: him, key: longKey, user: `"u"`}, req{addr: other, key: longKey}, true},
+		{"another address, his user", "client", "tok", "", req{addr: him, user: `"u"`}, req{addr: other, user: `"u"`}, false},
+		{"another user", "client", "tok", "", req{addr: him, user: `"u"`}, req{addr: him, user: `"v"`}, false},
+		{"a user and none", "client", "tok", "", req{addr: him, user: `"u"`}, req{addr: him}, false},
+		{"no user, in two ways", "client", "tok", "", req{addr: him, user: "null"}, req{addr: him}, true},
+		{"another safety_identifier", "client", "tok", "", req{addr: him, safety: `"u"`}, req{addr: him, safety: `"v"`}, false},
+		{"a user is no safety_identifier", "client", "tok", "", req{addr: him, safety: `"u"`}, req{addr: him, user: `"u"`}, false},
+		{"a user is no key", "client", "tok", "", req{addr: him, user: `"u"`}, req{addr: him, key: `"u"`}, false},
+		{"TIE_PROMPT_CACHE=token: any address and user", "token", "tok", "", req{addr: him, user: `"u"`}, req{addr: other, user: `"v"`}, true},
+		{"TIE_PROMPT_CACHE=token, an open server", "token", "", "", req{addr: him}, req{addr: other}, false},
+		{"one certificate, two addresses", "client", "tok", "", req{addr: him, cert: "c"}, req{addr: other, cert: "c"}, true},
+		{"two certificates, one address", "client", "tok", "", req{addr: him, cert: "c"}, req{addr: him, cert: "d"}, false},
+		{"one certificate, two users", "client", "tok", "", req{addr: him, cert: "c", user: `"u"`}, req{addr: him, cert: "c", user: `"v"`}, false},
+		{"two machines of an IPv6 /64", "client", "tok", "", req{addr: "[2001:db8:1:2::a]:5"}, req{addr: "[2001:db8:1:2::b]:5"}, false},
+		{"IPv4, written as IPv6", "client", "tok", "", req{addr: him}, req{addr: "[::ffff:203.0.113.7]:5"}, true},
+		{"a header that nobody asked for", "client", "tok", "", req{addr: him}, req{addr: other, header: "203.0.113.7"}, false},
+		{"a load balancer that isn't named", "client", "tok", "", req{addr: lb, header: "203.0.113.7"}, req{addr: lb, header: "198.51.100.9"}, true},
+		{"through the load balancer", "client", "tok", "10.0.0.2", req{addr: lb, header: "203.0.113.7"}, req{addr: lb, header: "198.51.100.9"}, false},
+		{"through it, with his address in front", "client", "tok", "10.0.0.2", req{addr: lb, header: "203.0.113.7"}, req{addr: lb, header: "203.0.113.7, 198.51.100.9"}, false},
+		{"himself, with something in front", "client", "tok", "10.0.0.2", req{addr: lb, header: "203.0.113.7"}, req{addr: lb, header: "192.0.2.1, 203.0.113.7"}, true},
+		{"two load balancers, each named", "client", "tok", "10.0.0.2,10.0.0.3", req{addr: lb, header: "203.0.113.7"}, req{addr: "10.0.0.3:5", header: "203.0.113.7"}, true},
+		{"past the load balancer, not named", "client", "tok", "10.0.0.2", req{addr: lb, header: "203.0.113.7"}, req{addr: "10.0.9.9:5", header: "203.0.113.7"}, false},
+		{"past it, from the named range", "client", "tok", "10.0.0.0/16", req{addr: lb, header: "203.0.113.7"}, req{addr: "10.0.9.9:5", header: "203.0.113.7"}, false},
+		{"through it, from the named range", "client", "tok", "10.0.0.0/16", req{addr: lb, header: "203.0.113.7"}, req{addr: lb, header: "203.0.113.7, 10.0.9.9"}, false},
+		{"both from the named range", "client", "tok", "10.0.0.0/16", req{addr: lb, header: "10.0.8.8"}, req{addr: lb, header: "10.0.8.8, 10.0.9.9"}, false},
+		{"an open server, from the named range", "token", "", "10.0.0.0/16", req{addr: lb, header: "203.0.113.7"}, req{addr: "10.0.9.9:5", header: "203.0.113.7"}, false},
+		{"himself, a range named", "client", "tok", "10.0.0.0/16", req{addr: lb, header: "203.0.113.7"}, req{addr: "10.0.0.2:6", header: "203.0.113.7"}, true},
+		{"behind a load balancer with a certificate of its own", "client", "tok", "10.0.0.2", req{addr: lb, header: "203.0.113.7", cert: "lb"}, req{addr: lb, header: "198.51.100.9", cert: "lb"}, false},
+	} {
+		proxies, err := parseProxies(c.proxies)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := &Server{eng: newFake(""), cfg: Config{PromptCache: c.mode, APIKey: c.token, TrustedProxies: proxies}}
+		of := func(q req) [32]byte {
+			r := httptest.NewRequest("POST", "/v1/chat/completions", nil)
+			r.RemoteAddr = q.addr
+			if q.header != "" {
+				r.Header.Set("X-Forwarded-For", q.header)
+			}
+			if q.cert != "" {
+				r.TLS = &tls.ConnectionState{VerifiedChains: [][]*x509.Certificate{{{Raw: []byte(q.cert)}}}}
+			}
+			o, e := s.ownerOf(r, &q.key, json.RawMessage(q.user), json.RawMessage(q.safety))
+			if e != nil || o == nil {
+				t.Fatalf("%s: %v, %v", c.name, o, e)
+			}
+			return *o
+		}
+		if same := of(c.a) == of(c.b); same != c.same {
+			t.Errorf("%s: one owner: %v", c.name, same)
+		}
 	}
 }
 
@@ -133,16 +206,52 @@ func TestPromptCacheKey(t *testing.T) {
 	}
 }
 
+// Only a request with a prompt_cache_key may go on from fewer than 128 tokens, and only an engine that says so hears of it.
+func TestKeyed(t *testing.T) {
+	f, kept := newFake("a"), uint32(7)
+	f.kept = &kept
+	_, ts := newTestServer(t, f, func(c *Config) { c.APIKey, c.PromptCache = "tok", keepByToken })
+	for more, keyed := range map[string]bool{"": false, `,"prompt_cache_key":""`: false, `,"prompt_cache_key":null`: false, `,"prompt_cache_key":"k"`: true} {
+		req, _ := http.NewRequest("POST", ts.URL+"/v1/chat/completions", strings.NewReader(`{"messages":[{"role":"user","content":"hi"}]`+more+`}`))
+		req.Header.Set("Authorization", "Bearer tok")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if f.last.Owner == nil || f.last.Keyed != keyed {
+			t.Errorf("%q: owner %v, keyed %v", more, f.last.Owner != nil, f.last.Keyed)
+		}
+	}
+	flags := func(r GenRequest, features uint32) uint32 {
+		b, err := r.forEngine(ReadyInfo{Features: features}).Encode(leastRequest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return binary.LittleEndian.Uint32(b[8:]) & (flagOwner | flagKeyed)
+	}
+	r := GenRequest{Segments: []Segment{{Kind: segText, Text: []byte("hi")}}, MaxTokens: 5, TopP: 1, Owner: &[32]byte{1}, Keyed: true}
+	for features, want := range map[uint32]uint32{0: 0, readyKeepsPrompt: flagOwner, readyKeepsPrompt | readyKeyed: flagOwner | flagKeyed} {
+		if got := flags(r, features); got != want {
+			t.Errorf("features %d: flags %d, not %d", features, got, want)
+		}
+	}
+	r.Keyed = false
+	if got := flags(r, readyKeepsPrompt|readyKeyed); got != flagOwner {
+		t.Errorf("an owner that is no key: flags %d", got)
+	}
+}
+
 // The owner is a GENERATE's last 32 bytes; only an engine that keeps prompts gets it, and says how much it had.
 func TestOwnerFrame(t *testing.T) {
 	r := GenRequest{Segments: []Segment{{Kind: segText, Text: []byte("hi")}}, MaxTokens: 5, TopP: 1, Reset: true,
 		Bias: []TokenBias{{ID: 1, Bias: 2}}, Grammar: &Grammar{Kind: grammarJSONObject}}
-	without, err := r.Encode()
+	without, err := r.Encode(leastRequest)
 	if err != nil {
 		t.Fatal(err)
 	}
 	r.Owner = &[32]byte{1, 2, 31: 3}
-	with, err := r.Encode()
+	with, err := r.Encode(leastRequest)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,10 +261,10 @@ func TestOwnerFrame(t *testing.T) {
 	if !bytes.Equal(with, want) {
 		t.Errorf("% x\nwant\n% x", with, want)
 	}
-	if b, _ := r.forEngine(ReadyInfo{Features: readyScoreInSlot}).Encode(); !bytes.Equal(b, without) || r.Owner == nil {
+	if b, _ := r.forEngine(ReadyInfo{Features: readyScoreInSlot}).Encode(leastRequest); !bytes.Equal(b, without) || r.Owner == nil {
 		t.Error("an engine that keeps no prompts is told of the owner")
 	}
-	if b, _ := r.forEngine(ReadyInfo{Features: readyKeepsPrompt}).Encode(); !bytes.Equal(b, with) {
+	if b, _ := r.forEngine(ReadyInfo{Features: readyKeepsPrompt}).Encode(leastRequest); !bytes.Equal(b, with) {
 		t.Error("an engine that keeps prompts isn't told of the owner")
 	}
 	done := make([]byte, 40, 44)
@@ -287,15 +396,106 @@ func TestPoolKeyWithoutCache(t *testing.T) {
 func TestPromptCacheSetting(t *testing.T) {
 	for _, c := range []struct {
 		args, want string
-	}{{"", "token"}, {"-prompt-cache off", "off"}, {"-prompt-cache key", "key"}, {"-prompt-cache token -api-key x", "token"}, {"-no-api-key", "token"},
+	}{{"", "client"}, {"-prompt-cache off", "off"}, {"-prompt-cache key", "key"}, {"-prompt-cache token -api-key x", "token"}, {"-prompt-cache client", "client"}, {"-no-api-key", "client"},
 		{"-prompt-cache yes", ""}, {"-prompt-cache=", ""}} {
 		got, _, err := parseConfig(strings.Fields(c.args), io.Discard)
 		if (err == nil) != (c.want != "") || err == nil && got.PromptCache != c.want {
 			t.Errorf("%s: %q, %v", c.args, got.PromptCache, err)
 		}
 	}
-	t.Setenv("PROMPT_CACHE", "off")
+	t.Setenv("TIE_PROMPT_CACHE", "off")
 	if c, _, err := parseConfig(nil, io.Discard); err != nil || c.PromptCache != "off" {
-		t.Errorf("PROMPT_CACHE=off: %q, %v", c.PromptCache, err)
+		t.Errorf("TIE_PROMPT_CACHE=off: %q, %v", c.PromptCache, err)
+	}
+}
+
+// TIE_PROMPT_CACHE_MEMORY goes to a CPU engine as --keep-mem, and only where it says a number.
+func TestPromptCacheMemory(t *testing.T) {
+	for _, c := range []struct {
+		env, args, want string
+		ok              bool
+	}{{"", "", "", true}, {"auto", "", "", true}, {"0", "", "--keep-mem 0", true}, {"512", "", "--keep-mem 512", true}, {"512", "-prompt-cache-memory 64", "--keep-mem 64", true},
+		{"64", "-prompt-cache off", "", true}, {"64", "-engine /tie-gpu", "", true}, {"-2", "", "", false}, {"much", "", "", false}} {
+		t.Setenv("TIE_PROMPT_CACHE_MEMORY", c.env)
+		if c.env == "" {
+			os.Unsetenv("TIE_PROMPT_CACHE_MEMORY")
+		}
+		got, _, err := parseConfig(strings.Fields(c.args), io.Discard)
+		if (err == nil) != c.ok {
+			t.Errorf("%q %s: %v", c.env, c.args, err)
+			continue
+		}
+		if err != nil {
+			continue
+		}
+		if a := strings.Join(engineArgv(got), " "); strings.Contains(a, "--keep-mem") != (c.want != "") || !strings.Contains(a, c.want) {
+			t.Errorf("%q %s: %q", c.env, c.args, a)
+		}
+	}
+}
+
+// TIE_PROMPT_CACHE_SHARES: one share where all have the same token, five where clients have credentials of their own.
+func TestPromptCacheShares(t *testing.T) {
+	for _, c := range []struct {
+		args, want string
+	}{{"-api-key x", ""}, {"-no-api-key", "--keep-shares 5"}, {"-api-key x -tls-cert c -tls-key k -tls-client-ca a", "--keep-shares 5"},
+		{"-api-key x -prompt-cache-shares 3", "--keep-shares 3"}, {"-no-api-key -prompt-cache-shares 1", ""}, {"-no-api-key -prompt-cache off", ""},
+		{"-no-api-key -engine /tie-gpu", ""}, {"-prompt-cache-shares 16", "refused"}, {"-prompt-cache-shares -1", "refused"}} {
+		got, _, err := parseConfig(strings.Fields(c.args), io.Discard)
+		if (err != nil) != (c.want == "refused") {
+			t.Errorf("%s: %v", c.args, err)
+		}
+		if err != nil {
+			continue
+		}
+		if a := strings.Join(engineArgv(got), " "); strings.Contains(a, "--keep-shares") != (c.want != "") || !strings.Contains(a, c.want) {
+			t.Errorf("%s: %q", c.args, a)
+		}
+	}
+}
+
+// Which requests have one share: the same token and certificate, or on an open server the same address, whatever their keys.
+func TestShareOf(t *testing.T) {
+	req := func(addr string, cert string) *http.Request {
+		r := httptest.NewRequest("POST", "/v1/chat/completions", nil)
+		r.RemoteAddr = addr
+		if cert != "" {
+			r.TLS = &tls.ConnectionState{VerifiedChains: [][]*x509.Certificate{{{Raw: []byte(cert)}}}}
+		}
+		return r
+	}
+	open, token := &Server{cfg: Config{}}, &Server{cfg: Config{APIKey: "t"}}
+	a, b := req("192.0.2.1:5", ""), req("192.0.2.2:5", "")
+	for _, c := range []struct {
+		what string
+		x, y *[32]byte
+		same bool
+	}{{"two addresses with one token", token.shareOf(a), token.shareOf(b), true}, {"two addresses, open", open.shareOf(a), open.shareOf(b), false},
+		{"one address, two ports, open", open.shareOf(a), open.shareOf(req("192.0.2.1:6", "")), true},
+		{"two certificates", token.shareOf(req("192.0.2.1:5", "c1")), token.shareOf(req("192.0.2.1:5", "c2")), false},
+		{"one certificate, two addresses", open.shareOf(req("192.0.2.1:5", "c1")), open.shareOf(req("192.0.2.2:5", "c1")), true},
+		{"a token and none", token.shareOf(a), open.shareOf(a), false}} {
+		if (*c.x == *c.y) != c.same {
+			t.Errorf("%s: the same share: %v", c.what, !c.same)
+		}
+	}
+	// the owner is a part of the credential: no two shares have one owner
+	key := longKey
+	x, _ := open.ownerOf(a, &key)
+	if y, _ := open.ownerOf(b, &key); *x != *y {
+		t.Error("an open server's long key is no owner of its own")
+	}
+	g := GenRequest{Segments: []Segment{{Kind: segText, Text: []byte("hi")}}, MaxTokens: 5, TopP: 1, Owner: &[32]byte{1}, Share: &[32]byte{2}}
+	for features, want := range map[uint32]uint32{0: 0, readyKeepsPrompt: flagOwner, readyKeepsPrompt | readyShares: flagOwner | flagShare} {
+		b, err := g.forEngine(ReadyInfo{Features: features}).Encode(leastRequest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := binary.LittleEndian.Uint32(b[8:]) & (flagOwner | flagShare); got != want {
+			t.Errorf("features %d: flags %d, not %d", features, got, want)
+		}
+		if want&flagShare != 0 && (b[len(b)-32] != 2 || b[len(b)-64] != 1) {
+			t.Error("the share isn't behind the owner")
+		}
 	}
 }

@@ -1,6 +1,8 @@
+//go:build !nokept
+
 package main
 
-// Whose prompt a request brings (PROMPT_CACHE). A chat sends its whole history with every
+// Whose prompt a request brings (TIE_PROMPT_CACHE). A chat sends its whole history with every
 // message; an engine that can (READY's feature word) keeps what the last request left on the
 // GPU, and the next one of the same owner is read from where the two part. The answer is the
 // same, byte for byte, only sooner, and that is the danger: whoever could make another one's
@@ -10,74 +12,74 @@ package main
 //   - the token of the request
 //   - its client certificate, where they are asked for
 //   - its prompt_cache_key
-//   - on a server that asks for neither a token nor a certificate, the client's address
-//     (clientOf), unless the key is one that nobody guesses
+//   - unless that is one that nobody guesses: who sends it (clientOf): the address, or the certificate in its place, and what the
+//     request says of its user, `user` and `safety_identifier`: names, which anybody can write, so they only part
+//     further what the address has parted already
 //
-// under a key that this process draws when it starts. All who have the one token are one owner
-// unless they send a key: PROMPT_CACHE=key keeps nothing without one, off nothing at all. A
+// So nobody tries out from another address what somebody has asked, his system prompt included. Those behind one address are
+// one owner unless their requests name users or have keys. TIE_PROMPT_CACHE=token leaves the address and the users out: all who have
+// the token can then find out how each other's prompts begin, by guessing.
+//
+// (With a prompt_cache_key a chat's next message goes on from any token, without one from a multiple of
+// 128 alone: who has only the token has to guess so many at once to see anything of another one's prompt.)
+//
+// under a key that this process draws when it starts. TIE_PROMPT_CACHE=key keeps nothing without a key, off nothing at all. A
 // request that has no owner reads and leaves nothing: for it the engine does what it does for the
 // first request after a start, and its answer doesn't mention the cache.
 
 import (
-	"crypto/hmac"
-	"crypto/rand"
-	"crypto/sha256"
+	"encoding/json"
 	"net/http"
 	"strings"
 )
 
-// PROMPT_CACHE.
-const (
-	keepByToken = "token" // requests with the same credentials, and the same key if they send one (the default)
-	keepByKey   = "key"   // only those with a prompt_cache_key
-	keepOff     = "off"
-)
+// minOpenKey: whoever guesses a key could try out what was asked with it: with a shorter one the address counts too.
+const minOpenKey = 32
 
-const (
-	// maxCacheKey: a prompt_cache_key's longest, in bytes.
-	maxCacheKey = 512
-	// minOpenKey: a server that asks for neither a token nor a certificate is everybody's, and so
-	// would a key be that somebody else can guess: with a shorter one the address counts too.
-	minOpenKey = 32
-)
+// keepDefault is TIE_PROMPT_CACHE without a setting.
+const keepDefault = keepByClient
 
-var ownerSecret = func() []byte {
-	k := make([]byte, 32)
-	rand.Read(k)
-	return k
-}()
+// keepWrong is what a server without the module (keep_off.go) says to a setting that wants it.
+func keepWrong(Config) error { return nil }
 
-// ownerOf is whose prompt the request brings, or nil: nobody's, keep nothing.
-func (s *Server) ownerOf(r *http.Request, key *string) (*[32]byte, *apiError) {
-	k := ""
-	if key != nil {
-		k = *key
+// ownerOf is whose prompt the request brings, or nil: nobody's, keep nothing. users is what the request says of its user, as
+// it stands in the body.
+func (s *Server) ownerOf(r *http.Request, key *string, users ...json.RawMessage) (*[32]byte, *apiError) {
+	k, e := cacheKey(key)
+	if e != nil {
+		return nil, e
 	}
-	if len(k) > maxCacheKey {
-		return nil, badRequest("prompt_cache_key", "invalid_value", "prompt_cache_key must be at most %d bytes", maxCacheKey)
-	}
-	if s.cfg.PromptCache == keepOff || k == "" && s.cfg.PromptCache != keepByToken || readsAnew(r) {
+	mode := s.cfg.PromptCache
+	if mode == keepOff || k == "" && mode != keepByClient && mode != keepByToken || readsAnew(r) {
 		return nil, nil
 	}
-	var cert []byte
-	if r.TLS != nil && len(r.TLS.VerifiedChains) > 0 && len(r.TLS.VerifiedChains[0]) > 0 {
-		cert = r.TLS.VerifiedChains[0][0].Raw
-	}
-	from := ""
-	if s.cfg.APIKey == "" && cert == nil && len(k) < minOpenKey {
-		if s.cfg.PromptCache != keepByToken {
+	cert := certOf(r)
+	parts := []string{s.cfg.APIKey, string(cert), k} // (requireAPIKey: the request's token is this one)
+	if open := s.cfg.APIKey == "" && cert == nil; len(k) < minOpenKey && (open || mode != keepByToken) {
+		if open && mode != keepByClient && mode != keepByToken {
 			return nil, nil
 		}
-		from = s.clientOf(r)
+		parts = append(parts, s.clientOf(r).String())
+		for _, u := range users {
+			if mode != keepByToken && string(u) != "null" {
+				parts = append(parts, string(u))
+			} else {
+				parts = append(parts, "")
+			}
+		}
 	}
-	h := hmac.New(sha256.New, ownerSecret)
-	for _, part := range [][]byte{[]byte(s.cfg.APIKey), cert, []byte(k), []byte(from)} { // (requireAPIKey: the request's token is this one)
-		d := sha256.Sum256(part) // of one length each: no two lists of parts look the same
-		h.Write(d[:])
+	return digest(parts...), nil
+}
+
+// shareOf is the credential that the request came with: its token and client certificate, or on a server that asks for neither the
+// client's address, whatever its prompt_cache_key. An engine that keeps several prompts gives each credential the same share of the
+// places (TIE_PROMPT_CACHE_SHARES): who sends many keys pushes out no prompts but his own, and finds out nothing about the others.
+func (s *Server) shareOf(r *http.Request) *[32]byte {
+	cert, from := certOf(r), ""
+	if s.cfg.APIKey == "" && cert == nil {
+		from = s.clientOf(r).turn()
 	}
-	var o [32]byte
-	h.Sum(o[:0])
-	return &o, nil
+	return digest("share", s.cfg.APIKey, string(cert), from)
 }
 
 // readsAnew: the request wants its whole prompt read (scripts/tie replay, which checks an answer).

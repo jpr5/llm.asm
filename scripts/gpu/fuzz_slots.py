@@ -25,6 +25,7 @@ What fails is tried again with fewer requests, and then said with the command th
 import collections
 import multiprocessing
 import os
+import pathlib
 import random
 import shutil
 import signal
@@ -41,10 +42,14 @@ TOP = t.TOP
 # by family, each file with other forms of matrices: what a pass has to do differently goes by them
 MODELS = {"qwen3": ["synth-g2-q4k", "synth-g3-q6k", "synth-g4-mix", "synth-g4-turns", "synth-u3-q6k"],
           "qwen3moe": ["synth-q3moe-g4", "synth-q3moe-f4"],
+          "qwen35": ["synth-q35-g4", "synth-q35-27b", "synth-q35-ud"],
+          "qwen35moe": ["synth-q35moe-g4", "synth-q35moe-f4", "synth-q35moe-f6", "synth-q36moe-f4"],
           "gpt-oss": ["synth-gptoss", "synth-gptoss-e", "synth-gptoss-q8"],
-          "gemma4": ["synth-gm-g16", "synth-gm-g8", "synth-gm-g8q", "synth-gm-a4b", "synth-gm-a4q"]}
-LARGE = ["synth-q3moe-f4"]                              # (fast mode's shapes: only when --only or --case names one)
-FASTONLY = []                                           # (exact mode has no rows for the types of their matrices: docs/GPU-OPS.md)
+          "gemma4": ["synth-gm-g16", "synth-gm-g8", "synth-gm-g8q", "synth-gm-a4b", "synth-gm-a4q"],
+          "llama": ["synth-ll-g4", "synth-ll-g4u", "synth-ll-h64"]}
+LARGE = ["synth-q3moe-f4", "synth-q35moe-f4", "synth-q35moe-f6", "synth-q36moe-f4"]     # (fast mode's shapes: only when --only or --case names one)
+FASTONLY = ["synth-q35-ud"]                             # (exact mode has no rows for its types of matrices: docs/GPU-OPS.md)
+EXACTONLY = {"synth-q3moe-g4": "synth-q3moe-f4", "synth-q35moe-g4": "synth-q35moe-f4"}     # (fast mode has no rows for its widths: the one that it runs in its place)
 Case = collections.namedtuple("Case", "reqs piece turned more")     # reqs: (start, which of the model's requests, tokens it writes, whose: a letter, or - nobody's)
 LENGTHS = [1, 1, 2, 3, 4, 5, 7, 8, 9, 13, 15, 16, 17, 20, 31, 32, 33, 40, 50, 63, 64, 65, 80, 130]
 ALIKE = [0, 0, 1, 9, 20, 33, 60, 1000]                    # so many tokens at the start are the same for all (1000: the answer too, as a chat's next message has it)
@@ -58,7 +63,7 @@ def make(folder, asked):
     os.makedirs(folder, exist_ok=True)
     for fam, names in MODELS.items():
         for n in names:
-            if os.path.exists("%s/%s.gguf" % (folder, n)) or n in LARGE and not asked or asked not in n:
+            if os.path.exists("%s/%s.gguf" % (folder, n)) or n in LARGE and not asked and not (FAST and n in EXACTONLY.values()) or asked not in n:
                 continue
             if fam == "qwen3":
                 with tempfile.TemporaryDirectory(dir=folder) as d:
@@ -119,15 +124,15 @@ def said(c):
 
 
 def rows_for(tie, model, asked, fast):
-    """TIE_EXACT for a model: t where it doesn't start with the rows that a card has run"""
+    """TIE_EXACT for a model: t where it doesn't start with the rows that a card has run, or not for two requests"""
     if fast:
         return "0"
     f = "%s/exact-%s" % (WORK, os.path.basename(model))
     if not os.path.exists(f):
         with tempfile.TemporaryDirectory(dir=WORK) as d:
-            open(d + "/ids", "w").write("300")
-            r = subprocess.run([tie, model, "slots", "0", "1", "ids"], cwd=d, env=dict(os.environ, TIE_EXACT="1", TIE_MAX_SEQ=str(CTX)), capture_output=True)
-        open("%s.%d" % (f, os.getpid()), "w").write("t" if r.returncode else "1")
+            pathlib.Path(d + "/ids").write_text("300")
+            r = subprocess.run([tie, model, "slots"] + ["0", "1", "ids"] * 2, cwd=d, env=dict(os.environ, TIE_EXACT="1", TIE_MAX_SEQ=str(CTX)), capture_output=True)
+        pathlib.Path("%s.%d" % (f, os.getpid())).write_text("t" if r.returncode else "1")
         os.replace("%s.%d" % (f, os.getpid()), f)
     return "t" if open(f).read() == "t" else asked
 
@@ -160,7 +165,8 @@ def kept_wrong(model, c, reqs, kept):
             was = there.get(place)
             most = alike(reqs[i], reqs[was]) if was is not None and c.reqs[was][3] == c.reqs[i][3] else 0
             rule = most // step * step
-            if k > most or not FAST and k not in ((0, rule) if "-gm-" in name else (0,) if "-q35" in name or "-q36" in name else (rule,)):
+            runs = "-q35" in name or "-q36" in name     # (a running state: from a copy of it at one of the steps, where there is one)
+            if k > most or (k % step or k > rule if runs else k not in ((0, rule) if "-gm-" in name else (rule,))):
                 return "request %d goes on from %d tokens in place %d, not %d" % (i, k, place, rule)
             there[place] = i
     KEPT[0] += sum(k > 0 for _, _, k in kept)
@@ -200,11 +206,12 @@ def check(tie, model, number, c, d):
         wrong = kept_wrong(model, c, reqs, kept)
         if wrong:
             return wrong
-        true, far = [alone(tie, model, number, which, w, made, 0) for _, which, *_ in c.reqs], []
+        only = os.path.basename(model)[:-5] in FASTONLY         # (nothing of exact mode's to hold it against)
+        true, far = want if only else [alone(tie, model, number, which, w, made, 0) for _, which, *_ in c.reqs], []
         for i, k in sorted(both):
             e, a = (x[i][k - reqs[i][0]][:64] for x in (true, want))
             far.append((i, k, *(round(float(np.abs(x - y).max() / np.ptp(e)), 4) for x, y in ((both[i, k][:64], a), (a, e), (both[i, k][:64], e)))))
-        return [x for x in far if not x[2] <= FAST and not x[4] <= 3 * x[3]] or "ok: at most %.4f of the span from alone; from exact mode alone %.4f, together %.4f" % tuple(
+        return [x for x in far if not x[2] <= FAST and (only or not x[4] <= 3 * x[3])] or "ok: at most %.4f of the span from alone; from exact mode alone %.4f, together %.4f" % tuple(
             max(x[j] for x in far) for j in (2, 3, 4))
     except SystemExit as e:
         return "it ended: " + str(e)
@@ -267,7 +274,7 @@ def main():
     tie, folder = map(os.path.abspath, a)
     make(folder, o["--only"] or o["--case"].partition(":")[0])
     models = ["%s/%s.gguf" % (folder, n) for i in range(max(map(len, MODELS.values()))) for names in MODELS.values() for n in names[i:i + 1]
-              if o["--only"] in n and (o["--only"] or n not in LARGE) and (FAST or n not in FASTONLY)]     # (a family after the other)
+              if o["--only"] in n and (o["--only"] or n not in LARGE or FAST and n in EXACTONLY.values()) and n not in (EXACTONLY if FAST else FASTONLY)]     # (a family after the other)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))       # (its folder goes then, too)
     with tempfile.TemporaryDirectory() as WORK:
         if o["--case"]:

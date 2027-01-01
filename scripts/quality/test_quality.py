@@ -131,7 +131,7 @@ def test_kld(tmp):
         mx = lp[i].max()
         above = lp[i] > mx - 16
         step = (mx - max(lp[i].min(), mx - 16)) / 65535
-        worst = max(worst, float(np.abs(got[0][above] - lp[i][above]).max()) / step)
+        worst = float(np.maximum(worst, np.abs(got[0][above] - lp[i][above]).max() / step))
         check(bool((fl[0][~above]).all()) and not bool(fl[0][above & (lp[i] > mx - 16 + step)].any()),
               "logits file: row %d, floor mask (%d of %d under the floor)" % (i, int((~above).sum()), V))
         check(float(np.abs(got[0][~above] - (mx - 16)).max(initial=0)) < 1e-3, "logits file: row %d, values under the floor read as the floor" % i)

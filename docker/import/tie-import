@@ -61,8 +61,10 @@ case $ROW in *[!a-z0-9._-]*) die "row '$ROW' is not a row name" ;; esac
 case $ARCH in arm64|amd64) ;; x86_64|x86-64) ARCH=amd64 ;; aarch64) ARCH=arm64 ;; *) die "--arch is arm64 or amd64" ;; esac
 
 # 1. credentials and region, before any download
-if ! ID=$(aws sts get-caller-identity --query Account --output text 2>/tmp/sts.err); then
-	E=$(cat /tmp/sts.err)
+SAID=$(mktemp)
+trap 'rm -f "$SAID"' EXIT
+if ! ID=$(aws sts get-caller-identity --query Account --output text 2>"$SAID"); then
+	E=$(cat "$SAID")
 	case $E in
 	*"SSO session"*|*"SSO Token"*|*"SSO token"*|*UnauthorizedSSOToken*|*"Token has expired"*|*"token has expired"*|*"aws sso login"*)
 		die "your AWS SSO login has expired or is missing. On your own machine run: aws sso login${AWS_PROFILE:+ --profile $AWS_PROFILE}   then run this again." ;;
@@ -85,31 +87,41 @@ case $KMS in arn:aws*:kms:*)
 esac
 : "${NAME:=$PROJECT-$ROW-v$VERSION-$ARCH}"
 OLD=$(aws ec2 describe-images --region "$REGION" --owners self --filters "Name=name,Values=$NAME" \
-	--query 'Images[0].ImageId' --output text 2>/tmp/di.err) \
-	|| die "region $REGION is not usable from account $ID (is it enabled, and may these credentials call ec2:DescribeImages there?): $(cat /tmp/di.err)"
+	--query 'Images[0].ImageId' --output text 2>"$SAID") \
+	|| die "region $REGION is not usable from account $ID (is it enabled, and may these credentials call ec2:DescribeImages there?): $(cat "$SAID")"
 [ "$OLD" = None ] || die "this account already has an AMI named $NAME in $REGION: $OLD. Launch that one, pick another --name, or remove it (aws ec2 deregister-image --region $REGION --image-id $OLD)."
 say "account $ID, region $REGION${PROFILE_REGION:+ (profile region $PROFILE_REGION)}, release v$VERSION, row $ROW, $ARCH"
 
 # 2. download and check: signed by the release workflow at exactly this tag
 F="$PROJECT-$ROW-v$VERSION-$ARCH.img"
-mkdir -p /work; cd /work
-[ -n "$KEEP" ] || trap 'rm -f /work/"$F" /work/"$F".gz /work/"$F".*.json /work/"$F".json /work/"$F".sha256 /work/"$F".gz.sha256' EXIT
-for x in .gz .gz.sigstore.json .sigstore.json .sha256 .json; do
+mkdir -p "${TIE_WORK:-/work}"; cd "${TIE_WORK:-/work}"
+[ -n "$KEEP" ] || trap 'rm -f "$SAID" "$F" "$F".gz "$F".*.json "$F".json "$F".sha256' EXIT
+# the image's own signature shows whose it is, and not which: the checksum has its name in it, and is signed from v0.9.4 on
+NAMED=.sha256.sigstore.json
+case $VERSION in 0.[0-8].*|0.9.[0-3]|0.9.[0-3][!0-9]*) NAMED="" ;; esac
+for x in .gz .gz.sigstore.json .sigstore.json .sha256 $NAMED .json; do
 	curl -fsSL --retry 3 -o "$F$x" "$REL/$F$x" || {
 		L=$(rows || true); die "no $F$x in release v$VERSION. Rows with a bare-metal image there: ${L:-none found}"; }
 done
 say "downloaded $F.gz ($(wc -c < "$F.gz") bytes)"
 IDENT="$SOURCE/.github/workflows/release.yml@refs/tags/v$VERSION"
 cosign verify-blob --bundle "$F.gz.sigstore.json" --certificate-identity "$IDENT" \
-	--certificate-oidc-issuer "$ISSUER" "$F.gz" >/dev/null 2>/tmp/v.err \
-	|| die "signature check of $F.gz failed, nothing was created: $(cat /tmp/v.err)"
+	--certificate-oidc-issuer "$ISSUER" "$F.gz" >/dev/null 2>"$SAID" \
+	|| die "signature check of $F.gz failed, nothing was created: $(cat "$SAID")"
 say "signature OK: signed by $IDENT"
+if [ -n "$NAMED" ]; then
+	cosign verify-blob --bundle "$F$NAMED" --certificate-identity "$IDENT" \
+		--certificate-oidc-issuer "$ISSUER" "$F.sha256" >/dev/null 2>"$SAID" \
+		|| die "signature check of $F.sha256 failed, nothing was created: $(cat "$SAID")"
+fi
+IS=$(sed -n '1s/^[0-9a-f]*  //p' "$F.sha256")
+[ "$IS" = "$F" ] || die "$F.sha256 is the checksum of $IS, another image: nothing was created"
 gunzip -f "$F.gz"
 WANT=$(cut -d ' ' -f 1 "$F.sha256"); HAVE=$(sha256sum "$F" | cut -d ' ' -f 1)
 [ "$WANT" = "$HAVE" ] || die "sha256 of $F is $HAVE, the release says $WANT: nothing was created"
 cosign verify-blob --bundle "$F.sigstore.json" --certificate-identity "$IDENT" \
-	--certificate-oidc-issuer "$ISSUER" "$F" >/dev/null 2>/tmp/v.err \
-	|| die "signature check of $F failed, nothing was created: $(cat /tmp/v.err)"
+	--certificate-oidc-issuer "$ISSUER" "$F" >/dev/null 2>"$SAID" \
+	|| die "signature check of $F failed, nothing was created: $(cat "$SAID")"
 say "sha256 OK: $HAVE"
 # the AMI's architecture from the image's manifest, which must name this image
 M=$(tr -d ' \n' < "$F.json")
@@ -127,8 +139,8 @@ DESC="$PROJECT $VERSION, $ROW, $ARCH, no operating system, raw image sha256 $HAV
 set -- upload --wait --no-progress --omit-zero-blocks --description "$DESC"
 [ -z "$KMS" ] || set -- "$@" --kms-key-id "$KMS"
 say "uploading to an EBS snapshot in $REGION (a few minutes)"
-if ! OUT=$(coldsnap "$@" "$F" 2>/tmp/c.err); then
-	E=$(cat /tmp/c.err)
+if ! OUT=$(coldsnap "$@" "$F" 2>"$SAID"); then
+	E=$(cat "$SAID")
 	case $E in
 	*AccessDenied*|*"not authorized"*|*UnauthorizedOperation*)
 		die "AWS refused the snapshot upload. The credentials need: ebs:StartSnapshot, ebs:PutSnapshotBlock, ebs:CompleteSnapshot, ec2:DescribeSnapshots, ec2:RegisterImage, ec2:DescribeImages, ec2:CreateTags (and kms:GenerateDataKeyWithoutPlaintext, kms:CreateGrant, kms:Decrypt on the key if the snapshot is encrypted). AWS said: $E" ;;
@@ -142,8 +154,8 @@ if ! AMI=$(aws ec2 register-image --region "$REGION" --name "$NAME" --descriptio
 	--architecture "$AWS_ARCH" --boot-mode uefi --ena-support --virtualization-type hvm --imds-support v2.0 --tpm-support v2.0 \
 	--root-device-name /dev/xvda \
 	--block-device-mappings "DeviceName=/dev/xvda,Ebs={SnapshotId=$SNAP,VolumeType=gp3,DeleteOnTermination=true}" \
-	--query ImageId --output text 2>/tmp/r.err); then
-	die "registering the AMI failed: $(cat /tmp/r.err). The snapshot is kept; remove it with: aws ec2 delete-snapshot --region $REGION --snapshot-id $SNAP"
+	--query ImageId --output text 2>"$SAID"); then
+	die "registering the AMI failed: $(cat "$SAID"). The snapshot is kept; remove it with: aws ec2 delete-snapshot --region $REGION --snapshot-id $SNAP"
 fi
 aws ec2 create-tags --region "$REGION" --resources "$AMI" "$SNAP" --tags \
 	"Key=Name,Value=$NAME" "Key=tie:version,Value=$VERSION" "Key=tie:row,Value=$ROW" "Key=tie:sha256,Value=$HAVE" \
@@ -162,7 +174,7 @@ AMI $AMI ($AWS_ARCH) in $REGION, private to account $ID.
 
 Launch it ($OPEN; no SSH):
   TOKEN=\$(openssl rand -hex 24)
-  install -m 600 /dev/null ud.txt && echo "TIE_TOKEN=\$TOKEN" > ud.txt      # for you alone
+  install -m 600 /dev/null ud.txt && echo "TIE_API_KEY=\$TOKEN" > ud.txt      # for you alone
   aws ec2 run-instances --region $REGION --image-id $AMI \\
     --instance-type $TYPE --user-data file://ud.txt \\
     --metadata-options HttpTokens=required,HttpEndpoint=enabled \\

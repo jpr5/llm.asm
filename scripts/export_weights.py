@@ -97,6 +97,7 @@ import os
 import struct
 import sys
 import time
+import zipfile
 import numpy as np
 
 from atomic_output import atomic_output
@@ -162,6 +163,7 @@ def bytes_to_unicode():
 # A safetensors header or index longer than this is refused before it is read into memory (that of a model with
 # 100,000 tensors has about half of it)
 MAX_HEADER = 32 << 20
+MAX_JSON = 256 << 20         # config.json, tokenizer.json and tokenizer_config.json (Qwen3's tokenizer.json has 11 MB)
 ITEM_BYTES = {"BF16": 2, "F16": 2, "F32": 4}
 
 
@@ -178,10 +180,10 @@ class Checkpoint:
         if os.path.isfile(single):
             files = [single]
         elif os.path.isfile(index):
-            if os.path.getsize(index) > MAX_HEADER:
-                raise ExportError(f"{index}: longer than {MAX_HEADER} bytes")
             try:
                 with open(index, "r") as f:
+                    if os.fstat(f.fileno()).st_size > MAX_HEADER:
+                        raise ExportError(f"{index}: longer than {MAX_HEADER} bytes")
                     weight_map = loads_unique(f.read(), index)["weight_map"]
             except (ValueError, KeyError, TypeError):
                 raise ExportError(f"{index}: not a JSON object with a weight_map")
@@ -198,22 +200,23 @@ class Checkpoint:
             raise ExportError(f"{model_dir}: no model.safetensors, model.safetensors.index.json "
                               f"or model-*-of-*.safetensors")
         self.files = files
+        self._fh = {}      # path -> the file, opened once: its tensors are read from the opening that its header was read from
         self.tensors = {}  # name -> (path, dtype, shape, absolute start, absolute end)
         for path in files:
             if not os.path.isfile(path):
                 raise ExportError(f"missing shard {path}")
-            size = os.path.getsize(path)
-            with open(path, "rb") as f:
-                raw = f.read(8)
-                hdr_len = struct.unpack("<Q", raw)[0] if len(raw) == 8 else size
-                if hdr_len > size - 8:
-                    raise ExportError(f"{path}: safetensors header runs past the end of the file")
-                if hdr_len > MAX_HEADER:
-                    raise ExportError(f"{path}: safetensors header of {hdr_len} bytes, more than {MAX_HEADER}")
-                try:
-                    hdr = loads_unique(f.read(hdr_len), path)
-                except ValueError:
-                    hdr = None
+            f = self._file(path)
+            size = os.fstat(f.fileno()).st_size
+            raw = f.read(8)
+            hdr_len = struct.unpack("<Q", raw)[0] if len(raw) == 8 else size
+            if hdr_len > size - 8:
+                raise ExportError(f"{path}: safetensors header runs past the end of the file")
+            if hdr_len > MAX_HEADER:
+                raise ExportError(f"{path}: safetensors header of {hdr_len} bytes, more than {MAX_HEADER}")
+            try:
+                hdr = loads_unique(f.read(hdr_len), path)
+            except ValueError:
+                hdr = None
             if not isinstance(hdr, dict):
                 raise ExportError(f"{path}: safetensors header is not a JSON object")
             base = 8 + hdr_len
@@ -256,7 +259,6 @@ class Checkpoint:
         if "embed_tokens.weight" in self.tensors and "model.embed_tokens.weight" not in self.tensors:
             self.tensors = {("model." + n if not n.startswith(("model.", "lm_head.")) else n): t
                             for n, t in self.tensors.items()}
-        self._fh = {}
         self.lora = {}       # tensor name -> (A [r, in], B [out, r], alpha / r): added to the rows read (--kev)
         self.lora_used = set()
 
@@ -330,6 +332,46 @@ class ExportError(Exception):
     pass
 
 
+def load_json(path) -> dict:
+    """The object in one of a checkpoint's JSON files; path can be the object, from a caller that has read it."""
+    if isinstance(path, dict):
+        return path
+    with open(path, "r", encoding="utf-8") as f:
+        if os.fstat(f.fileno()).st_size > MAX_JSON:
+            raise ExportError(f"{path}: longer than {MAX_JSON} bytes")
+        v = json.load(f)
+    if not isinstance(v, dict):
+        raise ExportError(f"{path}: not a JSON object")
+    return v
+
+
+def config_int(cfg: dict, key: str, default=None) -> int:
+    v = cfg.get(key, default)
+    if type(v) is not int or v < 0:
+        raise ExportError(f"config.json: {key} is {v!r}, not a whole number")
+    return v
+
+
+def config_bool(cfg: dict, key: str, default: bool) -> bool:
+    v = cfg.get(key, default)
+    if type(v) is not bool:
+        raise ExportError(f"config.json: {key} is {v!r}, neither true nor false")
+    return v
+
+
+def positive_float32(value, key):
+    """The value as the float32 header stores it: an overflow and a positive value rounded to zero are found, too."""
+    if type(value) not in (int, float):
+        raise ExportError(f"{key} is {value!r}, not a number")
+    try:
+        value, = struct.unpack("<f", struct.pack("<f", value))
+    except OverflowError:
+        value = math.inf
+    if not math.isfinite(value) or value <= 0:
+        raise ExportError(f"{key} must be finite and positive in the .asmbin float32 header")
+    return value
+
+
 def is_plain_file_name(name) -> bool:
     """True for a file name without any directory part: no separators (of
     either OS), not empty, not "." or ".."."""
@@ -368,7 +410,7 @@ def load_safetensors_header(path: str):
     """Header and data offset of one safetensors file (used by scripts/verify_export_qwen35.py)."""
     with open(path, "rb") as f:
         hdr_len = struct.unpack("<Q", f.read(8))[0]
-        if hdr_len > min(MAX_HEADER, os.path.getsize(path) - 8):
+        if hdr_len > min(MAX_HEADER, os.fstat(f.fileno()).st_size - 8):
             raise ExportError(f"{path}: safetensors header of {hdr_len} bytes")
         hdr = loads_unique(f.read(hdr_len), path)
     data_offset = 8 + hdr_len
@@ -651,16 +693,14 @@ def dequantize_q4k_rows(buf: bytes, M: int, K: int) -> np.ndarray:
     return (q * s_eff - m_eff).reshape(M, K)
 
 
-def tokenizer_ids(tok_json_path: str, tok_cfg_path: str) -> dict:
+def tokenizer_ids(tok_json_path, tok_cfg_path) -> dict:
     """Special/chat token ids for the v3 header (qwen35 only) + argmax limit (= number of real token ids)."""
-    with open(tok_json_path, "r", encoding="utf-8") as f:
-        tj = json.load(f)
+    tj = load_json(tok_json_path)
     vocab = tj["model"]["vocab"]
     added = {a["content"]: a["id"] for a in tj.get("added_tokens", [])}
     cfg_added = {}
-    if os.path.exists(tok_cfg_path):  # a base model's tokenizer.json can lack <think>; tokenizer_config.json has it
-        with open(tok_cfg_path, "r", encoding="utf-8") as f:
-            cfg_added = json.load(f).get("added_tokens_decoder", {})
+    if isinstance(tok_cfg_path, dict) or os.path.exists(tok_cfg_path):  # a base model's tokenizer.json can lack <think>; tokenizer_config.json has it
+        cfg_added = load_json(tok_cfg_path).get("added_tokens_decoder", {})
         for k, v in cfg_added.items():
             added.setdefault(v["content"], int(k))
     ids = {k: added[v] for k, v in (("endoftext", "<|endoftext|>"), ("im_start", "<|im_start|>"),
@@ -672,9 +712,8 @@ def tokenizer_ids(tok_json_path: str, tok_cfg_path: str) -> dict:
     return ids
 
 
-def build_tokenizer_blob(tok_json_path: str, vocab_size: int, tok_cfg_path: str = "") -> bytes:
-    with open(tok_json_path, "r", encoding="utf-8") as f:
-        tj = json.load(f)
+def build_tokenizer_blob(tok_json_path, vocab_size: int, tok_cfg_path="") -> bytes:
+    tj = load_json(tok_json_path)
 
     vocab = tj["model"]["vocab"]
     merges = tj["model"]["merges"]
@@ -693,16 +732,15 @@ def build_tokenizer_blob(tok_json_path: str, vocab_size: int, tok_cfg_path: str 
         tok_raw[checked_id(tid, "vocab")] = bytes(u2b[ch] for ch in piece)
     for at in added_tokens:
         tok_raw[checked_id(at["id"], "added_tokens")] = at["content"].encode("utf-8")
-    if tok_cfg_path and os.path.exists(tok_cfg_path):  # extra specials never override existing pieces
-        with open(tok_cfg_path, "r", encoding="utf-8") as f:
-            for k, v in json.load(f).get("added_tokens_decoder", {}).items():
-                try:
-                    tid = int(k)
-                except ValueError as exc:
-                    raise ExportError(f"added_tokens_decoder: invalid token id {k!r}") from exc
-                checked_id(tid, "added_tokens_decoder")
-                if not tok_raw[tid]:
-                    tok_raw[tid] = v["content"].encode("utf-8")
+    if tok_cfg_path and (isinstance(tok_cfg_path, dict) or os.path.exists(tok_cfg_path)):  # extra specials never override existing pieces
+        for k, v in load_json(tok_cfg_path).get("added_tokens_decoder", {}).items():
+            try:
+                tid = int(k)
+            except ValueError as exc:
+                raise ExportError(f"added_tokens_decoder: invalid token id {k!r}") from exc
+            checked_id(tid, "added_tokens_decoder")
+            if not tok_raw[tid]:
+                tok_raw[tid] = v["content"].encode("utf-8")
 
     return pack_tokenizer_blob(vocab, merges, tok_raw)
 
@@ -814,8 +852,7 @@ CHUNK_ELEMS = 1 << 23    # elements quantized per step (bounds peak RAM)
 def read_config(model_dir: str) -> dict:
     """config.json -> the fields the .asmbin header needs. Refuses models the
     format or the engines cannot represent instead of writing a wrong file."""
-    with open(os.path.join(model_dir, "config.json"), "r") as f:
-        cfg = json.load(f)
+    cfg = load_json(os.path.join(model_dir, "config.json"))
     name = os.path.basename(os.path.normpath(model_dir))
 
     def refuse(why):
@@ -835,20 +872,19 @@ def read_config(model_dir: str) -> dict:
         refuse("use_sliding_window is true; the engines implement full attention only")
 
     c = dict(
-        dim=int(cfg["hidden_size"]),
-        hidden_dim=int(cfg["intermediate_size"]),
-        n_layers=int(cfg["num_hidden_layers"]),
-        n_heads=int(cfg["num_attention_heads"]),
-        n_kv_heads=int(cfg["num_key_value_heads"]),
-        vocab_size=int(cfg["vocab_size"]),
-        rms_norm_eps=float(cfg["rms_norm_eps"]),
-        rope_theta=float(cfg["rope_theta"]),
-        tied=bool(cfg.get("tie_word_embeddings", True)),     # False: an lm_head of its own (Qwen3-8B up)
+        dim=config_int(cfg, "hidden_size"),
+        hidden_dim=config_int(cfg, "intermediate_size"),
+        n_layers=config_int(cfg, "num_hidden_layers"),
+        n_heads=config_int(cfg, "num_attention_heads"),
+        n_kv_heads=config_int(cfg, "num_key_value_heads"),
+        vocab_size=config_int(cfg, "vocab_size"),
+        rms_norm_eps=positive_float32(cfg.get("rms_norm_eps"), "rms_norm_eps"),
+        rope_theta=positive_float32(cfg.get("rope_theta"), "rope_theta"),
+        tied=config_bool(cfg, "tie_word_embeddings", True),     # False: an lm_head of its own (Qwen3-8B up)
     )
     if c["n_heads"] <= 0:
         refuse(f"num_attention_heads is {c['n_heads']}")
-    head_dim = cfg.get("head_dim")
-    c["head_dim"] = int(c["dim"] // c["n_heads"] if head_dim is None else head_dim)
+    c["head_dim"] = c["dim"] // c["n_heads"] if cfg.get("head_dim") is None else config_int(cfg, "head_dim")
     if min(c["dim"], c["hidden_dim"], c["n_layers"], c["n_heads"], c["n_kv_heads"], c["head_dim"]) <= 0:
         refuse("a dimension in config.json is zero")
     if c["dim"] % 32 or c["hidden_dim"] % 32 or c["head_dim"] % 32:
@@ -900,7 +936,7 @@ def write_q8_matrix(out, ck: Checkpoint, name: str, expected_shape, scale_dtype:
         r1 = min(M, r0 + step)
         w = ck.read_rows_f32(name, r0, r1)
         if tied_check is not None:
-            max_diff = max(max_diff, float(np.max(np.abs(w - ck.read_rows_f32(tied_check, r0, r1)))))
+            max_diff = float(np.maximum(max_diff, np.max(np.abs(w - ck.read_rows_f32(tied_check, r0, r1)))))    # (max() loses a NaN)
         if quantize is None:
             out.write(quantize_matrix_q8_0_row_split(w, scale_dtype=scale_dtype))
         else:
@@ -910,9 +946,9 @@ def write_q8_matrix(out, ck: Checkpoint, name: str, expected_shape, scale_dtype:
 
 
 def write_f32_vector(out, ck: Checkpoint, name: str, n: int):
+    ck.expect_shape(name, (n,))
     v = ck.read_f32(name)
-    if v.shape != (n,):
-        raise ExportError(f"{name}: got {v.shape}, expected ({n},)")
+    require_finite(v, name)
     out.write(v.astype("<f4").tobytes())
 
 
@@ -1142,7 +1178,7 @@ def export_model(model_dir: str, out_path: str, max_seq_len: int = 4096, scale_d
 def is_qwen35(cfg: dict) -> bool:
     tcfg = cfg.get("text_config", cfg)
     layer_types = tcfg.get("layer_types") or []
-    return "linear_attention" in layer_types or tcfg.get("model_type", "").startswith("qwen3_5")
+    return "linear_attention" in layer_types or str(tcfg.get("model_type", "")).startswith("qwen3_5")
 
 
 # Engine limits for the Gated DeltaNet layers (model_check, v3 part)
@@ -1155,15 +1191,16 @@ V3_MAX_LAYERS = 64       # layer_type_mask is one u64
 def read_config_v3(model_dir: str) -> dict:
     """config.json of a Qwen3.5 model -> the fields the v3 header needs.
     Refuses what the format or the engines cannot represent."""
-    with open(os.path.join(model_dir, "config.json"), "r") as f:
-        cfg = json.load(f)
+    cfg = load_json(os.path.join(model_dir, "config.json"))
     name = os.path.basename(os.path.normpath(model_dir))
 
     def refuse(why):
         raise ExportError(f"{name}: {why}")
 
     tcfg = cfg.get("text_config", cfg)
-    n_layers = int(tcfg["num_hidden_layers"])
+    if not isinstance(tcfg, dict):
+        refuse("text_config is not an object")
+    n_layers = config_int(tcfg, "num_hidden_layers")
     if n_layers > V3_MAX_LAYERS:
         refuse(f"more than {V3_MAX_LAYERS} layers")
     layer_types = tcfg.get("layer_types") or ["full_attention"] * n_layers
@@ -1178,25 +1215,25 @@ def read_config_v3(model_dir: str) -> dict:
         refuse("attention_bias is true; the engines have no attention biases")
     rp = tcfg.get("rope_parameters") or {}
     c = dict(
-        dim=int(tcfg["hidden_size"]),
-        hidden_dim=int(tcfg["intermediate_size"]),
+        dim=config_int(tcfg, "hidden_size"),
+        hidden_dim=config_int(tcfg, "intermediate_size"),
         n_layers=n_layers,
-        n_heads=int(tcfg["num_attention_heads"]),
-        n_kv_heads=int(tcfg["num_key_value_heads"]),
-        head_dim=int(tcfg["head_dim"]),
-        vocab_size=int(tcfg["vocab_size"]),
-        rms_norm_eps=float(tcfg["rms_norm_eps"]),
-        rope_theta=float(rp["rope_theta"] if "rope_theta" in rp else tcfg["rope_theta"]),
-        n_lk=int(tcfg.get("linear_num_key_heads", 0)),
-        n_lv=int(tcfg.get("linear_num_value_heads", 0)),
-        lk_dim=int(tcfg.get("linear_key_head_dim", 0)),
-        lv_dim=int(tcfg.get("linear_value_head_dim", 0)),
-        conv_k=int(tcfg.get("linear_conv_kernel_dim", 0)),
-        gate=bool(tcfg.get("attn_output_gate", False)),
+        n_heads=config_int(tcfg, "num_attention_heads"),
+        n_kv_heads=config_int(tcfg, "num_key_value_heads"),
+        head_dim=config_int(tcfg, "head_dim"),
+        vocab_size=config_int(tcfg, "vocab_size"),
+        rms_norm_eps=positive_float32(tcfg.get("rms_norm_eps"), "rms_norm_eps"),
+        rope_theta=positive_float32(rp["rope_theta"] if "rope_theta" in rp else tcfg.get("rope_theta"), "rope_theta"),
+        n_lk=config_int(tcfg, "linear_num_key_heads", 0),
+        n_lv=config_int(tcfg, "linear_num_value_heads", 0),
+        lk_dim=config_int(tcfg, "linear_key_head_dim", 0),
+        lv_dim=config_int(tcfg, "linear_value_head_dim", 0),
+        conv_k=config_int(tcfg, "linear_conv_kernel_dim", 0),
+        gate=config_bool(tcfg, "attn_output_gate", False),
         layer_types=layer_types,
-        tied=bool(cfg.get("tie_word_embeddings", tcfg.get("tie_word_embeddings", True))),  # False: lm_head at 112
+        tied=config_bool(cfg if "tie_word_embeddings" in cfg else tcfg, "tie_word_embeddings", True),  # False: lm_head at 112
     )
-    c["rot_dim"] = int(c["head_dim"] * float(rp.get("partial_rotary_factor", 1.0)))
+    c["rot_dim"] = int(c["head_dim"] * positive_float32(rp.get("partial_rotary_factor", 1.0), "partial_rotary_factor"))
     if min(c["dim"], c["hidden_dim"], n_layers, c["n_heads"], c["n_kv_heads"], c["head_dim"]) <= 0:
         refuse("a dimension in config.json is zero")
     if c["dim"] % 32 or c["hidden_dim"] % 32 or c["head_dim"] % 32:
@@ -1216,7 +1253,7 @@ def read_config_v3(model_dir: str) -> dict:
     return c
 
 
-def kev_head_bytes(kev_dir: str, head: dict, dim: int, tok_path: str, vocab_size: int, model_size: int) -> bytes:
+def kev_head_bytes(kev_dir: str, head: dict, dim: int, tok: dict, vocab_size: int, model_size: int) -> bytes:
     """The head file written next to the model for a Kev checkpoint (--kev;
     layout: scripts/kev/KEVHEAD.md): 256-byte header, then q.weight, q.bias,
     k.weight, k.bias as float32."""
@@ -1226,14 +1263,15 @@ def kev_head_bytes(kev_dir: str, head: dict, dim: int, tok_path: str, vocab_size
         raise ExportError(f"{kev_dir}/head.pt: the head reads {head['q.weight'].shape[1]} values, the model has dim {dim}")
     if head.get("head_dim", hd) != hd:
         raise ExportError(f"{kev_dir}/head.pt: head_dim does not match its tensors")
-    with open(tok_path, "r", encoding="utf-8") as f:
-        added = {t["content"]: t["id"] for t in json.load(f).get("added_tokens", [])}
+    added = {t["content"]: t["id"] for t in tok.get("added_tokens", [])}
+    for k in ("q.weight", "q.bias", "k.weight", "k.bias"):
+        require_finite(head[k], f"{kev_dir}/head.pt: {k}")
     names = ("<|fim_prefix|>", "<|fim_middle|>", "<|box_start|>", "<|box_end|>", "<|fim_suffix|>")
     try:
         ids = [added[n] for n in names]
     except KeyError as e:
         raise ExportError(f"tokenizer.json lacks the token {e} that Kev uses as a delimiter")
-    if not all(0 <= i < vocab_size for i in ids):
+    if not all(type(i) is int and 0 <= i < vocab_size for i in ids):
         raise ExportError("a delimiter token id is outside the embedding table")
 
     def sha(name):
@@ -1291,8 +1329,9 @@ def export_model_v3(model_dir: str, out_path: str, max_seq_len: int = 4096, scal
         raise ExportError("Q4_0 requires dim, intermediate_size and n_heads * head_dim to be multiples of 64")
 
     ck = Checkpoint(model_dir)
-    tok_path = os.path.join(model_dir, "tokenizer.json")
+    tok = load_json(os.path.join(model_dir, "tokenizer.json"))  # (once: the pieces, the ids and Kev's head are of one reading)
     tok_cfg = os.path.join(model_dir, "tokenizer_config.json")
+    tok_cfg = load_json(tok_cfg) if os.path.exists(tok_cfg) else {}
     kev_head = None
     if kev_dir:
         sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "kev"))
@@ -1300,15 +1339,15 @@ def export_model_v3(model_dir: str, out_path: str, max_seq_len: int = 4096, scal
         try:
             ck.lora, _ = kevfiles.load_lora(kev_dir, prefix=pre)
             kev_head = kevfiles.read_head(os.path.join(kev_dir, "head.pt"))
-        except (OSError, ValueError, KeyError) as e:
-            raise ExportError(f"{kev_dir}: {e}")
+        except (OSError, LookupError, TypeError, ValueError, AttributeError, ArithmeticError, struct.error) as e:
+            raise ExportError(f"{kev_dir}: {type(e).__name__}: {e}" if not isinstance(e, ValueError) else f"{kev_dir}: {e}")
         if kev_head.get("special_embeddings") or kev_head.get("option_isolation"):
             raise ExportError(f"{kev_dir}: checkpoints with trained delimiter embeddings or option isolation "
                               f"are not supported")
         missing = sorted(n for n in ck.lora if n not in ck)
         if missing:
             raise ExportError(f"{kev_dir}: the adapter changes {missing[0]}, which the base checkpoint does not have")
-        kev_head_bytes(kev_dir, kev_head, dim, tok_path, vocab_size, 0)  # its refusals come before any output
+        kev_head_bytes(kev_dir, kev_head, dim, tok, vocab_size, 0)  # its refusals come before any output
         print(f"Kev checkpoint: {len(ck.lora)} LoRA matrices to merge, head {kev_head['q.weight'].shape}, "
               f"temperature {kev_head['temperature']:.6f}")
     print("Architecture: qwen35 (hybrid DeltaNet + gated attention)")
@@ -1318,9 +1357,9 @@ def export_model_v3(model_dir: str, out_path: str, max_seq_len: int = 4096, scal
 
     os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
     ck.expect_shape(pre + "embed_tokens.weight", (vocab_size, dim))
-    tok_blob = build_tokenizer_blob(tok_path, vocab_size, tok_cfg)
+    tok_blob = build_tokenizer_blob(tok, vocab_size, tok_cfg)
     try:
-        tids = tokenizer_ids(tok_path, tok_cfg)
+        tids = tokenizer_ids(tok, tok_cfg)
     except KeyError as e:
         raise ExportError(f"tokenizer.json lacks the token {e} that the chat template needs")
     if not all(0 <= v < vocab_size for k, v in tids.items() if k != "argmax_limit") or \
@@ -1329,12 +1368,18 @@ def export_model_v3(model_dir: str, out_path: str, max_seq_len: int = 4096, scal
 
     with atomic_output(out_path) as out:
         def T(name):
-            return ck.read_f32(pre + name)
+            # none of these has more than the convolution's or the gates' values: no larger tensor is read whole
+            if math.prod(ck.shape(pre + name)) > max(dim, 2 * n_lk * lk_dim + n_lv * lv_dim) * max(n_lv, conv_k, 1):
+                raise ExportError(f"{pre}{name}: got {ck.shape(pre + name)}, more than any such tensor has")
+            v = ck.read_f32(pre + name)
+            require_finite(v, pre + name)
+            return v
 
         def put_f32(arr, shape, name):
             arr = np.asarray(arr, dtype=np.float32)
             if arr.shape != shape:
                 raise ExportError(f"{pre}{name}: got {arr.shape}, expected {shape}")
+            require_finite(arr, pre + name)
             off = pad64(out)
             out.write(arr.astype("<f4").tobytes())
             return off
@@ -1518,10 +1563,9 @@ def export_model_v3(model_dir: str, out_path: str, max_seq_len: int = 4096, scal
                 raise ExportError(f"{kev_dir}: {len(unused)} adapter matrices were not merged (e.g. {unused[0]})")
     ck.close()
     if kev_dir:
-        blob = kev_head_bytes(kev_dir, kev_head, dim, tok_path, vocab_size, file_size)
-        with open(out_path + ".kev.tmp", "wb") as f:
+        blob = kev_head_bytes(kev_dir, kev_head, dim, tok, vocab_size, file_size)
+        with atomic_output(out_path + ".kev") as f:
             f.write(blob)
-        os.replace(out_path + ".kev.tmp", out_path + ".kev")
         print(f"Kev head: {out_path}.kev ({len(blob):,} bytes)")
 
     dt = time.time() - t0
@@ -1568,8 +1612,9 @@ def main():
                          "for the server's /v1/systemone (scripts/kev/KEVHEAD.md)")
     args = ap.parse_args()
     try:
-        with open(os.path.join(args.model_dir, "config.json"), "r") as f:
-            cfg = json.load(f)
+        cfg = load_json(os.path.join(args.model_dir, "config.json"))
+        if not 0 < args.max_seq_len < 1 << 31:
+            raise ExportError(f"--max-seq-len {args.max_seq_len} is no length")
         if is_qwen35(cfg):  # Qwen3.5 is v3; --quant q4_0 writes Q4_0 slots (flags2 FLAG2_EXT_QUANT)
             if args.quant == "q4_k" or args.embed_quant != "q8_0" or args.imatrix:
                 raise ExportError("Qwen3.5 (.asmbin v3) supports --quant q8_0 or q4_0 with a Q8_0 embedding "
@@ -1586,6 +1631,10 @@ def main():
                          q4_version=args.q4_version)
     except (ExportError, RecursionError) as e:
         print(f"error: {'a JSON file of the checkpoint is nested too deep' if isinstance(e, RecursionError) else e}", file=sys.stderr)
+        sys.exit(2)
+    except (LookupError, TypeError, ValueError, AttributeError, ArithmeticError, struct.error, OSError, MemoryError, zipfile.BadZipFile) as e:
+        # a field that is missing or of another kind than it has to be: somebody else made these files
+        print(f"error: {args.model_dir}: not a checkpoint that can be read: {type(e).__name__}: {str(e)[:300]}", file=sys.stderr)
         sys.exit(2)
 
 

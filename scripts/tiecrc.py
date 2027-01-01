@@ -18,12 +18,13 @@ import argparse
 import os
 import struct
 import sys
+import tempfile
 
 MAGIC = 0x43524354          # "TCRC"
 VERSION = 1
 HEADER = 32
 DEFAULT_BLOCK = 64 << 10
-MAX_PARTS = 99
+MAX_PARTS = 255
 
 
 def _table():
@@ -113,9 +114,18 @@ def main():
     if a.cmd == "write":
         out = a.o or a.model + ".crc"
         side = build_file(a.model, a.block, a.part)
-        with open(out + ".part", "wb") as f:
-            f.write(side)
-        os.replace(out + ".part", out)
+        # (under a name that nobody can know before, and a file of its own: what is at out may be a link)
+        fd, part = tempfile.mkstemp(prefix=os.path.basename(out) + ".part", dir=os.path.dirname(out) or ".")
+        try:
+            with open(fd, "wb") as f:
+                f.write(side)
+                mask = os.umask(0o077)
+                os.umask(mask)
+                os.fchmod(f.fileno(), 0o666 & ~mask)
+            os.replace(part, out)
+        except BaseException:
+            os.unlink(part)
+            raise
         print("%s: %d blocks of %d" % (out, (len(side) - HEADER) // 4, a.block))
         return 0
     with open(a.model, "rb") as f:

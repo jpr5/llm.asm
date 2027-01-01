@@ -5,7 +5,10 @@
 
 Generates gen_qwen4_gguf.py's files and compares, for prompts of 1, 6, 40 and 150 tokens (the
 longer ones go through the indexer's selection), the logits after the prompt: 1, 3 and 8 threads
-with the prompt in chunks, 3 threads with one token at a time.  Then each engine as a worker: requests
+with the prompt in chunks, 3 threads with one token at a time.  The first part also takes files with
+other numbers of heads and head sizes, and with two attention layers: what a prompt's tokens but the last
+attend shows in the logits only through a layer after it; and one that keeps 520 cells, so that a list has two
+chunks of 512 and a prompt's chunk goes past the first position with a selection.  Then each engine as a worker: requests
 one after the other in one process, each a new text over the old one's place in the cache or another end of the
 same prefix, against the same requests to a process of their own.  ENGINE may start with a runner
 (qemu-aarch64 ...).
@@ -24,11 +27,13 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import worker_test as wt  # noqa: E402
 RUNS = (("1", []), ("3", []), ("8", []), ("3", ["--no-batch"]))
+# heads, key heads, head size (4, 6, 8, 3 and 16 queries for a key), cells kept, prompts
+SHAPES = ((8, 2, 64, 16, (150,)), (6, 1, 96, 16, (150,)), (8, 1, 256, 16, (150,)), (3, 1, 64, 16, (150,)), (16, 1, 128, 520, (521, 523, 524, 640, 1100)))
 
 
 def run(engine, model, ple, ids, threads, flags, out):
     """-> the md5 of the logits, or the error line."""
-    r = subprocess.run(engine + ["-m", model, "--ple", ple, "-c", "256", "-t", threads, "--tokens", ids, "-n", "1", "--exact",
+    r = subprocess.run(engine + ["-m", model, "--ple", ple, "-c", "1152", "-t", threads, "--tokens", ids, "-n", "1", "--exact",
                                  "--dump-logits", out] + flags, stdin=subprocess.DEVNULL, capture_output=True, timeout=600)
     if r.returncode or not os.path.exists(out):
         return "rc %d: %s" % (r.returncode, r.stderr.decode(errors="replace").strip()[-120:])
@@ -46,6 +51,28 @@ def worker(engine, model, ple):
     if (w.read_frame() or (0,))[0] != wt.T_READY:
         sys.exit("%s: the worker isn't ready" % " ".join(engine))
     return w
+
+
+def shapes(bins, ple, tmp):
+    """files of other SHAPES -> how many differ"""
+    import numpy as np
+    import gen_qwen4_gguf as gen
+    with open(os.path.join(HERE, "qwen4_chat_template.jinja"), "rb") as f:
+        tpl = f.read()
+    vocab, fails = gen.G.vocabulary(np.random.default_rng(1), q35=True), 0
+    for heads, kv, hd, top, lengths in SHAPES:
+        model = os.path.join(tmp, "shape.gguf")
+        with open(model, "wb") as f:
+            f.write(gen.build(np.random.default_rng(3), tpl, vocab, layers=8, heads=heads, kv_heads=kv, head_dim=hd, top_k=top)[0])
+        for n in lengths:
+            got, ids = {}, ",".join(str((i * 7919 + 13) % 3000 + 5) for i in range(n))
+            for b in bins:
+                for t, flags in RUNS[1:]:
+                    got.setdefault(run(shlex.split(b), model, ple, ids, t, flags, os.path.join(tmp, "logits")), []).append(" ".join([b, "-t", t] + flags))
+            ok = len(got) == 1 and not next(iter(got)).startswith("rc")
+            fails += not ok
+            print("%s %d heads of %d, %d for keys, %d cells kept, %d tokens: %s" % ("ok  " if ok else "FAIL", heads, hd, kv, top, n, "the same bytes" if ok else got), flush=True)
+    return fails
 
 
 def requests():
@@ -101,10 +128,14 @@ def main():
             subprocess.run([sys.executable, os.path.join(HERE, "gen_qwen4_gguf.py"), "--out", d], check=True, stdout=subprocess.DEVNULL)
         ple = os.path.join(d, "synth-ple-iq4nl.gguf")
         models = sorted(glob.glob(os.path.join(d, "synth-q*.gguf")))
+        if not models:
+            sys.exit("qwen4_same: no synth-q*.gguf in " + d)
         mine = models[k - 1::n]
         print("part %s: %s of %d files" % (a.part, ", ".join(map(os.path.basename, mine)) or "none", len(models)), flush=True)
         if not mine:
             sys.exit("qwen4_same: no files in this part")
+        if k == 1:
+            fails += shapes(a.bin, ple, tmp)
         for model in mine:
             for n in (1, 6, 40, 150):
                 ids = ",".join(str((i * 7919 + 13) % 3000 + 5) for i in range(n))

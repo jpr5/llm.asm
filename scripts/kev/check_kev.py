@@ -107,7 +107,7 @@ def cli_check(a, w, r, hv, marks):
             xq = np.rint(xb * inv[:, None]).astype(np.int32)
             dots = np.einsum("mbk,bk->mb", q.reshape(len(ids), nb, 32).astype(np.int32), xq)
             mine = (dots.astype(np.float32) * (sc * (amax / np.float32(127.0)).astype(np.float32)[None, :])).sum(1, dtype=np.float64)
-            worst = max(worst, float(np.abs(mine - row[ids]).max() / (row.max() - row.min())))
+            worst = float(np.maximum(worst, np.abs(mine - row[ids]).max() / (row.max() - row.min())))     # (max() loses a NaN)
         del lg
     return worst
 
@@ -166,17 +166,17 @@ def cmd_engine(a):
         if a.hidden:
             k = qn.get(r["index"], 0)
             qn[r["index"]] = k + 1
-            ref = np.load(os.path.join(a.hidden, f"{r['index']}-{k}.npy"))
+            ref = np.load(os.path.join(a.hidden, "%d-%d.npy" % (r["index"], k)))
             dv = float(np.abs(hv - ref).max() / np.abs(ref).max())
             cos = float(min((x @ y) / (np.linalg.norm(x) * np.linalg.norm(y)) for x, y in zip(hv.astype(np.float64), ref.astype(np.float64))))
-            worst_v = max(worst_v, dv)
-            low_cos = min(low_cos, cos)
+            worst_v = float(np.maximum(worst_v, dv))
+            low_cos = float(np.minimum(low_cos, cos))
             msg += f", vectors max|d|/max|ref| {dv:.2e}, lowest cosine {cos:.9f}"
         if ri < a.cli_check:
             c = cli_check(a, w, r, hv, marks)
-            worst_cli = max(worst_cli, c)
+            worst_cli = float(np.maximum(worst_cli, c))
             msg += f", LM head on the vectors vs the CLI's logits {c:.1e} of the range"
-        worst_z = max(worst_z, dz)
+        worst_z = float(np.maximum(worst_z, dz))
         dzs.append(dz)
         ref = np.sort(np.asarray(r["logits"]))
         clear = len(ref) < 2 or ref[-1] - ref[-2] > a.tol_logit
@@ -218,7 +218,7 @@ def cmd_server(a):
         sel = range(0, len(recs), a.every)
     elif a.pick:
         sel = range(min(a.pick, len(recs)))
-    sel = [i for i in sel if i not in done]
+    sel, refused = [i for i in sel if i not in done], 0
     if a.limit:
         sel = sel[:a.limit]
     with open(a.out, "a") as out:
@@ -233,6 +233,7 @@ def cmd_server(a):
                     ans = json.loads(resp.read())
             except urllib.error.HTTPError as e:
                 print(f"{i}: HTTP {e.code} {e.read()[:200]!r}", flush=True)
+                refused += 1
                 continue
             wall = time.time() - t0
             for qid, q in rec["questions"].items():
@@ -256,7 +257,9 @@ def cmd_server(a):
                       + (f" (reference {row['ref_tokens']})" if r else "") + f", {ans['latency_ms']:.0f} ms"
                       + (f", max|dz| vs Kev {np.abs(np.array(row['logits']) - np.array(g['logits'])).max():.3f}" if g else ""),
                       flush=True)
-    return 0
+    if refused:
+        print(f"{refused} of {len(sel)} records have no answer")
+    return 1 if refused else 0
 
 
 def softmax(z, t=1.0):

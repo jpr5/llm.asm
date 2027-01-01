@@ -173,7 +173,7 @@
       <dt>How much there is</dt>
       <dd>Under 1 MB for a CPU server, 9 MB with an NVIDIA GPU. That's the whole system, model aside: the AI engine, encryption and everything it needs to start and reach the network. <a href="https://github.com/jpr5/llm.asm/blob/main/docs/SIZE.md">How we measured</a></dd>
       <dt>The external audit</dt>
-      <dd>TIE has been externally audited for security hardening, and it will keep being audited as it changes. Talk to us for the details.</dd>
+      <dd>TIE has been externally audited for security hardening by Dragos Ruiu, a 30-year veteran security auditor, organizer of CanSecWest and PacSec and founder of PWN2OWN. It will keep being audited as it changes. Talk to us for the details.</dd>
       <dt>Attestation: proof at run time</dt>
       <dd>Your team can check which model and code TIE is running.  On a confidential VM, a cloud machine that keeps its memory encrypted even from the provider, the chip maker vouches for the evidence: AMD for SEV-SNP machines on AWS, Azure and Google Cloud, Intel for TDX machines on Azure and Google Cloud.  On AWS Graviton, where memory isn't encrypted, AWS vouches for it.  You turn it on when you build your image.  <a href="https://github.com/jpr5/llm.asm/blob/main/docs/ATTESTATION.md">How it works</a></dd>
       <dt>Replay</dt>

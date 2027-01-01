@@ -28,13 +28,26 @@
 
 bits 64
 default rel
+%include "modules.inc"
+%if STRUCTURED == 0                           ; without the module: what chat templates need too
+global jg_find_token
+section .text
+%include "jgfind.inc"
+%else
 
 %define SYS_mmap        9
+%ifdef JG_GUARD                         ; make test-jgram-guard-x86: behind each part of the arena, each node and each table lies a page that nobody may touch
+%define JG_PAGE         4096
+%define JG_LEAD         2048            ; the arena's address lies so far into a page, and its parts end where one does
+%define JG_ARENA        0x40000800
+%else
+%define JG_LEAD         0
 %define JG_ARENA        0x400000        ; (memory that nothing touches costs nothing)
+%endif
 %define JG_ERR          1536
 
 ; limits (scripts/jgram_ref.py)
-%define MAX_SCHEMA      16384
+%define MAX_SCHEMA      131072
 %define MAX_DOM_DEPTH   32
 %define MAX_DEPTH       64
 %define WS_INDENT       20      ; a gap: nothing, a space, or a newline and 20 spaces / tabs
@@ -59,6 +72,7 @@ default rel
 %ifndef MAX_REFS
 %define MAX_REFS        65              ; references node_cls follows
 %endif
+%define MAX_AGAIN       0x80000         ; bytes of schemas that one compile takes a second time (cs_compile)
 
 ; arena header
 %define H_ROOT          0
@@ -91,15 +105,26 @@ default rel
 %define H_EVN           116     ; bytes of events
 %define H_EVLAST        120     ; the event that takes more of the arguments, or -1
 %define H_PRE           128     ; the top frame before a byte of arguments written as XML (32 bytes)
-%define H_XML           160     ; how the tool being compiled has its arguments written: 0 JSON, 1 and 3 XML, 4 as Gemma 4
+%define H_XML           160     ; how the tool being compiled has its arguments written: 0 JSON, 1 and 3 XML, 9 DeepSeek V4.1's, 4 as Gemma 4
+%define H_TAG           164     ; DeepSeek V4.1: the token |DSML|, + 1, which is QUOTE among the arguments; or 0
+%define H_AGAIN         192     ; bytes of schemas that may still be compiled a second time
 %define H_NLIST         168     ; the nodes that values lie inside of (link_node), those inside first
 %define H_NTAIL         172
-%define H_WORDS         176     ; u64: which words the arguments as XML are written in (s_words + 0, W_SZ, or Gemma 4's)
+%define H_WORDS         176     ; u64: which words the arguments as XML are written in (s_words + 0, W_SZ, 3 * W_SZ, or Gemma 4's)
 %define H_LEX           184     ; the arguments are written as Gemma 4 does (H_QUOTE, from when the program is compiled)
 %define H_QUOTE         188     ; the token that stands around a text then, + 1, or 0
 %define H_DEFER         1152
 %define H_ERR           JG_ERR
 %define H_ERRMAX        500
+%ifdef JG_GUARD                         ; (each ends where a page does, and the page behind it is closed: jg_new)
+%define H_STACK         8064
+%define H_LVL           14336
+%define H_PATH          57216
+%define H_EV            63488
+%define H_NOTES         82944
+%define H_DEFS          90112
+%define H_NODES         96256
+%else
 %define H_DEFS          2048
 %define H_STACK         4096
 %define H_LVL           6272
@@ -107,6 +132,7 @@ default rel
 %define H_EV            49152   ; the last token's events: at most 41 bytes for each of its 255
 %define H_NOTES         61440
 %define H_NODES         62464
+%endif
 %define MAX_NOTES       1000
 
 ; a tools program
@@ -119,6 +145,7 @@ default rel
 %define PS_FREE         1
 %define PS_END1         2
 %define PS_END2         4
+%define PS_LINES        8               ; free text: every line may begin with one of the state's texts, not only the first
 %define EV_OUT          1
 %define EV_CALL         2
 %define EV_ARGS         3
@@ -154,6 +181,8 @@ default rel
 %define K_XSTR          10      ; as K_STR; N_FLAGS 1: or null
 %define K_XLIT          11      ; XL_N, then as TX_*: {u32 the text and END_PAR, their length, the JSON it stands for, its length}
 %define K_XANY          12      ; a text, or by its first byte an object or an array: their nodes, or 0
+; DeepSeek V4.1 says of each value whether it's a text: there every value is a K_XANY of a text and of JSON (XA_OBJ), or 0, and the
+; K_XOBJ reads which of them comes
 %define XL_N            4
 %define XL_ENT          8
 %define XA_OBJ          4
@@ -168,6 +197,9 @@ default rel
 %define X_CLOSE         6
 %define X_ANYNAME       7
 %define X_DONE          8
+%define X_KIND          9       ; DeepSeek V4.1's: s_x_kind, then s_x_true or s_x_false
+%define X_TRUE          10
+%define X_FALSE         11
 %define MAX_XTEXT       1024    ; bytes of a name or a value of "enum" there, as the schema has it
 ; the words of arguments as XML (s_words)
 %define W_OPEN          0       ; before a name
@@ -203,6 +235,7 @@ default rel
 %define S_MAX           8
 %define S_RX            12
 %define S_ROOM          16      ; with a pattern and a length: what they leave (RM_*), or 0
+%define S_SZ            24
 %define RM_N            0       ; texts under minLength: entries of RM_V, and where they go round
 %define RM_LOOP         4
 %define RM_U            8       ; u64[64]: the positions from which the text can end in at most so many more characters
@@ -245,6 +278,11 @@ default rel
 %define X_FT            1568    ; 16 x 16 qwords: the follow sets of each 4 positions' subsets
 %define X_CB            3616    ; 128 qwords: the positions taking each ASCII byte
 %define X_SZ            4640
+%ifdef JG_GUARD
+%define RX_PAST         X_SZ + 3 * JG_PAGE
+%else
+%define RX_PAST         X_SZ + 64
+%endif
 
 %define C_OBJ           1
 %define C_ARR           2
@@ -408,6 +446,8 @@ need_of:
     jmp     need_of
 .k: cmp     eax, K_ANYOF
     je      .n
+    cmp     eax, K_XANY
+    je      .x
     cmp     eax, K_ARR
     je      .n
     cmp     eax, K_OBJ
@@ -420,6 +460,10 @@ need_of:
     ret
 .1: mov     eax, 1
     ret
+.x: cmp     dword [rbx + rdi + XA_STR], 0
+    jne     .1
+    mov     edi, [rbx + rdi + XA_OBJ]
+    jmp     need_of
 
 ; fits(edi = node, ecx = levels used) -> carry: its values have no room above them; edi as need_of.  Keeps all but eax.
 fits:
@@ -516,6 +560,9 @@ feed1:
     ja      st_xml
     cmp     word [r13 + F_ST], 0
     jne     .step
+    cmp     r12d, '"'
+    je      .said
+.value:
     ISWS    r12d, .vws
     cmp     r15d, K_ANYOF
     jne     .step
@@ -541,10 +588,16 @@ feed1:
     jc      .rej
     mov     [r13 + F_NODE], edi
     jmp     .loop
+.said:                                      ; (DeepSeek V4.1 said that the argument is no text)
+    cmp     dword [rbx + H_TAG], 0
+    je      .value
+    cmp     dword [rbx + H_DEPTH], 3
+    jne     .value
+    jmp     .rej
 .vws:
     cmp     dword [rbx + H_LEX], 0
     jne     .rej
-    call    ws_step
+    call    gap_step
     test    eax, eax
     jnz     .acc
     jmp     .rej
@@ -592,7 +645,7 @@ feed1:
 gap_ws:
     cmp     dword [rbx + H_LEX], 0
     jne     step_rej
-    call    ws_step
+    call    gap_step
     test    eax, eax
     jz      step_rej
 step_ok:
@@ -614,9 +667,13 @@ step_push:
 ; ---- a state of a tools program: free text, or one of its texts (st 1: a, b = those that fit so far, c = how much of
 ; them is written); d = the tool chosen + 1 ----
 st_state:
-    test    byte [r14 + N_FLAGS], PS_FREE
-    jnz     step_ok
-    cmp     word [r13 + F_ST], 0
+    test    byte [r14 + N_FLAGS], PS_FREE   ; free text, once it isn't one of the state's texts (st 2)
+    jz      .t
+    cmp     word [r13 + F_ST], 2
+    je      step_ok
+    cmp     dword [r14 + Q_NL], 0
+    je      step_ok
+.t: cmp     word [r13 + F_ST], 0
     jne     .m
     mov     word [r13 + F_ST], 1
     mov     dword [r13 + F_A], 0
@@ -629,7 +686,7 @@ st_state:
     mov     eax, [r14 + Q_L]
     lea     r11, [rbx + rax]                ; the texts
     call    narrow
-    je      step_rej
+    je      .free
     mov     [r13 + F_A], ecx
     mov     [r13 + F_B], edx
     inc     r10
@@ -655,6 +712,11 @@ st_state:
     test    eax, eax
     jz      step_ok
     jmp     step_rej
+.free:
+    test    byte [r14 + N_FLAGS], PS_FREE
+    jz      step_rej
+    mov     word [r13 + F_ST], 2
+    jmp     step_ok
 
 ; narrow(r11 = texts (TX_OFF, TX_LEN ..., 16 bytes each), ecx, r9d = from, to: they have r10 bytes in common, r12b = the next) -> ecx, edx =
 ; from, to of those that have it; ZF: none
@@ -714,8 +776,26 @@ st_xml:
     je      .open
     cmp     eax, X_CLOSE
     je      .close
+    cmp     eax, X_KIND
+    jae     .typed
     test    rdx, rdx                        ; a parameter, or the end
     jnz     .st1
+    cmp     dword [rbx + H_TAG], 0
+    je      .st0
+    cmp     word [r13 + F_WS], 0
+    jne     .st0
+    cmp     r12d, 10                        ; DeepSeek V4.1: an empty line stands for no parameter
+    jne     .stf
+    mov     edi, [r13 + F_A]
+    call    obj_can_close
+    test    eax, eax
+    jz      step_rej
+    mov     word [r13 + F_ST], X_CLOSE
+    jmp     step_ok
+.stf:
+    call    .may
+    jz      step_rej
+.st0:
     cmp     r12b, '<'
     jne     step_rej
     inc     qword [r13 + F_D]
@@ -727,21 +807,16 @@ st_xml:
     WORDS   rsi
     cmp     r12b, [rsi + W_OPEN + 1]
     jne     step_rej
-    test    byte [r14 + N_FLAGS], 1
-    jz      .stn
-    mov     edi, [r14 + O_VALN]
-    mov     ecx, [rbx + H_DEPTH]
-    call    fits
-    jc      step_rej
-    jmp     .st3
-.stn:
-    call    obj_allowed
-    test    rax, rax
+    call    .may
     jz      step_rej
-.st3:
     mov     word [r13 + F_ST], X_OPEN
     jmp     .st4
 .st2:
+    cmp     dword [rbx + H_TAG], 0
+    je      .st3
+    cmp     word [r13 + F_WS], 0
+    je      step_rej
+.st3:
     call    obj_can_close
     test    eax, eax
     jz      step_rej
@@ -830,19 +905,45 @@ st_xml:
     WORDS   rsi
     cmp     r12b, [rsi + W_NAMED + 1]
     jne     step_rej
+    call    .entry
+    cmp     dword [rbx + H_TAG], 0
+    je      .v2
+    mov     word [r13 + F_ST], X_KIND
+    jmp     step_ok
+.typed:                                     ; string="true"> and a text, or string="false"> and JSON
+    call    .entry
+    lea     rsi, [s_x_true]
+    mov     ecx, 5
+    lea     r8, [rbx + rdi + XA_STR]
+    cmp     eax, X_TRUE
+    je      .ty1
+    lea     rsi, [s_x_false]
+    mov     ecx, 6
+    lea     r8, [rbx + rdi + XA_OBJ]
+    cmp     eax, X_FALSE
+    je      .ty1
+    lea     rsi, [s_x_kind]
+    cmp     rdx, 8
+    je      .ty2
+.ty1:
+    cmp     [rsi + rdx], r12b
+    jne     step_rej
+    inc     qword [r13 + F_D]
+    cmp     rdx, rcx                        ; (X_KIND ends above)
+    jne     step_ok
+    cmp     eax, X_KIND
+    je      step_ok
+    mov     edi, [r8]
+.v2:
     test    byte [r14 + N_FLAGS], 1
     jnz     .v1
     mov     eax, [r13 + F_B]
-    lea     ecx, [rax + 1]
-    mov     [r13 + F_A], ecx
-    shl     eax, 4
-    mov     edi, [r14 + rax + O_ENT + 8]
-    jmp     .v2
+    inc     eax
+    mov     [r13 + F_A], eax
 .v1:
-    mov     edi, [r14 + O_VALN]
-.v2:
     mov     word [r13 + F_WS], 1
     mov     dword [r13 + F_B], 0
+    mov     qword [r13 + F_D], 0
     mov     ecx, X_AFTER                    ; a text takes END_PAR itself
     mov     eax, X_END
     cmp     byte [rbx + rdi], K_XSTR
@@ -852,6 +953,44 @@ st_xml:
     test    eax, eax
     jnz     step_rej
     jmp     step_ok
+.ty2:
+    mov     ecx, X_TRUE
+    mov     eax, [rbx + rdi + XA_STR]
+    cmp     r12b, 't'
+    je      .ty3
+    mov     ecx, X_FALSE
+    mov     eax, [rbx + rdi + XA_OBJ]
+    cmp     r12b, 'f'
+    jne     step_rej
+.ty3:
+    test    eax, eax
+    jz      step_rej
+    mov     [r13 + F_ST], cx
+    mov     qword [r13 + F_D], 1
+    jmp     step_ok
+.entry:                                     ; -> edi = the value's node.  Keeps eax, rdx
+    mov     edi, [r14 + O_VALN]
+    test    byte [r14 + N_FLAGS], 1
+    jnz     .enr
+    mov     edi, [r13 + F_B]
+    shl     edi, 4
+    mov     edi, [r14 + rdi + O_ENT + 8]
+.enr:
+    ret
+.may:                                       ; -> ZF: no parameter may come next
+    mov     edi, [r13 + F_A]
+    test    byte [r14 + N_FLAGS], 1
+    jz      .mayn
+    mov     edi, [r14 + O_VALN]
+    mov     ecx, [rbx + H_DEPTH]
+    call    fits
+    sbb     eax, eax
+    inc     eax                             ; (CF: 0)
+    ret
+.mayn:
+    call    obj_allowed
+    test    rax, rax
+    ret
 .end:
     WORDS   rsi
     cmp     [rsi + rdx + W_END], r12b
@@ -974,6 +1113,8 @@ x_text:
     je      .last
     test    ebp, ebp
     jnz     .t
+    cmp     r12d, QUOTE                     ; (only END_PAR goes on from there)
+    je      step_rej
     cmp     r8d, 2
     je      step_rej
     cmp     dword [r14 + S_RX], 0
@@ -1004,6 +1145,11 @@ x_text:
 .c0:
     cmp     r8d, 2
     je      .dead
+    cmp     ecx, 2                          ; DeepSeek V4.1: its token has been written, so it is END_PAR
+    jbe     .c01
+    cmp     dword [rbx + H_TAG], 0
+    jne     step_rej
+.c01:
     add     edx, ecx                        ; what may have been END_PAR was text
     test    ecx, ecx
     jz      .c1
@@ -1337,15 +1483,18 @@ args_start:
     ret
 
 ; between() -> eax = the node of the state of a tools program where a control token may come, or 0
-between:
+in_between:
     xor     eax, eax
     cmp     dword [rbx + H_PROG], 0
     je      .r
     cmp     dword [rbx + H_DEPTH], 1
     jne     .r
-    cmp     word [rbx + H_STACK + F_ST], 0
-    jne     .r
     mov     eax, [rbx + H_STACK + F_NODE]
+    cmp     word [rbx + H_STACK + F_ST], 0
+    je      .r
+    test    byte [rbx + rax + N_FLAGS], PS_FREE
+    jnz     .r
+    xor     eax, eax
 .r: ret
 
 ; is_ctl(edi = id) -> eax = 1: a control token of the program
@@ -1368,7 +1517,7 @@ is_ctl:
 
 ; edge(edi = id) -> rax = the state's entry for that control token, 0: it may not come here
 edge:
-    call    between
+    call    in_between
     test    eax, eax
     jz      .r
     mov     ecx, [rbx + rax + Q_NT]
@@ -1970,10 +2119,10 @@ g_str:
     jae     step_rej
     jmp     st_str.nb
 
-; ws_step(): whitespace byte r12d in the gap of frame r13 -> eax = 1 taken.
+; gap_step(): whitespace byte r12d in the gap of frame r13 -> eax = 1 taken.
 ; A gap holds nothing, one space, or a newline and up to WS_INDENT spaces /
 ; tabs (F_WS: 0 none, 0xFF a space, 1 + indent after a newline).
-ws_step:
+gap_step:
     movzx   eax, word [r13 + F_WS]
     cmp     r12d, 10
     jne     .sp
@@ -2465,7 +2614,10 @@ can_finish:
     ret
 .state:
     cmp     word [rsi + F_ST], 0
-    jne     .no
+    je      .state0
+    test    byte [rdi + N_FLAGS], PS_FREE
+    jz      .no
+.state0:
     test    byte [rdi + N_FLAGS], PS_END1 | PS_END2
     jnz     .yes
 .no:
@@ -2553,8 +2705,54 @@ restore_level:
 extern plat_alloc
 mmap_anon:
     jmp     plat_alloc
+%elifdef JG_GUARD
+mmap_anon:                                  ; it ends right before a closed page
+    push    rdi
+    lea     rsi, [rdi + 2 * JG_PAGE - 1]
+    and     rsi, -JG_PAGE
+    push    rsi
+    xor     edi, edi
+    mov     edx, 3
+    mov     r10d, 0x4022                    ; and MAP_NORESERVE
+    mov     r8, -1
+    xor     r9d, r9d
+    mov     eax, SYS_mmap
+    syscall
+    pop     rsi
+    pop     r8
+    cmp     rax, -4096
+    ja      .no
+    lea     rdi, [rax + rsi - JG_PAGE]
+    mov     rax, rdi
+    sub     rax, r8
+    and     rax, -16
+    mov     esi, JG_PAGE
+    xor     edx, edx
+    jmp     jg_fence
+.no:xor     eax, eax
+    ret
+; jg_fence(rdi, rsi = bytes, edx = 0: closed, 3: open again). Clobbers nothing
+jg_fence:
+    push    rax
+    push    rcx
+    push    r11
+    mov     eax, 10                         ; mprotect
+    syscall
+    pop     r11
+    pop     rcx
+    pop     rax
+    ret
 %else
+%if SPLITTING
+%define JG_MAP sys_mmap_anon                ; (it ends a split model's machine that has no memory)
+extern sys_mmap_anon
+%endif
 mmap_anon:
+%ifdef JG_MAP
+    sub     rsp, 8
+    call    JG_MAP
+    add     rsp, 8
+%else
     mov     rsi, rdi
     xor     edi, edi
     mov     edx, 3                          ; PROT_READ | PROT_WRITE
@@ -2563,6 +2761,7 @@ mmap_anon:
     xor     r9d, r9d
     mov     eax, SYS_mmap
     syscall
+%endif
     cmp     rax, -4096
     jbe     .ok
     xor     eax, eax
@@ -2571,7 +2770,7 @@ mmap_anon:
 %endif
 
 ; tok(edi = id) -> rax = bytes, rdx = length
-tok:
+tok_text:
     lea     rcx, [g_v]
     mov     rsi, [rcx + G_OFFS]
     mov     eax, edi
@@ -2587,11 +2786,11 @@ tok_cmp:
     push    r12
     mov     r12d, edi
     mov     ebx, esi
-    call    tok                             ; rax, rdx = a
+    call    tok_text                             ; rax, rdx = a
     mov     r8, rax
     mov     r9, rdx
     mov     edi, ebx
-    call    tok                             ; rax, rdx = b
+    call    tok_text                             ; rax, rdx = b
     mov     rcx, r9
     cmp     rdx, rcx
     cmovb   rcx, rdx
@@ -2729,7 +2928,7 @@ lcp_groups:
 .l: cmp     rbx, r13
     jae     .r
     mov     edi, [r12 + rbx * 4]
-    call    tok                             ; rax = bytes, rdx = length
+    call    tok_text                             ; rax = bytes, rdx = length
     movzx   ecx, byte [rax]
     lea     esi, [rbx + 1]
     mov     [r15 + rcx * 4], esi            ; the run of this first byte ends after i
@@ -2863,7 +3062,7 @@ jg_vocab:
     cmp     ecx, 6
     jb      .ex
     mov     edi, r15d
-    call    tok                             ; rax = bytes, rdx = length
+    call    tok_text                             ; rax = bytes, rdx = length
     test    rdx, rdx
     jz      .next
     cmp     rdx, MAX_TOKLEN
@@ -3031,8 +3230,9 @@ jg_vocab:
 ; The token mask
 ; ============================================================================
 
-; dfs(rdi = sorted ids, rsi = lcp, rdx = gend, rcx = n, r8 = out): every id
-; of the list whose bytes the matcher takes in turn gets its bit. rbx = arena.
+; dfs(rdi = sorted ids, rsi = lcp, rdx = gend, rcx = n, r8 = out, r9 = the first
+; one's index, where a first byte's run begins): every id of the list from there
+; to n whose bytes the matcher takes in turn gets its bit. rbx = arena.
 ; r12 = ids, r13 = lcp, r14 = i, r15 = levels fed, rbp = k;
 ; [rsp] gend, [rsp+8] n, [rsp+16] out, [rsp+24] refused level, [rsp+32]
 ; bytes, [rsp+40] length
@@ -3049,7 +3249,7 @@ dfs:
     mov     [rsp + 8], rcx
     mov     [rsp + 16], r8
     mov     qword [rsp + 24], -1
-    xor     r14d, r14d
+    mov     r14, r9
     xor     r15d, r15d
 .loop:
     cmp     r14, [rsp + 8]
@@ -3070,7 +3270,7 @@ dfs:
     jmp     .back
 .tok:
     mov     edi, [r12 + r14 * 4]
-    call    tok
+    call    tok_text
     mov     [rsp + 32], rax
     mov     [rsp + 40], rdx
     mov     rbp, r15                        ; k
@@ -3148,7 +3348,7 @@ jg_mask:
     jne     .eos
     cmp     dword [rbx + H_DONE], 0
     jne     .fin
-    call    between                         ; free text: every token that is text
+    call    in_between                         ; free text: every token that is text
     test    eax, eax
     jz      .walk
     test    byte [rbx + rax + N_FLAGS], PS_FREE
@@ -3190,8 +3390,68 @@ jg_mask:
     cmp     rax, r14
     jb      .all
     cmp     r8, [r13 + G_ELIG]
+    jne     .unsafe
+    ; it may still become one of the state's texts: only a token that goes on with one can be wrong, so of all
+    ; the tokens those that begin with such a text's next byte are looked at.  r15d = the next text
+    xor     r15d, r15d
+    cmp     word [rbx + H_STACK + F_ST], 0
+    je      .may
+    mov     r15d, [rbx + H_STACK + F_A]
+.may:
+    cmp     word [rbx + H_STACK + F_ST], 2
     je      .fin
-    jmp     .unsafe
+    mov     eax, [rbx + H_STACK + F_NODE]
+    mov     ecx, [rbx + rax + Q_NL]
+    xor     edx, edx                        ; how much of them is written
+    cmp     word [rbx + H_STACK + F_ST], 0
+    je      .may0
+    mov     ecx, [rbx + H_STACK + F_B]
+    mov     rdx, [rbx + H_STACK + F_C]
+.may0:
+    cmp     r15d, ecx
+    jae     .fin
+    mov     esi, [rbx + rax + Q_L]
+    add     rsi, rbx
+    mov     eax, r15d
+    shl     eax, 4
+    mov     eax, [rsi + rax + TX_OFF]
+    add     rax, rdx
+    movzx   edi, byte [rbx + rax]
+.may1:                                      ; past the texts that go on with the same byte
+    inc     r15d
+    cmp     r15d, ecx
+    jae     .may2
+    mov     eax, r15d
+    shl     eax, 4
+    mov     eax, [rsi + rax + TX_OFF]
+    add     rax, rdx
+    cmp     [rbx + rax], dil
+    je      .may1
+.may2:
+    mov     rdx, [r13 + G_GEND]
+    mov     ecx, [rdx + rdi * 4]            ; its run ends here (0: no token begins with it),
+    test    ecx, ecx
+    jz      .may
+    xor     r9d, r9d                        ; and begins where the one before it ends
+.may3:
+    dec     edi
+    js      .may4
+    mov     r9d, [rdx + rdi * 4]
+    test    r9d, r9d
+    jz      .may3
+.may4:
+    mov     rdi, [r13 + G_SRT]
+    mov     eax, r9d
+.may5:
+    mov     esi, [rdi + rax * 4]
+    btr     [r12], rsi
+    inc     eax
+    cmp     eax, ecx
+    jb      .may5
+    mov     rsi, [r13 + G_LCP]
+    mov     r8, r12
+    call    dfs
+    jmp     .may
 .lim:
     sub     ecx, [rdx + F_A]                ; characters left
     cmp     rcx, [r13 + G_MAXCC]
@@ -3238,6 +3498,7 @@ jg_mask:
     mov     rdx, [r13 + G_UGEND]
     mov     rcx, [r13 + G_UNE]
     mov     r8, r12
+    xor     r9d, r9d
     call    dfs
     jmp     .fin
 .full:
@@ -3246,19 +3507,11 @@ jg_mask:
     mov     rdx, [r13 + G_GEND]
     mov     rcx, [r13 + G_NE]
     mov     r8, r12
+    xor     r9d, r9d
     call    dfs
 .fin:
     cmp     dword [rbx + H_PROG], 0
     je      .fin1
-    call    quote_fits
-    test    eax, eax
-    jz      .c
-    mov     eax, [rbx + H_QUOTE]
-    dec     rax
-    cmp     rax, [r13 + G_SAMPLE]
-    jae     .c
-    bts     [r12], rax
-.c:
     mov     ecx, [rbx + H_NTOK]             ; a control token is never text
     mov     edx, [rbx + H_TOKS]
     add     rdx, rbx
@@ -3271,7 +3524,17 @@ jg_mask:
     dec     ecx
     jmp     .c0
 .c1:
-    call    between
+    call    quote_fits
+    test    eax, eax
+    jz      .c11
+    mov     eax, [rbx + H_QUOTE]
+    or      eax, [rbx + H_TAG]
+    dec     rax
+    cmp     rax, [r13 + G_SAMPLE]
+    jae     .c11
+    bts     [r12], rax
+.c11:
+    call    in_between
     test    eax, eax
     jz      .fin1
     mov     ecx, [rbx + rax + Q_NT]
@@ -3294,7 +3557,7 @@ jg_mask:
     test    eax, eax
     jz      .any
     mov     ecx, PS_END1 | PS_END2
-    call    between
+    call    in_between
     test    eax, eax
     jz      .fin2
     movzx   ecx, byte [rbx + rax + N_FLAGS]
@@ -3323,11 +3586,12 @@ jg_mask:
     pop     rbx
     ret
 
-; quote_fits() -> eax = 1: the token around Gemma 4's texts may come next.  Nothing may be saved on the first level.
+; quote_fits() -> eax = 1: the token around Gemma 4's texts, or in DeepSeek V4.1's tags, may come next.  Nothing may be saved on the first level.
 quote_fits:
+    mov     eax, [rbx + H_LEX]
+    or      eax, [rbx + H_TAG]
+    jz      .r
     xor     eax, eax
-    cmp     [rbx + H_LEX], eax
-    je      .r
     cmp     dword [rbx + H_DEPTH], 1        ; (not between the arguments)
     je      .r
     xor     edi, edi
@@ -3356,8 +3620,8 @@ set_eos:
     bts     [r12], rax
 .r: ret
 
-; is_eos(edi = id) -> eax = 1 if an end-of-text id
-is_eos:
+; ends_text(edi = id) -> eax = 1 if an end-of-text id
+ends_text:
     lea     rcx, [g_v]
     mov     eax, edi
     cmp     rax, [rcx + G_EOS1]
@@ -3373,7 +3637,7 @@ is_eos:
 eos_ok:
     cmp     dword [rbx + H_PROG], 0
     je      can_finish
-    call    between
+    call    in_between
     test    eax, eax
     jz      .r
     movzx   ecx, byte [rbx + rax + N_FLAGS]
@@ -3404,7 +3668,7 @@ jg_check:
     cmp     dword [rbx + H_DEAD], 0
     jne     .no
     mov     edi, r12d
-    call    is_eos
+    call    ends_text
     test    eax, eax
     jz      .tok
     mov     edi, r12d
@@ -3413,6 +3677,12 @@ jg_check:
 .tok:
     cmp     dword [rbx + H_PROG], 0
     je      .text
+    lea     eax, [r12 + 1]
+    cmp     eax, [rbx + H_TAG]
+    jne     .ctl
+    cmp     dword [rbx + H_DEPTH], 1
+    jne     .quote
+.ctl:
     mov     edi, r12d
     call    is_ctl
     test    eax, eax
@@ -3427,6 +3697,7 @@ jg_check:
     lea     eax, [r12 + 1]
     cmp     eax, [rbx + H_LEX]
     jne     .word
+.quote:
     call    quote_fits
     jmp     .ret
 .word:
@@ -3435,7 +3706,7 @@ jg_check:
     bt      [rcx], r12
     jnc     .no
     mov     edi, r12d
-    call    tok
+    call    tok_text
     mov     r13, rax
     mov     r14, rdx
     xor     r15d, r15d
@@ -3492,13 +3763,13 @@ jg_accept:
     mov     dword [rbx + H_EVN], 0
     mov     dword [rbx + H_EVLAST], -1
     mov     edi, r12d
-    call    is_eos
+    call    ends_text
     test    eax, eax
     jnz     .ok
     cmp     dword [rbx + H_DEAD], 0
     jne     .bad
     mov     edi, r12d
-    call    tok
+    call    tok_text
     mov     r13, rax
     mov     r14, rdx
     test    r14, r14
@@ -3518,6 +3789,12 @@ jg_accept:
     jmp     .f
 .prog:
     call    ev_told                         ; (before the first token: what the first state is)
+    lea     eax, [r12 + 1]
+    cmp     eax, [rbx + H_TAG]
+    jne     .ctl
+    cmp     dword [rbx + H_DEPTH], 1
+    jne     .quote
+.ctl:
     mov     edi, r12d
     call    is_ctl
     test    eax, eax
@@ -3529,6 +3806,10 @@ jg_accept:
     mov     ebp, [rax + TK_START]
     mov     eax, [rax + TK_NEXT]
     mov     [rbx + H_STACK + F_NODE], eax
+    xor     eax, eax
+    mov     [rbx + H_STACK + F_ST], ax
+    mov     [rbx + H_STACK + F_A], rax
+    mov     [rbx + H_STACK + F_C], rax
     call    ev_told
     test    ebp, ebp
     jz      .ok
@@ -3542,13 +3823,14 @@ jg_accept:
     jne     .text
     cmp     dword [rbx + H_DEPTH], 1
     je      .bad
+.quote:
     lea     r13, [s_quote]
     mov     r14d, 1
 .text:
     cmp     r14, MAX_TOKLEN
     ja      .bad
 .p: test    r14, r14
-    jz      .ok
+    jz      .line
     mov     r15d, [rbx + H_DEPTH]
     xor     ebp, ebp
     movzx   eax, byte [r13]
@@ -3621,6 +3903,17 @@ jg_accept:
     call    ev_byte
 .callr:
     ret
+.line:                                      ; the token is text and ends a line: the next may begin with one of the state's texts
+    cmp     dword [rbx + H_DEPTH], 1
+    jne     .ok
+    cmp     word [rbx + H_STACK + F_ST], 2
+    jne     .ok
+    cmp     byte [r13 - 1], 10
+    jne     .ok
+    mov     eax, [rbx + H_STACK + F_NODE]
+    test    byte [rbx + rax + N_FLAGS], PS_LINES
+    jz      .ok
+    mov     word [rbx + H_STACK + F_ST], 0
 .ok:
     xor     eax, eax
     jmp     .ret
@@ -3708,8 +4001,26 @@ jg_maskbuf:
 
 ; jg_new() -> rax = a zeroed arena, or 0
 jg_new:
-    mov     edi, JG_ARENA
+    mov     edi, JG_ARENA + JG_LEAD
+%ifndef JG_GUARD
     jmp     mmap_anon
+%else
+    call    mmap_anon
+    test    rax, rax
+    jz      .r
+    add     rax, JG_LEAD
+    mov     esi, JG_PAGE
+    xor     edx, edx
+%macro JG_CLOSED 1-*
+%rep %0
+    lea     rdi, [rax + %1]
+    call    jg_fence
+%rotate 1
+%endrep
+%endmacro
+    JG_CLOSED  JG_LEAD, H_STACK + 2176, H_LVL + 256 * L_SZ, H_PATH + 2176, H_EV + 12288, H_NOTES + 1024, H_DEFS + 2048
+.r: ret
+%endif
 
 ; ============================================================================
 ; Compiler. While it runs: rbx = arena, r15 = schema text, r14 = its length,
@@ -3983,15 +4294,35 @@ path_pop:
 ; ---- memory ----
 ; node_alloc(edi = bytes) -> eax = offset of zeroed memory, 8-aligned
 node_alloc:
+%ifdef JG_GUARD                             ; at the end of its last page, and the page behind it is closed
+    lea     eax, [rdi + JG_PAGE - 1]
+    and     eax, -JG_PAGE
+    add     eax, [rbx + H_USED]
+    lea     ecx, [rax + JG_PAGE]
+%else
     mov     eax, [rbx + H_USED]
     add     eax, 7
     and     eax, -8
     lea     ecx, [rax + rdi]
+%endif
     mov     edx, [rbx + H_DTOP]
     sub     edx, 256
     cmp     ecx, edx
     ja      nomem
     mov     [rbx + H_USED], ecx
+%ifdef JG_GUARD
+    push    rdi
+    push    rsi
+    lea     rdi, [rbx + rax]
+    mov     esi, JG_PAGE
+    xor     edx, edx
+    call    jg_fence
+    pop     rsi
+    pop     rdi
+    lea     ecx, [rdi + 7]
+    and     ecx, -8
+    sub     eax, ecx
+%endif
     lea     rdx, [rbx + rax]
     mov     ecx, edi
 .z: test    ecx, ecx
@@ -4422,6 +4753,20 @@ jg_compile:
     mov     rbx, rdi
     mov     [rbx + H_SP0], rsp
     mov     [rbx + H_KIND], esi
+%ifdef JG_GUARD                             ; (what the last schema's nodes closed)
+    mov     eax, [rbx + H_USED]
+    sub     eax, H_NODES
+    jbe     .open
+    push    rsi
+    push    rdx
+    lea     rdi, [rbx + H_NODES]
+    mov     esi, eax
+    mov     edx, 3
+    call    jg_fence
+    pop     rdx
+    pop     rsi
+.open:
+%endif
     mov     dword [rbx + H_USED], H_NODES
     mov     dword [rbx + H_DTOP], JG_ARENA
     xor     eax, eax
@@ -4432,7 +4777,9 @@ jg_compile:
     mov     [rbx + H_TOOL], rax             ; and H_NOTEN
     mov     [rbx + H_NTOK], rax             ; and H_PROG
     mov     [rbx + H_LEX], rax              ; and H_QUOTE
+    mov     [rbx + H_TAG], eax
     mov     dword [rbx + H_STEPS], MAX_STEPS
+    mov     dword [rbx + H_AGAIN], MAX_AGAIN
     mov     byte [rbx + H_ERR], 0
     mov     r15, rdx
     mov     r14, rcx
@@ -4501,6 +4848,7 @@ doc_compile:
     mov     [rbx + H_DEFS + 8], ebp
     mov     dword [rbx + H_DEFS + 12], 0
     mov     dword [rbx + H_NDEF], 1
+    mov     dword [rsp + 4], 0              ; which of the two there were
     cmp     byte [rbx + rbp], DT_OBJ
     jne     .comp
     mov     r12d, [rbx + rbp + D_FIRST]
@@ -4533,6 +4881,15 @@ doc_compile:
     mov     ecx, 1                          ; kind 1: definitions
 .isdef:
     mov     [rsp], ecx
+    bts     [rsp + 4], ecx
+    jnc     .once
+    lea     rdi, [s_e_dup]
+    lea     rsi, [r15 + r13 - 1]
+    mov     edx, [rbx + r12 + D_KE]
+    inc     edx
+    sub     edx, r13d
+    jmp     fail_path
+.once:
     cmp     byte [rbx + r12], DT_OBJ
     je      .dl
     lea     rdi, [s_e_defsobj]
@@ -4782,7 +5139,7 @@ prog_compile:
     add     r13d, [rsp + 48]
     mov     byte [rbx + r13 + N_KIND], K_STATE
     mov     eax, [rbp]
-    test    eax, ~0x307
+    test    eax, ~0x30F
     jnz     .bad
     mov     [rbx + r13 + N_FLAGS], al
     shr     eax, 8
@@ -4816,8 +5173,6 @@ prog_compile:
     mov     ecx, [rbx + r13 + Q_NL]
     test    ecx, ecx
     jz      .sn
-    test    byte [rbx + r13 + N_FLAGS], PS_FREE
-    jnz     .bad
     mov     edx, [rbx + r13 + Q_L]
     add     rdx, rbx
 .o: dec     ecx                             ; in order, none the start of the next
@@ -4903,13 +5258,16 @@ prog_compile:
     mov     eax, [rsp + 40]
     add     rax, r15
     add     rbp, rax
-    mov     eax, [rbp + 8]                  ; 1 strict, 2 arguments as XML (4: in the other words), 8 as Gemma 4 writes them
-    cmp     eax, 9                          ; (and all the tools alike)
-    ja      .bad
-    mov     ecx, eax
+    mov     eax, [rbp + 8]                  ; 1 strict, 2 arguments as XML (4, 16: in other words), 8 as Gemma 4 writes them
+    mov     ecx, eax                        ; (and all the tools alike)
     shr     ecx, 1
+    cmp     ecx, 9
+    je      .vk
+    cmp     ecx, 4
+    ja      .bad
     cmp     ecx, 2
     je      .bad
+.vk:
     test    r12d, r12d
     jz      .vf
     cmp     ecx, [rbx + H_XML]
@@ -4926,8 +5284,30 @@ prog_compile:
     cmp     ecx, 3
     je      .vw
     mov     edx, 2 * W_SZ
+    cmp     ecx, 4
+    je      .vw
+    mov     edx, 3 * W_SZ
 .vw:
     mov     [rbx + H_WORDS], rdx
+    cmp     ecx, 9
+    jne     .vt
+    cmp     dword [rbx + H_TAG], 0
+    jne     .vq
+    lea     rcx, [s_tagtok]
+    mov     r8d, s_tagtok.end - s_tagtok
+    lea     rax, [g_v]
+    mov     rdi, [rax + G_OFFS]
+    mov     rsi, [rax + G_BYTES]
+    mov     rdx, [rax + G_V]
+    call    jg_find_token
+    mov     edi, eax
+    inc     eax
+    mov     [rbx + H_TAG], eax
+    call    is_ctl                          ; (the program's states have it)
+    test    eax, eax
+    jz      .bad
+    jmp     .vq
+.vt:
     cmp     ecx, 4
     jne     .vq
     lea     rcx, [s_quotetok]
@@ -5319,7 +5699,9 @@ x_unquoted:
     jae     .cp
     cmp     eax, 0xDC00
     jae     .no
-    cmp     word [rsi], '\u'
+    cmp     byte [rsi], '\'                 ; (one after the other: the quote may be the last byte)
+    jne     .no
+    cmp     byte [rsi + 1], 'u'
     jne     .no
     add     rsi, 2
     mov     edx, eax
@@ -5468,7 +5850,15 @@ x_value:
     mov     esi, C_STR
     call    x_leaf
     mov     r13d, eax
+    xor     r14d, r14d
+    cmp     dword [rbx + H_TAG], 0
+    je      .v
     test    eax, eax
+    mov     ebp, r12d
+    jz      .both                           ; DeepSeek V4.1: JSON alone
+    xor     ebp, ebp
+    jmp     .t
+.v: test    eax, eax
     mov     eax, r12d
     jz      .r
     mov     edi, r12d
@@ -5477,6 +5867,7 @@ x_value:
     xor     ebp, ebp
     test    eax, eax
     setnz   bpl                             ; or null
+.t:
     cmp     byte [rbx + r13 + N_KIND], K_STR
     jne     .lit
     mov     edi, [rbx + r13 + S_RX]         ; a text with a pattern never has the byte that END_PAR begins with: a pattern
@@ -5506,7 +5897,7 @@ x_value:
     add     rsi, 16
     jmp     .sp
 .sx:
-    mov     edi, 24
+    mov     edi, S_SZ
     call    node_alloc
     lea     rdi, [rbx + rax]
     lea     rsi, [rbx + r13]
@@ -5522,6 +5913,27 @@ x_value:
     call    x_enum
     mov     r14d, eax
 .any:
+    cmp     dword [rbx + H_TAG], 0
+    je      .choice
+    mov     ebp, C_NULL                     ; DeepSeek V4.1: may it be anything else?
+.o: mov     edi, r12d
+    mov     esi, ebp
+    call    x_leaf
+    call    x_room
+    test    eax, eax
+    jnz     .o2
+.o1:
+    shr     ebp, 1
+    jz      .both                           ; (0: no)
+    cmp     ebp, C_STR
+    je      .o1
+    jmp     .o
+.o2:
+    mov     ebp, r12d
+.both:
+    xor     r13d, r13d
+    jmp     .node
+.choice:
     mov     edi, r12d
     mov     esi, C_OBJ
     call    x_leaf
@@ -5535,6 +5947,7 @@ x_value:
     or      eax, ebp
     mov     eax, r14d
     jz      .r
+.node:
     mov     edi, 16
     call    node_alloc
     mov     byte [rbx + rax + N_KIND], K_XANY
@@ -5585,6 +5998,11 @@ x_enum:
     mov     edi, [r12]
     mov     esi, [r12 + 4]
     add     r12, 8
+    cmp     dword [rbx + H_TAG], 0          ; (DeepSeek V4.1: the texts alone)
+    je      .one
+    cmp     byte [rbx + rdi], '"'
+    jne     .l
+.one:
     call    .add
     jmp     .l
 .null:
@@ -5818,23 +6236,24 @@ def_add:
     shr     eax, 31
     cmp     eax, [rsp + 8]
     jne     .n
-    mov     edx, [r13 + 4]
-    and     edx, 0x7FFFFFFF
-    sub     edx, [r13]
-    mov     eax, [rsp + 4]
-    sub     eax, [rsp]
-    cmp     edx, eax
-    jne     .n
+    mov     r11d, [r13 + 4]
+    and     r11d, 0x7FFFFFFF
     mov     edi, [r13]
-    add     rdi, r15
     mov     esi, [rsp]
+    mov     r10d, [rsp + 4]
+    add     rdi, r15
+    add     r11, r15
     add     rsi, r15
-    call    mem_eq
-    test    eax, eax
-    jz      .n
-    mov     eax, [rsp + 12]
-    mov     [r13 + 8], eax
-    jmp     .r
+    add     r10, r15
+    call    name_eq
+    jne     .n
+    mov     esi, [rsp]                      ; with its quotes
+    mov     edx, [rsp + 4]
+    sub     edx, esi
+    add     edx, 2
+    lea     rsi, [r15 + rsi - 1]
+    lea     rdi, [s_e_dup]
+    jmp     fail_path
 .n: inc     r12d
     jmp     .l
 .add:
@@ -5884,7 +6303,7 @@ any_node:
     mov     byte [rbx + rbp + N_CLS], C_ALL
     mov     byte [rbx + rbp + N_NEED], 1
     mov     dword [rbx + rbp + Y_N], 5
-    mov     edi, 16                         ; string
+    mov     edi, S_SZ                       ; string
     call    node_alloc
     mov     r12d, eax
     mov     byte [rbx + r12 + N_KIND], K_STR
@@ -6112,7 +6531,9 @@ lit_sort:
 
 ; ---- cs_compile(edi = document node) -> eax = node ----
 ; A tool without "strict": an error gives way.  The schema is compiled again from its type, properties, required and items
-; alone, and if that is refused too it is any value of its type, or any value.  The message becomes a note.
+; alone, and if that is refused too it is any value of its type, or any value.  The message becomes a note.  Schemas refused inside each other would double
+; the work with each level: all that is compiled a second time is MAX_AGAIN bytes of text at most, and past them a schema that is
+; refused is any value of its type at once
 ; frame: [rsp] where an error goes on, [rsp+8] the node, [rsp+12] 1: the second time, [rsp+16] path, [rsp+20] its base,
 ; [rsp+24] nest, [rsp+28] notes, [rsp+32] the catch before this one
 cs_compile:
@@ -6173,6 +6594,12 @@ cs_compile:
     call    note_add
     mov     eax, [rbx + H_NOTEN]
     mov     [rsp + 28], eax
+    mov     edi, [rsp + 8]
+    mov     eax, [rbx + rdi + D_E]          ; its text
+    sub     eax, [rbx + rdi + D_S]
+    cmp     [rbx + H_AGAIN], eax
+    jb      .any
+    sub     [rbx + H_AGAIN], eax
     mov     dword [rsp + 12], 1
     mov     dword [rbx + H_BARE], 1
     mov     edi, [rsp + 8]
@@ -6870,7 +7297,9 @@ next_point:
     and     ecx, 0xFC00
     cmp     ecx, 0xD800
     jne     .r
-    cmp     word [rsi], '\u'
+    cmp     byte [rsi], '\'
+    jne     .r
+    cmp     byte [rsi + 1], 'u'
     jne     .r
     push    rax
     push    rsi
@@ -6907,6 +7336,165 @@ next_point:
     jnz     .f
     ret
 
+; name_eq(rsi, r10 = a name in a JSON string and its end, rdi, r11 = another) -> e: the same name, however each is written.
+; Every name of a schema is compared here.  Clobbers rax, rcx, rdx, rsi, rdi, r8, r9
+name_eq:
+.c: cmp     rsi, r10
+    je      .e1
+    cmp     rdi, r11
+    je      .ne
+    mov     al, [rsi]                       ; the same bytes are the same characters, but for an escape
+    cmp     al, [rdi]
+    jne     .c1
+    cmp     al, '\'
+    je      .c2
+    inc     rsi
+    inc     rdi
+    jmp     .c
+.c1:
+    cmp     al, '\'
+    je      .c2
+    cmp     byte [rdi], '\'
+    jne     .ne
+.c2:
+    call    next_point
+    mov     r9d, eax
+    xchg    rsi, rdi
+    call    next_point
+    xchg    rsi, rdi
+    cmp     eax, r9d
+    je      .c
+.ne:
+    test    rsp, rsp                        ; (ne)
+    ret
+.e1:
+    cmp     rdi, r11
+    ret
+
+; A "$ref" is a URI's fragment in a JSON string: the string's escapes are taken back first (next_point), then the URI's %XX
+; (uri_point), then the pointer's ~1 and ~0 (ref_point).  rsi = where, r10 = the end -> eax = the character, rsi after it; c:
+; none, or a malformed one.  They clobber ecx, edx, r8
+ref_byte:                                   ; the two digits after a %
+    call    .hex
+    jc      .r
+    push    rax
+    call    .hex
+    pop     rcx
+    jc      .r
+    shl     ecx, 4
+    or      eax, ecx                        ; (nc)
+.r: ret
+.hex:
+    cmp     rsi, r10
+    jae     .no
+    call    next_point
+    lea     ecx, [rax - '0']
+    cmp     ecx, 9
+    jbe     .d
+    or      eax, 0x20
+    lea     ecx, [rax - ('a' - 10)]
+    sub     eax, 'a'
+    cmp     eax, 5
+    ja      .no
+.d: mov     eax, ecx
+    clc
+    ret
+.no:
+    stc
+    ret
+uri_point:
+    cmp     rsi, r10
+    jae     ref_byte.no
+    call    next_point
+    cmp     eax, '%'
+    jne     .ok
+    call    ref_byte
+    jc      .r
+    cmp     eax, 0x80
+    jae     .u
+.ok:
+    clc
+.r: ret
+.u: push    rbp                             ; a character in UTF-8, each byte of it as %XX
+    push    r12
+    push    rdi
+    push    rsi
+    mov     ebp, eax
+    mov     edi, eax
+    call    utf8_lead
+    pop     rsi
+    mov     r12d, eax
+    mov     ecx, eax
+    shr     ecx, 4
+    and     ecx, 3
+    jz      .bad
+    mov     eax, 0x3F
+    shr     eax, cl
+    and     ebp, eax
+.v: cmp     rsi, r10
+    jae     .bad
+    call    next_point
+    cmp     eax, '%'
+    jne     .bad
+    call    ref_byte
+    jc      .bad
+    mov     ecx, r12d
+    shr     ecx, 8
+    cmp     al, cl                          ; not under the lowest that may follow
+    jb      .bad
+    shr     ecx, 8
+    cmp     al, cl
+    ja      .bad
+    shl     ebp, 6
+    and     eax, 0x3F
+    or      ebp, eax
+    and     r12d, 0x30
+    sub     r12d, 0x10
+    jz      .w
+    or      r12d, 0xBF8000
+    jmp     .v
+.w: mov     eax, ebp
+    clc
+    jmp     .q
+.bad:
+    stc
+.q: pop     rdi
+    pop     r12
+    pop     rbp
+    ret
+ref_point:                                  ; (a / would begin another name: malformed here)
+    call    uri_point
+    jc      .r
+    cmp     eax, '/'
+    je      ref_byte.no
+    cmp     eax, '~'
+    jne     uri_point.ok
+    call    uri_point
+    jc      .r
+    cmp     eax, '0'
+    mov     ecx, eax
+    mov     eax, '~'
+    je      uri_point.ok
+    cmp     ecx, '1'
+    mov     eax, '/'
+    jne     ref_byte.no
+    clc
+.r: ret
+; ref_in(rsi, r10, r11 = a text, 0 at its end) -> e: the fragment goes on with it, rsi after it
+ref_in:
+.l: cmp     byte [r11], 0
+    je      .r
+    call    uri_point
+    jc      .no
+    movzx   ecx, byte [r11]
+    inc     r11
+    cmp     eax, ecx
+    je      .l
+.r: ret
+.no:
+    test    rsp, rsp
+    ret
+
 ; names_once(edi = the value of "properties"): no name in it comes twice, whichever way it's written
 names_once:
     push    rbp
@@ -6929,22 +7517,8 @@ names_once:
     lea     r10, [r15 + r10 - 1]            ; the closing quotes
     lea     rdi, [r15 + rdi + 1]
     lea     r11, [r15 + r11 - 1]
-.c: cmp     rsi, r10
-    je      .e1
-    cmp     rdi, r11
-    je      .ne
-    call    next_point
-    mov     r9d, eax
-    xchg    rsi, rdi
-    call    next_point
-    xchg    rsi, rdi
-    cmp     eax, r9d
-    je      .c
-    jmp     .ne
-.e1:
-    cmp     rdi, r11
+    call    name_eq
     je      .twice
-.ne:
     mov     r13d, [rbx + r13 + D_NEXT]
     jmp     .i
 .n: mov     r12d, [rbx + r12 + D_NEXT]
@@ -7162,45 +7736,35 @@ cs_ref:
     xor     edx, edx
     jmp     fail_path
 .s: call    d_inner
-    mov     rbp, rax
-    mov     r12, rdx
-    cmp     r12, 1
-    jne     .p
-    cmp     byte [rbp], '#'
-    jne     .p
-    xor     r13d, r13d                      ; "#": entry 0
-    jmp     .have
-.p: mov     dword [rsp], 0                  ; kind 0: "#/$defs/"
-    mov     r14d, 8
-    cmp     r12, r14
-    jbe     .p2
-    mov     rdi, rbp
-    lea     rsi, [s_p_defs]
-    mov     rdx, r14
-    call    mem_eq
-    test    eax, eax
-    jnz     .name
-.p2:
-    mov     dword [rsp], 1                  ; kind 1: "#/definitions/"
-    mov     r14d, 14
-    cmp     r12, r14
-    jbe     .bad
-    mov     rdi, rbp
-    lea     rsi, [s_p_defn]
-    mov     rdx, r14
-    call    mem_eq
-    test    eax, eax
+    mov     rbp, rax                        ; the reference's text
+    lea     r12, [rax + rdx]                ; and its end
+    test    rdx, rdx
     jz      .bad
+    mov     rsi, rbp
+    mov     r10, r12
+    call    next_point
+    cmp     eax, '#'
+    jne     .bad
+    xor     r13d, r13d                      ; "#": entry 0
+    cmp     rsi, r12
+    je      .have
+    mov     r14, rsi
+    mov     dword [rsp], 0                  ; kind 0: "#/$defs/"
+    lea     r11, [s_p_defs]
+    call    ref_in
+    je      .name
+    mov     dword [rsp], 1                  ; kind 1: "#/definitions/"
+    mov     rsi, r14
+    lea     r11, [s_p_defn]
+    call    ref_in
+    jne     .bad
 .name:
-    mov     rcx, r14                        ; no '/' in the name
+    mov     r14, rsi                        ; the name, whole and the last one
 .sl:
-    cmp     rcx, r12
-    jae     .find
-    cmp     byte [rbp + rcx], '/'
-    je      .bad
-    inc     rcx
-    jmp     .sl
-.find:
+    call    ref_point
+    jc      .bad
+    cmp     rsi, r12
+    jb      .sl
     mov     r13d, 1
 .f: cmp     r13d, [rbx + H_NDEF]
     jae     .unknown
@@ -7211,19 +7775,43 @@ cs_ref:
     shr     eax, 31
     cmp     eax, [rsp]
     jne     .fn
-    mov     edx, [rcx + 4]
-    and     edx, 0x7FFFFFFF
-    sub     edx, [rcx]
-    mov     rax, r12
-    sub     rax, r14
-    cmp     rdx, rax
-    jne     .fn
     mov     edi, [rcx]
-    add     rdi, r15
-    lea     rsi, [rbp + r14]
-    call    mem_eq
-    test    eax, eax
-    jnz     .have
+    mov     r11d, [rcx + 4]
+    and     r11d, 0x7FFFFFFF
+    add     rdi, r15                        ; the definition's name
+    add     r11, r15
+    mov     rsi, r14
+.nc:
+    cmp     rdi, r11
+    je      .ne
+    cmp     rsi, r12
+    je      .fn
+    mov     al, [rsi]
+    cmp     byte [rdi], '\'
+    je      .nd
+    cmp     al, '\'
+    je      .nd
+    cmp     al, '%'
+    je      .nd
+    cmp     al, '~'
+    je      .nd
+    cmp     al, [rdi]                       ; the same bytes are the same characters otherwise
+    jne     .fn
+    inc     rsi
+    inc     rdi
+    jmp     .nc
+.nd:
+    call    ref_point
+    mov     r9d, eax
+    xchg    rsi, rdi
+    call    next_point
+    xchg    rsi, rdi
+    cmp     eax, r9d
+    je      .nc
+    jmp     .fn
+.ne:
+    cmp     rsi, r12
+    je      .have
 .fn:
     inc     r13d
     jmp     .f
@@ -7235,6 +7823,7 @@ cs_ref:
     lea     rdi, [s_e_refunk]
     mov     rsi, rbp
     mov     rdx, r12
+    sub     rdx, rbp
     jmp     fail_path
 .have:                                      ; r13d = the entry
     mov     eax, r13d
@@ -7330,16 +7919,16 @@ check_required:
 .p: TICK
     test    r12d, r12d
     jz      .miss
-    mov     eax, [rbx + r12 + D_KS]
-    mov     edx, [rbx + r12 + D_KE]
-    sub     edx, eax
-    cmp     rdx, [rsp + 16]
-    jne     .pn
-    lea     rdi, [r15 + rax]
+    mov     edi, [rbx + r12 + D_KS]
+    mov     r11d, [rbx + r12 + D_KE]
+    lea     rdi, [r15 + rdi + 1]            ; both without their quotes
+    lea     r11, [r15 + r11 - 1]
     mov     rsi, [rsp + 8]
-    call    mem_eq
-    test    eax, eax
-    jz      .pn
+    mov     r10, [rsp + 16]
+    lea     r10, [rsi + r10 - 1]
+    inc     rsi
+    call    name_eq
+    jne     .pn
     bts     r14, r13
     mov     ebp, [rbx + rbp + D_NEXT]
     jmp     .n
@@ -8087,7 +8676,7 @@ cs_typed:
     mov     rdx, [rsp + 24]
     jmp     fail_path
 .s6:
-    mov     edi, 24
+    mov     edi, S_SZ
     call    node_alloc
     mov     byte [rbx + rax + N_KIND], K_STR
     mov     byte [rbx + rax + N_CLS], C_STR
@@ -8220,7 +8809,7 @@ rx_from_json:
     mov     ecx, [rbx + H_USED]
     add     ecx, 7
     and     ecx, -8
-    add     ecx, X_SZ + 64                  ; past the node rx_compile will take
+    add     ecx, RX_PAST                    ; past the node rx_compile will take
     lea     r8d, [rcx + rdx]
     mov     r9d, [rbx + H_DTOP]
     sub     r9d, 256
@@ -8988,9 +9577,9 @@ rx_escchar:
     jmp     rx_bad
 .r: ret
 
-; rx_class(rdi = i after '[') -> rdi, rsi = class bits, edx = 1 negated, r8
-; = position after ']'
-; rbp = i, r15 = flags (1 negated, 2 first); [rsp]: bits (2 qwords), low character
+; rx_class(rdi = i after '[') -> rdi, rsi = class bits, edx = 1: and those that
+; aren't ASCII, r8 = position after ']'
+; rbp = i, r15 = flags (1 negated, 2 first, 4 not ASCII); [rsp]: bits (2 qwords), low character
 rx_class:
     push    rbp
     push    r15
@@ -9017,7 +9606,7 @@ rx_class:
     inc     rbp
     jmp     .end
 .nf:
-    and     r15d, 1                         ; no longer the first
+    and     r15d, ~2                        ; no longer the first
     cmp     eax, '\'
     jne     .plain
     lea     rcx, [rbp + 1]
@@ -9031,6 +9620,8 @@ rx_class:
     jz      .ec
     or      [rsp], rdi
     or      [rsp + 8], rsi
+    shl     edx, 2
+    or      r15d, edx
     add     rbp, 2
     jmp     .l
 .ec:
@@ -9101,10 +9692,12 @@ rx_class:
     mov     rdi, [rsp]
     mov     rsi, [rsp + 8]
     mov     edx, r15d
-    and     edx, 1
+    shr     edx, 2
+    test    r15d, 1
     jz      .r
     not     rdi
     not     rsi
+    xor     edx, 1
 .r: mov     r8, rbp
     add     rsp, 40
     pop     r15
@@ -9142,12 +9735,12 @@ s_k_min:        db 'minimum'
 s_k_max:        db 'maximum'
 s_k_xmin:       db 'exclusiveMinimum'
 s_k_xmax:       db 'exclusiveMaximum'
-s_p_defs:       db '#/$defs/'
-s_p_defn:       db '#/definitions/'
+s_p_defs:       db '/$defs/', 0
+s_p_defn:       db '/definitions/', 0
 
 s_e_json:       db 'schema is not valid JSON', 0
 s_e_deep:       db 'schema nested too deeply', 0
-s_e_size:       db 'schema too large (at most 16384 bytes)', 0
+s_e_size:       db 'schema too large (at most 131072 bytes)', 0
 s_e_big:        db 'schema too large', 0
 s_e_steps:      db 'schema too complex', 0
 s_e_prog:       db 'tools: not a program', 0
@@ -9175,6 +9768,16 @@ s_words:                                                ; W_*: Qwen3.5's and tho
     WORD24  0
     db      0, 0, 0, 0, 0, ':,{}[]', 0
     times 3 * W_SZ - ($ - s_words) db 0
+    WORD24  '<', QUOTE, ' parameter name="'     ; DeepSeek V4.1's
+    WORD24  '</', QUOTE, ' parameter>'
+    WORD24  '</', QUOTE, ' invoke>'
+    db      18, 13, 10, '" ', '"', 0
+    times 4 * W_SZ - ($ - s_words) db 0
+s_x_kind:       db 'string="'
+s_x_true:       db 'true">'
+s_x_false:      db 'false">'
+s_tagtok:       db 0xEF, 0xBD, 0x9C, 'DSML', 0xEF, 0xBD, 0x9C       ; (its bars are wide: U+FF5C)
+.end:
 s_quote:        db QUOTE
 s_quotetok:     db '<|"|>'
 s_x_empty:      db '{}'
@@ -9222,6 +9825,7 @@ sort_gaps:      dw 701, 301, 132, 57, 23, 10, 4, 1, 0
 s_e_enumnone:   db 'no value of "%" is allowed by the keywords beside it', 0
 s_e_enumodd:    db 'a value of "%"', " can't be checked against the keywords beside it", 0
 s_e_twice:      db '"properties" has the name % twice', 0
+s_e_dup:        db '% comes twice', 0
 s_k_addp:       db 'additionalProperties'
 s_escf:         db '""\\//b', 8, 'f', 12, 'n', 10, 'r', 13, 't', 9, 0, 0  ; an escape's letter, and what it is
 limit_kws:      db KW_REQ, KW_ADDP, KW_MINI, KW_MAXI, KW_MINL, KW_MAXL, KW_PAT, KW_FMT, KW_MIN, KW_MAX, KW_XMIN, KW_XMAX, KW_UNIQ, KW_N
@@ -9308,3 +9912,4 @@ fmt_table:
 section .bss
 alignb 16
 g_v:    resb    G_SZ
+%endif                                  ; STRUCTURED

@@ -3,12 +3,11 @@ package imagebuild
 import (
 	"bytes"
 	"encoding/binary"
+	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 	"unicode"
 )
 
@@ -38,14 +37,45 @@ func ggufFile(kv [][3]any, tensors func(*bytes.Buffer) uint64) []byte {
 
 func noTensors(*bytes.Buffer) uint64 { return 0 }
 
-// A chat template is a program out of the model file: one that does not end, or writes
-// without end, is refused in a line.
-func TestHostileTemplates(t *testing.T) {
-	if exec.Command("python3", "-c", "import jinja2").Run() != nil {
-		t.Skip("no jinja2")
+// A model's second file is looked at as the first one is: its header by the gate, whoever wrote it, and the table has to be in it.
+func TestSecondFile(t *testing.T) {
+	table := func(name string, rows, at uint64) []byte {
+		return ggufFile([][3]any{{"general.alignment", 4, uint32(16)}}, func(b *bytes.Buffer) uint64 {
+			binary.Write(b, binary.LittleEndian, uint64(len(name)))
+			b.WriteString(name)
+			binary.Write(b, binary.LittleEndian, uint32(2))
+			binary.Write(b, binary.LittleEndian, [2]uint64{4, rows})
+			binary.Write(b, binary.LittleEndian, uint32(0))
+			binary.Write(b, binary.LittleEndian, at)
+			return 1
+		})
 	}
-	templateSeconds = 2
-	defer func() { templateSeconds = 30 }()
+	const name = "per_layer_token_embd.weight"
+	for what, x := range map[string]struct {
+		file []byte
+		want string
+	}{
+		"a table":                {table(name, 1, 0), ""},
+		"another tensor":         {table("token_embd.weight", 1, 0), "has no " + name},
+		"rows behind the end":    {table(name, 1<<40, 0), "tensor " + name + ": its data lies outside the file"},
+		"a place that isn't one": {table(name, 1, 8), "tensor " + name + ": its data does not begin at a multiple of 16 bytes"},
+		"no GGUF file":           {[]byte("a table of rows"), "not a GGUF file"},
+		"cut in its header":      {table(name, 1, 0)[:60], "the file ends in the middle of its header"},
+	} {
+		path := filepath.Join(t.TempDir(), "table.gguf")
+		if err := os.WriteFile(path, x.file, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := CheckTable(path); (err == nil) != (x.want == "") || err != nil && !strings.Contains(err.Error(), x.want) {
+			t.Errorf("%s: %v, want %q", what, err, x.want)
+		}
+	}
+}
+
+// A chat template is a program out of the model file: one that doesn't end, writes without end or asks for the process is
+// refused in a line.  How soon is counted in steps (chatform.TestFindEnds), not by a clock.
+func TestHostileTemplates(t *testing.T) {
+	g := &GGUF{}
 	for what, tpl := range map[string]string{
 		"loops":     "{% for a in range(99999) %}{% for b in range(99999) %}{% endfor %}{% endfor %}",
 		"writes":    "{% for a in range(99999) %}{{ 'x' * 99999 }}{% endfor %}",
@@ -55,21 +85,12 @@ func TestHostileTemplates(t *testing.T) {
 		"terminal":  "\x1b[2J{% if %}",
 		"not UTF-8": "\xff\xfe",
 	} {
-		start := time.Now()
-		d, err := renderTemplate([]byte(tpl), knownTemplates("qwen3"))
-		if time.Since(start) > 60*time.Second {
-			t.Errorf("%s: %s", what, time.Since(start))
-		}
-		if err == nil {
-			for _, x := range d.Differences {
-				if x == nil {
-					t.Errorf("%s: the same as a known one", what)
-				} else if strings.Contains(*x, "subprocess") {
-					t.Errorf("%s: %s", what, *x)
-				}
-			}
-		} else if err.Error() == "" {
-			t.Errorf("%s: refused without a word", what)
+		said := ""
+		g.kv = map[string]value{"tokenizer.chat_template": {v: []byte(tpl), kind: 8}}
+		r := &Report{Arch: "qwen3"}
+		_, _, err := g.checkTemplate(r, CheckOptions{}, "qwen3", func(f string, a ...any) { said += fmt.Sprintf(f, a...) }, func(string, ...any) {})
+		if err != nil || !strings.Contains(said, "none of the prompts that TIE has") || r.Fixed != nil {
+			t.Errorf("%s: %v %q", what, err, said)
 		}
 	}
 }

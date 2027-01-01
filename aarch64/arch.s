@@ -57,6 +57,22 @@
         add     \reg, \reg, :lo12:\sym
 .endm
 
+// tpl_eom(x0 = the token that ends an answer) -> x0: the one that ends a message, in every engine and backend. It is the same one, but
+// for gpt-oss (<|end|>) and Inkling 2 (<|end_message|>), whose template says it: the first token behind a user's text. No client's
+// text becomes one of them. Leaf; clobbers x9, x10
+        .global tpl_eom
+        .type tpl_eom, %function
+tpl_eom:
+        ADDR    x9, g_tok_tpl
+        ldr     x10, [x9]
+        cmp     x10, #TPL_OSS
+        ccmp    x10, #TPL_INK, #4, ne
+        b.ne    1f
+        ADDR    x9, g_tpl_seq
+        ldr     x0, [x9, #(2 * TPL_ITEMS * 16 + 8)]
+1:      ret
+        .size tpl_eom, . - tpl_eom
+
 // ----------------------------------------------------------------------------
 // void arch_qk(float *q, float *k, float *v, const entry *lt, const float *cos,
 //              const float *sin)
@@ -414,6 +430,17 @@ arch_logits:
 .Ls\@:  .ascii  "\text"
 .Le\@:
 .endm
+// a special token, a text that are there with thinking on alone (kinds 4 and 5)
+.macro  TSY text
+        .byte   'Y', .Le\@ - .Ls\@
+.Ls\@:  .ascii  "\text"
+.Le\@:
+.endm
+.macro  TTZ text
+        .byte   'Z', .Le\@ - .Ls\@
+.Ls\@:  .ascii  "\text"
+.Le\@:
+.endm
 .macro  TX text
         .byte   .Le\@ - .Ls\@
 .Ls\@:  .ascii  "\text"
@@ -484,6 +511,34 @@ arch_tpls:
         // generation prompt (the model names its messages); the reply ends at
         // <|content_model_end_sampling|> (<|end_message|> ends a message)
         .quad   ti_start, ti_pre, ti_suf, ti_close, ti_more, ti_end, ti_end
+        // 23 Granite 3.0: the turns of 15
+        .quad   tq_none, tg_pre, tg4_suf, tg4_close, tq_none, tg_eot, tg_eot
+        // 24 (TPL_Q3N) Qwen3 without thoughts (Instruct-2507): ChatML, no think block
+        .quad   tq_none, tq_pre, tq_suf, tq_close, tq_none, tq_imend, tq_eot
+        // 25 Phi-4: <|im_start|>role<|im_sep|>content<|im_end|>, no newlines
+        .quad   tq_none, tp4_pre, tp4_suf, tp4_close, tq_none, tq_imend, tq_eot
+        // 26 (TPL_DS) DeepSeek V4.1: the reply opened by <think>, or by </think> with thinking off, and with
+        // thinking on a conversation starts with the reasoning effort (tok_tpl_chat). </think> is the
+        // id after <think>
+        .quad   tr_start, tr_pre, td_suf, tr_close, td_more, tr_eos, tr_eos
+        .if     . - arch_tpls != TPL_LAST * (TPL_SEQS + 2) * 8
+        .error  "TPL_LAST"
+        .endif
+
+tp4_pre:
+        TS      "<|im_start|>"
+        TT      "user"
+        TS      "<|im_sep|>"
+        .byte   0
+tp4_suf:
+        TS      "<|im_end|>"
+        TS      "<|im_start|>"
+        TT      "assistant"
+        TS      "<|im_sep|>"
+        .byte   0
+tp4_close:
+        TS      "<|im_end|>"
+        .byte   0
 
         // (each text ends where the word split does: the pieces give the ids of the whole)
 tmg_start:
@@ -575,6 +630,15 @@ tr_suft:
         TS      "<｜Assistant｜>"
         TS      "<think>"
         TT      "\n"
+        .byte   0
+td_suf:
+        TS      "<｜Assistant｜>"
+        TS      "<think>"
+        .byte   0
+td_more:
+        TS      "<｜System｜>"
+        TT      "Reasoning Effort: 75 (range 1-100, the higher the value, the more thorough the reasoning)\n\n"
+        TS      "</think>"
         .byte   0
 tr_close:
         TS      "<｜end▁of▁sentence｜>"
@@ -712,8 +776,14 @@ tp_more:
 tp_end: TX      "<|end|>"
 tp_eot: TX      "<|endoftext|>"
 
-tgm_start:
-        TS      "<bos>"
+tgm_start:                                      // with thinking on a system message says so, and the reply
+        TS      "<bos>"                         // is not opened (tok_tpl_chat)
+        TSY     "<|turn>"
+        TTZ     "system\n"
+        TSY     "<|think|>"
+        TTZ     "\n"
+        TSY     "<turn|>"
+        TTZ     "\n"
         .byte   0
 tgm_pre:
         TS      "<|turn>"
@@ -792,11 +862,16 @@ tho_call: TX    "<|call|>"
 
         .data
         .balign 8
+        .global g_tpl_think
+g_tpl_think:    .skip   8                       // tok_tpl_items: 1: with the items of kinds 4 and 5
 g_tpl_force:                                    // tok_tpl_chat: -1: a conversation starts at
         .quad   -1                              // position 0; 0 / 1: the caller says (worker)
 
         .bss
         .balign 8
+        .global g_lr_orig, g_lr_long
+g_lr_orig:      .skip   8                       // LongRoPE (longrope.inc): the original context where the file has both sets of factors, else 0
+g_lr_long:      .skip   8                       // f32 [rot / 2]: the long factors
 g_tok_tpl:                                      // the kind (1..10, arch_tpls) of the file's template
                                                 // in g_tpl_seq; 0: none (Qwen3, Qwen3.5)
         .skip   8

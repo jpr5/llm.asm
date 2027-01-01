@@ -20,7 +20,8 @@ scripts/arch_ref.py:
 
   ready   the worker's READY frame: kind 10, the ids of <|user|> <|end|>
           <|assistant|> <|system|>, the end-of-turn ids (<|end|>,
-          <|endoftext|>), the context (256: the original one)
+          <|endoftext|>), the context asked for
+  longrope.py: which of LongRoPE's factors a text has, also as it grows, in slots, with kept prompts and in SCORE
   logits  --tokens of a 24-token prompt: --dump-logits against the numpy
           forward pass with activations rounded to Q8_0 and, for a binary
           whose NAME starts with "fast", K and V rows rounded to float16 as
@@ -65,10 +66,13 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "..", "scripts"))
 sys.path.insert(0, HERE)
+sys.path.insert(0, os.path.join(HERE, "..", "..", "tests", "gate"))
 import arch_ref  # noqa: E402
 import gguf_to_asmbin as ga  # noqa: E402
-from gen_gguf import (ARR, BOOL, F32, I32, STR, T_F32, T_Q4_K, T_Q6_K, T_Q8_0, U32,  # noqa: E402
-                      b2u, kv, q4k_tensor, q6k_tensor, q8_tensor, s)
+import longrope  # noqa: E402
+import refusal  # noqa: E402
+from gen_gguf import (ARR, BOOL, F32, I32, STR, T_F32, T_Q4_K, T_Q5_K, T_Q6_K, T_Q8_0, U32,  # noqa: E402
+                      b2u, kv, q4k_tensor, q5k_tensor, q6k_tensor, q8_tensor, s)
 from worker_test import T_DONE, T_GENERATE, T_LOGPROBS, T_READY, T_TOKEN, generate_payload, seg_tokens  # noqa: E402
 
 # Phi-4-mini-instruct's tokenizer.chat_template
@@ -77,6 +81,9 @@ TEMPLATE = (b"{% for message in messages %}{% if message['role'] == 'system' and
             b"'<|tool|>' + message['tools'] + '<|/tool|>' + '<|end|>' }}{% else %}{{ '<|' + message['role'] + "
             b"'|>' + message['content'] + '<|end|>' }}{% endif %}{% endfor %}{% if add_generation_prompt %}"
             b"{{ '<|assistant|>' }}{% else %}{{ eos_token }}{% endif %}")
+with open(os.path.join(HERE, "phi4_chat_template.jinja"), "rb") as _f:       # Phi-4's (14B): another form, the same architecture
+    TEMPLATE4 = _f.read()
+SPECIALS4 = [b"<|endoftext|>", b"<|im_start|>", b"<|im_end|>", b"<|im_sep|>"]
 SPECIALS = [b"<|endoftext|>", b"<|endofprompt|>", b"<|assistant|>", b"<|end|>", b"<|user|>", b"<|system|>",
             b"<|tool|>", b"<|/tool|>"]
 VOCAB = 1024
@@ -106,7 +113,7 @@ POOL = (list("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789    
 
 
 # ---------------------------------------------------------------- files
-def vocabulary(rng):
+def vocabulary(rng, specials=SPECIALS):
     """tokens, types, merges: the 256 bytes at their values, merges of common characters from 256 on,
     Phi-4-mini's special tokens (CONTROL) from 1000 on, UNUSED entries for the rest."""
     enc = b2u()
@@ -118,7 +125,7 @@ def vocabulary(rng):
         tokens[i], types[i], raw[i] = (b"".join(enc[c] for c in text) if t == 1 else text), t, text
     for b in range(256):
         put(b, bytes([b]))
-    for i, sp in enumerate(SPECIALS):
+    for i, sp in enumerate(specials):
         put(SPECIAL_AT + i, sp, 3)
     merges, seen, nxt = [], {tokens[i] for i in raw}, 256
     pool = list(b" etaoinshrdlucmfwypvbgkTWAHI,.?\n")
@@ -144,7 +151,9 @@ def real_vocabulary(path):
 
 def build(rng, shape=(128, 160, 2, 2, 1, 64), rot=48, ctx=8192, orig=256, factors=True, attn_factor=True,
           vocab=None, template=TEMPLATE, eos=SPECIAL_AT, mtypes=None, untied=False, arch=b"phi3", pre=b"gpt-4o",
-          drop_key=None, extra_keys=(), key_as_string=None, split_qkv=False, up_rows=2, rope_freqs=False):
+          drop_key=None, extra_keys=(), key_as_string=None, split_qkv=False, up_rows=2, rope_freqs=False, only=None, room=0, window=262144):
+    """only: "long": the long factors stand in the short ones' place and the original context is the whole one; "short": no long ones,
+    and the original context room tokens later, for what is written behind a text of so many"""
     dim, hidden, layers, heads, kv_heads, hd = shape
     tokens, types, merges = vocab or vocabulary(rng)
     nv = len(tokens)
@@ -154,11 +163,11 @@ def build(rng, shape=(128, 160, 2, 2, 1, 64), rot=48, ctx=8192, orig=256, factor
             (p + "feed_forward_length", U32, hidden), (p + "block_count", U32, layers),
             (p + "attention.head_count", U32, heads), (p + "attention.head_count_kv", U32, kv_heads),
             (p + "attention.layer_norm_rms_epsilon", F32, 1e-5), (p + "rope.freq_base", F32, 10000.0),
-            (p + "attention.sliding_window", U32, 262144)]
+            (p + "attention.sliding_window", U32, window)]
     if rot is not None:
         keys.append((p + "rope.dimension_count", U32, rot))
     if orig is not None:
-        keys.append((p + "rope.scaling.original_context_length", U32, orig))
+        keys.append((p + "rope.scaling.original_context_length", U32, ctx if only == "long" else orig + room))
     if attn_factor:
         f = math.sqrt(1 + math.log(ctx / orig) / math.log(orig))
         keys.append((p + "rope.scaling.attn_factor", F32, f))
@@ -174,8 +183,8 @@ def build(rng, shape=(128, 160, 2, 2, 1, 64), rot=48, ctx=8192, orig=256, factor
     half = (rot or hd) // 2
     tens = [("output_norm.weight", T_F32, [dim], None), ("token_embd.weight", T_Q8_0, [dim, nv], None)]
     if factors:
-        tens += [("rope_factors_long.weight", T_F32, [half], rng.uniform(4.0, 40.0, half)),
-                 ("rope_factors_short.weight", T_F32, [half], rng.uniform(1.0, 3.0, half))]
+        long, short = rng.uniform(4.0, 40.0, half), rng.uniform(1.0, 3.0, half)
+        tens += [("rope_factors_long.weight", T_F32, [half], long)] * (only != "short") + [("rope_factors_short.weight", T_F32, [half], long if only == "long" else short)]
     if rope_freqs:
         tens.append(("rope_freqs.weight", T_F32, [half], None))
     if untied:
@@ -190,7 +199,7 @@ def build(rng, shape=(128, 160, 2, 2, 1, 64), rot=48, ctx=8192, orig=256, factor
                      (b + "attn_v.weight", T_Q8_0, [dim, kvd], None)]
         else:
             tens.append((b + "attn_qkv.weight", T_Q8_0, [dim, q + 2 * kvd], None))
-    make = {T_Q8_0: q8_tensor, T_Q4_K: q4k_tensor, T_Q6_K: q6k_tensor}
+    make = {T_Q8_0: q8_tensor, T_Q4_K: q4k_tensor, T_Q5_K: q5k_tensor, T_Q6_K: q6k_tensor}
     data, infos = bytearray(), b""
     for name, t, dims, vals in tens:
         data += b"\0" * (-len(data) % 32)
@@ -219,8 +228,7 @@ REFUSE = {
                            "which is not supported"),
     "bad-phi3-scale.gguf": (dict(extra_keys=[("phi3.rope.scaling.type", STR, b"yarn")]),
                             E + "file asks for RoPE scaling (rope.scaling.type), which is not supported"),
-    "bad-phi3-keytype.gguf": (dict(key_as_string="phi3.rope.dimension_count"),
-                              E + "metadata key phi3.rope.dimension_count is missing or has an unexpected type"),
+    "bad-phi3-keytype.gguf": (dict(key_as_string="phi3.rope.dimension_count"), "gate:KEYTYPE"),
     "bad-phi3-nokey.gguf": (dict(drop_key="phi3.embedding_length"),
                             E + "metadata key phi3.embedding_length is missing or has an unexpected type"),
     "bad-phi3-prefix.gguf": (dict(extra_keys=[("llama.block_count", U32, 2)]),
@@ -235,9 +243,11 @@ REFUSE = {
                           "(it has llama-bpe, qwen2, deepseek-r1-qwen, smollm, refact, gpt-4o, inkling2)"),
     "bad-phi3-template.gguf": (dict(template=b"{% for m in messages %}{{ m['content'] }}{% endfor %}"),
                                "error: the chat template in the GGUF file is none the engine knows "
-                               "(Llama 3, ChatML, DeepSeek-R1, Mistral, Granite, Phi-4-mini, gpt-oss, Muse Glimmer, Inkling 2)"),
+                               "(Llama 3, ChatML, DeepSeek-R1, Mistral, Granite, Phi-4-mini, gpt-oss, Muse Glimmer, Inkling 2): its form, if TIE has it, is --chat-form N (docs/USAGE.md)"),
     "bad-phi2.gguf": (dict(arch=b"phi2"),
-                      "error: not a Qwen3 or Qwen3.5 GGUF file (general.architecture is not qwen3 or qwen35)"),
+                      "error: this engine does not run models of the architecture that the GGUF file names: phi2"),
+    "bad-phi2-long.gguf": (dict(arch=b"phi2", extra_keys=[("general.note%d" % i, STR, b"x" * (1 << 20)) for i in range(9)]),    # more keys than are read at once
+                           "error: this engine does not run models of the architecture that the GGUF file names: phi2"),
 }
 
 
@@ -374,23 +384,42 @@ def main():
     except ImportError:
         have_jinja = False
 
-    files = [("synth-phi3.gguf", dict(), 256),
+    files = [("synth-phi3.gguf", dict(), 1024),
+             ("synth-phi3-long.gguf", dict(only="long"), 1024),
              ("synth-phi3-k.gguf", dict(shape=(256, 512, 2, 4, 2, 64), rot=None, orig=None, factors=False,
                                         attn_factor=False, untied=True,
                                         mtypes={"attn_qkv.weight": T_Q4_K, "ffn_up.weight": T_Q4_K,
                                                 "attn_output.weight": T_Q4_K, "ffn_down.weight": T_Q6_K}),
               1024)]
+    # Phi-4: its template, its pre-tokenizer (dbrx), kind 25, and the window of 0 that its files state: it has none
+    path = os.path.join(a.out, "synth-phi4.gguf")
+    open(path, "wb").write(build(np.random.default_rng(a.seed), rot=None, orig=None, factors=False, attn_factor=False, pre=b"dbrx", template=TEMPLATE4, window=0,
+                                 vocab=vocabulary(np.random.default_rng(a.seed), SPECIALS4)))
+    g = ga.GGUF(path)
+    tok = arch_ref.Tokenizer(g)
+    for bname, bpath in bins:
+        eng = runner + [*shlex.split(bpath), "-m", path, "-t", "2"]
+        hdr, pl = ready(eng)
+        w = struct.unpack("<%dI" % (len(pl) // 4), pl) if len(pl) % 4 == 0 else ()
+        want = [tok.id[t] for t in ("<|im_start|>", "<|im_sep|>", "<|im_end|>")] + [0, 0, 0]
+        ok = len(pl) == 64 and w[9] == 25 and list(w[10:16]) == want and list(w[5:7]) == [tok.id["<|im_end|>"], tok.id["<|endoftext|>"]]
+        report(ok, "synth-phi4.gguf %s ready: %s" % (bname, "kind 25" if ok else "payload %r" % (w,)))
+        if have_jinja:
+            rc, out, err = run(eng + ["-p", CHAT, "-n", "1", "--print-tokens"])
+            got, want = ids_of(err, b"PROMPT_TOKENS:"), tok.encode(arch_ref.chat_prompt(g, CHAT))
+            report(rc == 0 and got == want, "synth-phi4.gguf %s chat%s" % (bname, "" if got == want else ": engine %s, reference %s" % (got, want)))
     for name, kw, ctx in files:
         path = os.path.join(a.out, name)
         open(path, "wb").write(build(np.random.default_rng(a.seed), **kw))
         g = ga.GGUF(path)
+        g.own_factor = kw.get("only") == "long"
         tok = arch_ref.Tokenizer(g)
         rng = np.random.default_rng(a.seed + 1)
         prompt = [int(t) for t in rng.integers(0, 900, 24)]
         refs_by_kv = {}
         for bname, bpath in bins:
             kv16 = bname.startswith("fast")         # --fast stores K and V rows in 16 bits by default
-            eng = runner + [bpath, "-m", path, "-t", "2"]
+            eng = runner + [*shlex.split(bpath), "-m", path, "-t", "2"]
             hdr, pl = ready(eng)
             want = [tok.id[t] for t in ("<|user|>", "<|end|>", "<|assistant|>", "<|system|>")] + [0, 0]
             w = struct.unpack("<%dI" % (len(pl) // 4), pl) if len(pl) % 4 == 0 else ()
@@ -454,7 +483,7 @@ def main():
                             why.append("slot %d ids %s, CLI %s" % (slot, ids, gen))
                             continue
                         for j, (lp, top) in enumerate(lps):
-                            worst = max(worst, abs(lp - refs[j][gen[j]]))
+                            worst = float(np.maximum(worst, abs(lp - refs[j][gen[j]])))
                             if not top or top[0] != gen[j]:
                                 why.append("slot %d token %d top %s" % (slot, j, top))
                     report(not why and worst <= 0.05, "%s %s slots (%s): both requests the CLI's tokens, logprobs "
@@ -473,13 +502,19 @@ def main():
             elif not have_jinja:
                 print("SKIP  %s %s chat: no jinja2 package to render the template" % (name, bname))
 
+    # LongRoPE's two sets of factors: longrope.py
+    paths = longrope.files(a.out, a.seed)
+    longrope.check(report, runner, [(" ".join([n] + m), os.path.abspath(p) if os.path.exists(p) else p, more + m) for n, (p, *more) in ((n, shlex.split(b)) for n, b in bins)
+                                    for m in ([["--exact"], ["--fast"]] if n in ("x86", "dual") else [[]])], paths, a.seed)
+
     for f, (kw, line) in sorted(REFUSE.items()):
         path = os.path.join(a.out, f)
         open(path, "wb").write(build(np.random.default_rng(a.seed), **kw))
         for bname, bpath in bins:
-            rc, out, err = run(runner + [bpath, "-m", path, "-p", "hello", "-n", "2"])
+            rc, out, err = run(runner + [*shlex.split(bpath), "-m", path, "-p", "hello", "-n", "2"])
             # the x86 engine reads no SentencePiece file: its template list has no Mistral
-            ok = err in (line.encode() + b"\n", line.replace("Mistral, ", "").encode() + b"\n")
+            said = err.decode(errors="replace")
+            ok = said[-1:] == "\n" and (refusal.is_(said[:-1], line) or said[:-1] == line.replace("Mistral, ", ""))
             report(rc == 2 and out == b"" and ok,
                    "%s %s: exit 2, %r%s" % (f, bname, line, "" if ok else " (rc %d, %r)" % (rc, err)))
 
@@ -512,7 +547,7 @@ def main():
             report(not bad, "synth-phi3-v.gguf reference tokenizer against tokenizers on %d texts%s"
                    % (len(texts), "" if not bad else ": differ on %r" % bad[:3]))
         for bname, bpath in bins:
-            eng = runner + [bpath, "-m", path, "-t", "2"]
+            eng = runner + [*shlex.split(bpath), "-m", path, "-t", "2"]
             hdr, pl = ready(eng)
             want = [tok.id[t] for t in ("<|user|>", "<|end|>", "<|assistant|>", "<|system|>")] + [0, 0]
             w = struct.unpack("<%dI" % (len(pl) // 4), pl) if len(pl) == 64 else ()

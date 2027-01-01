@@ -10,7 +10,11 @@ import (
 	"math/big"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+
+	"llm-asm/server/internal/chatform"
+	"llm-asm/server/internal/rules"
 )
 
 // Report is what Check found out about a file.
@@ -21,12 +25,12 @@ type Report struct {
 	Layers int64
 	Notes  []string
 	JSON   *Object // the report as tie prints it (check --json) and BUILD.JSON has it
-	// Fixed is the known chat template that has to take the place of the file's own.
+	// Fixed is the file's chat template with a line before it that says its form, where the engine needs that.
 	Fixed []byte
 }
 
-// CheckOptions: TemplateAs is the family whose template the file gets on the user's
-// word; Raw adds what the bare-metal image needs.
+// CheckOptions: TemplateAs is the form of prompt that the model was made for, on the user's word (package chatform);
+// Raw adds what the bare-metal image needs.
 type CheckOptions struct {
 	TemplateAs string
 	Raw        bool
@@ -51,8 +55,15 @@ func (g *GGUF) check(o CheckOptions) (*Report, error) {
 	archValue := g.get("general.architecture")
 	ab, _ := archValue.([]byte)
 	arch := decode(ab)
+	var no []string
+	if w := g.what(); w != "" {
+		no = append(no, w)
+	}
 	if archBuild[arch] == "" {
-		return nil, refuse("general.architecture is %s: the engines read %s", repr(archValue), archNames())
+		no = append(no, printable(fmt.Sprintf("general.architecture is %s: the engines read %s", repr(archValue), archNames())))
+	}
+	if no != nil {
+		return nil, &Refused{no}
 	}
 	r := &Report{File: filepath.Base(g.Path), Arch: arch}
 	js := (&Object{}).Set("file", r.File).Set("bytes", g.Size).Set("architecture", arch).
@@ -89,8 +100,8 @@ func (g *GGUF) check(o CheckOptions) (*Report, error) {
 	}
 	r.Layers = nl
 	js.Set("layers", nl).Set("dim", dim).Set("hidden", ff).Set("heads", nh).Set("kv_heads", nkv).Set("head_dim", hd)
-	if nl > 255 {
-		problem("%d layers: at most 255", nl)
+	if nl > layersMost {
+		problem("%d layers: at most %d", nl, layersMost)
 	}
 	if dim%32 != 0 || ff%32 != 0 {
 		problem("dim %d and hidden dim %d must be multiples of 32", dim, ff)
@@ -105,8 +116,8 @@ func (g *GGUF) check(o CheckOptions) (*Report, error) {
 		name string
 		v    *big.Int
 	}{{"dim", big.NewInt(dim)}, {"hidden dim", big.NewInt(ff)}, {"query width", new(big.Int).Mul(big.NewInt(nh), big.NewInt(hd))}} {
-		if x.v.Cmp(big.NewInt(32768)) > 0 {
-			problem("%s %d: no matrix row may be longer than 32768 values", x.name, x.v)
+		if x.v.Cmp(big.NewInt(rowMost)) > 0 {
+			problem("%s %d: no matrix row may be longer than %d values", x.name, x.v, rowMost)
 		}
 	}
 
@@ -123,17 +134,22 @@ func (g *GGUF) check(o CheckOptions) (*Report, error) {
 			}
 			continue
 		}
-		if t.Type == "MXFP4" && arch == "gpt-oss" && mxfp4Names.MatchString(t.Name) ||
-			t.Type == "NVFP4" && arch == "inkling2_loop" && nvfp4Names.MatchString(t.Name) {
+		if t.Name == tableName && tabled[arch] {
+			if !slices.Contains(tableTypes, t.Type) {
+				problem("the table of n-gram rows has type %s, which is not supported (%s)", t.Type, strings.Join(tableTypes, ", "))
+			}
 			continue
 		}
 		if !slices.Contains(matrixTypes, t.Type) {
 			problem("tensor %s has type %s, which is not supported (Q8_0, Q4_K, and Q6_K, Q5_K, Q3_K, Q2_K, "+
-				"Q4_0, Q5_0, Q5_1, IQ4_NL, IQ4_XS, IQ3_S, F16, BF16, F32, which become Q8_0 at load; MXFP4 for gpt-oss experts and NVFP4 for Inkling 2's only)",
+				"Q4_0, Q4_1, Q5_0, Q5_1, the IQ types, MXFP4, NVFP4, Q1_0, Q2_0, F16, BF16, F32, which become Q8_0 at load)",
 				t.Name, t.Type)
-		} else if slices.Contains(kTypes, t.Type) && t.Dims[0]%256 != 0 {
-			problem("tensor %s has type %s on rows of %d weights (a multiple of 256 needed)", t.Name, t.Type, t.Dims[0])
+		} else if n := blockWeights(t.Type); t.Dims[0]%n != 0 {
+			problem("tensor %s has type %s on rows of %d weights (a multiple of %d needed)", t.Name, t.Type, t.Dims[0], n)
 		}
+	}
+	if g.byName[tableName] == nil && arch == "deepseek41" {
+		problem("the table of n-gram rows (%s) isn't in this file: join the model's files (llama.cpp's llama-gguf-split --merge)", tableName)
 	}
 	types := &Object{}
 	for _, t := range slices.Sorted(slices.Values(seen)) {
@@ -166,8 +182,8 @@ func (g *GGUF) check(o CheckOptions) (*Report, error) {
 	if len(tokens) == 0 {
 		problem("no tokenizer.ggml.tokens")
 	}
-	if len(tokens) >= 1<<20 {
-		problem("%d tokens: the tokenizer tables hold fewer than 2^20", len(tokens))
+	if len(tokens) >= vocabMost {
+		problem("%d tokens: the tokenizer tables hold fewer than %d", len(tokens), vocabMost)
 	}
 	if emb := g.byName["token_embd.weight"]; emb != nil && len(tokens) > 0 {
 		n := uint64(len(tokens))
@@ -223,7 +239,7 @@ func (g *GGUF) check(o CheckOptions) (*Report, error) {
 		if name == "" {
 			name = fam
 		}
-		note("the bare-metal image renders this file's chat template itself: %s (kind %d, shared/chat_rules.inc)", name, kind)
+		note("the bare-metal image writes this file's prompts itself: %s (kind %d, shared/chat_rules.inc)", name, kind)
 	}
 	if o.Raw && g.Size >= fat32Max {
 		note("the file is %d bytes: on the bare-metal disk it goes in %d parts (FAT32 holds no file of 4 GiB)",
@@ -288,9 +304,12 @@ func (g *GGUF) tokens() ([][]byte, []int64, error) {
 	return tokens, kinds, nil
 }
 
+// checkTemplate runs the file's chat template on some conversations and says which of TIE's prompts it writes (package
+// chatform).  The engines don't run it, they know a family's by its hash or by words in it: where that gives another form, or
+// none, the file gets the form's number in a line before its template (chatform.Mark), and the images' engines go by that.
 func (g *GGUF) checkTemplate(r *Report, o CheckOptions, fam string, problem, note func(string, ...any)) (*Object, int, error) {
 	const key = "tokenizer.chat_template"
-	t := (&Object{}).Set("bytes", 0).Set("sha256", nil).Set("fnv1a64", nil).Set("action", "kept")
+	t := (&Object{}).Set("bytes", 0).Set("sha256", nil).Set("fnv1a64", nil).Set("action", "kept").Set("kind", 0)
 	tpl, isText := g.get(key).([]byte)
 	if g.has(key) && !isText {
 		return nil, 0, refuse("%s is no text", key)
@@ -300,104 +319,133 @@ func (g *GGUF) checkTemplate(r *Report, o CheckOptions, fam string, problem, not
 	if len(tpl) > 0 {
 		t.Set("bytes", len(tpl)).Set("sha256", sha).Set("fnv1a64", fmt.Sprintf("%016x", fnv1a64(tpl)))
 	}
-	if fam == "" {
-		if !isText {
-			problem("no tokenizer.chat_template: the engine refuses a file without one")
-			return t, 0, nil
+	if !isText {
+		problem("no tokenizer.chat_template: the engine refuses a file without one")
+		return t, 0, nil
+	}
+	bos := true
+	switch b := g.get("tokenizer.ggml.add_bos_token").(type) {
+	case bool:
+		bos = b
+	case int64:
+		bos = b != 0
+	}
+
+	engine := templateForm(r.Arch, fam, tpl, bos) // what the engine takes it for: 0 nothing, -1 a known one of Qwen's
+	set := func(f *chatform.Form) int {
+		kind := f.Number
+		if kind >= 32 { // (Qwen's own have no kind)
+			kind = 0
 		}
-		bos := true
-		switch b := g.get("tokenizer.ggml.add_bos_token").(type) {
-		case bool:
-			bos = b
-		case int64:
-			bos = b != 0
-		}
-		kind := templateKind(r.Arch, tpl, bos)
-		if kind < 0 {
-			problem("the chat template (%d bytes, sha256 %s...) is none the engine knows for %s: it refuses "+
-				"the file, with or without an OS (docs/build-your-own.md, Chat templates)", len(tpl), sha[:12], r.Arch)
-			return t, 0, nil
-		}
-		name := templatePrograms[kind]
-		if r.Arch == "qwen3next" {
-			name = "qwen3-next"
-		}
-		t.Set("kind", kind).Set("action", "kept (the engine recognises this family's template itself)")
-		if name != "" {
-			t.Set("known_as", name)
-		} else if o.Raw {
+		t.Set("kind", kind).Set("form", f.Number).Set("known_as", f.Name)
+		if o.Raw && templatePrograms[kind] == "" {
 			problem("chat template kind %d has no program in the bare-metal images (shared/chat_rules.inc): "+
 				"they would refuse every chat request", kind)
 		}
-		return t, kind, nil
+		return kind
 	}
-
-	defer func() { t.Set("kind", 0) }()
-	if !isText {
-		problem("no tokenizer.chat_template: the engine refuses a Qwen file without one")
-		return t, 0, nil
+	give := func(f *chatform.Form, action string) int {
+		r.Fixed = []byte(chatform.Mark(string(tpl), f.Number))
+		t.Set("action", action)
+		return set(f)
 	}
-	known, h := knownTemplates(fam), fnv1a64(tpl)
-	if slices.Contains(engineTemplates[fam], h) {
-		name := "(listed by hash)"
-		if i := slices.IndexFunc(known, func(k knownTemplate) bool { return k.hash == h }); i >= 0 {
-			name = known[i].file
+	forms := chatform.For(r.Arch)
+	form := func(is func(chatform.Form) bool) *chatform.Form {
+		if i := slices.IndexFunc(forms, is); i >= 0 {
+			return &forms[i]
 		}
-		t.Set("known_as", name)
-		return t, 0, nil
+		return nil
 	}
-	want := map[string]string{"qwen3": "qwen3_chat_template.jinja", "qwen35": "qwen35_chat_template.jinja"}[o.TemplateAs]
-	d, err := renderTemplate(tpl, known)
-	if err == errNoJinja && o.TemplateAs != "" {
-		// the user vouches for the format: the comparison would only have been recorded
-		d = &rendering{Differences: make([]*string, len(known))}
-		not := "not compared (no jinja2)"
-		for i := range known {
-			d.Differences[i] = &not
-		}
-	} else if err != nil {
-		return nil, 0, err
-	}
-	if i := slices.Index(d.Differences, nil); i >= 0 {
-		t.Set("action", "replaced-equivalent").Set("known_as", known[i].file).Set("renderings", d.Cases)
-		r.Fixed = known[i].text
-		note("chat template (%d bytes) is not a known one, but renders as %s in all %d test cases: "+
-			"it will be replaced by that text", len(tpl), known[i].file, d.Cases)
-		return t, 0, nil
-	}
-	if o.TemplateAs != "" {
-		if o.TemplateAs != fam {
-			problem("--template-as %s does not fit a %s file (family %s)", o.TemplateAs, r.Arch, fam)
+	if chatform.Marked(string(tpl)) > 0 && o.TemplateAs == "" {
+		f := form(func(f chatform.Form) bool { return f.Number == engine })
+		if f == nil {
+			problem("the line before the chat template says form %d, which a %s file can't have", engine, r.Arch)
 			return t, 0, nil
 		}
-		i := slices.IndexFunc(known, func(k knownTemplate) bool { return k.file == want })
-		t.Set("action", "replaced-approved").Set("known_as", want).Set("renderings", d.Cases).Set("first_difference", *d.Differences[i])
-		r.Fixed = known[i].text
-		note("chat template replaced by %s on your word (--template-as %s); first difference: %s", want, o.TemplateAs, *d.Differences[i])
+		t.Set("action", "kept, with its form")
+		return t, set(f), nil
+	}
+
+	m, err := chatform.Find(r.Arch, string(tpl), rules.Tools.Template.Text(string(tpl)))
+	why := ""
+	switch {
+	case err != nil:
+		why = "it can't be compared: " + err.Error()
+	case m.Difference != "":
+		why = m.Difference
+	}
+	t.Set("first_difference", nil)
+	if why != "" {
+		t.Set("first_difference", why)
+	}
+	if o.TemplateAs != "" {
+		f := form(func(f chatform.Form) bool { return formNamed(f, o.TemplateAs) })
+		if f == nil {
+			problem("--template-as %s does not fit a %s file (for it there are %s)", o.TemplateAs, r.Arch, formNames(forms))
+			return t, 0, nil
+		}
+		if why == "" && m.Form.Number != f.Number {
+			why = "the file's template writes " + m.Form.Name + "'s prompts"
+			t.Set("first_difference", why)
+		}
+		if why != "" {
+			note("chat template taken for %s's on your word (--template-as %s); %s", f.Name, o.TemplateAs, why)
+			return t, give(f, "form given, approved"), nil
+		}
+	}
+	if why != "" && engine == 0 {
+		problem("the chat template (%d bytes, sha256 %s...) writes none of the prompts that TIE has for %s files; %s. "+
+			"The engine does not run templates, it writes the prompt itself. If your model was trained on one of its forms, name that: "+
+			"--template-as NAME (%s); if not, TIE needs to learn the form (docs/build-your-own.md, Chat templates)", len(tpl), sha[:12], r.Arch, why, formNames(forms))
 		return t, 0, nil
 	}
-	order := make([]int, len(known))
-	for i := range order {
-		order[i] = i
-	}
-	slices.SortFunc(order, func(a, b int) int {
-		if known[a].hash < known[b].hash {
-			return -1
+	if why != "" { // a known family: its fine-tunes often only word the system message anew
+		note("the chat template writes another prompt than TIE will: %s", why)
+		f := form(func(f chatform.Form) bool { return f.Number == engine })
+		if engine < 0 {
+			f = form(func(f chatform.Form) bool { return f.Number >= 32 })
 		}
-		return 1
-	})
-	closest := *d.Differences[order[0]]
-	for _, i := range order {
-		if s := *d.Differences[i]; len([]rune(s)) < len([]rune(closest)) {
-			closest = s
+		if f == nil {
+			problem("template kind %d has no form for a %s file", engine, r.Arch)
+			return t, 0, nil
 		}
+		return t, set(f), nil
 	}
-	problem("the chat template (%d bytes, sha256 %s...) is none the engine knows, and it renders differently "+
-		"from each known %s template (closest: %s). The engine does not run templates: it renders its "+
-		"own built-in %s template. If your model was trained on that format, pass --template-as %s; "+
-		"if not, it needs a template the engine has (docs/build-your-own.md, Chat templates)",
-		len(tpl), sha[:12], fam, closest, fam, fam)
-	return t, 0, nil
+	if m.But != "" {
+		note("the chat template writes the same prompts as %s but for one thing: %s; TIE writes it as the maker does", m.Form.Name, m.But)
+	}
+	if m.Tools != "" {
+		note("the chat template writes requests with functions otherwise than TIE: %s", m.Tools)
+	}
+	if m.Think != "" {
+		note("the chat template writes requests with thinking on otherwise than TIE: %s", m.Think)
+	}
+	if engine == m.Form.Number || engine < 0 {
+		return t, set(m.Form), nil
+	}
+	note("the engine doesn't know this chat template (%d bytes) by its text, but it writes the same prompts as %s: the file gets a line that says so", len(tpl), m.Form.Name)
+	return t, give(m.Form, "form given, the same prompts"), nil
+}
+
+// formNamed: --template-as names the form, by its name or number, or as this option was once spelled.
+func formNamed(f chatform.Form, as string) bool {
+	return strings.EqualFold(f.Name, as) || strconv.Itoa(f.Number) == as || as == "qwen35" && f.Name == "Qwen3.5"
+}
+
+// CheckFormName: is there a form of this name?
+func CheckFormName(as string) error {
+	if as == "" || slices.ContainsFunc(chatform.Forms(), func(f chatform.Form) bool { return formNamed(f, as) }) {
+		return nil
+	}
+	return fmt.Errorf("--template-as %q is none of %s", as, formNames(chatform.Forms()))
+}
+
+func formNames(l []chatform.Form) string {
+	var names []string
+	for _, f := range l {
+		names = append(names, repr(f.Name))
+	}
+	return strings.Join(names, ", ")
 }
 
 func floorDiv(a, b int64) int64 {

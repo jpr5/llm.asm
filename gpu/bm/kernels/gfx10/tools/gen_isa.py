@@ -15,7 +15,7 @@ The opcodes below are gfx10's: OP maps each record's mnemonic to its gfx10
 opcode in that format (read off llvm-mc -mcpu=gfx1030 for every macro, and
 checked by isa_check.py against it for every instruction of every kernel and
 of tests/isa_selftest.inc).
-Run: python3 gpu/bm/kernels/gfx10/tools/gen_isa.py (writes isa_ops.inc).
+The builds and the tests run it (scripts/gpu/ops_gfx10.sh, tests/isarec10.py): isa_ops.inc is in no commit.
 """
 import os
 
@@ -466,13 +466,13 @@ for n, w in [("global_store_b8", 1), ("global_store_b16", 1), ("global_store_b32
              ("global_store_b96", 3), ("global_store_b128", 4), ("global_atomic_add_u32", 1)]:
     gstore(n, w)
 
-with open(OUT, "w") as f:
+with open(OUT + ".%d" % os.getpid(), "w") as f:
     f.write("; kernels/gfx10/isa_ops.inc - written by tools/gen_isa.py; do not edit.\n")
     f.write("; One macro per instruction (isa.inc explains the operands, records and hazards).\n")
     for m in macros:
         f.write(m + "\n")
 SELF = os.path.join(HERE, "..", "tests", "isa_selftest.inc")
-with open(SELF, "w") as f:
+with open(SELF + ".%d" % os.getpid(), "w") as f:
     f.write("; kernels/gfx10/tests/isa_selftest.inc - written by tools/gen_isa.py: every\n")
     f.write("; instruction macro at least once (tests/isa_check.py compares it with llvm-mc)\n")
     f.write("st_top:\n")
@@ -481,4 +481,6 @@ with open(SELF, "w") as f:
     f.write("    v_fmamk_f32 v(1), v(2), 0x3f000001, v(3)\n    v_fmaak_f32 v(1), s(2), v(3), 0x3f000001\n")
     f.write("    v_cndmask_b32 v(1), s(2), v(3)\n    v_add_co_ci_u32 v(1), k(0), v(2)\n    v_nop\n")
     f.write("    s_getreg_b32 s(4), HWREG_SHADER_CYCLES20\n    s_memrealtime s(4)\n")
+for p in OUT, SELF:                             # (whole at once: several builds can run side by side)
+    os.replace("%s.%d" % (p, os.getpid()), p)
 print("wrote %s: %d instructions" % (os.path.relpath(OUT), len(macros)))

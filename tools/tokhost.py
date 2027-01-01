@@ -16,7 +16,8 @@ can read or replace the stored logs. Run it on a trusted network only, and use
 
 DIR must not be writable by every user of this machine. The files in it are created
 readable by their owner only, and a name that is a link, or is not a plain file, is
-neither read nor written.
+neither read nor written. It holds at most 4,096 logs, finished or not, and 4 GiB: what would
+go past that isn't taken, so nobody can fill the disk. Delete old ones by hand.
 """
 import argparse, os, random, socket, stat, struct, sys, time
 
@@ -24,8 +25,10 @@ MAGIC = b"TKXF"
 GET, PUT, DATA, NONE, ACK = 1, 2, 3, 4, 5
 HDR = struct.Struct("<4sB3sIIII")  # magic, type, transfer id, key, offset, total, len
 MAX_BLOB = 64 << 20  # largest upload accepted
+MAX_NAMES, MAX_STORE = 4096, 4 << 30  # what all of them take together
 STALE = 300  # seconds after which an unfinished upload of another transfer is dropped
 done = {}  # key -> ids of the last uploads that completed, newest last (a repeated chunk is not stored again)
+taken = {}  # directory -> bytes in it, counted when an upload begins, and what was written since
 
 
 def open_blob(path, flags):
@@ -52,6 +55,13 @@ def check_store(directory):
     if st.st_mode & stat.S_IWOTH:
         return f"{directory} is writable by every user of this machine: give --dir a private one"
     return None
+
+
+def in_store(directory):
+    """How many logs there are, finished or not, and their bytes."""
+    with os.scandir(directory) as d:
+        sizes = [e.stat(follow_symlinks=False).st_size for e in d if ".tok" in e.name]
+    return len(sizes), sum(sizes)
 
 
 def drop_stale(directory, key):
@@ -114,6 +124,10 @@ def handle(pkt, directory, log=print):
             if off != 0:
                 return None
             drop_stale(directory, key)
+            names, taken[directory] = in_store(directory)
+            if names >= MAX_NAMES or taken[directory] + total > MAX_STORE:
+                log(f"PUT {key:08x} refused: the store is full ({names} logs, {taken[directory]} bytes)")
+                return None
             f = open_blob(part, os.O_RDWR | os.O_CREAT | os.O_EXCL)
         with f:
             have = os.fstat(f.fileno()).st_size
@@ -123,6 +137,12 @@ def handle(pkt, directory, log=print):
                 return reply(ACK, total) if f.read(n) == data else None
             if off > have:
                 return None  # a gap: stop-and-wait never skips ahead
+            if directory not in taken:
+                taken[directory] = in_store(directory)[1]
+            if taken[directory] + n > MAX_STORE:
+                log(f"PUT {key:08x} refused: the store is full")
+                return None
+            taken[directory] += n
             f.write(data)
         if off + n == total:
             os.replace(part, path)

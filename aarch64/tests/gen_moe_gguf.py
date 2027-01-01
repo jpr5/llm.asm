@@ -71,7 +71,7 @@ def build(rng, template, dim=256, layers=4, heads=4, kv_heads=2, head_dim=64, ro
     by_name: the tensors in the order of their names (Unsloth's files: ffn_up_exps lies between the shared expert's gate and up).
     q3m: a qwen3moe file (Qwen3-30B-A3B): Qwen3 attention in every layer (attn_q of q_dim rows, no
     gate; RoPE on the whole head), no shared expert, no ssm keys, the Qwen3 vocabulary.
-    mtp: that many MTP blocks after the layers (nextn_predict_layers), which the engines don't run."""
+    mtp: that many MTP blocks after the layers (nextn_predict_layers)."""
     P = "qwen3next." if nxt else "qwen3moe." if q3m else "qwen35moe."
     qv = nxt or q3m                                 # the Qwen3 vocabulary
     if q3m:
@@ -161,7 +161,8 @@ def build(rng, template, dim=256, layers=4, heads=4, kv_heads=2, head_dim=64, ro
         elif name.endswith("ssm_conv1d.weight"):
             data += rng.uniform(-0.6, 0.6, n).astype(np.float32).tobytes()
         elif name.endswith("ffn_gate_inp.weight"):
-            data += router_rows(rng, E, dim, int(name.split(".")[1])).tobytes()
+            w = router_rows(rng, E, dim, int(name.split(".")[1]))
+            data += (np.ascontiguousarray(w, "<f4").view(np.uint32) >> 16).astype("<u2").tobytes() if t == G.T_BF16 else w.tobytes()
         elif name.endswith("ffn_gate_inp_shexp.weight"):
             w = (rng.standard_normal(dim) * 2 / np.sqrt(dim)).astype(np.float32)
             data += (w.astype("<f2").tobytes() if t == G.T_F16 else
@@ -238,6 +239,9 @@ def main():
                              mtypes=dict({e: T_Q4_K for e in exps}, **{"ffn_down_exps.weight": T_Q6_K,
                                                                       "ssm_in.weight": T_Q4_K}), **nx))
     files["good"].append(put("synth-n3-wide.gguf", E=320, used=10, ab=T_Q4_K, shg=G.T_F16, **nx))
+    # what READY says of the template (server/protocol.go): Qwen3-Coder-Next's calls are others
+    put("synth-n4-coder.gguf", shg=G.T_F16, **dict(nx, template=open(os.path.join(HERE, "qwen3codernext_chat_template.jinja"), "rb").read()))
+    files["ready"] = {"synth-n1.gguf": 2, "synth-n4-coder.gguf": 5}
     # qwen3moe (Qwen3-30B-A3B): the Qwen3 vocabulary and chat template, Qwen3 attention, experts only;
     # 128 experts as the real file, 8 per token
     qtpl = open(os.path.join(HERE, "qwen3_chat_template.jinja"), "rb").read()
@@ -250,6 +254,10 @@ def main():
                                          **{"ffn_down_exps.weight": T_Q4_K, "attn_v.weight": T_Q6_K,
                                             "blk.0.ffn_down_exps.weight": T_Q6_K,
                                             "blk.3.ffn_down_exps.weight": T_Q6_K}), **qm))
+    # q1 with the templates of Qwen3-30B-A3B-Instruct-2507 and of Qwen3-Coder-30B: no thoughts, Coder's calls its own
+    for n, f in (("synth-q3-2507", "qwen3n"), ("synth-q4-coder", "qwen3coder")):
+        put(n + ".gguf", **dict(qm, template=open(os.path.join(HERE, f + "_chat_template.jinja"), "rb").read()))
+    files["ready"].update({"synth-q1.gguf": 0, "synth-q3-2507.gguf": 2, "synth-q4-coder.gguf": 6})
     # an MTP block after the layers and Ornith's chat template (Ornith-1.5-35B-A3B; Qwen3.6-35B-A3B has files with one)
     files["good"].append(put("synth-m4-mtp.gguf", mtp=1, head=T_Q6_K,
                              template=open(os.path.join(HERE, "ornith15_chat_template.jinja"), "rb").read()))
@@ -259,25 +267,20 @@ def main():
     bad = {
         "bad-m-nokey": (dict(drop_key=P + "expert_used_count"), K + P + "expert_used_count is missing or has an unexpected type"),
         "bad-m-used": (dict(used=17, E=32), "error: unsupported mixture of experts (needs 1 to 512 experts, 1 to 16 of them "
-                       "per token, expert widths a multiple of 256 up to 2048)"),
+                       "per token, expert widths a multiple of 32 up to 2048)"),
         "bad-n-nokey": (dict(drop_key=NP + "ssm.group_count", **nx), K + NP + "ssm.group_count is missing or has an unexpected type"),
-        "bad-n-experts": (dict(E=513, used=10, layers=1, interval=1, **nx),
-                          "error: unsupported mixture of experts (needs 1 to 512 experts, 1 to 16 of them "
-                          "per token, expert widths a multiple of 256 up to 2048)"),
+        "bad-n-experts": (dict(E=513, used=10, layers=1, interval=1, **nx), "gate:RANGE"),
         "bad-n-noba": (dict(drop_tensor="blk.1.ssm_ba.weight", **nx), T + "blk.1.ssm_ba.weight is missing"),
         "bad-n-think": (dict(nx, template=ntpl.replace(b"'<|im_start|>assistant\\n'", b"'<|im_start|>assistant\\n<think>\\n'")),
-                        "error: the chat template in the GGUF file is not a known Qwen template"),
+                        "error: the chat template in the GGUF file is not a known Qwen template: its form, if TIE has it, is --chat-form N (docs/USAGE.md)"),
         "bad-m-missing": (dict(drop_tensor="blk.2.ffn_up_exps.weight"), T + "blk.2.ffn_up_exps.weight is missing"),
-        "bad-m-shape": (dict(reshape="blk.1.ffn_down_exps.weight"),
-                        T + "blk.1.ffn_down_exps.weight does not have the shape the model's dimensions give"),
-        "bad-m-router": (dict(mtypes={"ffn_gate_inp.weight": T_Q8_0}),
-                         T + "blk.0.ffn_gate_inp.weight has type Q8_0, which is not supported"),
+        "bad-m-shape": (dict(reshape="blk.1.ffn_down_exps.weight"), "gate:OVER"),       # (a matrix more, where the next tensor lies)
         "bad-q-nokey": (dict(drop_key=QP + "expert_feed_forward_length", **qm),
                         K + QP + "expert_feed_forward_length is missing or has an unexpected type"),
         "bad-q-nodim": (dict(drop_key=QP + "attention.head_count", **qm),
                         K + QP + "attention.head_count is missing or has an unexpected type"),
-        "bad-q-width": (dict(F=320, **qm), "error: unsupported mixture of experts (needs 1 to 512 experts, 1 to 16 "
-                        "of them per token, expert widths a multiple of 256 up to 2048)"),
+        "bad-q-width": (dict(F=2080, **qm), "error: unsupported mixture of experts (needs 1 to 512 experts, 1 to 16 "
+                        "of them per token, expert widths a multiple of 32 up to 2048)"),
         "bad-q-missing": (dict(drop_tensor="blk.1.ffn_gate_inp.weight", **qm), T + "blk.1.ffn_gate_inp.weight is missing"),
     }
     for name, (kw, line) in bad.items():

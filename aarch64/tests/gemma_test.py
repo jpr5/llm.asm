@@ -46,7 +46,8 @@ byte for byte.
   tok     --raw texts (spaces, newline runs, tabs, a byte with no token,
           digits, punctuation): the reference tokenizer's ids
   chat    -p TEXT: the ids of <bos><|turn>user\\n TEXT <turn|>\\n<|turn>model\\n
-          <|channel>thought\\n<channel|>, as the file's template renders it
+          <|channel>thought\\n<channel|>, as the file's template renders it; with --think a system message with <|think|> first,
+          and nothing after model\\n
   refuse  per-layer embeddings (E2B / E4B), experts (26B-A4B), a missing
           key, KV rows of a global layer that do not fit, --kv q8: one
           line each (exit 2)
@@ -63,6 +64,9 @@ import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+sys.path.insert(0, os.path.join(HERE, "..", "..", "tests", "gate"))
+import recorded  # noqa: E402
+import refusal  # noqa: E402
 from gen_gguf import (ARR, BOOL, F32, STR, T_BF16, T_F32, T_Q4_K, T_Q5_K, T_Q6_K, T_Q8_0, U32,  # noqa: E402
                       float_tensor, kv, q4k_tensor, q5k_tensor, q6k_tensor, q8_tensor, s)
 
@@ -218,7 +222,7 @@ MORE_TYPES = {}     # GGUF type: its maker (rng, rows, width), for a caller's ot
 def build(rng, dim=128, hidden=256, pattern=(1, 1, 0, 1, 1, 0), heads=4, kvs=2, hds=32, kvg=1, hdg=64,
           window=5, softcap=3.0, vocab=None, merges=None, template=TEMPLATE, types=None, drop_key=None,
           extra=(), kvg_override=None, no_v_global=True, ctx=4096, ple=0, shared=0, moe=None, drop_tensor=None,
-          blank=False):
+          blank=False, own_head=False):
     """A gemma4 GGUF file in bytes. types: {kind or tensor name: GGUF type} for the matrices (default Q8_0).
     hidden: one width or one per layer; ple: per-layer embedding width (E2B / E4B), shared: layers
     at the end that read another layer's KV; moe: (experts, used, width) for 26B-A4B's layers. blank: the matrices are zeros and
@@ -289,6 +293,8 @@ def build(rng, dim=128, hidden=256, pattern=(1, 1, 0, 1, 1, 0), heads=4, kvs=2, 
         tensors.append((name, (n,), T_F32, rng.uniform(lo, hi, n).astype("<f4").tobytes()))
     V = len(vocab)
     mat("token_embd.weight", V, dim, "emb")
+    if own_head:
+        mat("output.weight", V, dim, "emb")
     if ple:
         mat("per_layer_token_embd.weight", V, ple * L, "ple_emb")
         mat("per_layer_model_proj.weight", ple * L, dim, "ple_proj")
@@ -439,7 +445,7 @@ def gelu_tanh(x):
     return 0.5 * x * (1 + np.tanh(np.sqrt(2 / np.pi) * (x + 0.044715 * x ** 3)))
 
 
-def forward(g, ids, quant=True):
+def forward(g, ids, quant=True, other=()):
     """Logits after each position of ids (llama.cpp's gemma4 graph, float64)."""
     kv = g.kv
     L = kv["gemma4.block_count"]
@@ -513,7 +519,12 @@ def forward(g, ids, quant=True):
             dsc = g.get(b + "ffn_down_exps.scale")
             mo = np.zeros((n, dim))
             for p in range(n):
-                sel = sorted(range(nexp), key=lambda e: (-lg[p, e], e))[:K_]
+                order = sorted(range(nexp), key=lambda e: (-lg[p, e], e))
+                sel = order[:K_]
+                if (l, p) in other:                 # the last one taken makes room for the next, as good as equal
+                    if lg[p, sel[-1]] - lg[p, order[K_]] > 1e-3:
+                        raise ValueError("layer %d, position %d: experts %d and %d are no tie" % (l, p, sel[-1], order[K_]))
+                    sel[-1] = order[K_]
                 w = np.exp(lg[p, sel] - lg[p].max())
                 w = w / w.sum()
                 for j, e in enumerate(sel):
@@ -548,8 +559,8 @@ def engine_logits(eng, model, ids, out, threads=1, n=0, extra=()):
     return np.fromfile(out, dtype="<f4"), so, se
 
 
-def print_tokens(eng, model, text, raw=True):
-    cmd = eng + ["-m", model, "-p", text, "-n", "0", "--print-tokens"] + (["--raw"] if raw else [])
+def print_tokens(eng, model, text, raw=True, more=()):
+    cmd = eng + ["-m", model, "-p", text, "-n", "0", "--print-tokens", *more] + (["--raw"] if raw else [])
     rc, so, se = run(cmd)
     if rc != 0:
         raise SystemExit("engine failed (%d): %s" % (rc, se.decode(errors="replace")))
@@ -666,6 +677,10 @@ def main():
                                      "up": T_Q4_K, "down": T_Q6_K, "emb": T_Q4_K, "ple_emb": T_Q5_K,
                                      "ple_gate": T_F32, "ple_out": T_F32}))
     files["gm-plek"] = p
+    # the 12B's heads, 256 and 512 wide, 2 and 16 queries for a key, a window that ends inside the prompt
+    p = os.path.join(a.out, "synth-gm-wide.gguf")
+    open(p, "wb").write(build(rng, vocab=vocab, merges=merges, pattern=(1, 0, 1, 0), heads=16, kvs=8, hds=256, kvg=1, hdg=512, window=600))
+    files["gm-wide"] = p
     tok = Tok(vocab, merges)
     V = len(vocab)
     fails = 0
@@ -686,17 +701,17 @@ def main():
             print("ok   tok %s: %d texts" % (name, len(texts) - 1))
     if want("chat"):
         for name, eng in bins:
-            t = "hello world"
-            got = print_tokens(eng, files["gm"], t, raw=False)
-            ids = tok.id
-            exp = ([ids["<bos>"], ids["<|turn>"]] + tok.encode("user\n" + t) +
-                   [ids["<turn|>"]] + tok.encode("\n") + [ids["<|turn>"]] + tok.encode("model\n") +
-                   [ids["<|channel>"]] + tok.encode("thought\n") + [ids["<channel|>"]])
-            if got != exp:
-                print("FAIL chat %s: %s, want %s" % (name, got, exp))
-                fails += 1
-            else:
-                print("ok   chat %s" % name)
+            t, ids = "hello world", tok.id
+            says = [ids["<|turn>"]] + tok.encode("user\n" + t) + [ids["<turn|>"]] + tok.encode("\n") + [ids["<|turn>"]] + tok.encode("model\n")
+            switch = [ids["<|turn>"]] + tok.encode("system\n") + [ids["<|think|>"]] + tok.encode("\n") + [ids["<turn|>"]] + tok.encode("\n")
+            for what, more, exp in (("chat", (), [ids["<bos>"]] + says + [ids["<|channel>"]] + tok.encode("thought\n") + [ids["<channel|>"]]),
+                                    ("chat --think", ("--think",), [ids["<bos>"]] + switch + says)):
+                got = print_tokens(eng, files["gm"], t, raw=False, more=more)
+                if got != exp:
+                    print("FAIL %s %s: %s, want %s" % (what, name, got, exp))
+                    fails += 1
+                else:
+                    print("ok   %s %s" % (what, name))
     if want("logits"):
         for key in ("gm", "gm-k", "gm-k2", "gm-k3", "gm-ple", "gm-moe", "gm-moek", "gm-plek"):
             g = G(files[key])
@@ -714,14 +729,12 @@ def main():
                     got[name] = lg.tobytes()
                     if not compare("logits %s %s n=%d" % (name, key, n), ref, refnq, lg, V):
                         fails += 1
-                # every --fast-native binary (NAME fastn*, both engines): the same bytes
+                # every --fast-native binary (NAME fastn*, both engines, each on its own machine): the same bytes
                 fn = {k: v for k, v in got.items() if k.startswith("fastn")}
-                if len(fn) > 1:
-                    if len(set(fn.values())) > 1:
-                        print("FAIL fast-native %s n=%d: %s differ" % (key, n, ", ".join(fn)))
-                        fails += 1
-                    else:
-                        print("ok   fast-native %s n=%d: %s byte-identical" % (key, n, ", ".join(fn)))
+                bad = [(k, w) for k, v in fn.items() for w in [recorded.held("gemma fast-native %s n=%d" % (key, n), files[key], v)] if w]
+                if fn:
+                    print("%s fast-native %s n=%d: %s" % ("FAIL" if bad else "ok  ", key, n, bad or ", ".join(fn) + " as recorded"))
+                    fails += bool(bad)
                 # every binary in exact mode (all but a fast build, NAME fast*): the same bytes
                 got = {k: v for k, v in got.items() if not k.startswith("fast")}
                 bad = [k for k, v in got.items() if v != next(iter(got.values()))]
@@ -751,8 +764,8 @@ def main():
         # a prompt read in chunks (1 and 3 threads) against one token at a time
         # (--no-batch-prompt): the same final logits and tokens; the exact
         # binaries also with each other
-        for key in ("gm", "gm-k", "gm-k2", "gm-k3", "gm-ple", "gm-moe", "gm-moek", "gm-plek"):
-            for n in ((2, 33, 129, 600) if key in ("gm", "gm-k", "gm-ple") else (33, 129)):
+        for key in ("gm", "gm-k", "gm-k2", "gm-k3", "gm-ple", "gm-moe", "gm-moek", "gm-plek", "gm-wide"):
+            for n in ((2, 33, 129, 600) if key in ("gm", "gm-k", "gm-ple") else (130, 1300) if key == "gm-wide" else (33, 129)):
                 prng = np.random.default_rng(100 + n)
                 ids = ",".join(map(str, [2] + list(prng.integers(266, 400, n - 1))))
                 res = {}
@@ -778,15 +791,17 @@ def main():
                     print("ok   chunk %s n=%d: %d runs, the same logits and tokens" % (key, n, len(res)))
     if want("refuse"):
         cases = [
-            ("ple", dict(ple=48), "per-layer embeddings"),
+            ("ple", dict(ple=48), "gate:BLOCKS"),
             ("moe", dict(moe=(8, 9, 96)), "experts"),
-            ("moe-w", dict(moe=(8, 2, 100)), "experts"),
+            ("moe-w", dict(moe=(8, 2, 100)), "gate:BLOCKS"),
             ("moe-nokey", dict(moe=(8, 2, 96), drop_key=b"gemma4.expert_used_count"), "expert_used_count"),
             ("moe-split", dict(moe=(8, 2, 96), drop_tensor="blk.0.ffn_gate_up_exps.weight"), "ffn_gate_up_exps"),
             ("ple-t", dict(ple=64, drop_tensor="blk.1.inp_gate.weight"), "inp_gate"),
             ("shared", dict(shared=2), "layer shapes"),
             ("nokey", dict(drop_key=b"gemma4.attention.sliding_window"), "sliding_window"),
             ("fit", dict(kvg_override=3), "layer shapes"),
+            ("head", dict(own_head=True), "output.weight"),
+            ("head-q4", dict(dim=256, own_head=True, types={"output.weight": T_Q4_K}), "output.weight"),
         ]
         for tag, kw, needle in cases:
             p = os.path.join(a.out, "bad-gm-%s.gguf" % tag)
@@ -795,7 +810,8 @@ def main():
             for name, eng in bins:
                 rc, so, se = run(eng + ["-m", p, "-p", "x", "-n", "1"])
                 msg = se.decode(errors="replace")
-                if rc != 2 or needle not in msg:
+                last = (msg.strip().splitlines() or [""])[-1]
+                if rc != 2 or not (refusal.is_(last, needle) if needle.startswith("gate:") else needle in msg):
                     print("FAIL refuse %s %s: exit %d, %r" % (tag, name, rc, msg[:200]))
                     fails += 1
                 else:

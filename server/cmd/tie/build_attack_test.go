@@ -2,10 +2,12 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -28,6 +30,7 @@ func TestBuildKeepsTheAddressSecret(t *testing.T) {
 		case pw != "5ec7e7" || r.URL.Query().Get("sig") != "5ec7e7":
 			w.WriteHeader(403)
 		default:
+			w.Header().Set("Content-Length", strconv.Itoa(len(raw)))
 			w.Write(raw)
 		}
 	}))
@@ -55,7 +58,7 @@ func TestBuildKeepsTheAddressSecret(t *testing.T) {
 }
 
 // The file that the pin was held against is the one in the image, also when somebody writes to
-// the original while the build looks at its chat template and writes a known one in its place.
+// the original while the build looks at its chat template and puts the form in front of it.
 func TestBuildFromItsOwnCopy(t *testing.T) {
 	s := newFakeRegistry(t)
 	b := newBuilder(t, s)
@@ -66,16 +69,26 @@ func TestBuildFromItsOwnCopy(t *testing.T) {
 	for i := len(changed) - 4096; i < len(changed); i++ { // weights
 		changed[i] ^= 0x55
 	}
-	other := write(t, b.dir, "other.gguf", string(changed))
-	// where the build asks for jinja2, the original gets other weights: the same file, written to
-	write(t, filepath.Join(b.dir, "bin"), "python3", "#!/bin/sh\n/bin/cat '"+other+"' > '"+model+"'\nexit 3\n")
-	os.Chmod(filepath.Join(b.dir, "bin", "python3"), 0o755)
-	code, out := b.run(model, "--skip-reference", "--template-as", "qwen3", "--sha256", hexSum(raw))
-	if now, _ := os.ReadFile(model); !bytes.Equal(now, changed) {
-		t.Fatalf("the original was not written to: exit %d\n%s", code, out)
+	for k, v := range map[string]string{"TIE_CACHE": filepath.Join(b.dir, "cache"), "HOME": b.dir, "PATH": filepath.Join(b.dir, "bin")} {
+		t.Setenv(k, v)
 	}
-	if code != 0 {
-		t.Fatalf("exit %d\n%s", code, out)
+	out := ""
+	build := &imagebuild.Build{Model: model, Name: "my-model", Base: "Qwen/Qwen3-0.6B@c1899de", License: filepath.Join(b.dir, "LICENSE"), Out: filepath.Join(b.dir, "out"), Parts: b.parts,
+		SHA256: hexSum(raw), TemplateAs: "qwen3", SkipReference: true, EnginePlatforms: true, Platforms: []string{"linux/arm64", "linux/amd64"}, Command: "tie build model.gguf",
+		Say: func(f string, a ...any) {
+			line := fmt.Sprintf(f, a...)
+			if out += line + "\n"; strings.HasPrefix(line, "# checking") { // now the original gets other weights: the same file, written to
+				if err := os.WriteFile(model, changed, 0o644); err != nil {
+					t.Error(err)
+				}
+			}
+		}}
+	err := build.Run()
+	if now, _ := os.ReadFile(model); !bytes.Equal(now, changed) {
+		t.Fatalf("the original was not written to: %v\n%s", err, out)
+	}
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
 	}
 	_, files, _ := archive(t, filepath.Join(b.dir, "out", "my-model-server.oci.tar"), "amd64")
 	if got := files["model/model.asmbin"]; !strings.HasSuffix(got, string(raw[len(raw)-4096:])) {
@@ -157,7 +170,7 @@ func FuzzModelFile(f *testing.F) {
 				t.Error(err)
 			}
 		}
-		if err := g.WriteWith(p+".fixed", "tokenizer.chat_template", []byte("<|start_header_id|>")); err != nil {
+		if _, err := g.WriteWith(p+".fixed", "tokenizer.chat_template", []byte("<|start_header_id|>")); err != nil {
 			return
 		}
 		if _, err := imagebuild.ReadGGUF(p + ".fixed"); err != nil {

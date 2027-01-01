@@ -10,7 +10,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -126,7 +125,7 @@ func TestRegistryNamesOfThisMachine(t *testing.T) {
 	dial := func(name string) error {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
-		c, err := r.http.Transport.(*http.Transport).DialContext(ctx, "tcp", name+":"+port)
+		c, err := r.http.Transport.(ending).RoundTripper.(*http.Transport).DialContext(ctx, "tcp", name+":"+port)
 		if err == nil {
 			c.Close()
 		}
@@ -145,23 +144,6 @@ func TestRegistryNamesOfThisMachine(t *testing.T) {
 	}
 	if err := dial("meta.example"); !errors.As(err, new(final)) {
 		t.Errorf("meta.example: %v", err)
-	}
-}
-
-func TestShown(t *testing.T) {
-	for in, want := range map[string]string{
-		"https://b.example/a/m.gguf?X-Amz-Signature=5ec7e7#x":   "https://b.example/a/m.gguf",
-		"https://me:5ec7e7@b.example/m.gguf":                    "https://b.example/m.gguf",
-		"https://me:5ec@7e7@b.example?sig=5ec7e7":               "https://b.example",
-		"https://b.example/a@b/m.gguf#frag":                     "https://b.example/a@b/m.gguf",
-		"/home/me/what?.gguf":                                   "/home/me/what?.gguf",
-		"--name":                                                "--name",
-		"http://b.example/m.gguf\n?5ec7e7":                      "http://b.example/m.gguf\n",
-		"https://b.example/resolve/main/Q4_K_M.gguf?download=1": "https://b.example/resolve/main/Q4_K_M.gguf",
-	} {
-		if got := Shown(in); got != want {
-			t.Errorf("%q: %q, want %q", in, got, want)
-		}
 	}
 }
 
@@ -185,7 +167,10 @@ func TestHostileEngine(t *testing.T) {
 		return InContainer(file("docker", "#!/bin/sh\necho \"$@\" >> "+log+"\n[ \"$1\" = run ] || exit 0\nfor a; do case $a in *:/o/raw.logits) o=${a%/raw.logits:/o/raw.logits} ;; *:/e:ro | *:/m:ro) ;; /*:*) echo \"$a\" >> "+other+" ;; esac; done\n"+does, 0o755))
 	}
 	for what, c := range map[string]struct{ does, want string }{
-		"well-behaved":              {"echo x > $o/raw.logits", ""},
+		"well-behaved":              {"echo x > $o/raw.logits; echo PROMPT_TOKENS:1,2 >&2; echo GEN_TOKENS:3 >&2", ""},
+		"no tokens":                 {"echo x > $o/raw.logits", "which tokens it read and wrote (0 and 0)"},
+		"none written":              {"echo x > $o/raw.logits; echo PROMPT_TOKENS:1,2 >&2; echo GEN_TOKENS: >&2", "which tokens it read and wrote (2 and 0)"},
+		"a list that isn't one":     {"echo x > $o/raw.logits; echo PROMPT_TOKENS:1,,2 >&2; echo GEN_TOKENS:3 >&2", "which tokens it read and wrote (0 and 1)"},
 		"a link to a file here":     {"ln -sf " + secret + " $o/raw.logits", "wrote no logits"},
 		"a link to an endless file": {"ln -sf /dev/zero $o/raw.logits", "wrote no logits"},
 		"a folder":                  {"rm $o/raw.logits; mkdir $o/raw.logits", "wrote no logits"},
@@ -219,64 +204,13 @@ func TestHostileEngine(t *testing.T) {
 	}
 }
 
-// A jinja2 whose sandbox a template can leave is not given one.
-func TestRenderWithBrokenSandbox(t *testing.T) {
-	if _, err := exec.LookPath("python3"); err != nil {
-		t.Skip("no python3")
-	}
-	dir := t.TempDir()
-	os.Mkdir(filepath.Join(dir, "jinja2"), 0o755)
-	for name, text := range map[string]string{
-		"__init__.py": "",
-		"ext.py":      "class Extension: pass\nloopcontrols = None\n",
-		"sandbox.py": `class T:
-    def __init__(self, s): self.s = s
-    def render(self, **kw):
-        if "call" in kw:
-            return "<class 'int'>" if "HOLE" in self.s else ""
-        open("RAN", "w").close()
-        return ""
-class ImmutableSandboxedEnvironment:
-    def __init__(self, **kw): self.filters, self.globals = {}, {}
-    def from_string(self, s): return T(s)
-`} {
-		text = strings.ReplaceAll(text, "RAN", filepath.Join(dir, "ran"))
-		if err := os.WriteFile(filepath.Join(dir, "jinja2", name), []byte(strings.ReplaceAll(text, "HOLE", "attr")), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	t.Setenv("PYTHONPATH", dir)
-	_, err := renderTemplate([]byte("{{ messages }}"), knownTemplates("qwen3"))
-	if err == nil || !strings.Contains(err.Error(), "has a known hole") {
-		t.Errorf("rendered with a broken sandbox: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(dir, "ran")); err == nil {
-		t.Error("the template ran")
-	}
-}
-
-// A template is a program: it ends, and what it writes is no more than a prompt.
-func TestRenderEnds(t *testing.T) {
-	known := knownTemplates("qwen3")
-	if _, err := renderTemplate(known[0].text, known); err != nil {
-		t.Skip(err) // no jinja2, or one that isn't used
-	}
-	for _, c := range []struct{ tpl, want string }{
-		{"{{ 'a' * 3000000 }}", "writes 3000000 characters"},
-		{"{% for i in range(99999) %}{% for i in range(99999) %}{% for i in range(99999) %}{% endfor %}{% endfor %}{% endfor %}", ""},
-	} {
-		if _, err := renderTemplate([]byte(c.tpl), known); err == nil || !strings.Contains(err.Error(), c.want) {
-			t.Errorf("%s: %v", c.tpl, err)
-		}
-	}
-}
-
 // A file can be as long as it likes and take no room on the disk: its header is not read
 // into memory for that.
 func TestSparseHeader(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "sparse.gguf")
-	// version 3, no tensors, one key whose name has 2^31 bytes
-	head := "GGUF\x03\x00\x00\x00" + strings.Repeat("\x00", 8) + "\x01" + strings.Repeat("\x00", 7) + "\x00\x00\x00\x80\x00\x00\x00\x00"
+	// version 3, no tensors, one key without a name that has a list of 2^31 bytes
+	head := "GGUF\x03\x00\x00\x00" + strings.Repeat("\x00", 8) + "\x01" + strings.Repeat("\x00", 7) + strings.Repeat("\x00", 8) + "\x09\x00\x00\x00" +
+		"\x00\x00\x00\x00" + "\x00\x00\x00\x80\x00\x00\x00\x00"
 	if err := os.WriteFile(p, []byte(head), 0o644); err != nil {
 		t.Fatal(err)
 	}

@@ -11,7 +11,9 @@ On the files gen_moe_gguf.py wrote (DIR/moe.json):
            expert id, the experts, the shared expert and its gate): every
            prompt within 2e-2 of the logit spread with the same most likely
            token wherever the reference's lead is clear, and at least half the
-           one-token prompts within 1e-5 (an int8 rounding that falls the other
+           one-token prompts within 1e-5 (with --fast against the LM head's own values,
+           where the file has it in Q5_K or Q6_K: that mode multiplies by those rows, exact
+           mode by 8-bit rows made of them; an int8 rounding that falls the other
            way, at the engine's own exp in silu, moves a prompt to about 1e-2,
            as in the Qwen3.5 tests)
   routes   the experts the engine picks (--dump-experts): the reference's,
@@ -34,6 +36,7 @@ import argparse
 import hashlib
 import json
 import os
+import struct
 import subprocess
 import sys
 import tempfile
@@ -42,8 +45,10 @@ import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "..", "scripts"))
+sys.path.insert(0, os.path.join(HERE, "..", "..", "tests", "gate"))
 import eval_quant  # noqa: E402
 import gguf_ref  # noqa: E402
+import refusal  # noqa: E402
 
 ONE = [[5], [1000], [1200], [77], [198], [10001]]     # 1000, 1200, 77: the tied router rows in layer 0
 LONG = [5, 1000, 1200, 198, 2000, 3000, 77, 10000, 10001, 10002, 3, 4, 5, 6]
@@ -94,20 +99,31 @@ def main():
         print(("ok    " if cond else "FAIL  ") + line)
         ok = ok and cond
 
+    for name, kind in files["ready"].items():
+        for b, rp in bins:
+            out = subprocess.run(rp + b.split() + ["-m", os.path.join(a.dir, name), "--worker"], stdin=subprocess.DEVNULL, capture_output=True).stdout
+            n, = struct.unpack_from("<I", out)
+            check(len(out) >= 8 + n >= 84 and struct.unpack_from("<I", out, 8 + 72)[0] == kind, "ready %s %s: template %d" % (name, tag(b), kind))
+
     for name in files["good"]:
         lo = files.get("loose", {}).get(name, {})
         model = os.path.join(a.dir, name)
         ref = gguf_ref.reference(model)
         ref.act_quant = eval_quant.act_q8
         prompts = ONE + ([] if a.quick else [LONG])
-        want, routes = {}, {}
-        for p in prompts:
-            ref.route_log = []
-            want[tuple(p)] = ref.logits(p)
-            routes[tuple(p)] = np.stack(ref.route_log, 1)          # [tokens, layers, k]
+        t = ref.g.tensors.get("output.weight", (0, 0))[1]
+        heads = {b: ("output.weight",) if "--fast" in b.split() and t in (gguf_ref.ga.T_Q5_K, gguf_ref.ga.T_Q6_K) else () for b, _ in bins}
+        refs = {}
+        for own in dict.fromkeys(heads.values()):
+            ref.own = own
+            refs[own] = {}, {}
+            for p in prompts:
+                ref.route_log = []
+                refs[own][0][tuple(p)] = ref.logits(p)
+                refs[own][1][tuple(p)] = np.stack(ref.route_log, 1)    # [tokens, layers, k]
         bytes_ = {}
         for b, rp in bins:
-            tight = 0
+            tight, (want, routes) = 0, refs[heads[b]]
             for p in prompts:
                 tol = lo.get("long", 2e-2) if len(p) > 1 else 2e-2
                 need = lo.get("sets", 0.9) if len(p) > 1 else 0.9
@@ -167,7 +183,7 @@ def main():
         for b, rp in bins:
             r = run(b.split() + ["-m", os.path.join(a.dir, name), "-p", "hi", "-n", "1"], rp)
             err = r.stderr.decode(errors="replace").strip().split("\n")[0]
-            check(r.returncode == 2 and err == line, "bad %s %s: %s" % (name, tag(b), err))
+            check(r.returncode == 2 and refusal.is_(err, line), "bad %s %s: %s" % (name, tag(b), err))
     if a.hashes is not None:
         json.dump(hashes, open(a.hashes, "w"), indent=1, sort_keys=True)
     print("moe_test: %s" % ("ok" if ok else "FAIL"))

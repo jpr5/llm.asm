@@ -1,11 +1,11 @@
 package imagebuild
 
 import (
-	"embed"
 	"fmt"
-	"regexp"
 	"slices"
 	"strings"
+
+	"llm-asm/server/internal/chatform"
 )
 
 // What the engines accept, for a program that has no checkout beside it. The sources
@@ -17,7 +17,25 @@ import (
 var archBuild = map[string]string{"qwen3": "qwen3", "llama": "qwen3", "qwen2": "qwen3", "granite": "qwen3", "phi3": "qwen3",
 	"gemma4": "qwen3", "muse-glimmer": "qwen3", "gpt-oss": "qwen3", "inkling2_loop": "qwen3", "granitehybrid": "qwen3", "nemotron_h": "qwen3",
 	"nemotron_h_moe": "qwen3", "qwen35": "qwen35", "qwen35moe": "qwen35", "qwen3next": "qwen35",
-	"qwen3moe": "qwen35", "qwen4exp": "qwen35"}
+	"qwen3moe": "qwen35", "qwen4exp": "qwen35", "deepseek41": "qwen3"}
+
+// splitArchs: those of which the engines run a model on several machines (--split), and what they are for people.
+// main.asm and main.s have the word: tests/split_serve_test.py asks both about a small file of each family.
+var splitArchs = map[string]bool{"qwen3": true, "llama": true, "qwen2": true, "granite": true, "phi3": true, "gemma4": true, "gpt-oss": true,
+	"qwen35moe": true, "qwen3next": true, "qwen3moe": true, "qwen4exp": true, "deepseek41": true}
+
+const SplitModels = "dense models of the Qwen3 and Llama kind, Qwen's mixtures of experts (Qwen3-30B-A3B, Qwen3-Next, Qwen3.6-35B-A3B, Qwen4-35B-A3B), Gemma 4 26B and 31B, gpt-oss and DeepSeek V4.1"
+
+// Splits: can the file's model run on several machines? A file that can't be read: yes, the engine says what is wrong with it.
+func Splits(path string) bool {
+	g, err := ReadGGUF(path)
+	if err != nil {
+		return true
+	}
+	b, _ := g.get("general.architecture").([]byte)
+	small, err := g.num(decode(b) + ".embedding_length_per_layer_input") // (a table's width, or a small embedding for each layer: Gemma 4 E2B and E4B)
+	return splitArchs[decode(b)] && (small == 0 || tabled[decode(b)] || err != nil)
+}
 
 func archNames() string {
 	var l []string
@@ -32,7 +50,7 @@ var typeNames = map[uint32]string{0: "F32", 1: "F16", 2: "Q4_0", 3: "Q4_1", 6: "
 	11: "Q3_K", 12: "Q4_K", 13: "Q5_K", 14: "Q6_K", 15: "Q8_K", 16: "IQ2_XXS", 17: "IQ2_XS",
 	18: "IQ3_XXS", 19: "IQ1_S", 20: "IQ4_NL", 21: "IQ3_S", 22: "IQ2_S", 23: "IQ4_XS", 24: "I8",
 	25: "I16", 26: "I32", 27: "I64", 28: "F64", 29: "IQ1_M", 30: "BF16", 34: "TQ1_0", 35: "TQ2_0",
-	39: "MXFP4", 40: "NVFP4"}
+	39: "MXFP4", 40: "NVFP4", 41: "Q1_0", 42: "Q2_0", 43: "E4M3"}
 
 func typeName(t uint32) string {
 	if n, ok := typeNames[t]; ok {
@@ -42,17 +60,33 @@ func typeName(t uint32) string {
 }
 
 var (
-	matrixTypes = []string{"F32", "F16", "BF16", "Q8_0", "Q4_K", "Q5_K", "Q6_K", "Q3_K", "Q2_K", "Q4_0", "Q5_0", "Q5_1", "IQ4_NL", "IQ4_XS", "IQ3_S"}
-	kTypes      = []string{"Q2_K", "Q3_K", "Q4_K", "Q5_K", "Q6_K", "IQ4_XS", "IQ3_S"}
-	// MXFP4: only gpt-oss's expert stacks, kept as they are (docs/MODELS.md, gpt-oss)
-	mxfp4Names = regexp.MustCompile(`^blk\.\d+\.ffn_(gate|up|down)_exps\.weight$`)
-	// NVFP4: only Inkling 2's, the same (docs/MODELS.md, Inkling 2)
-	nvfp4Names = regexp.MustCompile(`^blk\.\d+\.ffn_(gate_up|down)_exps\.weight$`)
+	matrixTypes = []string{"F32", "F16", "BF16", "Q8_0", "Q4_K", "Q5_K", "Q6_K", "Q3_K", "Q2_K", "Q4_0", "Q4_1", "Q5_0", "Q5_1", "IQ4_NL", "IQ4_XS", "IQ3_S", "IQ1_S", "IQ1_M", "IQ2_XXS", "IQ2_XS", "IQ2_S", "IQ3_XXS", "MXFP4", "NVFP4", "Q1_0", "Q2_0"}
+	kTypes      = []string{"Q2_K", "Q3_K", "Q4_K", "Q5_K", "Q6_K", "IQ4_XS", "IQ3_S", "IQ1_S", "IQ1_M", "IQ2_XXS", "IQ2_XS", "IQ2_S", "IQ3_XXS"}
+	// the table of n-gram rows of these families, in the file itself or in one of its own: any of these types, or E4M3 (docs/MODELS.md)
+	tabled     = map[string]bool{"qwen4exp": true, "deepseek41": true}
+	tableTypes = append([]string{"E4M3"}, matrixTypes...)
 )
+
+// blockWeights: a matrix's rows are whole blocks of its type, of so many weights.
+func blockWeights(t string) uint64 {
+	switch {
+	case slices.Contains(kTypes, t):
+		return 256
+	case t == "Q1_0":
+		return 128
+	case t == "Q2_0" || t == "NVFP4":
+		return 64
+	case t == "F32" || t == "F16" || t == "BF16":
+		return 1
+	}
+	return 32
+}
 
 // fileTypes: llama.cpp's general.file_type numbers, for the quant name of a file.
 var fileTypes = map[int64]string{0: "f32", 1: "f16", 7: "q8_0", 15: "q4_k_m", 14: "q4_k_s", 17: "q5_k_m", 16: "q5_k_s", 18: "q6_k",
 	10: "q2_k", 11: "q3_k_s", 12: "q3_k_m", 13: "q3_k_l", 2: "q4_0", 32: "bf16"}
+
+const tableName = "per_layer_token_embd.weight"
 
 const (
 	fat32Max = 1 << 32
@@ -86,70 +120,19 @@ const (
 // engineTemplates: FNV-1a hashes of the chat templates the engines accept, by family
 // (MR_TPL in shared/model_rules.inc).
 var engineTemplates = map[string][]uint64{
-	"qwen3": {0x25c53352722a3ce6, 0x16df8fc8bc7d0164, 0xb54ff7c6019392bd, 0x959a4551391a6549, 0x2bfdb7aa9754484e},
-	"qwen35": {0xec78de75eacfb478, 0x77679534b83745d6, 0x6092d7fdd32bf5d5, 0x8ae3a8bc6e68f114, 0x6094bb4472289b56,
-		0x573de85860c6a8ca, 0xc802de29cc4a52cd, 0x8b6b0871c5db260b},
-	"qwen4": {0xae90f9368635a80a, 0xd24d67eb409a8198},
-}
-
-type templateRule struct {
-	kind int
-	a, b string
-}
-
-// templateRules: how the engines tell a template of the other families, in the order
-// they try them (gg_tpl_rules in aarch64/gguf.s). The \n in them is a backslash and an n.
-var templateRules = []templateRule{
-	{1, "<|start_header_id|>", "Cutting Knowledge Date"},
-	{2, "<|start_header_id|>", ""},
-	{4, "<｜Assistant｜><think>", ""},
-	{3, "<｜Assistant｜>", ""},
-	{16, "<|im_start|>", `<|im_start|>assistant\n<think></think>`},
-	{5, "<|im_start|>", "You are Qwen, created by Alibaba Cloud. You are a helpful assistant."},
-	{8, "<|im_start|>", "You are a helpful AI assistant named SmolLM, trained by Hugging Face"},
-	{6, "<|im_start|>", ""},
-	{7, "[INST]", "[/INST]"},
-	{9, "Knowledge Cutoff Date: April 2024. You are Granite, developed by IBM.", "<|end_of_text|> '"},
-	{14, "<|start_of_role|>", "Please ensure responses are professional, accurate, and safe."},
-	{15, "<|start_of_role|>", "tools_system_message_prefix"},
-	{10, "<|assistant|>", "|>' + message['content'] + '<|end|>'"},
-	{11, "<|turn>", `<|channel>thought\n<channel|>`},
-	{12, "<|turn>", "<turn|>"},
-	{13, "<|start|>", "<|channel|>"},
-	{21, "<|start|>", "assistant to=self<|message|>"},
-	{22, "<|content_model_end_sampling|>", "Thinking effort level: "},
+	"qwen3":  {0x25c53352722a3ce6, 0x16df8fc8bc7d0164, 0xb54ff7c6019392bd, 0x959a4551391a6549, 0x2bfdb7aa9754484e, 0x011d95a6ba549e8c},
+	"qwen3n": {0x69358583e08559db, 0xb7ed9e22d2e643ac},
+	"qwen3c": {0x926dc789b2490ae5, 0xa72a487d0e223214, 0x0a906b6c3f8bf751},
+	"qwen35": {0xec78de75eacfb478, 0x77679534b83745d6, 0x6092d7fdd32bf5d5, 0x8ae3a8bc6e68f114, 0x6094bb4472289b56, 0xf07c510f47fbaca0, 0x573de85860c6a8ca, 0xc802de29cc4a52cd, 0x8b6b0871c5db260b, 0x7e76000a218b9289},
+	"qwen4":  {0xae90f9368635a80a, 0xd24d67eb409a8198},
 }
 
 // templatePrograms: the chat templates the bare-metal CPU images render (CT_KIND in
 // shared/chat_rules.inc).
 var templatePrograms = map[int]string{0: "qwen3", 1: "llama-3", 2: "llama-3", 3: "deepseek-r1", 4: "deepseek-r1", 5: "qwen2.5",
 	6: "chatml", 7: "mistral", 8: "smollm2", 9: "granite-3", 10: "phi-4-mini", 11: "gemma-4", 12: "gemma-4", 13: "gpt-oss",
-	14: "granite-4", 15: "granite-4", 16: "granite-4", 17: "nemotron-3", 18: "qwen4", 19: "qwen3", 20: "qwen3", 21: "muse-glimmer", 22: "inkling-2"}
-
-// The texts of the known templates of Qwen3 and Qwen3.5: a file whose own is another
-// text that renders the same gets one of them (aarch64/tests).
-//
-//go:embed known/templates/*.jinja
-var templateFiles embed.FS
-
-type knownTemplate struct {
-	file string
-	hash uint64
-	text []byte
-}
-
-// knownTemplates of a family, by file name.
-func knownTemplates(family string) []knownTemplate {
-	d, _ := templateFiles.ReadDir("known/templates")
-	var l []knownTemplate
-	for _, f := range d {
-		b, _ := templateFiles.ReadFile("known/templates/" + f.Name())
-		if h := fnv1a64(b); slices.Contains(engineTemplates[family], h) {
-			l = append(l, knownTemplate{f.Name(), h, b})
-		}
-	}
-	return l
-}
+	14: "granite-4", 15: "granite-4", 16: "granite-4", 17: "nemotron-3", 18: "qwen4", 19: "qwen3", 20: "qwen3", 21: "muse-glimmer", 22: "inkling-2", 23: "granite-3",
+	24: "qwen3", 25: "phi-4", 26: "deepseek-v4.1"}
 
 func fnv1a64(b []byte) uint64 {
 	h := uint64(0xcbf29ce484222325)
@@ -169,32 +152,42 @@ func familyOf(arch string) string {
 	return ""
 }
 
-// templateKind is the kind of a file's template as the engine's loader finds it (0:
-// Qwen3's and Qwen3.5's own), or -1: the engine refuses the file. bos: the file's
-// add_bos_token (Nemotron 3.5's is false: 16, not 17).
-func templateKind(arch string, tpl []byte, bos bool) int {
-	if arch == "qwen4exp" {
-		if slices.Contains(engineTemplates["qwen4"], fnv1a64(tpl)) {
+// templateForm is the form of a file's template as the engine's loader finds it (0: the engine refuses the file, -1: one of
+// Qwen's known texts).  bos: the file's add_bos_token (Nemotron 3.5's is false: 16, not 17).
+func templateForm(arch, fam string, tpl []byte, bos bool) int {
+	if n := chatform.Marked(string(tpl)); n > 0 {
+		return n
+	}
+	h, text := fnv1a64(tpl), string(tpl)
+	switch {
+	case arch == "qwen4exp":
+		if slices.Contains(engineTemplates["qwen4"], h) {
 			return 18
 		}
-		return -1
-	}
-	kind, text := -1, string(tpl)
-	for _, r := range templateRules {
-		if strings.Contains(text, r.a) && strings.Contains(text, r.b) {
-			kind = r.kind
-			break
+		return 0
+	case fam == "qwen3" && slices.Contains(engineTemplates["qwen3n"], h):
+		return 24
+	case arch == "qwen3moe" && slices.Contains(engineTemplates["qwen3c"], h):
+		return 40
+	case fam != "":
+		if slices.Contains(engineTemplates[fam], h) {
+			return -1
 		}
+		return 0
 	}
+	kind := chatform.Sniff(text)
 	switch {
 	case arch == "qwen3next":
-		if kind == 6 {
+		if kind != chatform.ChatML || strings.Contains(text, "<think>") {
 			return 0
 		}
-		return -1
+		if strings.Contains(text, "<function=") {
+			return 39
+		}
+		return 38
 	case strings.HasPrefix(arch, "nemotron_h"):
-		if kind != 16 {
-			return -1
+		if kind != chatform.ChatMLThinks {
+			return 0
 		}
 		if bos {
 			return 17

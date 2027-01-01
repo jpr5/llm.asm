@@ -1,0 +1,45 @@
+# From where a prompt goes on behind what is kept of the last one: kp_place and kp_ends (shared/keep_same.inc, aarch64/keep_place.inc),
+# the one rule of every engine.  tests/keep/place_test.py runs these on both CPUs' code and on the tests' own copy of the rule
+# (aarch64/tests/keep_test.py mark).
+#
+#   same  so many tokens both prompts begin with, but for the new one's last      new  the new prompt's tokens
+#   step  a multiple of it is a place for everybody                                key  1: the owner is a prompt_cache_key
+#   end   where the kept prompt's last message ends (0: not known)                answer  the kept tokens with the answer (0: none)
+#   ends  where messages of the new prompt end: tokens before that place, with commas; -: nowhere
+#   place, and last: where the new prompt's last message ends, but for its last token
+#
+# same new step key end answer ends place last
+# nobody's key: multiples of the step alone, wherever messages end
+0 1 128 0 0 0 - 0 0
+127 300 128 0 0 0 100 0 100
+128 300 128 0 0 0 - 128 0
+299 300 128 0 200 0 200,290 256 290
+700 900 512 0 650 0 650 512 650
+1023 1024 512 0 0 0 - 512 0
+# a short chat's next message: all of the last prompt's messages are in it
+24 49 128 1 24 0 24,46 24 46
+24 27 128 1 24 0 24 24 24
+24 26 128 1 24 0 24 0 24
+23 49 128 1 24 0 46 0 46
+40 60 128 1 24 0 24,57 24 57
+200 300 128 1 90 0 90,250 128 250
+200 300 128 1 199 0 199 199 199
+# another question about the same document: the end of the last message that both have, KP_APART or more behind a place
+500 600 128 1 0 0 470 470 470
+500 600 128 1 0 0 415 384 415
+500 600 128 1 0 0 416 416 416
+500 600 128 1 0 0 416,447,500 500 500
+500 600 128 1 0 0 416,447 416 447
+500 600 128 1 0 0 416,448 448 448
+500 600 128 1 0 0 501 384 501
+500 600 128 1 520 0 470 470 470
+500 600 128 1 390 0 390 390 390
+# the whole answer is in it; or not all of it
+400 500 128 1 300 399 300,399 399 399
+400 500 128 1 300 400 300 400 300
+400 500 128 1 300 401 300 384 300
+400 402 128 1 398 399 398 399 398
+# (never without a key)
+400 500 128 0 300 399 300 384 300
+# a message that ends with the prompt's last token isn't one: that token is read for its logits
+9 10 128 1 0 0 10 0 0

@@ -39,17 +39,52 @@
         .arch   armv8-a
         .text
 
+        .include "modules_a64.inc"
+.if STRUCTURED == 0                                   // without the module: what chat templates need too
+        .global jg_find_token
+        .include "jgfind.inc"
+.else
+
 .macro  ADDR reg, sym
         adrp    \reg, \sym
         add     \reg, \reg, :lo12:\sym
 .endm
 
+// \reg = \base + a place in the arena
+.macro  AT reg, base, place
+        .if     (\place) > 4095 && ((\place) & 4095)
+        add     \reg, \base, #((\place) & ~4095)
+        add     \reg, \reg, #((\place) & 4095)
+        .else
+        add     \reg, \base, #(\place)
+        .endif
+.endm
+
         .equ    SYS_mmap,       222
+        .ifdef  JG_GUARD                        // make test-jgram-guard-a64: behind each part of the arena, each node and each table lies a page that nobody may touch
+        .equ    JG_PAGE,        4096
+        .equ    JG_LEAD,        2048            // the arena's address lies so far into a page, and its parts end where one does
+        .equ    JG_ARENA,       0x40000800
+        .equ    SYS_mprotect,   226
+.macro  FENCE addr, len, prot                   // \prot 0: closed, 3: open again. Clobbers nothing
+        stp     x0, x1, [sp, #-32]!
+        stp     x2, x8, [sp, #16]
+        mov     x0, \addr
+        mov     x1, \len
+        mov     x2, #\prot
+        mov     x8, #SYS_mprotect
+        svc     #0
+        ldp     x2, x8, [sp, #16]
+        ldp     x0, x1, [sp], #32
+.endm
+        .else
+        .equ    JG_LEAD,        0
         .equ    JG_ARENA,       0x400000        // (memory that nothing touches costs nothing)
+        .endif
         .equ    JG_ERR,         1536
 
         // limits (scripts/jgram_ref.py)
-        .equ    MAX_SCHEMA,     16384
+        .equ    MAX_SCHEMA,     131072
         .equ    MAX_DOM_DEPTH,  32
         .equ    MAX_DEPTH,      64
         .equ    WS_INDENT,      20              // a gap: nothing, a space, or a newline and 20 spaces / tabs
@@ -68,6 +103,7 @@
         .equ    NUM_INT,        12
         .equ    INT_DIG,        18
         .equ    NOLIMIT,        0xFFFFFFFF
+        .equ    MAX_AGAIN,      0x80000         // bytes of schemas that one compile takes a second time (cs_compile)
         .ifndef MAX_STEPS                       // (make test-jgram-steps builds with less)
         .equ    MAX_STEPS,      0x400000        // loops and calls of one compile (TICK)
         .endif
@@ -106,15 +142,26 @@
         .equ    H_EVN,          116             // u32 bytes of events
         .equ    H_EVLAST,       120             // u32 the event that takes more of the arguments, or -1
         .equ    H_PRE,          128             // the top frame before a byte of arguments written as XML (32 bytes)
-        .equ    H_XML,          160             // u32 how the tool being compiled has its arguments written: 0 JSON, 1 and 3 XML, 4 as Gemma 4
+        .equ    H_XML,          160             // u32 how the tool being compiled has its arguments written: 0 JSON, 1 and 3 XML, 9 DeepSeek V4.1's, 4 as Gemma 4
+        .equ    H_TAG,          164             // u32 DeepSeek V4.1: the token |DSML|, + 1, which is QUOTE among the arguments; or 0
+        .equ    H_AGAIN,        192             // u32 bytes of schemas that may still be compiled a second time
         .equ    H_NLIST,        168             // u32 the nodes that values lie inside of (link_node), those inside first
         .equ    H_NTAIL,        172             // u32
-        .equ    H_WORDS,        176             // u64 which words the arguments as XML are written in (s_words + 0, W_SZ, or Gemma 4's)
+        .equ    H_WORDS,        176             // u64 which words the arguments as XML are written in (s_words + 0, W_SZ, 3 * W_SZ, or Gemma 4's)
         .equ    H_LEX,          184             // u32 the arguments are written as Gemma 4 does (H_QUOTE, from when the program is compiled)
         .equ    H_QUOTE,        188             // u32 the token that stands around a text then, + 1, or 0
         .equ    H_DEFER,        1152            // MAX_DEFER x u32
         .equ    H_ERR,          JG_ERR          // 512 bytes
         .equ    H_ERRMAX,       500
+        .ifdef  JG_GUARD                        // (each ends where a page does, and the page behind it is closed: jg_new)
+        .equ    H_STACK,        8064
+        .equ    H_LVL,          14336
+        .equ    H_PATH,         57216
+        .equ    H_EV,           63488
+        .equ    H_NOTES,        82944
+        .equ    H_DEFS,         90112
+        .equ    H_NODES,        96256
+        .else
         .equ    H_DEFS,         2048            // MAX_DEFS x {u32 name start, u32 name end | kind << 31, u32 doc, u32 ref}
         .equ    H_STACK,        4096            // 68 frames
         .equ    H_LVL,          6272            // 256 saved states
@@ -122,6 +169,7 @@
         .equ    H_EV,           49152           // the last token's events: at most 41 bytes for each of its 255
         .equ    H_NOTES,        61440
         .equ    H_NODES,        62464
+        .endif
         .equ    MAX_NOTES,      1000
         .equ    CT_AT,          96              // in the frame at H_CATCH: the address to go on at
 
@@ -134,6 +182,7 @@
         .equ    PS_FREE,        1
         .equ    PS_END1,        2
         .equ    PS_END2,        4
+        .equ    PS_LINES,       8               // free text: every line may begin with one of the state's texts, not only the first
         .equ    EV_OUT,         1
         .equ    EV_CALL,        2
         .equ    EV_ARGS,        3
@@ -173,6 +222,8 @@
         .equ    K_XANY,         12              // a text, or by its first byte an object or an array: their nodes, or 0
         .equ    XL_N,           4
         .equ    XL_ENT,         8
+        // (DeepSeek V4.1 says of each value whether it's a text: there every value is a K_XANY of a text and
+        // of JSON (XA_OBJ), or 0, and the K_XOBJ reads which of them comes)
         .equ    XA_OBJ,         4
         .equ    XA_ARR,         8
         .equ    XA_STR,         12
@@ -184,6 +235,9 @@
         .equ    X_AFTER,        5
         .equ    X_CLOSE,        6
         .equ    X_ANYNAME,      7
+        .equ    X_KIND,         9               // DeepSeek V4.1's: s_x_kind, then s_x_true or s_x_false
+        .equ    X_TRUE,         10
+        .equ    X_FALSE,        11
         .equ    MAX_XTEXT,      1024            // bytes of a name or a value of "enum" there, as the schema has it
         // the words of arguments as XML (s_words)
         .equ    W_OPEN,         0               // before a name
@@ -215,6 +269,7 @@
         .equ    S_MAX,          8
         .equ    S_RX,           12
         .equ    S_ROOM,         16              // with a pattern and a length: what they leave (RM_*), or 0
+        .equ    S_SZ,           24
         .equ    RM_N,           0               // texts under minLength: entries of RM_V, and where they go round
         .equ    RM_LOOP,        4
         .equ    RM_U,           8               // u64[64]: the positions from which the text can end in at most so many more characters
@@ -259,6 +314,11 @@
                                                 // 4 positions' subsets (rx_step's table)
         .equ    X_CB,           3616            // 128 u64: the positions taking each ASCII byte
         .equ    X_SZ,           4640
+        .ifdef  JG_GUARD
+        .equ    RX_PAST,        X_SZ + 3 * JG_PAGE
+        .else
+        .equ    RX_PAST,        X_SZ + 64
+        .endif
 
         .equ    C_OBJ,          1
         .equ    C_ARR,          2
@@ -440,6 +500,8 @@ need_of:
         b.eq    2f
         cmp     w14, #K_ARR
         b.eq    2f
+        cmp     w14, #K_XANY
+        b.eq    4f
         cmp     w14, #K_OBJ
         ccmp    w14, #K_XOBJ, #4, ne
         b.ne    3f
@@ -449,6 +511,10 @@ need_of:
         ret
 3:      mov     w14, #1
         ret
+4:      ldr     w14, [x9, #XA_STR]
+        cbnz    w14, 3b
+        ldr     w0, [x9, #XA_OBJ]
+        b       need_of
 
 // fits(w0 = node, w13 = levels used) -> w14 = 1 if its values have room above
 // them, 0 if not; w0 as need_of. Clobbers x9, x16.
@@ -469,7 +535,7 @@ push:
         bl      fits
         cbz     w14, 9f
         mov     w10, w13
-        add     x11, x19, #H_STACK
+        AT      x11, x19, H_STACK
         add     x11, x11, x10, lsl #5
         stp     xzr, xzr, [x11]
         stp     xzr, xzr, [x11, #16]
@@ -490,7 +556,7 @@ child_done:
         mov     w9, #1
         str     w9, [x19, #H_DONE]
         ret
-1:      add     x11, x19, #H_STACK
+1:      AT      x11, x19, H_STACK
         sub     w10, w10, #1
         add     x11, x11, x10, lsl #5           // parent frame
         ldr     w9, [x11, #F_NODE]
@@ -534,7 +600,7 @@ feed1:
         cbnz    w9, .Lf_rej
 .Lf_loop:
         ldr     w9, [x19, #H_DEPTH]
-        add     x21, x19, #H_STACK
+        AT      x21, x19, H_STACK
         sub     w9, w9, #1
         add     x21, x21, x9, lsl #5
         ldr     w9, [x21, #F_NODE]
@@ -545,6 +611,9 @@ feed1:
         b.hi    st_xml
         ldrh    w9, [x21, #F_ST]
         cbnz    w9, .Lf_step
+        cmp     w20, #'"'
+        b.eq    .Lf_said
+.Lf_value:
         ISWS    w20, .Lf_vws
         cmp     w23, #K_ANYOF
         b.ne    .Lf_step
@@ -566,10 +635,17 @@ feed1:
         cbz     w14, .Lf_rej
         str     w0, [x21, #F_NODE]
         b       .Lf_loop
+.Lf_said:                                       // (DeepSeek V4.1 said that the argument is no text)
+        ldr     w9, [x19, #H_TAG]
+        cbz     w9, .Lf_value
+        ldr     w9, [x19, #H_DEPTH]
+        cmp     w9, #3
+        b.ne    .Lf_value
+        b       .Lf_rej
 .Lf_vws:
         ldr     w9, [x19, #H_LEX]
         cbnz    w9, .Lf_rej
-        bl      ws_step
+        bl      gap_step
         cbnz    w0, .Lf_acc
         b       .Lf_rej
 .Lf_step:
@@ -617,7 +693,7 @@ feed1:
 .Lgap_ws:                                       // whitespace in a container's gap
         ldr     w9, [x19, #H_LEX]
         cbnz    w9, .Lstep_rej
-        bl      ws_step
+        bl      gap_step
         cbz     w0, .Lstep_rej
 .Lstep_ok:
         mov     w0, #R_OK
@@ -639,10 +715,14 @@ feed1:
 // free text, or one of its texts (st 1: a, b = those that fit so far, c =
 // how much of them is written); d = the tool chosen + 1
 st_state:
-        ldrb    w9, [x22, #N_FLAGS]
-        tbnz    w9, #0, .Lstep_ok
-        ldrh    w9, [x21, #F_ST]
-        cbnz    w9, 1f
+        ldrb    w10, [x22, #N_FLAGS]            // free text, once it isn't one of the
+        ldrh    w9, [x21, #F_ST]                // state's texts (st 2)
+        tbz     w10, #0, 2f
+        ldr     w10, [x22, #Q_NL]
+        cbz     w10, .Lstep_ok
+        cmp     w9, #2
+        b.eq    .Lstep_ok
+2:      cbnz    w9, 1f
         mov     w9, #1
         strh    w9, [x21, #F_ST]
         ldr     w10, [x22, #Q_NL]
@@ -653,7 +733,7 @@ st_state:
         ldr     w13, [x22, #Q_L]
         add     x13, x19, x13                   // the texts
         bl      narrow
-        b.eq    .Lstep_rej
+        b.eq    3f
         add     x12, x12, #1
         stp     w10, w15, [x21, #F_A]
         str     x12, [x21, #F_C]
@@ -673,6 +753,11 @@ st_state:
         bl      args_start
         cbz     x0, .Lstep_ok
         b       .Lstep_rej
+3:      ldrb    w9, [x22, #N_FLAGS]
+        tbz     w9, #0, .Lstep_rej
+        mov     w9, #2
+        strh    w9, [x21, #F_ST]
+        b       .Lstep_ok
 
 // narrow(x13 = texts (TX_OFF, TX_LEN ..., 16 bytes each), w10, w11 = from,
 // to: they have x12 bytes in common, w20 = the next) -> w10, w15 = from, to
@@ -729,7 +814,25 @@ st_xml:
         b.eq    .Lx_open
         cmp     w9, #X_CLOSE
         b.eq    .Lx_close
+        cmp     w9, #X_KIND
+        b.hs    .Lx_typed
         cbnz    x24, 1f                         // a parameter, or the end
+        ldr     w9, [x19, #H_TAG]
+        cbz     w9, .Lx_first
+        ldrh    w9, [x21, #F_WS]
+        cbnz    w9, .Lx_first
+        cmp     w20, #'\n'                      // DeepSeek V4.1: an empty line stands for no parameter
+        b.ne    .Lx_some
+        ldr     w0, [x21, #F_A]
+        bl      obj_can_close
+        cbz     w0, .Lstep_rej
+        mov     w9, #X_CLOSE
+        strh    w9, [x21, #F_ST]
+        b       .Lstep_ok
+.Lx_some:
+        bl      .Lx_may
+        cbz     x0, .Lstep_rej
+.Lx_first:
         cmp     w20, #'<'
         b.ne    .Lstep_rej
         mov     x9, #1
@@ -742,18 +845,15 @@ st_xml:
         ldrb    w9, [x9, #W_OPEN + 1]
         cmp     w20, w9
         b.ne    .Lstep_rej
-        ldrb    w9, [x22, #N_FLAGS]
-        tbz     w9, #0, 11f
-        ldr     w0, [x22, #O_VALN]
-        ldr     w13, [x19, #H_DEPTH]
-        bl      fits
-        cbz     w14, .Lstep_rej
-        b       2f
-11:     bl      obj_allowed
+        bl      .Lx_may
         cbz     x0, .Lstep_rej
-2:      mov     w9, #X_OPEN
+        mov     w9, #X_OPEN
         b       4f
-3:      bl      obj_can_close
+3:      ldr     w9, [x19, #H_TAG]
+        cbz     w9, 31f
+        ldrh    w9, [x21, #F_WS]
+        cbz     w9, .Lstep_rej
+31:     bl      obj_can_close
         cbz     w0, .Lstep_rej
         mov     w9, #X_CLOSE
 4:      strh    w9, [x21, #F_ST]
@@ -852,16 +952,56 @@ st_xml:
         ldrb    w9, [x9, #W_NAMED + 1]
         cmp     w20, w9
         b.ne    .Lstep_rej
+        bl      .Lx_entry
+        ldr     w9, [x19, #H_TAG]
+        cbz     w9, .Lx_value
+        mov     w9, #X_KIND
+        strh    w9, [x21, #F_ST]
+        b       .Lstep_ok
+.Lx_typed:                                      // string="true"> and a text, or string="false"> and JSON
+        mov     w11, w9
+        bl      .Lx_entry
+        add     x10, x19, x0
+        ldr     w12, [x10, #XA_STR]
+        ldr     w13, [x10, #XA_OBJ]
+        cmp     w11, #X_KIND
+        b.ne    2f
+        ADDR    x9, s_x_kind
+        cmp     x24, #8
+        b.eq    1f
+        bl      .Lx_follow
+        b       .Lstep_ok
+1:      mov     w9, #X_TRUE
+        cmp     w20, #'t'
+        b.eq    11f
+        mov     w9, #X_FALSE
+        mov     w12, w13
+        cmp     w20, #'f'
+        b.ne    .Lstep_rej
+11:     cbz     w12, .Lstep_rej
+        strh    w9, [x21, #F_ST]
+        mov     x9, #1
+        str     x9, [x21, #F_D]
+        b       .Lstep_ok
+2:      ADDR    x9, s_x_true
+        mov     w10, #5
+        cmp     w11, #X_TRUE
+        b.eq    3f
+        ADDR    x9, s_x_false
+        mov     w10, #6
+        mov     w12, w13
+3:      bl      .Lx_follow
+        cmp     w24, w10
+        b.ne    .Lstep_ok
+        mov     w0, w12
+.Lx_value:                                      // w0 = the node of the value that starts
         ldrb    w9, [x22, #N_FLAGS]
-        ldr     w0, [x22, #O_VALN]
         tbnz    w9, #0, 1f
         ldr     w9, [x21, #F_B]
-        add     w10, w9, #1
-        str     w10, [x21, #F_A]
-        add     x10, x22, #O_ENT
-        add     x10, x10, x9, lsl #4
-        ldr     w0, [x10, #8]
-1:      mov     w9, #1
+        add     w9, w9, #1
+        str     w9, [x21, #F_A]
+1:      str     xzr, [x21, #F_D]
+        mov     w9, #1
         strh    w9, [x21, #F_WS]
         str     wzr, [x21, #F_B]
         ldrb    w9, [x19, x0]
@@ -919,6 +1059,25 @@ st_xml:
         sub     x10, x21, #32
         strh    w9, [x10, #F_ST]
         b       .Lstep_push
+.Lx_entry:                                      // -> w0 = the value's node. Clobbers x9, x10
+        ldrb    w9, [x22, #N_FLAGS]
+        ldr     w0, [x22, #O_VALN]
+        tbnz    w9, #0, 1f
+        ldr     w9, [x21, #F_B]
+        add     x10, x22, #O_ENT
+        add     x10, x10, x9, lsl #4
+        ldr     w0, [x10, #8]
+1:      ret
+.Lx_may:                                        // -> x0 = 0: no parameter may come next
+        ldr     w0, [x21, #F_A]
+        ldrb    w9, [x22, #N_FLAGS]
+        tbz     w9, #0, obj_allowed
+        mov     x15, x30
+        ldr     w0, [x22, #O_VALN]
+        ldr     w13, [x19, #H_DEPTH]
+        bl      fits
+        mov     w0, w14
+        ret     x15
 
 // x_barred(w10 = a byte, x9 = the words) -> eq: a name can't have it. Leaf;
 // clobbers x9, x16.
@@ -999,6 +1158,8 @@ x_text:
         cmp     w11, w13
         b.eq    4f
         cbnz    w24, 3f
+        cmp     w20, #QUOTE                     // (only END_PAR goes on from there)
+        b.eq    .Lstep_rej
         cmp     w9, #2
         b.eq    .Lstep_rej
         ldr     w12, [x22, #S_RX]
@@ -1027,7 +1188,11 @@ x_text:
 6:      cmp     w9, #2
         b.eq    .Lx_dead
         cbz     w11, 7f
-        add     w23, w23, w11                   // what may have been END_PAR was text
+        cmp     w11, #2                         // DeepSeek V4.1: its token has been written, so it is END_PAR
+        b.ls    61f
+        ldr     w12, [x19, #H_TAG]
+        cbnz    w12, .Lstep_rej
+61:     add     w23, w23, w11                   // what may have been END_PAR was text
         ldr     w12, [x22, #S_RX]
         cbnz    w12, .Lstep_rej
 7:      ldp     w12, w13, [x22, #S_MIN]         // and S_MAX
@@ -1116,7 +1281,7 @@ x_piece:
         add     x22, x19, x0
         ldrb    w9, [x22, #N_KIND]
 1:      ldr     w23, [x19, #H_DEPTH]            // 2: the value has ended
-        add     x24, x19, #H_STACK
+        AT      x24, x19, H_STACK
         add     x24, x24, x23, lsl #5
         sub     x24, x24, #32
         cmp     w9, #K_XOBJ
@@ -1356,7 +1521,7 @@ args_start:
 
 // between() -> w0 = the node of the state of a tools program where a control
 // token may come, or 0. Leaf; clobbers w9 only.
-between:
+in_between:
         mov     w0, #0
         ldr     w9, [x19, #H_PROG]
         cbz     w9, 1f
@@ -1364,8 +1529,12 @@ between:
         cmp     w9, #1
         b.ne    1f
         ldrh    w9, [x19, #H_STACK + F_ST]
-        cbnz    w9, 1f
         ldr     w0, [x19, #H_STACK + F_NODE]
+        cbz     w9, 1f
+        add     x9, x19, x0
+        ldrb    w9, [x9, #N_FLAGS]              // (free text all the same)
+        tst     w9, #PS_FREE
+        csel    w0, w0, wzr, ne
 1:      ret
 
 // is_ctl(w0 = id) -> w0 = 1: a control token of the program. Leaf.
@@ -1387,7 +1556,7 @@ is_ctl:
 edge:
         mov     w11, w0
         mov     x12, x30
-        bl      between
+        bl      in_between
         mov     x30, x12
         cbz     w0, 2f
         add     x9, x19, x0
@@ -1408,7 +1577,7 @@ edge:
 // ev_put(w0 = EV_*, w1 = x). Leaf; clobbers x9, x10.
 ev_put:
         ldr     w9, [x19, #H_EVN]
-        add     x10, x19, #H_EV
+        AT      x10, x19, H_EV
         add     x10, x10, x9
         str     w0, [x10]
         str     w1, [x10, #4]
@@ -1430,7 +1599,7 @@ ev_byte:
         str     w11, [x19, #H_EVLAST]
         mov     w0, w12
         mov     x30, x13
-1:      add     x10, x19, #H_EV
+1:      AT      x10, x19, H_EV
         add     x11, x10, x11
         ldr     w9, [x11, #4]
         add     w9, w9, #1
@@ -1955,10 +2124,10 @@ g_str:
         b.lo    .Lst_char
         b       .Lstep_rej
 
-// ws_step(): whitespace byte w20 in the gap of frame x21 -> w0 = 1 taken.
+// gap_step(): whitespace byte w20 in the gap of frame x21 -> w0 = 1 taken.
 // A gap holds nothing, one space, or a newline and up to WS_INDENT spaces /
 // tabs (F_WS: 0 none, 0xFF a space, 1 + indent after a newline). Leaf.
-ws_step:
+gap_step:
         ldrh    w9, [x21, #F_WS]
         cmp     w20, #'\n'
         b.ne    1f
@@ -2398,7 +2567,7 @@ can_finish:
         ldr     w9, [x19, #H_DEPTH]
         cmp     w9, #1
         b.ne    2f
-        add     x1, x19, #H_STACK
+        AT      x1, x19, H_STACK
         ldr     w9, [x1, #F_NODE]
         add     x0, x19, x9
         ldrb    w9, [x0, #N_KIND]
@@ -2420,17 +2589,18 @@ can_finish:
         b.ne    2f
 1:      mov     w0, #1
         ret
-3:      ldrh    w9, [x1, #F_ST]
-        cbnz    w9, 2f
+3:      ldrh    w10, [x1, #F_ST]
         ldrb    w9, [x0, #N_FLAGS]
-        tst     w9, #PS_END1 | PS_END2
+        cbz     w10, 4f
+        tbz     w9, #0, 2f
+4:      tst     w9, #PS_END1 | PS_END2
         b.ne    1b
 2:      mov     w0, #0
         ret
 
 // matcher_reset(): one frame, the root. Leaf.
 matcher_reset:
-        add     x11, x19, #H_STACK
+        AT      x11, x19, H_STACK
         stp     xzr, xzr, [x11]
         stp     xzr, xzr, [x11, #16]
         stp     wzr, wzr, [x19, #H_OUT]         // and H_EVN
@@ -2453,7 +2623,7 @@ save_level:
         subs    w11, w11, #3
         csel    w11, wzr, w11, lt
         str     w11, [x10, #L_BASE]
-        add     x12, x19, #H_STACK
+        AT      x12, x19, H_STACK
         add     x12, x12, x11, lsl #5
         ldp     q0, q1, [x12]
         ldp     q2, q3, [x12, #32]
@@ -2472,7 +2642,7 @@ restore_level:
         ldp     w11, w12, [x10, #L_DEPTH]
         stp     w11, w12, [x19, #H_DEPTH]
         ldr     w11, [x10, #L_BASE]
-        add     x12, x19, #H_STACK
+        AT      x12, x19, H_STACK
         add     x12, x12, x11, lsl #5
         ldp     q0, q1, [x10, #L_FR]
         ldp     q2, q3, [x10, #L_FR + 32]
@@ -2498,6 +2668,39 @@ restore_level:
 
 // mmap_anon(x0 = bytes) -> x0 = zeroed memory or 0
 mmap_anon:
+        .ifdef  MACHO                           // a Mac: gpu/metal/cpuglue.s
+        mov     x1, #0
+        b       ld_alloc
+        .endif
+        .ifdef  JG_GUARD                        // it ends right before a closed page
+        str     x0, [sp, #-16]!
+        add     x1, x0, #JG_PAGE - 1
+        and     x1, x1, #~(JG_PAGE - 1)
+        add     x1, x1, #JG_PAGE
+        mov     x0, #0
+        mov     x2, #3
+        mov     x3, #0x4022                     // and MAP_NORESERVE
+        mov     x4, #-1
+        mov     x5, #0
+        mov     x8, #SYS_mmap
+        svc     #0
+        ldr     x2, [sp], #16
+        cmn     x0, #4096
+        b.hi    2f
+        add     x1, x0, x1
+        sub     x1, x1, #JG_PAGE
+        sub     x0, x1, x2
+        and     x0, x0, #~15
+        FENCE   x1, #JG_PAGE, 0
+        ret
+2:      mov     x0, #0
+        ret
+        .endif
+        .if     SPLITTING                       // (it ends a split model's machine that has no memory)
+        str     x30, [sp, #-16]!
+        bl      sys_mmap_anon
+        ldr     x30, [sp], #16
+        .else
         mov     x1, x0
         mov     x0, #0
         mov     x2, #3                          // PROT_READ | PROT_WRITE
@@ -2506,13 +2709,14 @@ mmap_anon:
         mov     x5, #0
         mov     x8, #SYS_mmap
         svc     #0
+        .endif
         cmn     x0, #4096
         b.ls    1f
         mov     x0, #0
 1:      ret
 
 // tok(w0 = id) -> x0 = bytes, x1 = length. Leaf.
-tok:
+tok_text:
         TOKB    x0, x1, w0
         ret
 
@@ -2755,7 +2959,7 @@ jg_vocab:
         subs    x10, x10, #1
         b.ne    1b
         mov     w0, w28
-        bl      tok
+        bl      tok_text
         cbz     x1, .Lv_next
         cmp     x1, #MAX_TOKLEN
         b.hi    .Lv_next
@@ -2924,8 +3128,9 @@ jg_vocab:
 // The token mask
 // ============================================================================
 
-// dfs(x0 = sorted ids, x1 = lcp, x2 = gend, x3 = n, x4 = out): every id of
-// the list whose bytes the matcher takes in turn gets its bit. One saved
+// dfs(x0 = sorted ids, x1 = lcp, x2 = gend, x3 = n, x4 = out, x5 = the first
+// one's index, where a first byte's run begins): every id of the list from there
+// to n whose bytes the matcher takes in turn gets its bit. One saved
 // state per byte position: ids that share a prefix share its work, and a
 // refused prefix skips every id that has it. x19 = arena.
 dfs:
@@ -2941,7 +3146,7 @@ dfs:
         mov     x23, x2
         mov     x24, x3
         mov     x20, x4
-        mov     x25, #0                         // i
+        mov     x25, x5                         // i
         mov     x26, #0                         // levels fed
         mov     x27, #-1                        // refused at this level
 .Ld_loop:
@@ -2959,7 +3164,7 @@ dfs:
         bl      restore_level
         b       1b
 2:      ldr     w0, [x21, x25, lsl #2]
-        bl      tok
+        bl      tok_text
         stp     x0, x1, [sp, #96]               // bytes, length
         mov     x28, x26                        // k
 3:      ldr     x1, [sp, #104]
@@ -3033,11 +3238,11 @@ jg_mask:
         cbnz    w9, .Lm_eos
         ldr     w9, [x19, #H_DONE]
         cbnz    w9, .Lm_fin
-        bl      between                         // free text: every token that is text
+        bl      in_between                         // free text: every token that is text
         cbz     w0, .Lm_walk
         add     x9, x19, x0
-        ldrb    w9, [x9, #N_FLAGS]
-        tbz     w9, #0, .Lm_walk
+        ldrb    w10, [x9, #N_FLAGS]
+        tbz     w10, #0, .Lm_walk
         ldr     x13, [x21, #G_ELIG]
         mov     x9, #0
 1:      ldr     x14, [x13, x9, lsl #3]
@@ -3045,13 +3250,69 @@ jg_mask:
         add     x9, x9, #1
         cmp     x9, x22
         b.lo    1b
-        b       .Lm_fin
+        // it may still become one of the state's texts: only a token that goes on with one can be wrong, so of
+        // all the tokens those that begin with such a text's next byte are looked at.  w23 = the next text
+        ldrh    w9, [x19, #H_STACK + F_ST]
+        ldr     w23, [x19, #H_STACK + F_A]
+        cmp     w9, #0
+        csel    w23, wzr, w23, eq
+.Lm_may:
+        ldrh    w9, [x19, #H_STACK + F_ST]
+        cmp     w9, #2
+        b.eq    .Lm_fin
+        ldr     w10, [x19, #H_STACK + F_NODE]
+        add     x10, x19, x10
+        ldr     w11, [x10, #Q_NL]
+        mov     x12, #0                         // how much of them is written
+        cbz     w9, 1f
+        ldr     w11, [x19, #H_STACK + F_B]
+        ldr     x12, [x19, #H_STACK + F_C]
+1:      cmp     w23, w11
+        b.hs    .Lm_fin
+        ldr     w13, [x10, #Q_L]
+        add     x13, x19, x13                   // the texts
+        add     x12, x19, x12
+        add     x14, x13, x23, lsl #4
+        ldr     w14, [x14, #TX_OFF]
+        ldrb    w15, [x12, x14]
+2:      add     w23, w23, #1                    // past the texts that go on with the same byte
+        cmp     w23, w11
+        b.hs    3f
+        add     x14, x13, x23, lsl #4
+        ldr     w14, [x14, #TX_OFF]
+        ldrb    w14, [x12, x14]
+        cmp     w14, w15
+        b.eq    2b
+3:      ldr     x2, [x21, #G_GEND]
+        ldr     w3, [x2, x15, lsl #2]           // its run ends here (0: no token begins with it),
+        cbz     w3, .Lm_may
+        mov     w5, #0                          // and begins where the one before it ends
+4:      cbz     w15, 5f
+        sub     w15, w15, #1
+        ldr     w5, [x2, x15, lsl #2]
+        cbz     w5, 4b
+5:      ldr     x0, [x21, #G_SRT]
+        mov     w9, w5
+6:      ldr     w10, [x0, x9, lsl #2]
+        lsr     x11, x10, #6
+        ldr     x13, [x20, x11, lsl #3]
+        mov     x14, #1
+        lsl     x14, x14, x10
+        bic     x13, x13, x14
+        str     x13, [x20, x11, lsl #3]
+        add     w9, w9, #1
+        cmp     w9, w3
+        b.lo    6b
+        ldr     x1, [x21, #G_LCP]
+        mov     x4, x20
+        bl      dfs
+        b       .Lm_may
 .Lm_walk:
         // inside a plain string's text: every safe token that fits, then the
         // walk over the others only
         ldr     w9, [x19, #H_DEPTH]
         sub     w9, w9, #1
-        add     x10, x19, #H_STACK
+        AT      x10, x19, H_STACK
         add     x10, x10, x9, lsl #5
         ldr     w11, [x10, #F_NODE]
         add     x11, x19, x11
@@ -3129,6 +3390,7 @@ jg_mask:
         ldr     x2, [x21, #G_UGEND]
         ldr     x3, [x21, #G_UNE]
         mov     x4, x20
+        mov     x5, #0
         bl      dfs
         b       .Lm_fin
 .Lm_full:
@@ -3137,24 +3399,12 @@ jg_mask:
         ldr     x2, [x21, #G_GEND]
         ldr     x3, [x21, #G_NE]
         mov     x4, x20
+        mov     x5, #0
         bl      dfs
 .Lm_fin:
         ldr     w9, [x19, #H_PROG]
         cbz     w9, .Lm_fin1
-        bl      quote_fits
-        cbz     x0, 11f
-        ldr     w11, [x19, #H_QUOTE]
-        sub     x11, x11, #1
-        ldr     x9, [x21, #G_SAMPLE]
-        cmp     x11, x9
-        b.hs    11f
-        lsr     x12, x11, #6
-        ldr     x13, [x20, x12, lsl #3]
-        mov     x14, #1
-        lsl     x14, x14, x11
-        orr     x13, x13, x14
-        str     x13, [x20, x12, lsl #3]
-11:     ldp     w10, w9, [x19, #H_TOKS]         // and H_NTOK: a control token is never text
+        ldp     w10, w9, [x19, #H_TOKS]         // and H_NTOK: a control token is never text
         add     x10, x19, x10
 1:      cbz     w9, 2f
         ldr     w11, [x10], #TK_SZ
@@ -3166,7 +3416,22 @@ jg_mask:
         str     x13, [x20, x12, lsl #3]
         sub     w9, w9, #1
         b       1b
-2:      bl      between
+2:      bl      quote_fits
+        cbz     x0, 11f
+        ldr     w11, [x19, #H_QUOTE]
+        ldr     w9, [x19, #H_TAG]
+        orr     w11, w11, w9
+        sub     x11, x11, #1
+        ldr     x9, [x21, #G_SAMPLE]
+        cmp     x11, x9
+        b.hs    11f
+        lsr     x12, x11, #6
+        ldr     x13, [x20, x12, lsl #3]
+        mov     x14, #1
+        lsl     x14, x14, x11
+        orr     x13, x13, x14
+        str     x13, [x20, x12, lsl #3]
+11:     bl      in_between
         cbz     w0, .Lm_fin1
         add     x9, x19, x0
         ldr     w10, [x9, #Q_T]
@@ -3189,7 +3454,7 @@ jg_mask:
         bl      can_finish
         mov     w23, w0
         cbz     w23, 6f
-        bl      between
+        bl      in_between
         mov     w10, #PS_END1 | PS_END2
         cbz     w0, 5f
         add     x9, x19, x0
@@ -3217,10 +3482,12 @@ jg_mask:
         ldp     x29, x30, [sp], #64
         ret
 
-// quote_fits() -> x0 = 1: the token around Gemma 4's texts may come next.
-// Nothing may be saved on the first level.
+// quote_fits() -> x0 = 1: the token around Gemma 4's texts, or in DeepSeek
+// V4.1's tags, may come next. Nothing may be saved on the first level.
 quote_fits:
         ldr     w9, [x19, #H_LEX]
+        ldr     w10, [x19, #H_TAG]
+        orr     w9, w9, w10
         cbz     w9, 1f
         ldr     w9, [x19, #H_DEPTH]
         cmp     w9, #1                          // (not between the arguments)
@@ -3261,8 +3528,8 @@ set_eos:
         b.ne    1b
         ret
 
-// is_eos(w0 = id) -> w0 = 1 if an end-of-text id. Leaf.
-is_eos:
+// ends_text(w0 = id) -> w0 = 1 if an end-of-text id. Leaf.
+ends_text:
         ADDR    x9, g_v
         ldp     x10, x11, [x9, #G_EOS1]
         mov     w0, w0
@@ -3277,7 +3544,7 @@ eos_ok:
         cbz     w9, can_finish
         mov     w11, w0
         mov     x12, x30
-        bl      between
+        bl      in_between
         mov     x30, x12
         cbz     w0, 3f
         add     x9, x19, x0
@@ -3308,14 +3575,21 @@ jg_check:
         ldr     w9, [x19, #H_DEAD]
         cbnz    w9, 8f
         mov     w0, w20
-        bl      is_eos
+        bl      ends_text
         cbz     w0, 1f
         mov     w0, w20
         bl      eos_ok
         b       9f
 1:      ldr     w9, [x19, #H_PROG]
         cbz     w9, 11f
-        mov     w0, w20
+        ldr     w9, [x19, #H_TAG]
+        add     w10, w20, #1
+        cmp     w9, w10
+        b.ne    10f
+        ldr     w9, [x19, #H_DEPTH]
+        cmp     w9, #1
+        b.ne    13f
+10:     mov     w0, w20
         bl      is_ctl
         cbz     w0, 11f
         mov     w0, w20
@@ -3327,7 +3601,7 @@ jg_check:
         add     w10, w20, #1
         cmp     w9, w10
         b.ne    12f
-        bl      quote_fits
+13:     bl      quote_fits
         b       9f
 12:     ADDR    x9, g_v                         // eligible?
         ldr     x9, [x9, #G_ELIG]
@@ -3336,7 +3610,7 @@ jg_check:
         lsr     x10, x10, x20
         tbz     x10, #0, 8f
         mov     w0, w20
-        bl      tok
+        bl      tok_text
         mov     x21, x0
         mov     x22, x1
         mov     x23, #0
@@ -3386,12 +3660,12 @@ jg_accept:
         mov     w9, #-1
         str     w9, [x19, #H_EVLAST]
         mov     w0, w20
-        bl      is_eos
+        bl      ends_text
         cbnz    w0, 7f
         ldr     w9, [x19, #H_DEAD]
         cbnz    w9, 8f
         mov     w0, w20
-        bl      tok
+        bl      tok_text
         mov     x21, x0
         mov     x22, x1
         cbz     x22, 8f
@@ -3406,7 +3680,14 @@ jg_accept:
         sub     x22, x22, #1
         b       1b
 2:      bl      ev_told                         // (before the first token: what the first state is)
-        mov     w0, w20
+        ldr     w9, [x19, #H_TAG]
+        add     w10, w20, #1
+        cmp     w9, w10
+        b.ne    20f
+        ldr     w9, [x19, #H_DEPTH]
+        cmp     w9, #1
+        b.ne    23f
+20:     mov     w0, w20
         bl      is_ctl
         cbz     w0, 21f
         mov     w0, w20
@@ -3414,6 +3695,9 @@ jg_accept:
         cbz     x0, 8f
         ldp     w9, w23, [x0, #TK_NEXT]         // and TK_START
         str     w9, [x19, #H_STACK + F_NODE]
+        strh    wzr, [x19, #H_STACK + F_ST]
+        str     xzr, [x19, #H_STACK + F_A]
+        str     xzr, [x19, #H_STACK + F_C]
         bl      ev_told
         cbz     w23, 7f
         bl      args_start
@@ -3427,11 +3711,11 @@ jg_accept:
         ldr     w9, [x19, #H_DEPTH]
         cmp     w9, #1
         b.eq    8f
-        ADDR    x21, s_quote
+23:     ADDR    x21, s_quote
         mov     x22, #1
 22:     cmp     x22, #MAX_TOKLEN
         b.hi    8f
-3:      cbz     x22, 7f
+3:      cbz     x22, .Lac_line
         ldrb    w25, [x21], #1
         ldr     w23, [x19, #H_DEPTH]
         mov     w24, #0
@@ -3450,7 +3734,7 @@ jg_accept:
         ldrb    w9, [x19, x9]
         cmp     w9, #K_XOBJ
         b.ne    51f
-50:     add     x9, x19, #H_STACK
+50:     AT      x9, x19, H_STACK
         add     x9, x9, x23, lsl #5
         sub     x9, x9, #32
         ldp     q0, q1, [x9]
@@ -3485,6 +3769,20 @@ jg_accept:
 61:     bl      ev_told
         sub     x22, x22, #1
         b       3b
+.Lac_line:                                      // the token is text; w25 = 10: it ends a line, and the next may begin with one of the state's texts
+        ldr     w9, [x19, #H_DEPTH]
+        cmp     w9, #1
+        ccmp    w25, #10, #0, eq
+        b.ne    7f
+        ldrh    w9, [x19, #H_STACK + F_ST]
+        cmp     w9, #2
+        b.ne    7f
+        ldr     w9, [x19, #H_STACK + F_NODE]
+        add     x9, x19, x9
+        ldrb    w9, [x9, #N_FLAGS]
+        tst     w9, #PS_LINES
+        b.eq    7f
+        strh    wzr, [x19, #H_STACK + F_ST]
 7:      mov     x0, #0
         b       9f
 8:      mov     w9, #1
@@ -3511,13 +3809,13 @@ jg_accept:
 // jg_events(x0 = arena) -> x0 = the last token's events, x1 = their bytes. Leaf.
 jg_events:
         ldr     w1, [x0, #H_EVN]
-        add     x0, x0, #H_EV
+        AT      x0, x0, H_EV
         ret
 
 // jg_notes(x0 = arena) -> x0 = the notes of the last compile, x1 = their bytes. Leaf.
 jg_notes:
         ldr     w1, [x0, #H_NOTEN]
-        add     x0, x0, #H_NOTES
+        AT      x0, x0, H_NOTES
         ret
 
         .include "jgfind.inc"                   // jg_find_token
@@ -3583,8 +3881,17 @@ jg_maskbuf:
 jg_new:
         stp     x29, x30, [sp, #-16]!
         mov     x29, sp
-        mov     x0, #JG_ARENA
+        ldr     x0, =JG_ARENA + JG_LEAD
         bl      mmap_anon
+        .ifdef  JG_GUARD
+        cbz     x0, 1f
+        add     x0, x0, #JG_LEAD
+        .irp    end, JG_LEAD, H_STACK + 2176, H_LVL + 256 * L_SZ, H_PATH + 2176, H_EV + 12288, H_NOTES + 1024, H_DEFS + 2048
+        AT      x9, x0, \end
+        FENCE   x9, #JG_PAGE, 0
+        .endr
+1:
+        .endif
         ldp     x29, x30, [sp], #16
         ret
 
@@ -3677,7 +3984,7 @@ msg_path:                                       // the message alone
         b.hs    3f
         mov     w0, #'/'
         bl      .Lerr_c
-        add     x11, x19, #H_PATH
+        AT      x11, x19, H_PATH
         add     x11, x11, x15, lsl #4
         ldp     x0, x1, [x11]
         cbz     x0, 2f
@@ -3718,7 +4025,7 @@ note_path:
 // note_add(): "tool N: " and the message at H_ERR are a line of the notes. Leaf.
 note_add:
         mov     x17, x30
-        add     x9, x19, #H_NOTES
+        AT      x9, x19, H_NOTES
         ldr     w10, [x19, #H_NOTEN]
         cbz     w10, 1f
         mov     w0, #'\n'
@@ -3826,7 +4133,7 @@ path_push:
         ldr     w9, [x19, #H_NPATH]
         cmp     w9, #MAX_PATH
         b.hs    1f
-        add     x10, x19, #H_PATH
+        AT      x10, x19, H_PATH
         add     x10, x10, x9, lsl #4
         stp     x0, x1, [x10]
 1:      add     w9, w9, #1
@@ -3847,15 +4154,30 @@ path_pop:
 // node_alloc(w0 = bytes) -> w0 = offset of zeroed memory, 8-aligned. Leaf
 // (but the error).
 node_alloc:
+        .ifdef  JG_GUARD                        // at the end of its last page, and the page behind it is closed
+        add     w9, w0, #JG_PAGE - 1
+        and     w9, w9, #~(JG_PAGE - 1)
+        ldr     w10, [x19, #H_USED]
+        add     w9, w9, w10
+        add     w10, w9, #JG_PAGE
+        .else
         ldr     w9, [x19, #H_USED]
         add     w9, w9, #7
         and     w9, w9, #~7
         add     w10, w9, w0
+        .endif
         ldr     w11, [x19, #H_DTOP]
         sub     w11, w11, #256
         cmp     w10, w11
         b.hi    .Lnomem
         str     w10, [x19, #H_USED]
+        .ifdef  JG_GUARD
+        add     x11, x19, x9
+        FENCE   x11, #JG_PAGE, 0
+        add     w10, w0, #7
+        and     w10, w10, #~7
+        sub     w9, w9, w10
+        .endif
         add     x11, x19, x9
         mov     w12, w0
 1:      cbz     w12, 2f
@@ -4256,8 +4578,8 @@ d_inner:
         sub     w1, w1, #2
         ret
 
-// d_type(w0 = node) -> w0 = its type. Leaf.
-d_type:
+// dom_type(w0 = node) -> w0 = its type. Leaf.
+dom_type:
         ldrb    w0, [x19, x0]
         ret
 
@@ -4293,9 +4615,18 @@ jg_compile:
         mov     x9, sp
         str     x9, [x19, #H_SP0]
         str     w1, [x19, #H_KIND]
-        mov     w9, #H_NODES
+        .ifdef  JG_GUARD                        // (what the last schema's nodes closed)
+        ldr     w9, [x19, #H_USED]
+        ldr     w10, =H_NODES
+        subs    w9, w9, w10
+        b.ls    3f
+        add     x10, x19, x10
+        FENCE   x10, x9, 3
+3:
+        .endif
+        ldr     w9, =H_NODES
         str     w9, [x19, #H_USED]
-        mov     w9, #JG_ARENA
+        ldr     w9, =JG_ARENA
         str     w9, [x19, #H_DTOP]
         str     wzr, [x19, #H_ANY]
         str     xzr, [x19, #H_CATCH]
@@ -4303,8 +4634,11 @@ jg_compile:
         stp     wzr, wzr, [x19, #H_TOOL]        // and H_NOTEN
         stp     wzr, wzr, [x19, #H_NTOK]        // and H_PROG
         stp     wzr, wzr, [x19, #H_LEX]         // and H_QUOTE
+        str     wzr, [x19, #H_TAG]
         ldr     w9, =MAX_STEPS
         str     w9, [x19, #H_STEPS]
+        mov     w9, #MAX_AGAIN
+        str     w9, [x19, #H_AGAIN]
         str     wzr, [x19, #H_ROOT]
         strb    wzr, [x19, #H_ERR]
         mov     x27, x2
@@ -4342,7 +4676,7 @@ doc_compile:
         stp     x22, x23, [sp, #32]
         stp     x24, x25, [sp, #48]
         str     x26, [sp, #64]
-        mov     w9, #JG_ARENA
+        ldr     w9, =JG_ARENA
         str     w9, [x19, #H_DTOP]
         str     wzr, [x19, #H_NDEF]
         stp     wzr, wzr, [x19, #H_NPATH]       // and H_NDEFER
@@ -4362,7 +4696,7 @@ doc_compile:
         cmp     x26, x28
         b.ne    .Lbad_json
         // definitions: entry 0 is the root ("#"), then $defs / definitions
-        add     x9, x19, #H_DEFS
+        AT      x9, x19, H_DEFS
         mov     w10, #-1
         stp     w10, w10, [x9]
         stp     w20, wzr, [x9, #8]
@@ -4371,6 +4705,7 @@ doc_compile:
         ldrb    w10, [x19, x20]
         cmp     w10, #DT_OBJ
         b.ne    .Lc_comp
+        mov     w26, #0
         add     x9, x19, x20
         ldr     w21, [x9, #D_FIRST]
 3:      TICK
@@ -4395,7 +4730,18 @@ doc_compile:
         ADDR    x1, s_k_defn
         bl      mem_eq
         cbz     w0, 8f
-5:      ldrb    w10, [x19, x21]
+5:      mov     w9, #1                          // each of the two once
+        lsl     w9, w9, w24
+        tst     w26, w9
+        orr     w26, w26, w9
+        b.eq    51f
+        ADDR    x0, s_e_dup
+        add     x1, x27, x22
+        sub     x1, x1, #1
+        sub     w2, w23, w22
+        add     w2, w2, #2
+        b       fail_path
+51:     ldrb    w10, [x19, x21]
         cmp     w10, #DT_OBJ
         b.eq    6f
         ADDR    x0, s_e_defsobj
@@ -4428,7 +4774,7 @@ doc_compile:
         mov     w22, #0
 1:      cmp     w22, w21
         b.hs    3f
-        add     x9, x19, #H_DEFS
+        AT      x9, x19, H_DEFS
         add     x9, x9, x22, lsl #4
         ldr     w0, [x9, #12]
         add     w22, w22, #1
@@ -4647,7 +4993,7 @@ prog_compile:
         mov     w9, #K_STATE
         strb    w9, [x25, #N_KIND]
         ldr     w9, [x24]
-        mov     w10, #0x307
+        mov     w10, #0x30F
         bics    wzr, w9, w10
         b.ne    .Lpg_bad
         strb    w9, [x25, #N_FLAGS]
@@ -4678,7 +5024,6 @@ prog_compile:
         add     w13, w12, w13, lsl #4
         str     w13, [x25, #Q_T]
         cbz     w11, 8f
-        tbnz    w9, #0, .Lpg_bad
         add     x10, x19, x10
 6:      subs    w11, w11, #1                    // in order, none the start of the next
         b.eq    8f
@@ -4744,13 +5089,15 @@ prog_compile:
         add     x24, x27, x9
         mov     w9, #12
         umaddl  x24, w20, w9, x24
-        ldr     w9, [x24, #8]                   // 1 strict, 2 arguments as XML (4: in the other words), 8 as Gemma 4 writes them
-        cmp     w9, #9                          // (and all the tools alike)
+        ldr     w9, [x24, #8]                   // 1 strict, 2 arguments as XML (4, 16: in other words), 8 as Gemma 4 writes them
+        lsr     w10, w9, #1                     // (and all the tools alike)
+        cmp     w10, #9
+        b.eq    11f
+        cmp     w10, #4
         b.hi    .Lpg_bad
-        lsr     w10, w9, #1
         cmp     w10, #2
         b.eq    .Lpg_bad
-        cbz     w20, 1f
+11:     cbz     w20, 1f
         ldr     w11, [x19, #H_XML]
         cmp     w10, w11
         b.ne    .Lpg_bad
@@ -4761,11 +5108,30 @@ prog_compile:
         mov     x11, #W_SZ
         cmp     w10, #3
         csel    x11, x11, xzr, eq
+        cmp     w10, #9
+        mov     x9, #3 * W_SZ
+        csel    x11, x9, x11, eq
         cmp     w10, #4
         mov     x9, #2 * W_SZ
         csel    x11, x9, x11, eq
         str     x11, [x19, #H_WORDS]
+        b.eq    12f
+        cmp     w10, #9
         b.ne    2f
+        ldr     w9, [x19, #H_TAG]
+        cbnz    w9, 2f
+        ADDR    x3, s_tagtok
+        mov     x4, #TAGTOK                     // (the Mac's assembler knows no labels from further on here)
+        ADDR    x9, g_v
+        ldp     x0, x1, [x9, #G_OFFS]           // and G_BYTES
+        ldr     x2, [x9, #G_V]
+        bl      jg_find_token
+        add     w9, w0, #1
+        str     w9, [x19, #H_TAG]
+        bl      is_ctl                          // (the program's states have it)
+        cbz     w0, .Lpg_bad
+        b       2f
+12:
         ADDR    x3, s_quotetok
         mov     x4, #5
         ADDR    x9, g_v
@@ -4832,7 +5198,7 @@ prog_compile:
         ret
 .Lpg_strict:                                    // the message after "tool N: "
         add     x10, x19, #H_ERR
-        add     x9, x19, #H_NOTES               // (the notes are of no use any more)
+        AT      x9, x19, H_NOTES               // (the notes are of no use any more)
         mov     w11, #H_ERRMAX + 1
 1:      ldrb    w12, [x10], #1
         strb    w12, [x9], #1
@@ -4841,7 +5207,7 @@ prog_compile:
         add     x9, x19, #H_ERR
         mov     x10, #0
         bl      .Lnote_tool
-        add     x0, x19, #H_NOTES
+        AT      x0, x19, H_NOTES
         bl      .Lerr_cstr
         strb    wzr, [x9, x10]
         b       jg_unwind
@@ -5273,13 +5639,20 @@ x_value:
         mov     w1, #C_STR
         bl      x_leaf
         mov     w21, w0
-        mov     w0, w20
+        ldr     w9, [x19, #H_TAG]
+        cbz     w9, 5f
+        mov     w22, #0
+        cbnz    w21, 6f
+        mov     w23, #0                         // DeepSeek V4.1: JSON alone
+        mov     w21, w20
+        b       8f
+5:      mov     w0, w20
         cbz     w21, 4f
         mov     w1, #C_NULL
         bl      x_leaf
         cmp     w0, #0
         cset    w22, ne                         // or null
-        ldrb    w9, [x19, x21]
+6:      ldrb    w9, [x19, x21]
         cmp     w9, #K_STR
         b.ne    1f
         add     x9, x19, x21                    // a text with a pattern never has the byte that END_PAR begins with: a
@@ -5305,7 +5678,7 @@ x_value:
         b.ne    12b
         ADDR    x0, s_e_xpat
         b       fail_raw
-13:     mov     w0, #24
+13:     mov     w0, #S_SZ
         bl      node_alloc
         add     x9, x19, x0
         add     x10, x19, x21
@@ -5324,7 +5697,24 @@ x_value:
         mov     w1, w22
         bl      x_enum
 2:      mov     w23, w0
-        mov     w0, w20
+        ldr     w9, [x19, #H_TAG]
+        cbz     w9, 7f
+        mov     w22, #C_NULL                    // DeepSeek V4.1: may it be anything else?
+21:     mov     w0, w20
+        mov     w1, w22
+        bl      x_leaf
+        bl      x_room
+        cbnz    w0, 23f
+22:     lsr     w22, w22, #1
+        cbz     w22, 23f                        // (0: no)
+        cmp     w22, #C_STR
+        b.eq    22b
+        b       21b
+23:     cmp     w22, #0
+        csel    w21, w20, wzr, ne
+        mov     w22, #0
+        b       8f
+7:      mov     w0, w20
         mov     w1, #C_OBJ
         bl      x_leaf
         bl      x_room
@@ -5337,7 +5727,7 @@ x_value:
         orr     w9, w21, w22
         mov     w0, w23
         cbz     w9, 4f
-        mov     w0, #16
+8:      mov     w0, #16
         bl      node_alloc
         add     x9, x19, x0
         mov     w10, #K_XANY
@@ -5385,7 +5775,12 @@ x_enum:
 1:      cbz     w21, 2f
         sub     w21, w21, #1
         ldp     w23, w24, [x20], #8
-        bl      .Lxe_add
+        ldr     w9, [x19, #H_TAG]               // (DeepSeek V4.1: the texts alone)
+        cbz     w9, 11f
+        ldrb    w9, [x19, x23]
+        cmp     w9, #'"'
+        b.ne    1b
+11:     bl      .Lxe_add
         b       1b
 2:      ldr     w9, [sp, #64]
         cbz     w9, 3f
@@ -5593,26 +5988,25 @@ def_add:
         mov     w25, #1
 1:      cmp     w25, w24
         b.hs    3f
-        add     x9, x19, #H_DEFS
+        AT      x9, x19, H_DEFS
         add     x9, x9, x25, lsl #4
         ldp     w10, w11, [x9]
         lsr     w12, w11, #31
         cmp     w12, w22
         b.ne    2f
         and     w11, w11, #0x7FFFFFFF
-        sub     w12, w11, w10
-        sub     w13, w21, w20
-        cmp     w12, w13
-        b.ne    2f
-        add     x0, x27, x10
-        add     x1, x27, x20
-        mov     w2, w12
-        bl      mem_eq
+        add     x10, x27, x10
+        add     x11, x27, x11
+        add     x12, x27, x20
+        add     x13, x27, x21
+        bl      name_eq
         cbz     w0, 2f
-        add     x9, x19, #H_DEFS
-        add     x9, x9, x25, lsl #4
-        str     w23, [x9, #8]
-        b       9f
+        ADDR    x0, s_e_dup
+        add     x1, x27, x20
+        sub     x1, x1, #1                      // with its quotes
+        sub     w2, w21, w20
+        add     w2, w2, #2
+        b       fail_path
 2:      add     w25, w25, #1
         b       1b
 3:      cmp     w24, #MAX_DEFS
@@ -5620,7 +6014,7 @@ def_add:
         ADDR    x0, s_e_defs
         mov     x2, #0
         b       fail_path
-4:      add     x9, x19, #H_DEFS
+4:      AT      x9, x19, H_DEFS
         add     x9, x9, x24, lsl #4
         orr     w11, w21, w22, lsl #31
         stp     w20, w11, [x9]
@@ -5657,7 +6051,7 @@ any_node:
         strb    w10, [x9, #N_NEED]
         mov     w10, #5
         str     w10, [x9, #Y_N]
-        mov     w0, #16                         // string
+        mov     w0, #S_SZ                       // string
         bl      node_alloc
         mov     w21, w0
         add     x9, x19, x21
@@ -5886,6 +6280,9 @@ lit_sort:
 // A tool without "strict": an error gives way.  The schema is compiled again
 // from its type, properties, required and items alone, and if that is refused
 // too it is any value of its type, or any value.  The message becomes a note.
+// Schemas refused inside each other would double the work with each level: all
+// that is compiled a second time is MAX_AGAIN bytes of text at most, and past
+// them a schema that is refused is any value of its type at once.
         // its frame
         .equ    CW_CATCH,       104             // u64 the catch before this one
         .equ    CW_NODE,        112             // u32 the document node
@@ -5945,6 +6342,14 @@ cs_compile:
         bl      note_add
         ldr     w9, [x19, #H_NOTEN]
         str     w9, [sp, #CW_NOTES]
+        ldr     w0, [sp, #CW_NODE]
+        add     x9, x19, x0
+        ldp     w10, w11, [x9, #D_S]            // its text
+        sub     w10, w11, w10
+        ldr     w11, [x19, #H_AGAIN]
+        subs    w11, w11, w10
+        b.lo    1f
+        str     w11, [x19, #H_AGAIN]
         mov     w9, #1
         str     w9, [sp, #CW_TWICE]
         str     w9, [x19, #H_BARE]
@@ -6538,7 +6943,7 @@ lit_takes:
         stp     x29, x30, [sp, #-32]!
         mov     x29, sp
         stp     x20, x21, [sp, #16]
-        add     x11, x19, #H_STACK
+        AT      x11, x19, H_STACK
         stp     xzr, xzr, [x11]
         stp     xzr, xzr, [x11, #16]
         str     w0, [x11, #F_NODE]
@@ -6637,6 +7042,158 @@ next_point:
         b.ne    7b
         ret
 
+// name_eq(x10, x11 = a name in a JSON string and its end, x12, x13 = another) -> w0 = 1: the same name, however each is written.
+// Every name of a schema is compared here. Leaf; clobbers x1-x7, x10, x12, x14, x15.
+name_eq:
+        mov     x15, x30
+1:      cmp     x10, x11
+        b.eq    3f
+        cmp     x12, x13
+        b.eq    4f
+        ldrb    w0, [x10]                       // the same bytes are the same characters, but for an escape
+        ldrb    w1, [x12]
+        mov     w2, #'\\'
+        cmp     w0, w2
+        ccmp    w1, w2, #4, ne
+        b.eq    2f
+        cmp     w0, w1
+        b.ne    4f
+        add     x10, x10, #1
+        add     x12, x12, #1
+        b       1b
+2:      mov     x0, x10
+        bl      next_point
+        mov     x10, x0
+        mov     w14, w1
+        mov     x0, x12
+        bl      next_point
+        mov     x12, x0
+        cmp     w1, w14
+        b.eq    1b
+4:      mov     w0, #0
+        ret     x15
+3:      cmp     x12, x13
+        cset    w0, eq
+        ret     x15
+
+// A "$ref" is a URI's fragment in a JSON string: the string's escapes are taken back first (ref_char), then the URI's %XX
+// (uri_point), then the pointer's ~1 and ~0 (ref_point). All three: x24 = where, x21 = the end -> w0 = the character, x24 after
+// it, or w0 = -1: none, or a malformed one. They clobber x1-x15.
+ref_char:
+        mov     w0, #-1
+        cmp     x24, x21
+        b.hs    1f
+        mov     x15, x30
+        mov     x0, x24
+        bl      next_point
+        mov     x24, x0
+        mov     w0, w1
+        ret     x15
+1:      ret
+.Lref_hex:
+        mov     x12, x30
+        bl      ref_char
+        sub     w9, w0, #'0'
+        cmp     w9, #9
+        b.ls    1f
+        orr     w0, w0, #0x20
+        sub     w9, w0, #'a'
+        cmp     w9, #5
+        add     w9, w9, #10
+        b.ls    1f
+        mov     w9, #-1
+1:      mov     w0, w9
+        ret     x12
+.Lref_byte:                                     // the two digits after a %
+        mov     x14, x30
+        bl      .Lref_hex
+        tbnz    w0, #31, 1f
+        mov     w13, w0
+        bl      .Lref_hex
+        tbnz    w0, #31, 1f
+        orr     w0, w0, w13, lsl #4
+1:      ret     x14
+uri_point:
+        stp     x29, x30, [sp, #-32]!
+        mov     x29, sp
+        stp     x22, x23, [sp, #16]
+        bl      ref_char
+        cmp     w0, #'%'
+        b.ne    9f
+        bl      .Lref_byte
+        tbnz    w0, #31, 9f
+        cmp     w0, #0x80
+        b.lo    9f
+        mov     w22, w0                         // a character in UTF-8, each byte of it as %XX
+        bl      utf8_lead
+        cbz     w0, 8f
+        mov     w23, w0
+        ubfx    w9, w0, #4, #2
+        mov     w10, #0x3F
+        lsr     w10, w10, w9
+        and     w22, w22, w10
+1:      bl      ref_char
+        cmp     w0, #'%'
+        b.ne    8f
+        bl      .Lref_byte
+        ubfx    w9, w23, #8, #8
+        cmp     w0, w9
+        b.lo    8f
+        ubfx    w9, w23, #16, #8
+        cmp     w0, w9
+        b.hi    8f
+        and     w0, w0, #0x3F
+        orr     w22, w0, w22, lsl #6
+        ubfx    w9, w23, #4, #2
+        subs    w9, w9, #1
+        b.eq    2f
+        lsl     w9, w9, #4
+        mov     w10, #0x8000
+        movk    w10, #0xBF, lsl #16
+        orr     w23, w9, w10
+        b       1b
+2:      mov     w0, w22
+        b       9f
+8:      mov     w0, #-1
+9:      ldp     x22, x23, [sp, #16]
+        ldp     x29, x30, [sp], #32
+        ret
+ref_point:                                      // (a / would begin another name: malformed here)
+        stp     x29, x30, [sp, #-16]!
+        mov     x29, sp
+        bl      uri_point
+        cmp     w0, #'/'
+        b.eq    8f
+        cmp     w0, #'~'
+        b.ne    9f
+        bl      uri_point
+        cmp     w0, #'0'
+        b.eq    7f
+        cmp     w0, #'1'
+        b.ne    8f
+        mov     w0, #'/'
+        b       9f
+7:      mov     w0, #'~'
+        b       9f
+8:      mov     w0, #-1
+9:      ldp     x29, x30, [sp], #16
+        ret
+// ref_in(x22 = a text, 0 at its end) -> w0 = 1: the fragment goes on with it, x24 after it
+ref_in:
+        stp     x29, x30, [sp, #-16]!
+        mov     x29, sp
+1:      ldrb    w1, [x22]
+        cbz     w1, 2f
+        bl      uri_point
+        ldrb    w1, [x22], #1
+        cmp     w0, w1
+        b.eq    1b
+        mov     w0, #0
+        b       3f
+2:      mov     w0, #1
+3:      ldp     x29, x30, [sp], #16
+        ret
+
 // names_once(w0 = the value of "properties"): no name in it comes twice,
 // whichever way it's written
 names_once:
@@ -6655,33 +7212,19 @@ names_once:
         b.eq    8f
         add     x9, x19, x21
         ldp     w10, w11, [x9, #D_KS]
-        add     x23, x27, x10
-        add     x24, x27, x11
         add     x9, x19, x20
-        ldp     w10, w11, [x9, #D_KS]
-        add     x25, x27, x10
-        add     x12, x27, x11
-        add     x23, x23, #1
-        sub     x24, x24, #1                    // the closing quotes
-        add     x25, x25, #1
-        sub     x12, x12, #1
-3:      cmp     x23, x24
-        b.eq    4f
-        cmp     x25, x12
-        b.eq    5f
-        mov     x0, x23
-        bl      next_point
-        mov     x23, x0
-        mov     w13, w1
-        mov     x0, x25
-        bl      next_point
-        mov     x25, x0
-        cmp     w1, w13
-        b.eq    3b
-        b       5f
-4:      cmp     x25, x12
-        b.eq    7f
-5:      add     x9, x19, x21
+        ldp     w12, w13, [x9, #D_KS]
+        add     x10, x27, x10
+        add     x11, x27, x11
+        add     x12, x27, x12
+        add     x13, x27, x13
+        add     x10, x10, #1
+        sub     x11, x11, #1                    // the closing quotes
+        add     x12, x12, #1
+        sub     x13, x13, #1
+        bl      name_eq
+        cbnz    w0, 7f
+        add     x9, x19, x21
         ldr     w21, [x9, #D_NEXT]
         b       2b
 7:      ADDR    x0, s_e_twice
@@ -6877,11 +7420,12 @@ cs_lit:
 // (made and its target compiled the first time)
 cs_ref:
         TICK
-        stp     x29, x30, [sp, #-64]!
+        stp     x29, x30, [sp, #-80]!
         mov     x29, sp
         stp     x20, x21, [sp, #16]
         stp     x22, x23, [sp, #32]
         stp     x24, x25, [sp, #48]
+        str     x26, [sp, #64]
         ldrb    w9, [x19, x0]
         cmp     w9, #DT_STR
         b.eq    1f
@@ -6890,73 +7434,87 @@ cs_ref:
         b       fail_path
 1:      bl      d_inner
         mov     x20, x0                         // the reference's text
-        mov     x21, x1
-        cmp     x21, #1
-        b.ne    2f
-        ldrb    w9, [x20]
-        cmp     w9, #'#'
-        b.ne    2f
+        add     x21, x0, x1
+        mov     x24, x0
+        bl      ref_char
+        cmp     w0, #'#'
+        b.ne    .Lref_bad
         mov     w22, #0                         // "#": entry 0
-        b       .Lref_have
-2:      mov     w23, #0                         // kind 0: "#/$defs/"
-        mov     x24, #8
-        cmp     x21, x24
-        b.ls    3f
-        mov     x0, x20
-        ADDR    x1, s_p_defs
-        mov     x2, x24
-        bl      mem_eq
+        cmp     x24, x21
+        b.eq    .Lref_have
+        mov     x25, x24
+        mov     w23, #0                         // kind 0: "#/$defs/"
+        ADDR    x22, s_p_defs
+        bl      ref_in
         cbnz    w0, 4f
-3:      mov     w23, #1                         // kind 1: "#/definitions/"
-        mov     x24, #14
-        cmp     x21, x24
-        b.ls    .Lref_bad
-        mov     x0, x20
-        ADDR    x1, s_p_defn
-        mov     x2, x24
-        bl      mem_eq
+        mov     w23, #1                         // kind 1: "#/definitions/"
+        mov     x24, x25
+        ADDR    x22, s_p_defn
+        bl      ref_in
         cbz     w0, .Lref_bad
-4:      mov     x9, x24                         // no '/' in the name
-41:     cmp     x9, x21
-        b.hs    42f
-        ldrb    w10, [x20, x9]
-        cmp     w10, #'/'
-        b.eq    .Lref_bad
-        add     x9, x9, #1
-        b       41b
-42:     ldr     w25, [x19, #H_NDEF]             // find kind w23, name [x24, x21)
-        mov     w22, #1
-5:      cmp     w22, w25
+4:      mov     x25, x24                        // the name, whole and the last one
+41:     bl      ref_point
+        tbnz    w0, #31, .Lref_bad
+        cmp     x24, x21
+        b.lo    41b
+        mov     w22, #1                         // find kind w23, name [x25, x21)
+5:      ldr     w9, [x19, #H_NDEF]
+        cmp     w22, w9
         b.hs    .Lref_unknown
-        add     x9, x19, #H_DEFS
+        AT      x9, x19, H_DEFS
         add     x9, x9, x22, lsl #4
         ldp     w10, w11, [x9]
         lsr     w12, w11, #31
         cmp     w12, w23
         b.ne    6f
         and     w11, w11, #0x7FFFFFFF
-        sub     w12, w11, w10
-        sub     x13, x21, x24
-        cmp     x12, x13
+        add     x26, x27, x10                   // the definition's name
+        add     x11, x27, x11
+        str     x11, [sp, #72]
+        mov     x24, x25
+51:     ldr     x11, [sp, #72]
+        cmp     x26, x11
+        b.eq    53f
+        cmp     x24, x21
+        b.eq    6f
+        ldrb    w0, [x24]
+        ldrb    w1, [x26]
+        mov     w2, #'\\'
+        cmp     w1, w2
+        ccmp    w0, w2, #4, ne
+        b.eq    52f
+        cmp     w0, #'%'
+        b.eq    52f
+        cmp     w0, #'~'
+        b.eq    52f
+        cmp     w0, w1                          // the same bytes are the same characters otherwise
         b.ne    6f
-        add     x0, x27, x10
-        add     x1, x20, x24
-        mov     x2, x12
-        bl      mem_eq
-        cbnz    w0, .Lref_have
+        add     x24, x24, #1
+        add     x26, x26, #1
+        b       51b
+52:     bl      ref_point
+        mov     w9, w0
+        mov     x0, x26
+        bl      next_point
+        mov     x26, x0
+        cmp     w1, w9
+        b.eq    51b
 6:      add     w22, w22, #1
         b       5b
 .Lref_bad:
         ADDR    x0, s_e_refform
         mov     x2, #0
         b       fail_path
+53:     cmp     x24, x21
+        b.eq    .Lref_have
+        b       6b
 .Lref_unknown:
         ADDR    x0, s_e_refunk
         mov     x1, x20
-        mov     x2, x21
+        sub     x2, x21, x20
         b       fail_path
 .Lref_have:                                     // w22 = the entry
-        add     x9, x19, #H_DEFS
+        AT      x9, x19, H_DEFS
         add     x9, x9, x22, lsl #4
         ldr     w0, [x9, #12]
         cbnz    w0, 9f
@@ -6966,7 +7524,7 @@ cs_ref:
         add     x10, x19, x23
         mov     w11, #K_REF
         strb    w11, [x10, #N_KIND]
-        add     x9, x19, #H_DEFS
+        AT      x9, x19, H_DEFS
         add     x9, x9, x22, lsl #4
         str     w23, [x9, #12]
         ldr     w24, [x19, #H_PBASE]            // the definition's own path
@@ -6985,7 +7543,7 @@ cs_ref:
         add     x0, x27, x20
         sub     w1, w21, w20
         bl      path_push
-7:      add     x9, x19, #H_DEFS
+7:      AT      x9, x19, H_DEFS
         add     x9, x9, x22, lsl #4
         ldr     w0, [x9, #8]
         bl      cs_compile
@@ -6997,7 +7555,8 @@ cs_ref:
 9:      ldp     x20, x21, [sp, #16]
         ldp     x22, x23, [sp, #32]
         ldp     x24, x25, [sp, #48]
-        ldp     x29, x30, [sp], #64
+        ldr     x26, [sp, #64]
+        ldp     x29, x30, [sp], #80
         ret
 
 // check_required(w0 = "required", w1 = "properties" or 0) -> x0: bit per
@@ -7044,12 +7603,14 @@ check_required:
         add     x9, x19, x20
         ldp     w10, w11, [x9, #D_KS]
         sub     w12, w11, w10
-        cmp     x12, x25
-        b.ne    6f
-        add     x0, x27, x10
-        mov     x1, x24
-        mov     x2, x25
-        bl      mem_eq
+        add     x12, x24, #1                    // both without their quotes
+        add     x13, x24, x25
+        sub     x13, x13, #1
+        add     x10, x27, x10
+        add     x11, x27, x11
+        add     x10, x10, #1
+        sub     x11, x11, #1
+        bl      name_eq
         cbz     w0, 6f
         mov     x9, #1
         lsl     x9, x9, x26
@@ -7703,7 +8264,7 @@ cs_typed:
 54:     ADDR    x0, s_e_fmt
         ldp     x1, x2, [sp, #80]
         b       fail_path
-6:      mov     w0, #24
+6:      mov     w0, #S_SZ
         bl      node_alloc
         add     x9, x19, x0
         mov     w10, #K_STR
@@ -7838,7 +8399,7 @@ rx_from_json:
         ldr     w9, [x19, #H_USED]
         add     w9, w9, #7
         and     w9, w9, #~7
-        mov     w12, #X_SZ + 64                 // past the node rx_compile will take
+        mov     w12, #RX_PAST                   // past the node rx_compile will take
         add     w9, w9, w12
         add     w10, w9, w1
         ldr     w11, [x19, #H_DTOP]
@@ -8572,9 +9133,9 @@ rx_escchar:
 8:      mov     w0, w9
 9:      ret
 
-// rx_class(x0 = i after '[') -> x0, x1 = class bits, w2 = 1 negated, x3 =
+// rx_class(x0 = i after '[') -> x0, x1 = class bits, w2 = 1: and those that aren't ASCII, x3 =
 // position after ']'
-// x23 = i, x24/x25 = bits, w26 = negated | first << 1, x27 = low character
+// x23 = i, x24/x25 = bits, w26 = negated | first << 1 | not ASCII << 2, x27 = low character
 rx_class:
         stp     x29, x30, [sp, #-64]!
         mov     x29, sp
@@ -8602,7 +9163,7 @@ rx_class:
         tbnz    w26, #1, 21f
         add     x23, x23, #1
         b       .Lrc_end
-21:     and     w26, w26, #1                    // no longer the first
+21:     and     w26, w26, #~2                   // no longer the first
         cmp     w9, #'\\'
         b.ne    4f
         add     x10, x23, #1
@@ -8615,6 +9176,7 @@ rx_class:
         cbz     x3, 31f
         orr     x24, x24, x0
         orr     x25, x25, x1
+        orr     w26, w26, w2, lsl #2
         add     x23, x23, #2
         b       1b
 31:     add     x10, x23, #1
@@ -8677,10 +9239,11 @@ rx_class:
 .Lrc_end:
         mov     x0, x24
         mov     x1, x25
-        and     w2, w26, #1
-        cbz     w2, 9f
+        lsr     w2, w26, #2
+        tbz     w26, #0, 9f
         mvn     x0, x0
         mvn     x1, x1
+        eor     w2, w2, #1
 9:      mov     x3, x23
         ldp     x23, x24, [sp, #16]
         ldp     x25, x26, [sp, #32]
@@ -8721,12 +9284,12 @@ s_k_min:        .ascii  "minimum"
 s_k_max:        .ascii  "maximum"
 s_k_xmin:       .ascii  "exclusiveMinimum"
 s_k_xmax:       .ascii  "exclusiveMaximum"
-s_p_defs:       .ascii  "#/$defs/"
-s_p_defn:       .ascii  "#/definitions/"
+s_p_defs:       .asciz  "/$defs/"
+s_p_defn:       .asciz  "/definitions/"
 
 s_e_json:       .asciz  "schema is not valid JSON"
 s_e_deep:       .asciz  "schema nested too deeply"
-s_e_size:       .asciz  "schema too large (at most 16384 bytes)"
+s_e_size:       .asciz  "schema too large (at most 131072 bytes)"
 s_e_big:        .asciz  "schema too large"
 s_e_steps:      .asciz  "schema too complex"
 s_e_prog:       .asciz  "tools: not a program"
@@ -8754,6 +9317,22 @@ s_words:                                                // W_*: Qwen3.5's and th
         .space  2 * W_SZ + W_NO - (. - s_words)
         .ascii  ":,{}[]"
         .space  3 * W_SZ - (. - s_words)
+        .ascii  "<\377 parameter name=\""        // DeepSeek V4.1's
+        .space  3 * W_SZ + W_END - (. - s_words)
+        .ascii  "</\377 parameter>"
+        .space  3 * W_SZ + W_CLOSE - (. - s_words)
+        .ascii  "</\377 invoke>"
+        .space  3 * W_SZ + W_OLAST - (. - s_words)
+        .byte   18, 13, 10, '"', ' ', '"', 0
+        .space  4 * W_SZ - (. - s_words)
+s_x_kind:       .ascii  "string=\""
+s_x_true:       .ascii  "true\">"
+s_x_false:      .ascii  "false\">"
+s_tagtok:       .ascii  "\357\275\234DSML\357\275\234"         // (its bars are wide: U+FF5C)
+        .equ    TAGTOK, 10
+        .if     . - s_tagtok != TAGTOK
+        .error  "TAGTOK"
+        .endif
 s_quote:        .byte   QUOTE
 s_quotetok:     .ascii  "<|\"|>"
 s_x_empty:      .ascii  "{}"
@@ -8802,6 +9381,7 @@ sort_gaps:      .hword  701, 301, 132, 57, 23, 10, 4, 1, 0
 s_e_enumnone:   .asciz  "no value of \"%\" is allowed by the keywords beside it"
 s_e_enumodd:    .asciz  "a value of \"%\" can't be checked against the keywords beside it"
 s_e_twice:      .asciz  "\"properties\" has the name % twice"
+s_e_dup:        .asciz  "% comes twice"
 s_k_addp:       .ascii  "additionalProperties"
 s_escf:         .byte   '"', '"', '\\', '\\', '/', '/', 'b', 8, 'f', 12, 'n', 10, 'r', 13, 't', 9, 0, 0        // an escape's letter, and what it is
 limit_kws:      .byte   KW_REQ, KW_ADDP, KW_MINI, KW_MAXI, KW_MINL, KW_MAXL, KW_PAT, KW_FMT, KW_MIN, KW_MAX, KW_XMIN, KW_XMAX, KW_UNIQ, KW_N
@@ -8953,3 +9533,4 @@ fmt_table:
         .bss
         .balign 16
 g_v:    .skip   G_SZ
+.endif                                          // STRUCTURED

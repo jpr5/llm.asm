@@ -76,12 +76,13 @@ run() {
 	say "the image is loaded: $IMG, configuration $(python3 -I image_kit.py about kit.tgz | sed -n 's/.*"image": "\(.*\)".*/\1/p')"
 	start() { # [docker's options]
 		docker rm -f tie > /dev/null 2>&1 || true
-		docker run -d --name tie -p 127.0.0.1:8080:8080 -e NO_API_KEY=1 --read-only --cap-drop ALL --cap-add SYS_RAWIO \
+		docker run -d --name tie -p 127.0.0.1:8080:8080 -e TIE_NO_API_KEY=1 --read-only --cap-drop ALL --cap-add SYS_RAWIO \
 			--device /dev/vfio/vfio --device /dev/vfio/noiommu-0 \
 			--mount "type=bind,source=/sys/bus/pci/devices/$BDF/resource0_wc,target=/bar0" "$@" "$IMG" > /dev/null
 	}
 	ready() { # URL
-		for _ in $(seq 240); do curl -fs -m 2 "$1/readyz" > /dev/null && return 0; sleep 0.5; done
+		end=$(($(date +%s) + 180))
+		while [ "$(date +%s)" -lt $end ]; do curl -fs -m 2 "$1/readyz" > /dev/null && return 0; sleep 0.5; done
 		docker logs tie 2>&1 | tail -20; return 1
 	}
 	chat() { # QUESTION TOKENS PATTERN [FILE]: the answer has PATTERN
@@ -98,6 +99,27 @@ if len(sys.argv) > 4:
 sys.exit(0 if re.search(want, s) else 1)
 PY
 	}
+	call() { # the model calls a function, for two cities, and answers from what comes back
+		python3 -I - <<'PY'
+import json, sys, urllib.request
+F = [{"type": "function", "function": {"name": "get_weather", "description": "The weather in a city now.", "parameters": {"type": "object",
+     "properties": {"city": {"type": "string"}, "unit": {"enum": ["celsius", "fahrenheit"]}}, "required": ["city"]}}}]
+def ask(messages, **more):
+    body = json.dumps(dict(messages=messages, tools=F, max_tokens=300, temperature=0, **more)).encode()
+    r = json.load(urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:8080/v1/chat/completions", body, {"Content-Type": "application/json"}), timeout=120))
+    return r["choices"][0]
+m = [{"role": "user", "content": "What's the weather in Paris, and what's the weather in Oslo? Look up both."}]
+c = ask(m, tool_choice="required")
+calls = c["message"].get("tool_calls", [])
+print(c["finish_reason"], [(x["function"]["name"], x["function"]["arguments"]) for x in calls])
+if c["finish_reason"] != "tool_calls" or not calls or any(not json.loads(x["function"]["arguments"])["city"] for x in calls):
+    sys.exit(1)
+m += [c["message"]] + [{"role": "tool", "tool_call_id": x["id"], "content": "21 degrees, clear"} for x in calls]
+c = ask(m)
+print(c["finish_reason"], json.dumps(c["message"])[:300])
+sys.exit(0 if c["message"].get("tool_calls") or "21" in (c["message"]["content"] or "") else 1)
+PY
+	}
 	mode() { curl -fs http://127.0.0.1:8080/metrics | grep -q "asmllm_prompt_mode{mode=\"$1\"} 1"; }
 
 	echo "== fast mode, as the image starts by itself"
@@ -108,6 +130,7 @@ PY
 	ok "chat 1" chat "What is the capital of France?" 32 Paris
 	ok "chat 2" chat "What is 17 + 25?  Answer with the number." 32 42
 	ok "chat 3, 300 tokens" chat "Write 200 words about rivers." 300 '(?s).{400}' first.txt
+	ok "chat with a function, the call and its result" call
 	T=$(date +%s)
 	ok "docker stop" docker stop tie
 	ok "it took $(($(date +%s) - T)) s and the container ended with 0" test "$(docker inspect -f '{{.State.ExitCode}}' tie)" = 0
@@ -132,7 +155,7 @@ PY
 	# the CPU engine of the same commit behind the image's own server
 	ok "the CPU engine, built here" make -s -C src build/asm-llm
 	[ -f files/server ] || python3 -I image_kit.py files kit.tgz files
-	NO_API_KEY=1 LISTEN=127.0.0.1:8090 MODEL_PATH=$W/model.gguf ENGINE_PATH=$W/src/build/asm-llm BUILD_MANIFEST=$W/files/licenses/BUILD.JSON \
+	TIE_NO_API_KEY=1 TIE_LISTEN=127.0.0.1:8090 TIE_MODEL_PATH=$W/model.gguf TIE_ENGINE_PATH=$W/src/build/asm-llm TIE_BUILD_MANIFEST=$W/files/licenses/BUILD.JSON \
 		TIE_EXACT=1 files/server > cpu.log 2>&1 &
 	cpu=$!
 	ok "the CPU server is ready" ready http://127.0.0.1:8090

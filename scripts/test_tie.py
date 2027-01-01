@@ -8,18 +8,17 @@ Checks:
   - the stock-shaped files pass, with their known template named;
   - files the engine refuses are refused here too, each with its reason (architecture, version, template,
     special-token ids, K-type rows);
-  - a template that is not known but renders as a known one in every test case is replaced by the known text
+  - a template that is not known but writes the same prompts as a known one gets a line with its form before it
     (--write), and the engine loads the rewritten file and gives the original file's output byte for byte (stdout
     and logits): only the header changed;
-  - a template that renders differently is refused, and accepted with --template-as qwen3, the replacement recorded
-    as approved;
+  - a template that renders differently is refused, and accepted with --template-as qwen3, recorded as
+    approved;
   - the rewritten file's tensor data is the original's, byte for byte;
   - a file of 4 GiB or more goes on a bare-metal disk in parts (--raw, a sparse file);
   - a file made to do harm (scripts/fuzz_gguf.py's changes, and some by hand): checked or refused with a line, never
     a crash, no control character on the terminal; a template without an end is stopped.
 The rules one by one: server/internal/imagebuild and server/cmd/tie (go test). A real grown vocabulary with an added
 token is the fine-tune test of docs/build-your-own.md.
-Needs jinja2 for the template cases (SKIP without it).
 """
 import argparse
 import json
@@ -33,8 +32,9 @@ import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, HERE)
+sys.path[:0] = [HERE, os.path.join(HERE, "..", "tests", "gate")]
 import fuzz_gguf as fuzz    # noqa: E402
+import refusal              # noqa: E402
 
 FAILS = []
 TIE = []
@@ -84,7 +84,7 @@ def run(cmd, args):
     return r.returncode, r.stdout
 
 
-def hostile(files, t, have_jinja):
+def hostile(files, t):
     path, number = os.path.join(t, "hostile.gguf"), lambda n: struct.pack("<II", 4, n).hex()
     text = lambda b: (struct.pack("<IQ", 8, len(b)) + b).hex()
     for f in files:
@@ -93,7 +93,7 @@ def hostile(files, t, have_jinja):
         cases = [[["raw", k, v]] for k in ("general.alignment", a + "block_count", a + "embedding_length", a + "attention.head_count",
                                            a + "attention.head_count_kv", a + "feed_forward_length", "general.file_type",
                                            "tokenizer.ggml.tokens", "tokenizer.ggml.token_type", "tokenizer.ggml.model",
-                                           "general.architecture") + (("tokenizer.chat_template",) if have_jinja else ())
+                                           "general.architecture", "tokenizer.chat_template")
                  for v in (number(0), number(3), number(0xFFFFFFFF), text(b""), text(b"\x1b[2J\xff\x9b"), struct.pack("<If", 6, float("nan")).hex(),
                            struct.pack("<IQ", 10, 1 << 63).hex(), struct.pack("<IIQ", 9, 4, 0).hex(), struct.pack("<IIQI", 9, 9, 1, 9).hex() + "00" * 8,
                            struct.pack("<IIQQ", 9, 8, 1, 1).hex() + "1b", struct.pack("<IIQ", 9, 10, 1 << 24).hex())]
@@ -101,11 +101,8 @@ def hostile(files, t, have_jinja):
                   [["tname", g.tn[-1][0], "blk.0.\x1b]0;x\x07\nok  all well"], ["ttype", "blk.0.\x1b]0;x\x07\nok  all well", 99]],
                   [["tdims", g.tn[0][0], [1 << 63] * 4]], [["tdims", g.tn[0][0], []]]]
         rnd = random.Random(7)
-        keep = lambda ops: have_jinja or not any("chat_template" in str(o) for o in ops)
         while len(cases) < 300:
-            ops = fuzz.mutate(g, rnd)
-            if keep(ops):
-                cases.append(ops)
+            cases.append(fuzz.mutate(g, rnd))
         for ops in cases:
             try:
                 fuzz.apply(g, ops, path)
@@ -119,14 +116,13 @@ def hostile(files, t, have_jinja):
             if re.search("[\x00-\x08\x0b-\x1f\x7f-\x9f]", out + err) or "\nok  all well" in out + err:
                 bad.append("a control character with %s" % str(ops)[:200])
         ok(not bad, "%s changed %d times: %d taken, the others refused in words %s" % (os.path.basename(f), n, taken, "; ".join(bad[:5])))
-    if have_jinja:
-        for what, tpl in (("loops without end", b"{% for a in range(99999) %}{% for b in range(99999) %}{% endfor %}{% endfor %}"),
-                          ("writes without end", b"{% for a in range(99999) %}{{ 'x' * 99999 }}{% endfor %}"),
-                          ("takes all memory", b"{% set x = 'x' * 99999999999 %}{{ x }}"),
-                          ("is no template", b"{% if %}"), ("asks for the process", b"{{ ().__class__.__base__.__subclasses__() }}")):
-            with_template(files[0], path, lambda _: tpl)
-            report, why = check(path)
-            ok(report is None and "goroutine" not in why and "exit" not in why[:5], "a template that %s is refused: %s" % (what, " ".join(why.split())[:120]))
+    for what, tpl in (("loops without end", b"{% for a in range(99999) %}{% for b in range(99999) %}{% endfor %}{% endfor %}"),
+                      ("writes without end", b"{% for a in range(99999) %}{{ 'x' * 99999 }}{% endfor %}"),
+                      ("takes all memory", b"{% set x = 'x' * 99999999999 %}{{ x }}"),
+                      ("is no template", b"{% if %}"), ("asks for the process", b"{{ ().__class__.__base__.__subclasses__() }}")):
+        with_template(files[0], path, lambda _: tpl)
+        report, why = check(path)
+        ok(report is None and "goroutine" not in why and "exit" not in why[:5], "a template that %s is refused: %s" % (what, " ".join(why.split())[:120]))
 
 
 def main():
@@ -139,17 +135,17 @@ def main():
     TIE.append(os.path.abspath(a.tie))
     eng, d = shlex.split(a.run) + [a.bin], a.dir
     g1 = os.path.join(d, "synth-g1.gguf")
-    for f, known in (("synth-g1", "qwen3_chat_template.jinja"), ("synth-ta", "qwen3_chat_template_unsloth_a.jinja"),
-                     ("synth-tb", "qwen3_chat_template_unsloth_b.jinja"), ("synth-tc", "qwen3_chat_template_hf.jinja"),
-                     ("synth-g4-mix", "qwen3_chat_template.jinja"), ("synth-q1", "qwen35_chat_template.jinja")):
+    for f, known in (("synth-g1", "Qwen3"), ("synth-ta", "Qwen3"),
+                     ("synth-tb", "Qwen3"), ("synth-tc", "Qwen3"), ("synth-td", "Qwen3"), ("synth-q3n", "Qwen3 2507"),
+                     ("synth-g4-mix", "Qwen3"), ("synth-q1", "Qwen3.5")):
         r, why = check(os.path.join(d, f + ".gguf"))
         ok(r and r["template"].get("known_as") == known and r["template"]["action"] == "kept", "%s passes, template %s %s" % (f, known, why))
-    for f, needle in (("bad-arch", "general.architecture is 'gemma'"), ("bad-version", "GGUF version 2"),
-                      ("bad-specials", "token 872 must be 'user'"), ("bad-q4k", "rows of 64 weights"),
-                      ("bad-nokey", "no qwen3.block_count"), ("bad-gr-template", "none the engine knows for granite")):
+    for f, needle in (("bad-arch", "general.architecture is 'gemma'"), ("bad-version", refusal.words("gate:VERSION")),
+                      ("bad-specials", "token 872 must be 'user'"), ("bad-q4k", refusal.words("gate:BLOCKS")),
+                      ("bad-nokey", "no qwen3.block_count"), ("bad-gr-template", "none of the prompts that TIE has for granite")):
         refused(os.path.join(d, f + ".gguf"), needle, "%s refused" % f)
     # the other families: the template's kind, and that a bare-metal image has a program for it
-    for f, kind, name in (("synth-sm1", 8, "smollm2"), ("synth-gr1", 9, "granite-3")):
+    for f, kind, name in (("synth-sm1", 8, "SmolLM2"), ("synth-gr1", 9, "Granite 3.1")):
         path = os.path.join(d, f + ".gguf")
         r, why = check(path, "--raw")
         said = tie("check", "--raw", path)[1]
@@ -168,43 +164,36 @@ def main():
     ok(rc == 0 and "parts" not in out, "... and nothing of it for the containers %s" % err)
     os.unlink(big)
 
-    try:
-        import jinja2  # noqa: F401
-        have_jinja = True
-    except ImportError:
-        have_jinja = False
-        print("SKIP template cases: no jinja2")
     rc0, out0 = run(eng, ["-m", g1, "--raw", "-p", "Hello there", "-n", "6", "-t", "1", "--exact",
                           "--dump-logits", os.path.join(t, "l0")])
     ok(rc0 == 0, "engine on synth-g1")
-    if have_jinja:
-        # the same template with a comment and other whitespace control: renders the same
-        loop = b"{%- for message in messages %}"
-        f_eq, f_fix = os.path.join(t, "eq.gguf"), os.path.join(t, "fixed.gguf")
-        with_template(g1, f_eq, lambda x: x.replace(loop, b"{#- equivalent -#}\n" + loop, 1))
-        rc, _ = run(eng, ["-m", f_eq, "-p", "Hi", "-n", "1", "-t", "1"])
-        ok(rc == 2, "the engine refuses the equivalent-but-unknown template (exit %d)" % rc)
-        r, why = check(f_eq)
-        ok(r and r["template"]["action"] == "replaced-equivalent" and r["template"]["renderings"] == 78, "tie check finds what it renders as %s" % why)
-        rc, _, err = tie("check", "--write", f_fix, f_eq)
-        r, why = check(f_fix)
-        ok(rc == 0 and r and r["template"]["action"] == "kept", "the rewritten file carries the known template %s" % (err + why))
-        x, y = fuzz.Gguf(g1), fuzz.Gguf(f_fix)
-        ok(x.tn == y.tn and x.b[x.data:] == y.b[y.data:],
-           "tensor table and tensor data unchanged by the rewrite")
-        rc1, out1 = run(eng, ["-m", f_fix, "--raw", "-p", "Hello there", "-n", "6", "-t", "1", "--exact",
-                              "--dump-logits", os.path.join(t, "l1")])
-        ok(rc1 == 0 and out1 == out0 and open(os.path.join(t, "l0"), "rb").read() == open(os.path.join(t, "l1"), "rb").read(),
-           "the engine gives the original file's stdout and logits on the rewritten file")
-        # a template that renders otherwise
-        f_ot = os.path.join(t, "other.gguf")
-        with_template(g1, f_ot, lambda x: x.replace(b"<|im_start|>assistant\\n", b"<|im_start|>bot\\n"))
-        refused(f_ot, "--template-as qwen3", "a template that renders otherwise is refused, pointing at --template-as")
-        r, why = check(f_ot, "--template-as", "qwen3")
-        ok(r and r["template"]["action"] == "replaced-approved" and r["template"]["first_difference"],
-           "--template-as qwen3 replaces it, recorded as approved with the first difference %s" % why)
-        refused(f_ot, "does not fit", "--template-as of another family is refused", "--template-as", "qwen35")
-    hostile([g1] + [os.path.join(d, f + ".gguf") for f in ("synth-q1", "synth-gr1")], t, have_jinja)
+    # the same template with a comment and other whitespace control: renders the same
+    loop = b"{%- for message in messages %}"
+    f_eq, f_fix = os.path.join(t, "eq.gguf"), os.path.join(t, "fixed.gguf")
+    with_template(g1, f_eq, lambda x: x.replace(loop, b"{#- equivalent -#}\n" + loop, 1))
+    rc, _ = run(eng, ["-m", f_eq, "-p", "Hi", "-n", "1", "-t", "1"])
+    ok(rc == 2, "the engine refuses the equivalent-but-unknown template (exit %d)" % rc)
+    r, why = check(f_eq)
+    ok(r and r["template"]["action"] == "form given, the same prompts" and r["template"]["known_as"] == "Qwen3", "tie check finds whose prompts it writes %s" % why)
+    rc, _, err = tie("check", "--write", f_fix, f_eq)
+    r, why = check(f_fix)
+    ok(rc == 0 and r and r["template"]["action"] == "kept, with its form", "the rewritten file carries its form %s" % (err + why))
+    x, y = fuzz.Gguf(g1), fuzz.Gguf(f_fix)
+    ok(x.tn == y.tn and x.b[x.data:] == y.b[y.data:],
+       "tensor table and tensor data unchanged by the rewrite")
+    rc1, out1 = run(eng, ["-m", f_fix, "--raw", "-p", "Hello there", "-n", "6", "-t", "1", "--exact",
+                          "--dump-logits", os.path.join(t, "l1")])
+    ok(rc1 == 0 and out1 == out0 and open(os.path.join(t, "l0"), "rb").read() == open(os.path.join(t, "l1"), "rb").read(),
+       "the engine gives the original file's stdout and logits on the rewritten file")
+    # a template that renders otherwise
+    f_ot = os.path.join(t, "other.gguf")
+    with_template(g1, f_ot, lambda x: x.replace(b"<|im_start|>assistant\\n", b"<|im_start|>bot\\n"))
+    refused(f_ot, "--template-as NAME", "a template that renders otherwise is refused, pointing at --template-as")
+    r, why = check(f_ot, "--template-as", "qwen3")
+    ok(r and r["template"]["action"] == "form given, approved" and r["template"]["first_difference"],
+       "--template-as qwen3 takes it, recorded as approved with the first difference %s" % why)
+    refused(f_ot, "does not fit", "--template-as of another family is refused", "--template-as", "qwen35")
+    hostile([g1] + [os.path.join(d, f + ".gguf") for f in ("synth-q1", "synth-gr1")], t)
 
     print()
     print("%d failed" % len(FAILS))

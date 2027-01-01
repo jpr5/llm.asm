@@ -14,6 +14,7 @@
 //   E  the last token's events                    -> bytes
 //   N  the notes of the last compile              -> bytes
 //   Q  exit
+// What doesn't fit the buffers ends it with status 3.
 // ============================================================================
 
         .arch   armv8-a
@@ -28,26 +29,10 @@
         .equ    RX_MAX,         8388608
         .equ    TEXT_MAX,       1048576         // a text to compile stands right before a page that can't be read
         .equ    WALL,           65536
+        .equ    OUT_MAX,        65536
+        .equ    IDS_MAX,        (OUT_MAX - 8) * 8       // tokens whose mask fits into out
 
-// read_n(x0 = buffer, x1 = bytes): all of them, or exit 0 at EOF
-read_n:
-        mov     x9, x0
-        mov     x10, x1
-1:      cbz     x10, 3f
-        mov     x0, #0
-        mov     x1, x9
-        mov     x2, x10
-        mov     x8, #63                         // read
-        svc     #0
-        cmp     x0, #0
-        b.le    2f
-        add     x9, x9, x0
-        sub     x10, x10, x0
-        b       1b
-2:      mov     x0, #0
-        mov     x8, #93                         // exit
-        svc     #0
-3:      ret
+        .include "test_in.inc"
 
 // write_n(x0 = buffer, x1 = bytes)
 write_n:
@@ -93,42 +78,54 @@ _start:
 .Lloop:
         ADDR    x0, hdr
         mov     x1, #5
-        bl      read_n
+        add     x2, x0, #16
+        mov     w3, #0
+        bl      test_in
         ADDR    x9, hdr
         ldrb    w19, [x9]                       // op
         ldur    w20, [x9, #1]                   // length
         ADDR    x0, rx
         mov     x1, x20
-        bl      read_n
+        add     x2, x0, #RX_MAX
+        mov     w3, #TEST_SHORT
+        bl      test_in
         ADDR    x21, rx
         ADDR    x9, arena
         ldr     x22, [x9]
         cmp     w19, #'Q'
         b.eq    .Lquit
-        cmp     w19, #'V'
-        b.eq    .Lvocab
-        cmp     w19, #'C'
-        b.eq    .Lcompile
         cmp     w19, #'F'
         b.eq    .Lfeed
         cmp     w19, #'R'
         b.eq    .Lreset
         cmp     w19, #'M'
         b.eq    .Lmask
+        cmp     w19, #'E'
+        b.eq    .Levents
+        cmp     w19, #'N'
+        b.eq    .Lnotes
+        cmp     w20, #4                         // these begin with a u32
+        b.lo    test_large
+        cmp     w19, #'V'
+        b.eq    .Lvocab
+        cmp     w19, #'C'
+        b.eq    .Lcompile
         cmp     w19, #'K'
         b.eq    .Lcheck
         cmp     w19, #'A'
         b.eq    .Laccept
         cmp     w19, #'T'
         b.eq    .Ltime
-        cmp     w19, #'E'
-        b.eq    .Levents
-        cmp     w19, #'N'
-        b.eq    .Lnotes
         b       .Lquit
 
 .Lvocab:
-        ldr     w23, [x21]                      // n
+        cmp     w20, #32
+        b.lo    test_large
+        ldp     w23, w9, [x21]                  // n, how many of them can be answered
+        FITS    w23, IDS_MAX, w10
+        cmp     w9, w23
+        b.hi    test_large
+        add     x16, x21, x20                   // the request's end
         ADDR    x24, jv
         ADDR    x9, offs
         str     x9, [x24, #0]
@@ -157,7 +154,13 @@ _start:
 2:      cmp     x13, x23
         b.hs    4f
         str     w12, [x10, x13, lsl #2]
+        add     x17, x9, #2
+        cmp     x17, x16
+        b.hi    test_large
         ldrh    w14, [x9], #2
+        add     x17, x17, x14
+        cmp     x17, x16
+        b.hi    test_large
 3:      cbz     w14, 31f
         ldrb    w15, [x9], #1
         strb    w15, [x11, x12]
@@ -167,6 +170,8 @@ _start:
 31:     add     x13, x13, #1
         b       2b
 4:      str     w12, [x10, x13, lsl #2]
+        cmp     x9, x16
+        b.ne    test_large
         mov     x0, x24
         bl      jg_vocab
         ADDR    x9, out
@@ -177,6 +182,8 @@ _start:
         b       .Lloop
 
 .Lcompile:
+        cmp     w20, #4
+        b.lo    test_large
         add     x2, x21, #4
         sub     x3, x20, #4
         cmp     x3, #TEXT_MAX
@@ -289,11 +296,13 @@ now_ns:
         .ltorg
 
 .Lcheck:
+        bl      .Lid
         mov     x0, x22
         ldr     w1, [x21]
         bl      jg_check
         b       .Lone
 .Laccept:
+        bl      .Lid
         mov     x0, x22
         ldr     w1, [x21]
         bl      jg_accept
@@ -320,6 +329,12 @@ now_ns:
         mov     x0, #0
         mov     x8, #93
         svc     #0
+.Lid:   ldr     w9, [x21]                       // a token's number: one of the vocabulary's
+        ADDR    x10, jv
+        ldr     x10, [x10, #16]
+        cmp     x9, x10
+        b.hs    test_large
+        ret
 
         .bss
         .balign WALL
@@ -329,7 +344,7 @@ hdr:    .skip   16
 arena:  .skip   8
 jv:     .skip   80
         .balign 16
-out:    .skip   65536
+out:    .skip   OUT_MAX
 rx:     .skip   RX_MAX
-offs:   .skip   2097152
-bytes:  .skip   8388608
+offs:   .skip   4 * (IDS_MAX + 1)
+bytes:  .skip   RX_MAX

@@ -9,7 +9,7 @@ llvm-mc's bytes (gfx1100, gfx1101) with NASM's; tests/emu.py runs them.
 
 The opcodes are the RDNA3 ISA guide's, checked by isa_check.py against
 llvm-mc for every instruction of every kernel and of tests/isa_selftest.inc.
-Run: python3 gpu/bm/kernels/gfx11/tools/gen_isa.py (writes isa_ops.inc).
+The builds and the tests run it (scripts/gpu/ops_gfx11.sh, tests/isarec.py): isa_ops.inc is in no commit.
 """
 import os
 
@@ -120,10 +120,10 @@ def vop2(name, op):
           [KV("%1"), KSRC("%2"), KV("%3")])
 
 
-def vopc(name, op):
-    sample("%s v(2), v(3)" % name, "%s s(4), v(5)" % name)
+def vopc(name, op, w=1):
+    sample("%s v(2), v(%d)" % (name, 3 if w == 1 else 6), "%s s(4), v(5)" % name)
     # writes VCC_LO (v_cmp) or EXEC_LO (v_cmpx)
-    items = [KSRC("%1"), KV("%2")]
+    items = [KSRC("%1", w), KV("%2", w)]
     if not name.startswith("v_cmpx"):
         items = [KS("VCC")] + items
     macro(name, 2, ["_VOPC 0x%02x, %%1, %%2" % op], name + "_e32", items)
@@ -143,6 +143,8 @@ def vop3(name, op, nsrc, dw=1, sws=(1, 1, 1), mn=None, sdst=False):
     if name == "v_cndmask_b32_e64":
         args = ["v(6)", "v(8)", "s(5)"]
     sample("%s %s, %s" % (name, d, ", ".join(args)))
+    if name in ("v_add_f64", "v_mul_f64", "v_fma_f64"):
+        sample("%s %s, %s, 1, 2" % (name, d, ", ".join(args)), "%s %s, %s, 1" % (name, d, ", ".join(["s(4)"] + args[1:])))
     if "f32" in name and "cvt_i32" not in name and "class" not in name and "dpp" not in name and "frexp" not in name and name not in ("v_cvt_f32_i32_e64", "v_ldexp_f32"):
         sample("%s %s, %s, 1, %d" % (name, d, ", ".join(args), 1 if nsrc == 1 else 2))
     srcs = ["%%%d" % (i + 2) for i in range(nsrc)] + ["k(0)"] * (3 - nsrc)
@@ -251,7 +253,7 @@ def ds_store2(name, op, w):
 
 
 def ds_rtn2(name, op):
-    """vdst, addr, data, [offset] (ds_bpermute_b32)"""
+    """vdst, addr, data, [offset] (ds_bpermute_b32, ds_add_rtn_u32)"""
     sample("%s v(1), v(2), v(3)" % name)
     macro(name, "3-4", ["_DS 0x%02x, %%1, %%2, %%3, 0, (%%4) & 0xff, (%%4) >> 8" % op], name,
           [KV("%1"), KV("%2"), KV("%3"), "_K 6, %4, 0, 0"], ["0"])
@@ -358,6 +360,17 @@ for c, o in ICMP.items():
 vopc("v_cmp_class_f32", 0x7e)
 vop3("v_cmp_class_f32_e64", 0x07e, 2, sdst=True)
 
+# binary64 (register pairs; an inline constant is a 64-bit one, a literal a value's high word)
+for n, op, dw, sw in [("v_cvt_i32_f64", 0x03, 1, 2), ("v_cvt_f64_i32", 0x04, 2, 1), ("v_cvt_f32_f64", 0x0f, 1, 2),
+                      ("v_cvt_f64_f32", 0x10, 2, 1), ("v_rndne_f64", 0x19, 2, 2), ("v_rcp_f64", 0x2f, 2, 2)]:
+    vop1(n, op, dw, sw)
+for n, op, ns in [("v_fma_f64", 0x214, 3), ("v_add_f64", 0x327, 2), ("v_mul_f64", 0x328, 2)]:
+    vop3(n, op, ns, 2, (2, 2, 2))
+vop3("v_ldexp_f64", 0x32b, 2, 2, (2, 1, 1))
+for c, o in CMP.items():
+    vopc("v_cmp_%s_f64" % c, 0x20 + o, 2)
+    vop3("v_cmp_%s_f64_e64" % c, 0x20 + o, 2, 1, (2, 2, 1), sdst=True)
+
 # VOP3 forms of VOP1 / VOP2 (modifiers, SGPR second operands)
 for n, op in [("v_add_f32", 0x03), ("v_sub_f32", 0x04), ("v_mul_f32", 0x08), ("v_min_f32", 0x0f),
               ("v_max_f32", 0x10), ("v_min_i32", 0x11), ("v_max_i32", 0x12), ("v_lshlrev_b32", 0x18),
@@ -367,7 +380,7 @@ for n, op in [("v_add_f32", 0x03), ("v_sub_f32", 0x04), ("v_mul_f32", 0x08), ("v
 vop3("v_cndmask_b32_e64", 0x101, 3)
 for n, op in [("v_mov_b32", 0x01), ("v_cvt_f32_i32", 0x05), ("v_rndne_f32", 0x23),
               ("v_cvt_i32_f32", 0x08), ("v_rcp_f32", 0x2a), ("v_sqrt_f32", 0x33),
-              ("v_cvt_f32_f16", 0x0b), ("v_exp_f32", 0x25)]:
+              ("v_cvt_f32_f16", 0x0b), ("v_cvt_f16_f32", 0x0a), ("v_exp_f32", 0x25)]:
     vop3(n + "_e64", 0x180 + op, 1)
 for n, op, ns in [("v_fma_f32", 0x213, 3), ("v_bfe_u32", 0x210, 3), ("v_bfe_i32", 0x211, 3),
                   ("v_bfi_b32", 0x212, 3), ("v_alignbit_b32", 0x216, 3), ("v_alignbyte_b32", 0x217, 3),
@@ -416,6 +429,7 @@ for n, op, w in [("ds_store_b32", 0x0d, 1), ("ds_store_b64", 0x4d, 2), ("ds_stor
 ds_load2("ds_load_2addr_b32", 0x37, 1)
 ds_store2("ds_store_2addr_b32", 0x0e, 1)
 ds_rtn2("ds_bpermute_b32", 0xb3)
+ds_rtn2("ds_add_rtn_u32", 0x20)
 ds_load("ds_swizzle_b32", 0x35, 1)
 for n, op, w in [("global_load_u8", 0x10, 1), ("global_load_i8", 0x11, 1), ("global_load_u16", 0x12, 1),
                  ("global_load_i16", 0x13, 1), ("global_load_b32", 0x14, 1),
@@ -428,13 +442,13 @@ for n, op, w in [("global_store_b8", 0x18, 1), ("global_store_b16", 0x19, 1),
                  ("global_atomic_add_u32", 0x35, 1)]:
     gstore(n, op, w)
 
-with open(OUT, "w") as f:
+with open(OUT + ".%d" % os.getpid(), "w") as f:
     f.write("; kernels/gfx11/isa_ops.inc - written by tools/gen_isa.py; do not edit.\n")
     f.write("; One macro per instruction (isa.inc explains the operands and records).\n")
     for m in macros:
         f.write(m + "\n")
 SELF = os.path.join(HERE, "..", "tests", "isa_selftest.inc")
-with open(SELF, "w") as f:
+with open(SELF + ".%d" % os.getpid(), "w") as f:
     f.write("; kernels/gfx11/tests/isa_selftest.inc - written by tools/gen_isa.py: every\n")
     f.write("; instruction macro at least once (tests/isa_check.py compares it with llvm-mc)\n")
     f.write("st_top:\n")
@@ -442,4 +456,6 @@ with open(SELF, "w") as f:
         f.write("    " + ln + "\n")
     f.write("    v_fmamk_f32 v(1), v(2), 0x3f000001, v(3)\n    v_fmaak_f32 v(1), s(2), v(3), 0x3f000001\n")
     f.write("    v_cndmask_b32 v(1), s(2), v(3)\n    v_add_co_ci_u32 v(1), k(0), v(2)\n    v_nop\n")
+for p in OUT, SELF:                             # (whole at once: several builds can run side by side)
+    os.replace("%s.%d" % (p, os.getpid()), p)
 print("wrote %s: %d instructions" % (os.path.relpath(OUT), len(macros)))

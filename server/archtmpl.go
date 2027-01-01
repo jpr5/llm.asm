@@ -19,6 +19,9 @@ package main
 //   8 SmolLM2     <|im_start|> <|im_end|> (ChatML with SmolLM's default system message)
 //   9 Granite     <|start_of_role|> <|end_of_role|> <|end_of_text|> (its default system
 //                 message; <|end_of_text|> is token 0 in Granite's vocabulary)
+//  23 Granite 3.0 the same ids, no default system message, a newline after each <|end_of_text|>
+//  24 Qwen3 2507  <|im_start|> <|im_end|> (ChatML; an earlier answer loses its reasoning)
+//  25 Phi-4       <|im_start|> <|im_sep|> <|im_end|> (<|im_sep|> behind the role, no newlines)
 //  10 Phi-4-mini  <|user|> <|end|> <|assistant|> <|system|>
 //  11 Gemma 4     <bos> <|turn> <turn|> <|channel> <channel|> (thinking off: the
 //                 generation prompt ends in an empty thought channel)
@@ -43,6 +46,10 @@ package main
 //                 is the id after <|message_user|>, which the engine checks (no
 //                 generation prompt: the model names its messages)
 //
+//  26 DeepSeek V4.1 <｜begin▁of▁sentence｜> <｜User｜> <｜Assistant｜> <think> <｜end▁of▁sentence｜>
+//                 <｜System｜>; </think> is the id after <think>, which the engine checks (the
+//                 generation prompt ends in <think>, with thinking off in </think>)
+//
 // Special tokens go as token ids, every other piece of the template (role
 // names, newlines, the Llama 3.1 system header text) as its own TEXT segment,
 // which the engine encodes on its own as the CLI does with the template's
@@ -59,7 +66,7 @@ package main
 // Qwen2.5 and SmolLM2 with their default system message when the first is
 // not one; Granite writes the first system message, or its default one, then
 // every other message as it is, each followed by <|end_of_text|> and a space
-// (Granite 3.0 / 3.1, no tools or documents); Phi-4-mini writes every
+// (Granite 3.1, no tools or documents); Phi-4-mini writes every
 // message as <|role|>content<|end|>, no newlines and no default system
 // message; Gemma 4 writes <|turn>role\ncontent<turn|>\n with the role
 // "model" for an assistant, every content trimmed, an assistant's without
@@ -78,7 +85,11 @@ package main
 // writes every message as its role's token, <|content_text|>content
 // <|end_message|>, an assistant's without its reasoning and with
 // <|content_model_end_sampling|> after it, and the thinking effort as a system
-// message in front of the first message that is not one (no tools, no images).
+// message in front of the first message that is not one (no tools, no images);
+// DeepSeek V4.1 writes <｜System｜> before a system message, with thinking on first of
+// all the reasoning effort in front of the first one's text (or alone), user messages
+// in a row as one turn, joined by a blank line, and an assistant's after </think>,
+// without its reasoning (no tools, no images).
 //
 // Mistral's vocabulary is SentencePiece. llama.cpp tokenizes the rendered
 // template with the special tokens split off and a space in front of every
@@ -90,11 +101,14 @@ package main
 // the server drops (TrimsReplySpace) as llama.cpp's detokenizer does.
 
 import (
+	"bytes"
 	"fmt"
-	"os"
 	"strings"
 	"time"
 	"unicode"
+
+	"llm-asm/server/internal/rules"
+	"llm-asm/server/internal/settings"
 )
 
 const (
@@ -118,6 +132,10 @@ const (
 	tplQwen4     = 18 // Qwen4: "Reasoning effort is set to E." first, <think> after the assistant header
 	tplMuse      = 21 // Muse Glimmer: messages to "self", "commentary" and "user"
 	tplInkling   = 22 // Inkling 2: messages of text and of thoughts, "Thinking effort level: E"
+	tplGranite30 = 23 // Granite 3.0: the turns of 15, functions in another form
+	tplQwen3N    = 24 // Qwen3 without thoughts (Instruct-2507): ChatML, an earlier answer without its reasoning
+	tplPhi4Sep   = 25 // Phi-4: <|im_sep|> behind the role, no newlines
+	tplDeepSeek  = 26 // DeepSeek V4.1: <｜System｜>, "Reasoning Effort: N", <think> or </think> opening a reply
 )
 
 const (
@@ -131,11 +149,11 @@ const (
 // archIDs: how many special-token ids READY carries for each kind.
 var archIDs = map[uint32]int{tplLlama31: 4, tplLlama30: 4, tplR1: 4, tplR1Think: 5, tplQwen25: 2, tplChatML: 2,
 	tplMistral: 4, tplSmolLM: 2, tplGranite: 3, tplPhi4: 4, tplGemma4: 5, tplGemma4N: 3, tplGptOss: 4,
-	tplGranite4: 3, tplGranite41: 3, tplChatMLTh: 4, tplChatMLBos: 5, tplQwen4: 4, tplMuse: 5, tplInkling: 6}
+	tplGranite4: 3, tplGranite41: 3, tplChatMLTh: 4, tplChatMLBos: 5, tplQwen4: 4, tplMuse: 5, tplInkling: 6, tplGranite30: 3, tplQwen3N: 2, tplPhi4Sep: 3, tplDeepSeek: 6}
 
 // archZero: the one id of a kind that may be 0, a token's id and not the
-// padding (Granite's <|end_of_text|>).
-var archZero = map[uint32]int{tplGranite: 2, tplGranite4: 2, tplGranite41: 2}
+// padding (Granite's <|end_of_text|>, DeepSeek's <｜begin▁of▁sentence｜>).
+var archZero = map[uint32]int{tplGranite: 2, tplGranite4: 2, tplGranite41: 2, tplGranite30: 2, tplDeepSeek: 0}
 
 // ArchTemplate is the chat template of a Llama 3.x / Qwen2 GGUF file, from
 // the engine's READY frame.
@@ -145,9 +163,10 @@ type ArchTemplate struct {
 	// Effort: gpt-oss's reasoning effort in its system message (low, medium,
 	// high; "" is medium, the template's default); Qwen4's (xhigh, high, low,
 	// off; "" is off); Muse Glimmer's (low, medium, high, xhigh; "" is xhigh);
-	// Inkling 2's (inklingEfforts; "" is high)
+	// Inkling 2's (inklingEfforts; "" is high); DeepSeek V4.1's with Think
+	// (deepseekEfforts; "" is high)
 	Effort string
-	// Think: the reply opens with an open think block (Granite 4.2, Nemotron)
+	// Think: the reply opens with an open think block (Granite 4.2, Nemotron, DeepSeek V4.1)
 	Think bool
 	// Answer: the generation prompt opens the message of the answer, so that the
 	// reply is its text alone (response_format). gpt-oss, Muse Glimmer, Inkling 2,
@@ -156,6 +175,8 @@ type ArchTemplate struct {
 	// Date: the date in gpt-oss's and Muse Glimmer's system message (YYYY-MM-DD);
 	// empty: today's.
 	Date string
+	// Words: what Llama 3.1's own template says around functions, out of the model's file (toolWords); "": it isn't known
+	Words string
 }
 
 // Known: the server can render this kind.
@@ -189,40 +210,12 @@ func (info ReadyInfo) thinking() (on, off, byDefault bool) {
 	switch info.Arch.Kind {
 	case tplR1, tplR1Think:
 		return true, false, true
-	case tplGptOss, tplQwen4, tplMuse, tplInkling:
+	case tplGptOss, tplQwen4, tplMuse, tplInkling, tplGemma4, tplGemma4N:
 		return true, true, false
-	case tplChatMLTh, tplChatMLBos:
+	case tplChatMLTh, tplChatMLBos, tplDeepSeek:
 		return true, true, true
 	}
 	return false, true, false
-}
-
-// EndTexts: the texts of the tokens that end a reply (the engine stops at
-// them and does not send them).
-func (t *ArchTemplate) EndTexts() []string {
-	switch t.Kind {
-	case tplLlama31, tplLlama30:
-		return []string{"<|eot_id|>", "<|end_of_text|>"}
-	case tplR1, tplR1Think:
-		return []string{"<｜end▁of▁sentence｜>"}
-	case tplMistral:
-		return []string{"</s>"}
-	case tplGranite, tplGranite4, tplGranite41:
-		return []string{"<|end_of_text|>"}
-	case tplChatMLTh, tplChatMLBos:
-		return []string{"<|im_end|>"}
-	case tplPhi4:
-		return []string{"<|end|>", "<|endoftext|>"}
-	case tplGemma4, tplGemma4N:
-		return []string{"<turn|>", "<eos>"}
-	case tplGptOss:
-		return []string{"<|return|>", "<|call|>"}
-	case tplMuse:
-		return []string{"<|eot|>", "<|end_of_text|>"}
-	case tplInkling:
-		return []string{"<|content_model_end_sampling|>"}
-	}
-	return []string{"<|im_end|>", "<|endoftext|>"}
 }
 
 // TrimsReplySpace: the first piece of a reply starts with the space
@@ -270,6 +263,12 @@ func (b *segBuilder) text(s string) {
 	}
 	b.flush()
 	b.segs = append(b.segs, Segment{Kind: segText, Text: []byte(s)})
+}
+
+// named: the one token whose text this is
+func (b *segBuilder) named(s string) {
+	b.flush()
+	b.segs = append(b.segs, Segment{Kind: segNamed, Text: []byte(s)})
 }
 
 func (b *segBuilder) flush() {
@@ -389,7 +388,7 @@ func (t *ArchTemplate) render(b *segBuilder, msgs []Message, openLast bool) {
 			b.tok(eot)
 			b.text(" ")
 		}
-	case tplGranite4, tplGranite41:
+	case tplGranite4, tplGranite41, tplGranite30:
 		sor, eor, eot := id[0], id[1], id[2]
 		sys, have := granite4SystemText, t.Kind == tplGranite4
 		if len(msgs) > 0 && msgs[0].Role == "system" {
@@ -494,10 +493,23 @@ func (t *ArchTemplate) render(b *segBuilder, msgs []Message, openLast bool) {
 	case tplGemma4, tplGemma4N:
 		bos, turn, eot := id[0], id[1], id[2]
 		b.tok(bos)
+		if t.Think { // the switch is a token at the start of the system message
+			b.tok(turn)
+			b.text("system\n")
+			b.named("<|think|>")
+			c := "\n"
+			if len(msgs) > 0 && !openLast && (msgs[0].Role == "system" || msgs[0].Role == "developer") {
+				c += strings.TrimSpace(msgs[0].Content)
+				msgs = msgs[1:]
+			}
+			b.text(c)
+			b.tok(eot)
+			b.text("\n")
+		}
 		for i, m := range msgs {
 			role, c := m.Role, strings.TrimSpace(m.Content)
 			if role == "assistant" {
-				role, c = "model", gemmaStripThought(m.Content)
+				role, c = "model", gemmaStripThought(m.Content, t.Think)
 			}
 			if i == 0 || role != "model" || msgs[i-1].Role != "assistant" {
 				b.tok(turn)
@@ -562,7 +574,7 @@ func (t *ArchTemplate) render(b *segBuilder, msgs []Message, openLast bool) {
 		b.tok(bos, start)
 		b.text("system")
 		b.tok(msg)
-		b.text(museSystem(t.date(), t.Effort, instr, nil))
+		b.text(museSystem(t.date(), t.Effort, instr))
 		b.tok(eot)
 		for i, m := range msgs {
 			b.tok(start)
@@ -616,6 +628,61 @@ func (t *ArchTemplate) render(b *segBuilder, msgs []Message, openLast bool) {
 		if !said {
 			effort()
 		}
+	case tplPhi4Sep:
+		for i, m := range msgs {
+			b.tok(id[0])
+			b.text(m.Role)
+			b.tok(id[1])
+			b.text(m.Content)
+			if openLast && i == len(msgs)-1 {
+				break
+			}
+			b.tok(id[2])
+		}
+	case tplDeepSeek:
+		user, asst, th, eos, system := id[1], id[2], id[3], id[4], id[5]
+		piece := "" // what stands between two tokens is one text
+		tok := func(ids ...uint32) {
+			b.text(piece)
+			piece = ""
+			b.tok(ids...)
+		}
+		b.tok(id[0])
+		if t.Think {
+			b.tok(system)
+			piece = "Reasoning Effort: " + deepseekEfforts[t.Effort] + " (range 1-100, the higher the value, the more thorough the reasoning)\n\n"
+		}
+		for i, m := range msgs {
+			before := "" // the role before it, none for a first system message
+			if i > 1 || i == 1 && msgs[0].Role == "user" {
+				before = msgs[i-1].Role
+			}
+			switch m.Role {
+			case "user": // those in a row are one turn
+				if before == "user" {
+					piece += "\n\n"
+				} else {
+					tok(user)
+				}
+				piece += m.Content
+			case "assistant":
+				if before != "" && before != "assistant" {
+					tok(asst, th+1)
+				}
+				c := m.Content
+				if j := strings.LastIndex(c, "</think>"); j >= 0 {
+					c = c[j+len("</think>"):]
+				}
+				piece += c
+				tok(eos)
+			default:
+				if i > 0 || !t.Think {
+					tok(system)
+				}
+				piece += m.Content
+			}
+		}
+		b.text(piece)
 	default: // ChatML
 		ims, ime := id[0], id[1]
 		if (t.Kind == tplQwen25 || t.Kind == tplSmolLM) && (len(msgs) == 0 || msgs[0].Role != "system") {
@@ -631,6 +698,9 @@ func (t *ArchTemplate) render(b *segBuilder, msgs []Message, openLast bool) {
 		for i, m := range msgs {
 			b.tok(ims)
 			b.text(m.Role + "\n")
+			if t.Kind == tplQwen3N && m.Role == "assistant" {
+				m.Content = stripThink(m.Content)
+			}
 			b.text(m.Content)
 			if openLast && i == len(msgs)-1 {
 				break
@@ -646,7 +716,9 @@ func (t *ArchTemplate) closeUser(b *segBuilder) {
 	switch t.Kind {
 	case tplLlama31, tplLlama30:
 		b.tok(t.IDs[3])
-	case tplQwen25, tplChatML, tplSmolLM:
+	case tplPhi4Sep:
+		b.tok(t.IDs[2])
+	case tplQwen25, tplChatML, tplSmolLM, tplQwen3N:
 		b.tok(t.IDs[1])
 		b.text("\n")
 	case tplMistral:
@@ -655,7 +727,7 @@ func (t *ArchTemplate) closeUser(b *segBuilder) {
 	case tplGranite:
 		b.tok(t.IDs[2])
 		b.text(" ")
-	case tplGranite4, tplGranite41:
+	case tplGranite4, tplGranite41, tplGranite30:
 		b.tok(t.IDs[2])
 		b.text("\n")
 	case tplChatMLTh, tplQwen4:
@@ -692,7 +764,7 @@ func (t *ArchTemplate) generationPrompt(b *segBuilder) {
 		b.tok(t.IDs[2], t.IDs[3])
 		b.text("\n")
 	case tplMistral: // the user turn's [/INST] starts the reply
-	case tplGranite, tplGranite4, tplGranite41:
+	case tplGranite, tplGranite4, tplGranite41, tplGranite30:
 		b.tok(t.IDs[0])
 		b.text("assistant")
 		b.tok(t.IDs[1])
@@ -718,10 +790,14 @@ func (t *ArchTemplate) generationPrompt(b *segBuilder) {
 		}
 	case tplPhi4:
 		b.tok(t.IDs[2])
+	case tplPhi4Sep:
+		b.tok(t.IDs[0])
+		b.text("assistant")
+		b.tok(t.IDs[1])
 	case tplGemma4, tplGemma4N:
 		b.tok(t.IDs[1])
 		b.text("model\n")
-		if t.Kind == tplGemma4 {
+		if t.Kind == tplGemma4 && !t.Think { // (with thinking on the model opens its thoughts itself)
 			b.tok(t.IDs[3])
 			b.text("thought\n")
 			b.tok(t.IDs[4])
@@ -740,6 +816,12 @@ func (t *ArchTemplate) generationPrompt(b *segBuilder) {
 		if t.Answer {
 			b.text(" to=user")
 			b.tok(t.IDs[2])
+		}
+	case tplDeepSeek:
+		if t.Think {
+			b.tok(t.IDs[2], t.IDs[3])
+		} else {
+			b.tok(t.IDs[2], t.IDs[3]+1)
 		}
 	case tplInkling: // the model names its message
 		if t.Answer {
@@ -786,7 +868,7 @@ func (t *ArchTemplate) effort() string {
 		}
 		return t.Effort
 	}
-	if t.Kind == tplInkling {
+	if t.Kind == tplInkling || t.Kind == tplDeepSeek {
 		if t.Effort == "" {
 			return "high"
 		}
@@ -808,8 +890,13 @@ func (t *ArchTemplate) qwen4Effort() string {
 
 // gemmaStripThought: an assistant message without its thought channels, as
 // Gemma 4's template writes earlier answers (strip_thinking): of each piece
-// up to a <channel|>, the text before its <|channel>; then trimmed.
-func gemmaStripThought(s string) string {
+// up to a <channel|>, the text before its <|channel>; then trimmed. With
+// thinking on, thoughts as gemmaFilter gave them to the client go too: all up to
+// the last </think>. With it off that is text, as tie-exact/0.2 has it.
+func gemmaStripThought(s string, think bool) string {
+	if i := strings.LastIndex(s, "</think>"); think && i >= 0 {
+		s = s[i+len("</think>"):]
+	}
 	var r strings.Builder
 	for _, part := range strings.Split(s, "<channel|>") {
 		if j := strings.Index(part, "<|channel>"); j >= 0 {
@@ -836,11 +923,10 @@ func harmonySystem(date, effort string) string {
 // like in a caller's text, as the file's template does (its macro esc). A
 // special token's text in a message is never that token anyway: contents go
 // as text.
-var museEsc = strings.NewReplacer("<|", "< |", "<image>", "< image>", "<video>", "< video>")
+var museEsc = strings.NewReplacer(rules.Escapes[1]...)
 
 // museStrength: the words the template puts for "Reasoning effort" in the instructions
-var museStrength = strings.NewReplacer("Reasoning effort", "Reasoning strength", "Reasoning Effort", "Reasoning Strength",
-	"reasoning effort", "reasoning strength", "REASONING EFFORT", "REASONING STRENGTH")
+var museStrength = strings.NewReplacer(rules.Escapes[3]...)
 
 // museEfforts: reasoning_effort as the number the system message names
 var museEfforts = map[string]string{"low": "8", "medium": "32", "high": "256", "xhigh": "512", "": "512"}
@@ -849,21 +935,18 @@ var museEfforts = map[string]string{"low": "8", "medium": "32", "high": "256", "
 var inklingEfforts = map[string]string{"none": "0", "minimal": "0.1", "low": "0.2", "medium": "0.7", "high": "0.9",
 	"xhigh": "0.99", "max": "0.99", "": "0.9"}
 
+// deepseekEfforts: reasoning_effort as the number DeepSeek V4.1's prompt names
+var deepseekEfforts = map[string]string{"minimal": "50", "low": "50", "medium": "75", "high": "75", "xhigh": "75", "max": "100", "": "75"}
+
 // museSystem: Muse Glimmer's system message as its template writes it with no
 // tools: model identity, knowledge cutoff, the date, the instructions, the
 // reasoning strength (unless the instructions name one), the recipients.
-func museSystem(date, effort, instr string, tools []*jsonValue) string {
+func museSystem(date, effort, instr string) string {
 	s := "You are an open source large language model trained by Meta Superintelligence Labs\n\n" +
 		"Knowledge cutoff: 2026-02-28.\n\nCurrent date: " + date + "."
 	instr = museStrength.Replace(museEsc.Replace(instr))
 	if instr != "" {
 		s += "\n\n" + instr
-	}
-	toTool, names := "", ""
-	if len(tools) > 0 {
-		s += "\n\n" + museFunctions(tools)
-		toTool = "- \"tool\" or \"[tool name]\": the name of the tool to call.\n"
-		names = "\"[func_name] (e.g., " + tools[0].get("function").get("name").text + ")\", "
 	}
 	if !strings.Contains(asciiLower(instr), "reasoning strength:") {
 		s += "\n\nReasoning strength: " + museEfforts[effort] + "."
@@ -871,10 +954,10 @@ func museSystem(date, effort, instr string, tools []*jsonValue) string {
 	return s + "\n\nUse the appropriate recipient for each message:\n\n" +
 		"- \"self\": private reasoning and tool planning.\n" +
 		"- \"commentary\": user-visible intermediate updates while the assistant will continue working, " +
-		"including messages sent to the user before or between tool calls.\n" + toTool +
+		"including messages sent to the user before or between tool calls.\n" +
 		"- \"user\": messages that end the assistant turn, such as a completed response or clarification question " +
 		"that waits for the user's reply; do not use for pre-tool updates or partial responses.\n\n" +
-		"# Valid recipients: \"self\", \"commentary\", " + names + "\"user\"."
+		"# Valid recipients: \"self\", \"commentary\", \"user\"."
 }
 
 // asciiLower: s with A-Z in lower case, every other byte as it is
@@ -900,7 +983,7 @@ func (t *ArchTemplate) date() string {
 // or TIE_DATE when it holds a date of that shape (the engine's CLI reads the
 // same variable).
 func harmonyDate() string {
-	if d := os.Getenv("TIE_DATE"); len(d) == 10 {
+	if d := settings.Get("TIE_DATE"); len(d) == 10 {
 		return d
 	}
 	return time.Now().UTC().Format("2006-01-02")
@@ -912,7 +995,8 @@ type replyFilter interface {
 }
 
 // NewFilter: the reply filter of the template, or nil (the text as it is).
-// gpt-oss: harmonyFilter; Muse Glimmer: museFilter; Inkling 2: inklingFilter.
+// gpt-oss: harmonyFilter; Muse Glimmer: museFilter; Inkling 2: inklingFilter;
+// Gemma 4 with thinking on: gemmaFilter.
 func (t *ArchTemplate) NewFilter(think bool) replyFilter {
 	state := 0
 	if t.Answer { // the message is open
@@ -923,6 +1007,9 @@ func (t *ArchTemplate) NewFilter(think bool) replyFilter {
 	}
 	if t.Kind == tplInkling {
 		return &inklingFilter{text: t.IDs[1], end: t.IDs[2], thinking: t.IDs[5], think: think, state: state}
+	}
+	if (t.Kind == tplGemma4 || t.Kind == tplGemma4N) && think {
+		return &gemmaFilter{}
 	}
 	if t.Kind != tplGptOss {
 		return nil
@@ -983,6 +1070,44 @@ func (f *harmonyFilter) cut(id uint32, b []byte) []byte {
 		return b
 	}
 	return nil
+}
+
+// gemmaFilter: a Gemma 4 reply with thinking on is <|channel>thought\nTHOUGHTS
+// <channel|>TEXT; the client gets both, the thoughts framed as harmonyFilter
+// frames another channel's, without an empty line at their end. The tokens are
+// told by their text: the E2B's and E4B's READY doesn't name them. The engine's
+// CLI does the same (main go_emit).
+type gemmaFilter struct {
+	state int  // 0 text, 1 the channel's name, 2 thoughts
+	line  bool // the thoughts so far end a line
+}
+
+func (f *gemmaFilter) cut(_ uint32, b []byte) []byte {
+	switch string(b) {
+	case "<|channel>":
+		f.state, f.line = 1, true
+		return []byte("<think>\n")
+	case "<channel|>":
+		was := f.state
+		if f.state = 0; was == 0 {
+			return nil
+		}
+		if f.line {
+			return []byte("</think>\n\n")
+		}
+		return []byte("\n</think>\n\n")
+	}
+	if f.state == 1 {
+		i := bytes.IndexByte(b, '\n')
+		if i < 0 {
+			return nil
+		}
+		b, f.state = b[i+1:], 2
+	}
+	if len(b) > 0 {
+		f.line = b[len(b)-1] == '\n'
+	}
+	return b
 }
 
 // inklingFilter: an Inkling 2 reply is messages, <|message_model|>CONTENT

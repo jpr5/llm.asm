@@ -32,6 +32,8 @@ import signal
 import struct
 import subprocess
 import sys
+import time
+import urllib.parse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import jgram_ref as R  # noqa: E402
@@ -364,7 +366,7 @@ def validate(v, s, root):
         r = s["$ref"]
         if r == "#":
             return validate(v, root, root)
-        kind, name = r[2:].split("/", 1)
+        _, kind, name = [x.replace("~1", "/").replace("~0", "~") for x in urllib.parse.unquote(r[1:], errors="strict").split("/")]
         return validate(v, root[kind][name], root)
     if "allOf" in s:
         return validate(v, s["allOf"][0], root)
@@ -461,8 +463,10 @@ TOOL_TOKENS = ["<tool_call>", "</tool_call>", "<|channel|>", "<|message|>", "<|s
                "\n\n", "}\n\n", "<function=", "\n<function=", "\n<function=get", ">\n", "<parameter=", "</parameter>", "\n</parameter>\n", "\n</", "parameter", "</function>",
                "</function>\n", "</", "null\n", "\n</parameter>\n<parameter=", "\n</parameter>\n</function>\n",
                "<|eom|>", " to=get", " to=self", " to=user", "to=commentary", "<atem:", "atem", ":function_calls", ">\n<", "invoke", " name=\"", "\">", "\">\n", "</atem:parameter>", "</atem:parameter>\n",
-               "</atem:", "<|tool_call>", "<tool_call|>", "<|tool_response>", "<tool_response|>", "<|channel>", "<channel|>", "<|turn>", "<|tool>", "<tool|>", "<|\"|>",
-               "call:", "call", ":get", "{a", "thought\n", "thought", "None", "v:", ",n:", ":{", "}}", "}]", "\n</atem:function_calls>", "</atem:parameter>\n</atem:invoke>\n", "a</atem"]
+               "</atem:", "<|tool_call|>", "<|/tool_call|>", "[TOOL_CALLS]", "<think>", "</think>", "<|message_model|>", "<|content_text|>", "<|content_thinking|>", "<|end_message|>",
+               "<|content_invoke_tool_json|>", "{\"name\":\"get", "\",\"args\":", "\",\"args\":{", " [{\"", "<|python_tag|>", "[{\"", "}, {", "<tool", "_call>[", "_call>\n[{", "{\"name\": \"get\"", ", \"parameters\": ", ", \"param", "tool_call", "\n</tool", "<|tool_call>", "<tool_call|>", "<|tool_response>", "<tool_response|>", "<|channel>", "<channel|>", "<|turn>", "<|tool>", "<tool|>", "<|\"|>",
+               "call:", "call", ":get", "{a", "thought\n", "thought", "None", "v:", ",n:", ":{", "}}", "}]", "\n</atem:function_calls>", "</atem:parameter>\n</atem:invoke>\n", "a</atem",
+               R.DSML_TOKEN.decode(), " calls", ">\n</", " parameter", "=\"", "\" string=\"", "true", "false", "\">\n\n", " calls>\n", "\n\n<", " invoke name=\"get", "\"true\">", "\">\n<"]
 
 
 def tools_vocab(voc):
@@ -473,11 +477,12 @@ def tools_vocab(voc):
     return R.Vocab(toks, n, n - 1, n - 2, [n - 1] * 4), [n - 1] * 4
 
 
-FORMS = [R.form_qwen3, R.form_harmony] + [functools.partial(R.form_xml, family=f) for f in ("qwen35", "qwen4", "nemotron")] + [R.form_muse, R.form_gemma]
+FORMS = [R.form_qwen3, R.form_json, R.form_list, R.form_mistral, R.form_phi, R.form_own, R.form_r1, R.form_llama, R.form_inkling, R.form_harmony] + [functools.partial(R.form_xml, family=f) for f in ("qwen35", "qwen4", "nemotron")] + [R.form_muse, R.form_gemma, R.form_dsml]
 # values that arguments written as XML have to tell apart (R.form_xml)
 XML_VALUES = [{}, {"type": "string"}, {"type": ["string", "null"]}, {"type": ["string", "null"], "maxLength": 3}, {"type": ["null", "string"], "minLength": 6, "maxLength": 9},
               {"type": ["string", "null"], "pattern": "^nu[^l]*l?$"}, {"type": ["string", "null"], "pattern": "^x{2,3}$", "maxLength": 2}, {"type": ["string", "object", "array"], "maxLength": 4},
-              {"type": ["string", "integer"]}, {"enum": ["a", "ab", "\u00e9", "two\nlines", "", "quo\"te", None, 1, "1", "null", "\\", "</parameter>"]},
+              {"type": ["string", "integer"]}, {"enum": ["a", "ab", "\u00e9", "two\nlines", "", "quo\"te", None, 1, "1", "null", "\\", "</parameter>", True, 1.5]},
+              {"enum": [1, 12, "12", False]}, {"type": ["integer", "string", "array"], "minimum": 3},
               {"anyOf": [{"enum": ["C", "F"]}, {"type": "null"}, {"type": "object", "properties": {"x": {"type": "string"}}, "required": ["x"]}]},
               {"type": "string", "maxLength": 14}, {"type": "string", "minLength": 13, "maxLength": 13}, {"type": "string", "minLength": 40},
               {"type": "string", "format": "date"}, {"type": "boolean"}, {"type": "null"}, {"type": "number"}, {"type": "array", "items": {"type": "integer"}}, {"const": "one"}, {"const": 5},
@@ -493,7 +498,7 @@ def xml_texts(bins, voc, rng, fail, cases):
     by_name = {t: i for i, t in enumerate(voc.toks)}
     words = ["", "a", "null", "nul", "nullx", "true", "5", "\n", "\n</parameter", "x\n</param", "\n\n</parameter", "\"", "\\", "\t", "\r", "caf\u00e9", "\u6771\u4eac", "\U0001f642", " ", "<parameter=b>",
              "</function>", "{\"a\": 1}", "[1]", "\x7f", "'", "</parameter>",
-             "<", "</atem:parameter", "a</at", "<</atem:parameter", "&lt;"]
+             "<", "</atem:parameter", "a</at", "<</atem:parameter", "&lt;", "</", "\uff5cDSML\uff5c", "</\uff5cDSML\uff5c parameter>"]
     kinds = {"s": {"type": "string"}, "b>c": None, "n": {"type": ["string", "null"]}, "i": {"type": "integer"}, "f": {"type": "boolean"}, "z": {"type": "null"},
              "o": {"type": "object"}, "l": {"type": "array", "items": {"type": "string"}}, "\u6771 x": {"enum": ["on", "o", "", "on\n", None, "quo\"te"]}, "any": {}, "e\"": {"type": ["string", "object"]}}
     kinds = {k: v for k, v in kinds.items() if v is not None}
@@ -504,8 +509,11 @@ def xml_texts(bins, voc, rng, fail, cases):
     typed = schema_bytes({"type": "object", "properties": kinds})
     for case in range(cases):
         free = rng.random() < 0.3
-        muse = rng.random() < 0.5
-        if muse:                                # (the names there have no quotes)
+        muse, dsml = rng.choice([(False, False), (True, False), (False, True)])
+        if dsml:                                # (\1: the token)
+            prog = R.form_dsml([(b"f", b'{"type":"object"}' if free else typed.replace(b'e\\"', b"e-"), 1)], "required", False, False)
+            head, before, named, after, end = "\n\n<\1 calls>\n<\1 invoke name=\"f\">\n", '<\1 parameter name="', '" string="%s">', "</\1 parameter>", "</\1 invoke>\n</\1 calls>"
+        elif muse:                              # (the names there have no quotes)
             prog = R.form_muse([(b"f", b'{"type":"object"}' if free else typed.replace(b'e\\"', b"e-"), 1)], "required", False, False)
             head, before, named, after, end = " to=f\0<atem:function_calls>\n<atem:invoke name=\"f\">\n", '<atem:parameter name="', '">', "</atem:parameter>", "</atem:invoke>\n</atem:function_calls>"
         else:
@@ -524,26 +532,28 @@ def xml_texts(bins, voc, rng, fail, cases):
         for k, x in list(v.items()):
             kind = {} if free else kinds[k]
             t = x if type(x) is str else json.dumps(x, ensure_ascii=rng.random() < 0.5)
-            if type(x) is str and ((x + after).index(after) != len(x) or x == "null" and kind != kinds["s"] or x[:1] in "{[" and x and kind not in (kinds["s"], kinds["n"])):
+            if type(x) is str and not dsml and ((x + after).index(after) != len(x) or x == "null" and kind != kinds["s"] or x[:1] in "{[" and x and kind not in (kinds["s"], kinds["n"])):
                 x = t = "plain"                             # (what the form can't say)
                 if "enum" in kind:
                     x = t = "on"
-            name = k.replace('e"', "e-") if muse else k
+            name = k.replace('e"', "e-") if muse or dsml else k
             v[name] = x
             if name != k:
                 del v[k]
-            body += before + name + named + t + after + "\n"
-        body += end
+            body += before + name + (named % ("true" if type(x) is str else "false") if dsml else named) + t + after + "\n"
+        body += "\n" * (dsml and not v) + end
         marks = iter([b"<|message|>"] if muse else [b"<tool_call>", b"</tool_call>"])
-        ids = [single[c] if c else by_name[next(marks)] for c in body.encode()]
+        ids = [single[c] if c > 1 else by_name[R.DSML_TOKEN if c else next(marks)] for c in body.encode()]
         got = {}
         for who in ["reference"] + bins:
             out, ended = b"", 0
             for at, tid in enumerate(ids):
                 if who == "reference":
-                    ok, ev = R.accept_token(m, voc, tid), m.events
+                    ok = R.check_token(m, voc, tid) and R.accept_token(m, voc, tid)
+                    ev = m.events
                 else:
-                    ok, ev = who.accept(tid) == 0, who.events()
+                    ok = who.check(tid) and who.accept(tid) == 0
+                    ev = who.events()
                 if not ok:
                     fail("xml: %r refused at %d by %s: %r" % (body, at, who, body.encode()[:at][-20:]))
                     return
@@ -684,6 +694,7 @@ def tools_walks(bins, voc, rng, fail, walks, steps):
             continue
         noted += len(prog.notes) > 0
         m = R.Matcher(prog)
+        quote = [m.quote] * (m.quote is not None)
         for w in range(3):
             m.reset()
             for b in bins:
@@ -701,8 +712,8 @@ def tools_walks(bins, voc, rng, fail, walks, steps):
                         return
                 if len(raws) > 1:
                     fail("binaries disagree on a mask")
-                marks = [t for t in want if t in prog.controls or t in voc.eos or t == prog.quote]
-                for tid in rng.sample(range(len(voc.toks)), 8) + sorted(prog.controls) + [prog.quote] * (prog.quote is not None) + list(voc.eos) + list(want)[:4]:
+                marks = [t for t in want if t in prog.controls or t in voc.eos or t in quote]
+                for tid in rng.sample(range(len(voc.toks)), 8) + sorted(prog.controls) + quote + list(voc.eos) + list(want)[:4]:
                     wc = R.check_token(m, voc, tid)
                     for b in bins:
                         if b.check(tid) != wc:
@@ -766,6 +777,57 @@ def tools_walks(bins, voc, rng, fail, walks, steps):
 
 
 # ---------------------------------------------------------------------------
+def line_begins(bins, voc, rng, fail, cases):
+    """a call that begins with a text, behind sentences: it is one where a line begins, which is after a token that ends in a newline"""
+    ids = {t: i for i, t in reversed(list(enumerate(voc.toks)))}
+    longest = max(map(len, ids))
+    own, llama, coder = b'<tool_call>[{"name": "get", "arguments": {}}]', b'{"name": "get", "parameters": {}}', b"<function=get>\n</function>"
+    kinds = [(R.form_own, own + b"</tool_call>"), (R.form_r1, own + b"</tool_call>"), (R.form_list, own), (R.form_llama, llama), (functools.partial(R.form_xml, family="coder"), coder)]
+    begun = {True: 0, False: 0}
+    for case in range(cases):
+        form, call = rng.choice(kinds)
+        prog = form([(b"get", b'{"type":"object"}', 0), (b"get_weather", b'{"type":"object"}', 0)], "auto", rng.random() < 0.5, False)
+        m = R.Matcher(R.compile_tools(prog, voc.toks))
+        for b in bins:
+            if b.compile(3, prog) is not None:
+                fail("lines: refused")
+                return
+        lead = "".join(rng.choice(["One.", " two", "<tool", "<tool_call", "<function", '{"name', '{"name": 1}', "\n", "\n\n", "x"]) for _ in range(rng.randint(0, 5))).encode()
+        lead += rng.choice([b"", b"\n", b"\n\n", b":\n"])
+        toks = []
+        for part, whole in ((lead, rng.random() < 0.7), (call, False)):     # whole: no token has a newline and the call's first byte
+            text = part if whole else part + (call if part is lead else b"")
+            at = 0
+            while at < len(part):
+                n = rng.choice([k for k in range(1, min(longest, len(text) - at) + 1) if text[at:at + k] in ids])
+                toks.append(ids[text[at:at + n]])
+                at += n
+            if part is lead and at > len(part):         # the token went into the call
+                call = call[at - len(part):]
+        started = False
+        for step, tid in enumerate(toks):
+            want, wfin = R.mask_brute(m, voc)
+            ok = R.check_token(m, voc, tid)
+            for b in bins:
+                got, fin, _ = b.mask(len(voc.toks))
+                if got != want or fin != wfin or b.check(tid) != ok:
+                    fail("lines %d: after %r: extra %s missing %s, check %r" % (case, [voc.toks[t] for t in toks[:step]], [voc.toks[i] for i in sorted(got - want)[:8]],
+                                                                              [voc.toks[i] for i in sorted(want - got)[:8]], voc.toks[tid]))
+                    return
+            if not ok:                                  # (a text that began like a call and can't be one: nothing says that it's free text again)
+                break
+            R.accept_token(m, voc, tid)
+            for b in bins:
+                if b.accept(tid) != 0 or b.events() != m.events:
+                    fail("lines %d: events of %r: reference %s" % (case, voc.toks[tid], m.events))
+                    return
+            started |= any(op == R.E_CALL for op, x in m.events)
+        begun[started] += 1
+    if min(begun.values()) < cases // 10:
+        fail("lines: %s of %d texts were calls" % (begun[True], cases))
+    print("ok   a call behind a sentence: %d texts, %d with a call where a line begins" % (cases, begun[True]))
+
+
 def bench(args, b):
     """mask times on a real vocabulary: the walk of a typical reply, token by
     token (the longest token the grammar allows next)"""
@@ -826,6 +888,12 @@ def bench(args, b):
               % (name, len(allt), sum(allt) / len(allt) / 1e3, max(allt) / 1e3,
                  sum(times[False]) / max(1, len(times[False])) / 1e3, len(times[False]),
                  sum(times[True]) / max(1, len(times[True])) / 1e3, len(times[True])))
+    b.compile(3, R.form_own([(b"get", b'{"type":"object"}', 0)], "auto", True, False))
+    b.reset()
+    line = [struct.unpack("<Q", b.req(b"T", struct.pack("<I", args.bench)))[0] / args.bench / 1e3]
+    b.accept(byid[b"x"])
+    line.append(struct.unpack("<Q", b.req(b"T", struct.pack("<I", args.bench)))[0] / args.bench / 1e3)
+    print("tools        text: mask %6.1f us where a line begins, %6.1f us further on" % tuple(line))
     return 0
 
 
@@ -845,6 +913,30 @@ def reaches(rx, state, n, mn, mx):
                 nxt |= rx.follow[p]
         state = nxt
     return False
+
+
+def classes(bins, fail):
+    """each class of characters, by Python's re: every character of ASCII that a text has as it is, and some that aren't ASCII"""
+    import re
+    chars = [chr(c) for c in range(0x20, 0x7F) if chr(c) not in '"\\'] + ["\u00e9", "\u0416", "\u6f22", "\U0001f600"]
+    parts = ["\\d", "\\w", "\\s", "\\D", "\\W", "\\S"]
+    every = parts + [".", "[a-c]", "[^a-c]", "[]a]", "[^]a]", "[a-]", "[_-a]"] + ["[%s%s%s]" % (n, a, b) for n in ("", "^") for a in parts for b in ["", "_", "a-f"] + parts]
+    for c in every:
+        src = schema_bytes({"type": "string", "pattern": "^%s$" % c})
+        fits = [bool(re.search("^%s$" % c, x, re.ASCII)) for x in chars]
+        for b in bins:
+            err = b.compile(2, src)
+            if err is not None:
+                if any(fits):
+                    fail("%s: %s, and %r fits" % (c, err, chars[fits.index(True)]))
+                continue
+            for x, want in zip(chars, fits):
+                b.reset()
+                text = ('"%s"' % x).encode()
+                if (b.feed(text)[0] == len(text)) != want:
+                    fail("the class %s: %r is %s" % (c, x, "refused" if want else "taken"))
+                    break
+    print("ok   classes of characters: %d with %d characters each" % (len(every), len(chars)))
 
 
 def pattern_walks(bins, voc, rng, fail, cases):
@@ -1233,7 +1325,7 @@ def deep_calls(bins, voc, rng, fail, cases):
                 ids, fin = R.mask_brute(m, voc)
                 marks = [t for t in ids if t in prog.controls or t in voc.eos]
             may = []
-            for c in ([0x0A] + [0x20] * (m.stack[-1].node.kind in (R.K_STATE, R.K_XOBJ)) + list(range(0x21, 0x7F)) + [R.QUOTE] * m.gemma) if not marks else []:
+            for c in ([0x0A] + [0x20] * (m.stack[-1].node.kind in (R.K_STATE, R.K_XOBJ, R.K_XSTR, R.K_XLIT)) + list(range(0x21, 0x7F)) + [R.QUOTE] * (m.quote is not None and len(m.stack) > 1)) if not marks else []:
                 z = m.snapshot()
                 if m.feed(c):
                     may.append((len(m.stack), c))
@@ -1263,7 +1355,7 @@ def deep_calls(bins, voc, rng, fail, cases):
                 else:
                     good = [c for d, c in may if d < len(m.stack)] or [c for d, c in may if c in b'"tfn0/\xff:']
                 c = rng.choice(good or [c for d, c in may])
-                tid = prog.quote if c == R.QUOTE else single[c]
+                tid = m.quote if c == R.QUOTE else single[c]
             R.accept_token(m, voc, tid)
             for b in bins:
                 if b.accept(tid) != 0 or b.events() != m.events:
@@ -1283,6 +1375,42 @@ def deep_calls(bins, voc, rng, fail, cases):
     print("ok   recursion in calls: %d schemas (%d refused), %d calls finished, down to level %d" % (cases, refused, done, deepest))
 
 
+def errors_inside(bins, voc, rng, fail, cases):
+    """Schemas without "strict" that are refused inside each other, as deep as a text goes: the reference's answer, notes and first mask,
+    and no compile keeps the engine from its other requests for long, however large the names and however many the functions"""
+    bad = [b'"minLength":-1', b'"format":"none"', b'"pattern":"("', b'"maxLength":"3"']
+    slow = [0.0, ""]
+    for case in range(cases):
+        depth, n = (28, (64, 14, 2)[case % 3]) if case < 3 else (rng.randint(1, 29), rng.randint(1, 20))
+        size = 12000 // n if case < 3 else rng.choice([4, 40, 400])
+        s = b'{"type":"object","properties":{%s}%s}' % (b",".join(b'"%s%03d":{}' % (b"n" * size, i) for i in range(n)), rng.choice([b"", b',"required":7']) if case >= 3 else b',"required":7')
+        for _ in range(depth):
+            what = rng.choice(bad) if case >= 3 else bad[0]
+            s = b'{"type":["array","string"],%s,"items":%s}' % (what, s) if case < 3 or rng.random() < 0.7 else b'{"properties":{"p":%s},"type":["object","string"],%s}' % (s, what)
+        text = R.form_json([(b"f%d" % i, b'{"type":"object","properties":{"a":%s}}' % s, 0) for i in range(rng.choice([1, 1, 3]))], "required", False, False)
+        try:
+            prog, want = R.compile_tools(text, voc.toks), None
+        except R.SchemaError as e:
+            prog, want = None, str(e)
+        for b in bins:
+            took = []
+            for _ in range(3):                  # (the best of three: a busy host)
+                t = time.monotonic()
+                got = b.compile(3, text)
+                took.append(time.monotonic() - t)
+                if took[-1] < 0.2:
+                    break
+            if min(took) > slow[0]:
+                slow = [min(took), "%d inside each other, %d names" % (depth, n)]
+            if min(took) > 0.4:
+                fail("errors inside each other, %d deep, %d names: %.1f s" % (depth, n, min(took)))
+            if got != want or prog and b.notes() != prog.notes:
+                fail("errors inside each other, %d deep, %d names: engine %r %r, reference %r %r" % (depth, n, got, b.notes()[-90:], want, prog and prog.notes[-90:]))
+            elif prog and b.mask(len(voc.toks))[:2] != R.mask_brute(R.Matcher(prog), voc):
+                fail("errors inside each other, %d deep: another mask" % depth)
+    print("ok   %d schemas with errors inside each other; the slowest compile %.0f ms (%s)" % (cases, slow[0] * 1e3, slow[1]))
+
+
 def long_token(bins, voc, fail):
     """a token of more than 255 bytes is refused where its text would fit, and none of it is told"""
     tid = voc.toks.index(b"x" * 300)
@@ -1297,6 +1425,168 @@ def long_token(bins, voc, fail):
             if got != (0, 1, []):
                 fail("a token of 300 bytes, kind %d: check, accept, arguments %s" % (kind, got))
     print("ok   a token longer than a token may be")
+
+
+def one_name(bins, fail):
+    """A name in a schema is what it says, however it is written: each spelling of a "$ref" leads to the definition that a reader of
+    JSON, of a URI's fragment (RFC 3986) and of a pointer (RFC 6901) finds, never to another one whose name looks like it"""
+    names = ["a", "a/b", "a~1b", "a~b", "a~0b", "a~01b", "%61", "a%2Fb", "%", "~", "/", "\u00e9", "%C3%A9", "\u6771\u4eac", "\U0001f642", "a b", "a\"b", "a\\b", "\\u0061", "$defs", "x" * 60 + "1", "x" * 60 + "2", "\ud800"]
+    text = lambda n: json.dumps(n).encode()
+    refs = []
+    for n in names:
+        part = n.replace("~", "~0").replace("/", "~1")
+        plain = part.replace("%", "%25")
+        spelt = [plain]
+        if n != "\ud800":                              # (half a character has no UTF-8)
+            spelt += [urllib.parse.quote(part, safe="~"), re.sub("%..", lambda m: m[0].lower(), urllib.parse.quote(part, safe="").replace("~", "%7E")), "".join("%%%02X" % b for b in part.encode())]
+        for p in spelt:
+            units = p.encode("utf-16-le", "surrogatepass")
+            refs += [(text("#/%s/" + p), n), (b'"#\\/%s\\/' + text(p)[1:], n),               # (as PHP writes a /)
+                     (b'"#/%s/' + b"".join(b"\\u%04x" % c for c in struct.unpack("<%dH" % (len(units) // 2), units)) + b'"', n)]
+    refs += [(b'"#%2F%s%2Fa"', "a"), (b'"#/%s/%7e1"', "/"), (b'"#/%s/%7E%31"', "/"), (b'"#/%s/~%30"', "~"), (b'"#/%s/\\u007E\\u0031"', "/"), (b'"#/%s/\\u002561"', "a"), (b'"#/%s/%%25%%36%%31"', "%61")]
+    for r in (b"a/b", b"a%2Fb", b"a%2fb", b"a~", b"a~2b", b"~", b"a%", b"a%6", b"a%6g", b"%C3", b"%C3a", b"%C3%28", b"%A9", b"%C0%AF", b"%ED%A0%80", b"%F4%90%80%80", b"%FF", b"", b"a/", b"/a", b"%7E", b"%7e2", b"a\\/b", b"\\ud83d%DE%42"):
+        refs.append((b'"#/%s/' + r + b'"', None))
+    refs += [(b'"%s"' % r, None) for r in (b"", b"/$defs/a", b"%23/$defs/a", b"#a", b"#%s", b"#/%s", b"#/%s/", b"x#/%s/a", b"#//%s/a", b"##/%s/a", b"#~1%s/a", b"#/$def/a", b"#/%sx/a")]
+    form = 'schema: "$ref" must be "#", "#/$defs/NAME" or "#/definitions/NAME"'
+    for kind in (b"$defs", b"definitions"):
+        for flip in (1, -1):                                    # (whichever comes first, the right one is found)
+            defs = b", ".join((text(n) if i % 2 or n == "\ud800" else json.dumps(n, ensure_ascii=False).encode()) + b': {"const": %d}' % i for i, n in list(enumerate(names))[::flip])
+            for r, n in refs:
+                r = r.replace(b"%s", kind).replace(b"%%", b"%")
+                src = b'{"%s": {%s}, "$ref": %s}' % (kind, defs, r)
+                for b in ["reference"] + bins:
+                    if b == "reference":
+                        try:
+                            node, got = R.compile_schema(2, src), None
+                        except R.SchemaError as e:
+                            got = str(e)
+                    else:
+                        got = b.compile(2, src)
+                    if n is None:
+                        if got != form:
+                            fail("a reference %r: %r and not refused by %s" % (r, got, b))
+                        continue
+                    if got is not None:
+                        fail("a reference %r: refused by %s: %s" % (r, b, got))
+                        continue
+                    for i in range(len(names)) if b != "reference" else [names.index(n)]:
+                        whole = b"%d" % i
+                        if b == "reference":
+                            m = R.Matcher(node)
+                            fits = all(m.feed(c) for c in whole) and m.can_finish()
+                        else:
+                            b.reset()
+                            took, fin, *_ = b.feed(whole)
+                            fits = took == len(whole) and fin == 1
+                        if fits != (i == names.index(n)):
+                            fail("a reference %r: %r of %s takes %s" % (r, names[i], b, "it" if fits else "not"))
+                            break
+    # pieces at random: the engine's answer is the reference's
+    rng, found = random.Random(1), 0
+    pieces = [b"a", b"b", b"~", b"0", b"1", b"~0", b"~1", b"%", b"%7E", b"%7e", b"%30", b"%31", b"%25", b"%61", b"%C3", b"%A9", b"%C3%A9", b"\xc3\xa9", b"\\u00e9", b"\\u007e", b"\\u0025", b"\\/", b"%2F", b"\\ud83d",
+              b"\\ude42", b"%F0%9F%99%82", b"\xf0\x9f\x99\x82", b"\\n", b"\\\""]
+    for _ in range(4000):
+        some = [b"".join(rng.choice(pieces) for _ in range(rng.randint(1, 4))) for _ in range(5)]
+        src = b'{"$defs": {%s}, "$ref": "#/$defs/%s"}' % (b", ".join(b'"%s": {"const": %d}' % (n, i) for i, n in enumerate(some[:4])), rng.choice(some[:4] + [some[4]] * 3))
+        try:
+            want = [i for i in range(4) if R.Matcher(R.compile_schema(2, src)).feed(0x30 + i)]
+            found += 1
+        except R.SchemaError as e:
+            want = str(e)
+        for b in bins:
+            got = b.compile(2, src)
+            if got is None:
+                got = []
+                for i in range(4):
+                    b.reset()
+                    got += [i] if b.feed(b"%d" % i)[0] else []
+            if got != want:
+                fail("%r: %r, reference %r" % (src, got, want))
+    if not 300 < found < 3700:
+        fail("names at random: %d of 4000 found" % found)
+    # the same name twice, and names in "required"
+    for src, want in ((b'{"$defs": {"a": {}, "b": {}, "\\u0061": {"type": "string"}}, "$ref": "#/$defs/a"}', 'schema: "\\u0061" comes twice'),
+                      (b'{"definitions": {"a": {}, "a": {"type": "string"}}, "$ref": "#/definitions/a"}', 'schema: "a" comes twice'),
+                      (b'{"$defs": {"a": {}}, "$defs": {"b": {}}, "$ref": "#/$defs/a"}', 'schema: "$defs" comes twice'),
+                      (b'{"$defs": {"a": {}}, "definitions": {"a": {"type": "string"}}, "$ref": "#/$defs/a"}', None),
+                      (b'{"type": "object", "properties": {"a": {}, "b/c": {}}, "required": ["\\u0061", "b\\/c"]}', None),
+                      (b'{"type": "object", "properties": {"\\u0061": {}}, "required": ["a"]}', None),
+                      (b'{"type": "object", "properties": {"a~1b": {}}, "required": ["a/b"]}', 'schema: required property "a/b" is not in "properties"')):
+        for b in bins:
+            got = b.compile(2, src)
+            try:
+                R.compile_schema(2, src)
+                ref = None
+            except R.SchemaError as e:
+                ref = str(e)
+            if got != want or ref != want:
+                fail("%r: %r, reference %r, and not %r" % (src, got, ref, want))
+    bad = sum(n is None for _, n in refs)
+    print("ok   a name is one name: %d spellings of references to %d names, and %d malformed ones" % (len(refs) - bad, len(names), bad))
+
+
+def most_events(bins, fail):
+    """Tokens of 255 bytes, the most that one may have, each made so that it tells as much as it can: what a request's schema and a
+    program can bring about.  The engine keeps a token's events in 12,288 bytes (H_EV), and the notes stand behind them"""
+    room, most = 12288, (0, "")
+    long = b'"' + b"\\u0041" * 170 + b'"'       # 1,022 bytes of JSON for 170 of text: near MAX_XTEXT
+    odd = b'"x": {"type": "string", "minLength": "3"}'         # a note: it stands behind the events
+    schemas = {0: b'{"type": "object", "properties": {%s}}' % odd,
+               R.V_XML: b'{"type": "object", "properties": {"n": {"enum": [%s, "\\u0042"]}, %s: {"type": "string"}, %s}}' % (long, long, odd),
+               R.V_GEMMA: b'{"type": "object", "properties": {%s: {"type": "string"}, %s}}' % (long, odd)}
+    text = b"A" * 170
+    asked = []
+    for flag, close in ((0, b"{}"), (R.V_XML, b"</function>"), (R.V_GEMMA, b"}")):
+        # two states that a call leads out of and into the other, whose texts are another kind: each call tells five things
+        # (its last argument is the other tool: free names)
+        prog = R.pack_program([(R.O_TEXT, [(b"a", 1, 0, 1), (b"b", 1, 1, 1)], []), (R.O_WHY, [(b"a", 0, 0, 1), (b"b", 0, 1, 1)], [])],
+                              [(schemas[flag], flag), (b'{"type": "object"}', flag)])
+        again = (b"a" + close) * 255
+        asked.append((prog, [], again, "calls without arguments"))
+        if flag == 0:
+            asked.append((prog, [b'b{"'], b"\\n" * 127 + b"n", "a name of escapes"))
+        if flag == R.V_XML:
+            value, name = b"a<parameter=n>\n" + text + b"\n</parameter", b"a<parameter=" + text
+            asked += [(prog, [value], b">\n</function>" + again, "a long value ends, then calls"),
+                      (prog, [name], b">\n" + b'"' * 255, "a long name ends, then quotes"),
+                      (prog, [name], b">\n" + b"\n</parameter" * 255, "a long name ends, then what is nearly the end of a value"),
+                      (prog, [name], b">\n\n</parameter>\n</function>" + again, "a long name ends, then calls"),
+                      (prog, [b"b<parameter="], b"\\\"" * 255, "a free name of quotes"),
+                      (prog, [], b"a<parameter=n>\nB\n</parameter>\n</function>" * 9, "short values")]
+        if flag == R.V_GEMMA:
+            asked += [(prog, [b"a" + text + b":", b'<|"|>'], b'"' * 255, "quotes"), (prog, [b"b"], b"\\" * 255, "a free name")]
+    toks = [bytes([i]) for i in range(256)] + [b'<|"|>']
+    for _, before, token, _ in asked:
+        for t in before + [token[:255]]:
+            toks += [t[i:i + 255] for i in range(0, len(t), 255) if t[i:i + 255] not in toks]
+    toks += [b"<|end1|>", b"<|end2|>"]
+    n = len(toks)
+    voc = R.Vocab(toks, n, n - 1, n - 2, [n - 1] * 4)
+    mine = [Bin(b.cmd) for b in bins]
+    for b in mine:
+        if b.vocab(voc, [n - 1] * 4) != 0:
+            fail("most events: vocab")
+    for prog, before, token, what in asked:
+        p = R.compile_tools(prog, toks)
+        m = R.Matcher(p)
+        ids = [toks.index(t[i:i + 255]) for t in before for i in range(0, len(t), 255)] + [toks.index(token[:255])]
+        ok = [R.accept_token(m, voc, i) for i in ids]
+        size = sum(8 + (len(x) if op == R.E_ARGS else 0) for op, x in m.events)
+        if not all(ok) or len(token) < 255 or not p.notes:
+            fail("most events, %s: the reference refuses %s, %d bytes, notes %r" % (what, ok, len(token), p.notes))
+            continue
+        most = max(most, (size, what))
+        for b in mine:
+            got = b.compile(3, prog)
+            if got is not None:
+                fail("most events, %s: %s" % (what, got))
+            elif [b.accept(i) for i in ids] != [0] * len(ids) or b.events() != m.events or b.notes() != p.notes:
+                fail("most events, %s: other events than the reference's, or other notes" % what)
+    if not 4000 < most[0] <= room:
+        fail("most events: %d bytes, and there is room for %d" % (most[0], room))
+    for b in mine:
+        b.close()
+    print("ok   what one token tells: at most %d bytes in %d cases (%s), and there is room for %d" % (most[0], len(asked), most[1], room))
 
 
 def many_functions(bins, voc, fail):
@@ -1318,6 +1608,30 @@ def many_functions(bins, voc, fail):
                 elif b.mask(len(voc.toks))[:2] != want:
                     fail("%d functions, %s: another mask" % (len(tools), form))
     print("ok   %d functions with %d parameters each, in %d forms" % (len(tools), len(kinds), len(FORMS)))
+
+
+def frames(cmd, fail):
+    """The test program itself: a frame that is larger than its buffers, or cut off, or a number that no token has, ends it with
+    status 3, and nothing is read or written past the end (a vocabulary comes from a model's file: --vocab-from)"""
+    def token(n, text=None):
+        return struct.pack("<H", n) + (b"x" * n if text is None else text)
+
+    def voc(n, body, sample=None, most=None):
+        return b"V", struct.pack("<8I", n, n if sample is None else sample, 0, 0, 0, 0, 0, 0)[:most] + body
+    good = voc(2, token(1) * 2)
+    for name, *asked in (
+            ("a frame of 8 MiB and a byte", (b"V", bytes((8 << 20) + 1))), ("a vocabulary's head, cut off", voc(0, b"", most=31)),
+            ("tokens that aren't there", voc(3, token(1) * 2)), ("a token that is cut off", voc(2, token(1) + token(200, b"x"))),
+            ("half a length", voc(2, token(1) + b"\1")), ("too many tokens", voc(524225, token(0) * 524225)),
+            ("ids past the vocabulary", voc(2, token(1) * 2, 3)), ("a schema without its kind", good, (b"C", b"\2\0\0")),
+            ("a check of a token that isn't there", good, (b"K", struct.pack("<I", 2))), ("one accepted", good, (b"A", struct.pack("<I", 1 << 31)))):
+        p = subprocess.run(cmd, input=b"".join(op + struct.pack("<I", len(b)) + b for op, b in asked), capture_output=True, timeout=60)
+        if p.returncode != 3 or len(p.stdout) != 8 * (len(asked) - 1):
+            fail("the test program, %s: status %d, %d bytes" % (name, p.returncode, len(p.stdout)))
+    p = subprocess.run(cmd, input=b"".join(op + struct.pack("<I", len(b)) + b for op, b in [voc(524224, token(0) * 524223 + token(1))]), capture_output=True, timeout=60)
+    if p.returncode or p.stdout != struct.pack("<II", 4, 0):
+        fail("the test program: the largest vocabulary: status %d" % p.returncode)
+    print("ok   the test program ends at 10 frames that have no room, or are cut off")
 
 
 def few_steps(b):
@@ -1393,6 +1707,9 @@ def main():
     for b in bins:
         if b.vocab(voc, extra) != 0:
             fail("vocab")
+    if not (args.tools or args.patterns or args.deep):
+        for b in bins:
+            frames(b.cmd, fail)
     if args.tools:
         voc, extra = tools_vocab(voc)
         for i, b in enumerate(bins):
@@ -1405,7 +1722,11 @@ def main():
         gemma_texts(bins, voc, random.Random(args.seed), fail, 5 * args.tools)
         deep_calls(bins, voc, random.Random(args.seed), fail, args.tools)
         many_functions(bins, voc, fail)
+        errors_inside(bins, voc, random.Random(args.seed), fail, 60)
         long_token(bins, voc, fail)
+        most_events(bins, fail)
+        one_name(bins, fail)
+        line_begins(bins, voc, random.Random(args.seed), fail, 2 * args.tools)
         for b in bins:
             b.close()
         print("%d failures" % fails)
@@ -1427,13 +1748,14 @@ def main():
         if want is not None:
             nerr += 1
     print("ok   %d refused schemas, messages equal" % nerr)
-    big = b'{"type": "string", "description": "' + b"x" * 16400 + b'"}'
+    big = b'{"type": "string", "description": "' + b"x" * 131090 + b'"}'
     for b in bins:
-        if b.compile(2, big) != "schema too large (at most 16384 bytes)":
-            fail("schema over 16384 bytes")
+        if b.compile(2, big) != "schema too large (at most 131072 bytes)":
+            fail("schema over 131072 bytes")
 
     if args.patterns or args.deep:
         if args.patterns:
+            classes(bins, fail)
             pattern_walks(bins, voc, random.Random(args.seed), fail, args.patterns)
         if args.deep:
             deep_walks(bins, voc, random.Random(args.seed), fail, args.deep)
@@ -1533,6 +1855,7 @@ def main():
             fail("the mask is slower after a character of two, three or four bytes: %s times" % [round(t / took[0], 1) for t in took[1:]])
     print("masks after characters outside ASCII: timed")
     if not args.vocab_from:
+        classes(bins, fail)
         pattern_walks(bins, voc, random.Random(args.seed), fail, 20 * args.walks)
         deep_walks(bins, voc, random.Random(args.seed), fail, 20 * args.walks)
         enum_cases(bins, random.Random(args.seed), fail, 100 * args.walks)
@@ -1549,7 +1872,11 @@ def main():
         gemma_texts(bins, voc, random.Random(args.seed), fail, 40 * args.walks)
         deep_calls(bins, voc, random.Random(args.seed), fail, 15 * args.walks)
         many_functions(bins, voc, fail)
+        errors_inside(bins, voc, random.Random(args.seed), fail, 60)
         long_token(bins, voc, fail)
+        most_events(bins, fail)
+        one_name(bins, fail)
+        line_begins(bins, voc, random.Random(args.seed), fail, 150)
     for b in bins:
         b.close()
     print("%d failures" % fails)

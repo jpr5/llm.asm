@@ -83,9 +83,11 @@ def decode(ids, tokens, raw=False):
 
 
 def printable(text):
-    """For a terminal: show control bytes (escape sequences, backspace, bell, ...) as \\xNN
-    instead of letting the conversation drive the terminal. Newline and tab stay."""
-    return re.sub(rb"[\x00-\x08\x0b-\x1f\x7f]", lambda m: b"\\x%02x" % m.group()[0], text)
+    """For a terminal: show control characters (escape sequences, backspace, bell, ..., also the ones from 0x80 to 0x9f, one of
+    which begins an escape sequence, and those that turn the writing round) as \\xNN or \\uNNNN instead of letting the
+    conversation drive the terminal. Newline and tab stay."""
+    return re.sub("[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]", lambda m: ascii(m.group())[1:-1],
+                  text.decode("utf-8", "backslashreplace")).encode("utf-8")
 
 
 def main():

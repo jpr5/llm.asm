@@ -3,11 +3,11 @@ package imagebuild
 import (
 	"embed"
 	"fmt"
-	"os"
 	"slices"
 	"strings"
 
 	"llm-asm/server/internal/attest/verify"
+	"llm-asm/server/internal/settings"
 )
 
 // The licence texts and the notice for an image, as scripts/dist/licenses.sh writes
@@ -26,7 +26,7 @@ func licenseText(name string) string {
 
 // copyrightLine is this project's own, from its licence.
 func copyrightLine() string {
-	if s := os.Getenv("COPYRIGHT_NOTICE"); s != "" {
+	if s := settings.Get("TIE_COPYRIGHT_NOTICE"); s != "" {
 		return s
 	}
 	var l []string
@@ -54,6 +54,9 @@ func (b *Build) notice(form string, https, gpu bool) string {
 		if b.serverAttests {
 			s += text("server-attest") + "\n" + text("nvidia-open")
 		}
+	}
+	if form != "eval" {
+		s += "\n" + text("tools")
 	}
 	if https {
 		s += "\n" + text("tls")

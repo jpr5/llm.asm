@@ -80,14 +80,33 @@ global arch_tpls
 global g_arch_flags
 global g_arch_bias
 global g_arch_ropeff
+%if LR_ON
+global g_lr_orig, g_lr_long
+%endif
 global g_arch_lm
 global g_tok_whole
 global g_tok_tpl
 global g_tpl_seq
 global g_tpl_force
+global g_tpl_think
 global g_spm
 
 section .text
+
+; tpl_eom(rax = the token that ends an answer) -> rax: the one that ends a message, in every engine and backend. It is the same one, but for
+; gpt-oss (<|end|>) and Inkling 2 (<|end_message|>), whose template says it: the first token behind a user's text. No client's text
+; becomes one of them. Leaf; clobbers rcx
+global tpl_eom
+tpl_eom:
+    mov     rcx, [rel g_tok_tpl]
+    cmp     rcx, TPL_OSS
+    je      .tpl
+    cmp     rcx, TPL_INK
+    jne     .ret
+.tpl:
+    mov     rax, [rel g_tpl_seq + 2 * TPL_ITEMS * 16 + 8]
+.ret:
+    ret
 
 arch_reset:
     xor     eax, eax
@@ -481,6 +500,16 @@ arch_rope_cs:
 %%s: db     %1
 %%e:
 %endmacro
+%macro TSY 1                            ; a special token that is there with thinking on alone (kind 4)
+    db      'Y', %%e - %%s
+%%s: db     %1
+%%e:
+%endmacro
+%macro TTZ 1                            ; and such a text (kind 5)
+    db      'Z', %%e - %%s
+%%s: db     %1
+%%e:
+%endmacro
 %macro TX 1
     db      %%e - %%s
 %%s: db     %1
@@ -549,7 +578,33 @@ arch_tpls:
     ; generation prompt (the model names its messages); the reply ends at
     ; <|content_model_end_sampling|> (<|end_message|> ends a message)
     dq      ti_start, ti_pre, ti_suf, ti_close, ti_more, ti_end, ti_end
+    ; 23 Granite 3.0: the turns of 15
+    dq      tq_none, tg_pre, tg4_suf, tg4_close, tq_none, tg_eot, tg_eot
+    ; 24 (TPL_Q3N) Qwen3 without thoughts (Instruct-2507): ChatML, no think block
+    dq      tq_none, tq_pre, tq_suf, tq_close, tq_none, tq_imend, tq_eot
+    ; 25 Phi-4: <|im_start|>role<|im_sep|>content<|im_end|>, no newlines
+    dq      tq_none, tp4_pre, tp4_suf, tp4_close, tq_none, tq_imend, tq_eot
+    ; 26 (TPL_DS) DeepSeek V4.1: the reply opened by <think>, or by </think> with thinking off, and with
+    ; thinking on a conversation starts with the reasoning effort (tok_tpl_chat). </think> is the
+    ; id after <think>
+    dq      tr_start, tr_pre, td_suf, tr_close, td_more, tr_eos, tr_eos
+arch_tpls_end:
+    times -((arch_tpls_end - arch_tpls) != TPL_LAST * (TPL_SEQS + 2) * 8) db 0  ; (an error here: TPL_LAST)
 
+tp4_pre:
+    TS      "<|im_start|>"
+    TT      "user"
+    TS      "<|im_sep|>"
+    db      0
+tp4_suf:
+    TS      "<|im_end|>"
+    TS      "<|im_start|>"
+    TT      "assistant"
+    TS      "<|im_sep|>"
+    db      0
+tp4_close:
+    TS      "<|im_end|>"
+    db      0
 tl31_start:
     TS      "<|begin_of_text|>"
     TS      "<|start_header_id|>"
@@ -593,6 +648,15 @@ tr_suft:
     TS      "<｜Assistant｜>"
     TS      "<think>"
     TT      `\n`
+    db      0
+td_suf:
+    TS      "<｜Assistant｜>"
+    TS      "<think>"
+    db      0
+td_more:
+    TS      "<｜System｜>"
+    TT      `Reasoning Effort: 75 (range 1-100, the higher the value, the more thorough the reasoning)\n\n`
+    TS      "</think>"
     db      0
 tr_close:
     TS      "<｜end▁of▁sentence｜>"
@@ -729,8 +793,14 @@ tp_more:
 tp_end: TX  "<|end|>"
 tp_eot: TX  "<|endoftext|>"
 
-tgm_start:
-    TS      "<bos>"
+tgm_start:                              ; with thinking on a system message says so, and the reply is not opened
+    TS      "<bos>"                     ; (tok_tpl_chat)
+    TSY     "<|turn>"
+    TTZ     `system\n`
+    TSY     "<|think|>"
+    TTZ     `\n`
+    TSY     "<turn|>"
+    TTZ     `\n`
     db      0
 tgm_pre:
     TS      "<|turn>"
@@ -841,6 +911,7 @@ tmg_eos: TX "<|end_of_text|>"
 
 section .data
 align 8
+g_tpl_think:    resq 1                  ; tok_tpl_items: 1: with the items of kinds 4 and 5
 g_tpl_force:                            ; tok_tpl_chat: -1: a conversation starts at
     dq      -1                          ; position 0; 0 / 1: the caller says (worker)
 
@@ -849,6 +920,10 @@ alignb 8
 g_arch_flags:   resq 1                  ; AF_*: 0 for every .asmbin and Qwen3 file
 g_arch_bias:    resq 1                  ; AF_QKV_BIAS: f32 [layer][q | k | v] in the image
 g_arch_ropeff:  resq 1                  ; f32 [rot / 2] RoPE frequency divisors, 0: none
+%if LR_ON
+g_lr_orig:      resq 1                  ; LongRoPE (longrope.inc): the original context where the file has both sets of factors, else 0
+g_lr_long:      resq 1                  ; f32 [rot / 2]: the long factors
+%endif
 g_arch_lm:      resq 1                  ; untied LM head (output.weight, Q8_0 rows), 0: tied
 g_arch_emb:     resd 1                  ; Granite: f32 bits, embedding times this (es / rs), 0: as it is
 g_arch_attsc:   resd 1                  ; Granite: f32 bits, attention scores times this, 0: 1 / sqrt(head_dim)
@@ -858,7 +933,7 @@ g_arch_rot:     resq 1                  ; phi3: RoPE on the first this many dims
 g_arch_ys:      resd 1                  ; qwen3 YaRN: f32 bits, rope.scaling.factor, 0: none
 g_arch_yoctx:   resd 1                  ; its original_context_length
 g_tok_whole:    resq 1                  ; u32 [2^TOK_WHOLE_BITS] token bytes -> 1 + id (llama-bpe)
-g_tok_tpl:      resq 1                  ; the kind (1..22, arch_tpls) of the file's template
+g_tok_tpl:      resq 1                  ; the kind (1..26, arch_tpls) of the file's template
                                         ; in g_tpl_seq; 0: none (Qwen3)
 g_tpl_seq:      resb TPL_SEQS * TPL_ITEMS * 16 ; TPL_SEQS sequences of {u64 kind, u64 value}: 1 token
                                         ; id, 2 text (address of len, bytes); kind 0 ends

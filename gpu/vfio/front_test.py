@@ -5,12 +5,13 @@
 The prompt ids of the GPU engine against the CPU engine's, for the same requests, without a GPU.
 
 TIE's Go server runs in front of the CPU engine and answers chat, rerank and embeddings requests; a
-recorder between them (this file, as the server's ENGINE_RUN) keeps the frames it sends. Then, per model:
+recorder between them (this file, as the server's TIE_ENGINE_RUN) keeps the frames it sends. Then, per model:
 
   ready   tie-gpu's READY is the CPU engine's: the vocabulary, the tokens that end a reply, the
           chat template's kind and ids (what follows from it, the server renders alike)
   ids     every recorded frame, sent to both workers with PROMPT set: the same token ids (a SCORE's or
           a POINT's segments as one GENERATE)
+  front   what FRONT's READY would say of the chat template is what the CPU engine's says
   api     FRONT (build/gpu/vfio/FAMILY/front, gpu/bm/linux/front.asm: the no-OS image's conversations, gpu/bm/front.asm fe_chat) gives
           the ids of the frame the server made of the same messages; what the server refuses, it refuses
 
@@ -21,7 +22,6 @@ ids depend on the tokenizer and the template alone.
 import argparse
 import json
 import os
-import socket
 import struct
 import subprocess
 import sys
@@ -29,6 +29,8 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "scripts"))
+from own_port import free_port                 # noqa: E402
 
 GEN, SCORE, POINT = 1, 3, 4
 READY, DONE, ERROR, PROMPT = 0x81, 0x83, 0x84, 0x89
@@ -103,8 +105,9 @@ def segments(typ, p):
     out, kept = b"", 0
     for _ in range(n):
         kind, c = struct.unpack_from("<II", p, at)
-        size = 8 + (c * 4 if kind == 1 else c if kind < 4 else 0)
-        if kind < 4:
+        mark = kind in (4, 5, 6)        # shared/wproto.inc: SEG_GROUP, SEG_CAND, SEG_MARK
+        size = 8 + (c * 4 if kind == 1 else 0 if mark else c)
+        if not mark:
             out += p[at:at + size]
             kept += 1
         at += size
@@ -176,17 +179,16 @@ def main():
         extra = ["--ple", ple] if ple else []
         with tempfile.TemporaryDirectory() as td:
             log = os.path.join(td, "frames")
-            with socket.socket() as s:
-                s.bind(("127.0.0.1", 0))
-                port = s.getsockname()[1]
-            env = dict(os.environ, LISTEN="127.0.0.1:%d" % port, API_KEY="k", MODEL_PATH=os.path.abspath(model), ENGINE_PATH=cpu,
-                       ENGINE_RUN="%s %s --record %s" % (sys.executable, os.path.abspath(__file__), log), CTX_LEN="auto", SLOTS="1",
-                       WORKERS="1", **({"PLE_PATH": os.path.abspath(ple)} if ple else {}))
+            port = free_port()
+            env = dict(os.environ, TIE_LISTEN="127.0.0.1:%d" % port, TIE_API_KEY="k", TIE_MODEL_PATH=os.path.abspath(model), TIE_ENGINE_PATH=cpu,
+                       TIE_ENGINE_RUN="%s %s --record %s" % (sys.executable, os.path.abspath(__file__), log), TIE_CTX_LEN="auto", TIE_SLOTS="1",
+                       TIE_WORKERS="1", **({"TIE_PLE_PATH": os.path.abspath(ple)} if ple else {}))
             serr = open(os.path.join(td, "server"), "wb")
             srv = subprocess.Popen([a.server], env=env, stdout=serr, stderr=serr)
             url = "http://127.0.0.1:%d" % port
             try:
-                for _ in range(600):
+                end = time.monotonic() + 60
+                while time.monotonic() < end:
                     try:
                         if urllib.request.urlopen(url + "/readyz", timeout=5).status == 200:
                             break
@@ -236,10 +238,15 @@ def main():
         front = subprocess.Popen([a.front, model], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         # what the image's API lets a request's think switch do (EI_THINK), against what the server did
         can = struct.unpack("<I", front.stdout.read(4))[0]
+        told = struct.unpack("<I", front.stdout.read(4))[0]
+        told = struct.unpack("<%dI" % (told // 4), front.stdout.read(told))
+        check("%s: READY of the chat template: %s" % (name, list(told)), told == cw.ready[9:], "" if told == cw.ready[9:] else "CPU %s" % (cw.ready[9:],))
         st = {t: next(st for c, think, st, _, _ in chats if think == t) for t in (True, False)}
         if fresh[1]:
             got = (st[True] == 200) | (st[False] == 200) << 1 | (segments(*fresh[1][0])[0] != 0) << 2
             check("%s: the think switch: %d" % (name, can), can & 7 == got, "the server %d" % got)
+        always = kind in ("gpt-oss", "muse-glimmer", "inkling2_loop")       # (shared/chat.inc CTH_ALWAYS)
+        check("%s: %s reasons with the switch off" % (name, "it" if always else "it never"), (can & 16 != 0) == always)
         n_ids = refused = total = 0
         for c, think, st, fr, text in chats:
             what = "%s%s" % (json.dumps(c, ensure_ascii=False)[:60], " think" if think else "")
@@ -274,6 +281,9 @@ def main():
                 print("      %s: %s: the CPU server says %d %s" % (name, what, st, text[:90].decode(errors="replace")))
         front.stdin.close()
         front.wait()
+        for what, b in (("257 messages", struct.pack("<II", 257, 0) + struct.pack("<II", 1, 0) * 257), ("4 MiB of text and a byte", struct.pack("<IIII", 1, 0, 1, (4 << 20) + 1) + bytes((4 << 20) + 1))):
+            p = subprocess.run([a.front, model], input=b, stdout=subprocess.DEVNULL)
+            check("%s: front ends at %s" % (name, what), p.returncode == 1, "status %d" % p.returncode)
         cw.close()
         if gw:
             rc = gw.close()

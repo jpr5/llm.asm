@@ -4,7 +4,7 @@ from kernels/gfx11/ops_pack.asm as kernels/gfx10/tools/pack.py writes
 gfx10's: gfx11's argument writers, predicates, layouts and hooks, gfx10's
 table (the kernels gfx12 has are the same: gfx11's that RDNA4 shares, and
 the dot4 prompt GEMMs), the gfx12 code image and name.
-Run: python3 gpu/bm/kernels/gfx12/tools/pack.py
+The builds and the tests run it (scripts/gpu/ops_gfx12.sh, tests/isarec12.py): what it writes is in no commit.
 """
 import importlib.util
 import os
@@ -38,8 +38,10 @@ def main():
         assert old in out, old
         out = out.replace(old, new)
     out = g10.refuse(out, 'pack_name:      db "gfx12", 0\n')
-    with open(os.path.join(G12, "ops_pack.asm"), "w") as f:
+    path = os.path.join(G12, "ops_pack.asm")
+    with open(path + ".%d" % os.getpid(), "w") as f:
         f.write(out)
+    os.replace(f.name, path)
     print("wrote kernels/gfx12/ops_pack.asm")
 
 

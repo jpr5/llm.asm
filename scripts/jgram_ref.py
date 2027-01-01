@@ -11,10 +11,12 @@ goes to the parent), or is refused. A token is allowed when every one of its
 bytes is accepted in turn. See docs/STRUCTURED.md.
 """
 
+import functools
+import re
 import sys
 
 # ---- limits (as the assembly) ----
-MAX_SCHEMA = 16384          # schema bytes
+MAX_SCHEMA = 131072         # schema bytes
 MAX_DOM_DEPTH = 32          # nesting of the schema document
 MAX_DEPTH = 64              # frames: nesting of the JSON written
 WS_INDENT = 20              # whitespace in a gap of the JSON: nothing, one
@@ -26,6 +28,7 @@ MAX_POS = 64                # pattern character positions
 MAX_RXDEPTH = 32            # pattern groups inside each other
 MAX_PATTERNS = 64           # "pattern" and "format" in one schema
 MAX_NEST = 64               # schemas inside each other, across "$ref"
+MAX_AGAIN = 0x80000         # bytes of schemas that one compile takes a second time
 MAX_DEFER = 64              # anyOf nodes with a branch in recursion
 MAX_DEFS = 128              # definitions, the root included
 MAX_TOKLEN = 255
@@ -372,6 +375,7 @@ def compile_pattern(p):
             neg = True
             i += 1
         cl = 0
+        other = False                               # characters that aren't ASCII
         first = True
         while True:
             if i >= n0:
@@ -388,6 +392,7 @@ def compile_pattern(p):
                 ec = esc_class(e)
                 if ec is not None:
                     cl |= ec[0]
+                    other |= ec[1]
                     i += 2
                     continue
                 lo = esc_char(e, i)
@@ -414,8 +419,8 @@ def compile_pattern(p):
             else:
                 cl |= 1 << lo
         if neg:
-            return (ALL128 & ~cl), True, i
-        return cl, False, i
+            return (ALL128 & ~cl), not other, i
+        return cl, other, i
 
     depth = [0]
 
@@ -606,6 +611,48 @@ def name_points(raw):
     return out
 
 
+def pointer(points):
+    """a URI's fragment, as characters -> the names that it leads through (RFC 6901, 6), or None: it is malformed.  First each %XX
+    is taken back, bytes of UTF-8, and then ~1 and ~0 in each name"""
+    plain, i = [], 0
+    while i < len(points):
+        c, i = points[i], i + 1
+        if c == 0x25:
+            raw = bytearray()
+            while True:
+                two = "".join(chr(x) for x in points[i:i + 2])
+                if not re.fullmatch("[0-9A-Fa-f]{2}", two):
+                    return None
+                raw.append(int(two, 16))
+                i += 2
+                n = 1 if raw[0] < 0x80 else 2 if raw[0] < 0xE0 else 3 if raw[0] < 0xF0 else 4
+                if len(raw) == n:
+                    break
+                if points[i:i + 1] != [0x25]:
+                    return None
+                i += 1
+            try:
+                c = ord(raw.decode("utf-8"))
+            except UnicodeDecodeError:
+                return None
+        plain.append(c)
+    if not plain:
+        return []
+    if plain[0] != 0x2F:
+        return None
+    out = []
+    for i, c in enumerate(plain):
+        if c == 0x2F:
+            out.append([])
+        elif i and plain[i - 1] == 0x7E and c in (0x30, 0x31):      # (~01 is ~1: what a ~ is followed by is no ~)
+            out[-1][-1] = 0x7E if c == 0x30 else 0x2F
+        elif c == 0x7E and plain[i + 1:i + 2] not in ([0x30], [0x31]):
+            return None
+        else:
+            out[-1].append(c)
+    return out
+
+
 def is_whole(r):
     """is a JSON number an integer, whichever way it's written?"""
     mant, _, e = r.lstrip(b"-").lower().partition(b"e")
@@ -709,6 +756,7 @@ class Compiler:
         self.nodes = []      # what values lie inside of: objects, arrays and choices, those inside first
         self.loose = False   # a tool without "strict": see compile()
         self.notes = []
+        self.again = [MAX_AGAIN]     # (of all the tools of a program together)
 
     def raw(self, d):
         return self.src[d.start:d.end]
@@ -757,7 +805,8 @@ class Compiler:
     def compile(self, d):
         """Loose: an error gives way.  A schema that is refused is compiled again from its "type", "properties",
         "required" and "items" alone, and if that is refused too it is any value of its type, or any value.  Each
-        time the message is noted: what is written there still is JSON, but not held to all of the schema."""
+        time the message is noted: what is written there still is JSON, but not held to all of the schema.  All that is
+        compiled a second time is MAX_AGAIN bytes of text at most: past them it's any value of its type at once."""
         self.nest += 1
         if self.nest > MAX_NEST:
             if self.loose:
@@ -778,6 +827,10 @@ class Compiler:
                     del self.notes[saved[2] + bare:]
                     if not bare:
                         self.notes.append(str(e))
+                        if d.end - d.start > self.again[0]:
+                            r = self.of_type(d)
+                            break
+                        self.again[0] -= d.end - d.start
             else:
                 r = self.of_type(d)
         else:
@@ -1100,16 +1153,16 @@ class Compiler:
     def check_required(self, v, names):
         if v.t != D_ARR or any(k.t != D_STR for k in v.kids):
             self.err('"required" must be an array of strings')
-        mask = 0
+        mask, names = 0, [name_points(n) for n in names]
         for k in v.kids:
             r = self.raw(k)
-            if r not in names:
+            if name_points(r) not in names:
                 m = 'required property %s is not in "properties"' % r.decode("latin1")
                 if self.loose:
                     self.note(m)
                     continue
                 self.err(m)
-            mask |= 1 << names.index(r)
+            mask |= 1 << names.index(name_points(r))
         return mask
 
     def bound(self, d, name, F, low, excl):
@@ -1166,13 +1219,12 @@ class Compiler:
         if d.t != D_STR:
             self.err('"$ref" must be a string')
         r = self.raw(d)[1:-1]
-        if r == b"#":
-            name = None
-        elif r.startswith(b"#/$defs/") and len(r) > 8 and b"/" not in r[8:]:
-            name = (b"$defs", r[8:])
-        elif r.startswith(b"#/definitions/") and len(r) > 14 and b"/" not in r[14:]:
-            name = (b"definitions", r[14:])
-        else:
+        points = name_points(self.raw(d))
+        at = pointer(points[1:]) if points[:1] == [0x23] else None
+        name = None
+        if at and len(at) == 2 and at[1] and bytes(c if c < 0x80 else 0 for c in at[0]) in (b"$defs", b"definitions"):
+            name = (bytes(at[0]), tuple(at[1]))
+        elif at != []:
             self.err('"$ref" must be "#", "#/$defs/NAME" or "#/definitions/NAME"')
         if name not in self.defs:
             self.err('unknown "$ref": %s' % r.decode("latin1"))
@@ -1181,7 +1233,7 @@ class Compiler:
             node = mk(K_REF, target=None)
             ent[1] = node
             saved = self.path
-            self.path = [] if name is None else [name[0], name[1]]
+            self.path = [] if name is None else [name[0], ent[2]]
             node.target = self.compile(ent[0])
             self.path = saved
         return ent[1]
@@ -1211,6 +1263,8 @@ def resolve(n):
 # and so does whatever leads to one, a name or a comma: an answer never comes to a place where nothing may follow.
 def need(n):
     n = resolve(n)
+    if n.kind == K_XANY and n.str is None:
+        return need(n.obj)
     if n.kind in (K_ANYOF, K_ARR) or n.kind in (K_OBJ, K_XOBJ) and not n.anykeys:
         return n.need
     return 1
@@ -1261,13 +1315,17 @@ def compile_doc(c, src, used=0):
         for k, v in zip(d.keys, d.kids):
             kn = c.raw(k)[1:-1]
             if kn in (b"$defs", b"definitions"):
+                if kn in [c.raw(x)[1:-1] for x in d.keys[:d.keys.index(k)]]:
+                    c.err('"%s" comes twice' % kn.decode())
                 if v.t != D_OBJ:
                     c.err('"%s" must be an object' % kn.decode())
                 for dk, dv in zip(v.keys, v.kids):
-                    key = (kn, c.raw(dk)[1:-1])
-                    if key not in c.defs and len(c.defs) >= MAX_DEFS:
+                    key = (kn, tuple(name_points(c.raw(dk))))
+                    if key in c.defs:           # (readers of JSON take the last of two, and which one a "$ref" means must not depend on the reader)
+                        c.err("%s comes twice" % c.raw(dk).decode("latin1"))
+                    if len(c.defs) >= MAX_DEFS:
                         c.err("too many definitions (at most %d)" % (MAX_DEFS - 1))
-                    c.defs[key] = [dv, None]
+                    c.defs[key] = [dv, None, c.raw(dk)[1:-1]]
     root = c.compile(d)
     for name, ent in c.defs.items():
         if ent[1] is not None:
@@ -1291,15 +1349,19 @@ def compile_doc(c, src, used=0):
 # a model family), the engine checks it.  In a state the model writes free text, or one of a few fixed texts, or a
 # control token that leads on.  A fixed text with a tool's name in it chooses the tool, and there or further on its
 # arguments start: a value of that tool's schema, after which the program goes on in the next state.
+# A state of free text may have fixed texts too.  What it begins with is one of them, or it is free text from the first byte on
+# that none of them has: so a model without a token for it can begin a call.  With S_LINES that holds for every line of the text,
+# where a line begins after a token whose last byte is a newline.
 #
 #   u32 version = 1, states, texts, tokens, values, string bytes, first state, 0
 #   states   {u32 flags, first text, texts, first token, tokens}
 #   texts    {u32 offset, length, next state, T_START | value + 1 or 0}   sorted by bytes in a state, none the start of another
 #   tokens   {u32 offset, length, next state, T_START or 0}               a token of the vocabulary, by its text
-#   values   {u32 offset, length, flags}                           a schema; flags 1: strict, 2: V_XML, 4: V_ATEM beside it, 8: V_GEMMA
+#   values   {u32 offset, length, flags}                           a schema; flags 1: strict, 2: V_XML, 4: V_ATEM or 16: V_DSML beside it, 8: V_GEMMA
 #   the strings
 # ============================================================================
 S_FREE, S_END1, S_END2 = 1, 2, 4        # free text; the first / second end-of-text id may come
+S_LINES = 8                             # free text: every line may begin with one of the state's texts, not only the first
 T_START = 1 << 31                       # the chosen tool's arguments start here
 S_OUT = 8                               # shift: what the state's text is, 0 structure, 1 content, 2 reasoning
 MAX_STATES, MAX_TEXTS, MAX_NAMED, MAX_VALUES, MAX_TEXTLEN = 384, 1024, 256, 128, 1024
@@ -1308,8 +1370,8 @@ E_OUT, E_CALL, E_ARGS, E_END = 1, 2, 3, 4
 
 
 class Program:
-    def __init__(self, first, controls, values, notes, quote=None):
-        self.first, self.controls, self.values, self.notes, self.quote = first, controls, values, notes, quote
+    def __init__(self, first, controls, values, notes, quote=None, tag=None):
+        self.first, self.controls, self.values, self.notes, self.quote, self.tag = first, controls, values, notes, quote, tag
 
 
 # ---- arguments as XML ----
@@ -1320,7 +1382,12 @@ class Program:
 #   if it may be, and everything else is a text.
 #   Muse Glimmer writes them the same way in other words, <atem:parameter name="NAME">VALUE</atem:parameter>\n and </atem:invoke>:
 # a VALUE has no newlines of the form's around it.  One program's tools are all written the same way.
-V_XML, V_ATEM = 2, 4
+#   DeepSeek V4.1 writes <|DSML| parameter name="NAME" string="true">TEXT</|DSML| parameter>\n (with a wide |), and string="false" before
+# anything that isn't a text, which is JSON: so a text and something else are never mistaken for each other.  After the last one comes
+# </|DSML| invoke>, and an empty line stands there if there is none.  |DSML| is a token of the vocabulary: between calls a control token
+# like others, and among the arguments QUOTE to the matcher, so that no text has it.
+V_XML, V_ATEM, V_DSML = 2, 4, 16
+DSML_TOKEN = "\uff5cDSML\uff5c".encode()
 # ---- arguments as Gemma 4 writes them ----
 # {NAME:VALUE,NAME:VALUE}, and objects inside alike: names stand without quotes and in order, whatever their capitals; a text
 # stands as it is between two tokens <|"|>, and there is no white space around anything.  The program's text
@@ -1330,14 +1397,16 @@ QUOTE_TOKEN = b'<|"|>'
 
 
 class Words:
-    """the form's: before a name, after it (two bytes), after a value, after the last; no: what a name can't have"""
-    def __init__(self, open_par, named, end_par, close_fn, no):
-        self.open_par, self.named, self.end_par, self.close_fn, self.no = open_par, named, end_par, close_fn, no
+    """the form's: before a name, after it (two bytes), after a value, after the last; no: what a name can't have; typed: each says
+    whether it is a text"""
+    def __init__(self, open_par, named, end_par, close_fn, no, typed=False):
+        self.open_par, self.named, self.end_par, self.close_fn, self.no, self.typed = open_par, named, end_par, close_fn, no, typed
 
 
 XML_WORDS = Words(b"<parameter=", b">\n", b"\n</parameter>", b"</function>", b">")
 GEMMA_WORDS = Words(b"", b"", bytes([QUOTE]), b"", b":,{}[]")
 ATEM_WORDS = Words(b'<atem:parameter name="', b'">', b"</atem:parameter>", b"</atem:invoke>", b"\"&'<>")
+DSML_WORDS = Words(b'<\xff parameter name="', b'" ', b"</\xff parameter>", b"</\xff invoke>", b'"', True)
 MAX_XTEXT = 1024            # bytes of a name or a value of "enum", as the schema has it
 
 
@@ -1398,9 +1467,13 @@ def xml_value(n, w):
 
     n = resolve(n)
     s = leaf(n, C_STR)
-    if s is None:
+    if w.typed:                         # str: its text, obj: its JSON
+        if s is None:
+            return mk(K_XANY, obj=n, arr=None, str=None)
+        other = any(x and fits(x, 2) for x in (leaf(n, c) for c in (C_OBJ, C_ARR, C_NUM, C_TRUE, C_FALSE, C_NULL)))
+    elif s is None:
         return n
-    null = leaf(n, C_NULL) is not None
+    null = not w.typed and leaf(n, C_NULL) is not None
     if s.kind == K_STR:
         # a text with a pattern never has the byte that END_PAR begins with: one whose pattern can only go on with it has no way out
         if s.rx is not None and any(c == 1 << w.end_par[0] and not s.rx.nonascii >> i & 1 for i, c in enumerate(s.rx.cls)):
@@ -1408,13 +1481,15 @@ def xml_value(n, w):
         x = mk(K_XSTR, minlen=s.minlen, maxlen=s.maxlen, rx=s.rx, room=getattr(s, "room", None), null=null, w=w)
     else:
         lits = []
-        for l in s.lits + ([b"null"] if null and b"null" not in s.lits else []):
+        for l in [l for l in s.lits if not w.typed or l[:1] == b'"'] + ([b"null"] if null and b"null" not in s.lits else []):
             t = xml_text(l, w) if l[:1] == b'"' else l
             if t is None or len(l) > MAX_XTEXT:
                 raise SchemaError("schema: a value of \"enum\" or \"const\" doesn't fit this model's calls")
             if t + w.end_par not in [x[0] for x in lits]:
                 lits.append((t + w.end_par, l))
         x = mk(K_XLIT, lits=sorted(lits, key=lambda x: x[0]))
+    if w.typed:
+        return mk(K_XANY, obj=n if other else None, arr=None, str=x)
     # what starts on the third level and has no room to end there isn't offered: { and [ begin a text then
     o, a = (x if x and fits(x, 2) else None for x in (leaf(n, C_OBJ), leaf(n, C_ARR)))
     return mk(K_XANY, obj=o, arr=a, str=x) if o or a else x
@@ -1456,7 +1531,7 @@ def compile_tools(src, toks):
         named.append((string(off, n), nxt, go))
     for i, st in enumerate(states):
         fl, l0, ln, t0, tn = struct.unpack_from("<5I", src, 32 + 20 * i)
-        if fl & ~0x307 or fl >> S_OUT > 2 or l0 > nl or ln > nl - l0 or t0 > nt or tn > nt - t0 or (fl & S_FREE and ln):
+        if fl & ~0x30F or fl >> S_OUT > 2 or l0 > nl or ln > nl - l0 or t0 > nt or tn > nt - t0:
             raise bad
         for a, b in zip(texts[l0:l0 + ln], texts[l0 + 1:l0 + ln]):
             if a[0] >= b[0] or b[0].startswith(a[0]):
@@ -1467,10 +1542,10 @@ def compile_tools(src, toks):
         if name not in toks:
             raise SchemaError("tools: no token %s" % name.split(b"\0")[0].decode("latin1"))      # (the engine's messages end at a zero)
         ids.append(toks.index(name))
-    values, notes, quote = [], [], None
+    values, notes, quote, tag, again = [], [], None, None, [MAX_AGAIN]
     for i in range(nv):
         off, n, fl = struct.unpack_from("<3I", src, at[3] + 12 * i)
-        if fl & ~1 not in (0, V_XML, V_XML | V_ATEM, V_GEMMA):
+        if fl & ~1 not in (0, V_XML, V_XML | V_ATEM, V_XML | V_DSML, V_GEMMA):
             raise bad
         if i and (fl ^ first_fl) & ~1:
             raise bad
@@ -1478,10 +1553,14 @@ def compile_tools(src, toks):
             if QUOTE_TOKEN not in toks:
                 raise SchemaError("tools: no token %s" % QUOTE_TOKEN.decode())
             quote = toks.index(QUOTE_TOKEN)
-        first_fl, w = fl, ATEM_WORDS if fl & V_ATEM else XML_WORDS
+        if fl & V_DSML:
+            tag = toks.index(DSML_TOKEN) if DSML_TOKEN in toks else None
+            if tag not in ids:                   # (the program's states have it)
+                raise bad
+        first_fl, w = fl, ATEM_WORDS if fl & V_ATEM else DSML_WORDS if fl & V_DSML else XML_WORDS
         text = string(off, n)
         c = Compiler(text)
-        c.loose, c.gemma = not fl & 1, fl & V_GEMMA != 0
+        c.loose, c.gemma, c.again = not fl & 1, fl & V_GEMMA != 0, again
         try:
             if n > MAX_SCHEMA:
                 raise SchemaError("schema too large (at most %d bytes)" % MAX_SCHEMA)
@@ -1502,7 +1581,7 @@ def compile_tools(src, toks):
     for st in states:
         st.lits = [(t, states[nxt], val & ~T_START, val & T_START) for t, nxt, val in st.lits]
         st.toks = {ids[named.index(x)]: (states[x[1]], x[2]) for x in reversed(st.toks)}
-    return Program(states[first], set(ids), values, "\n".join(notes).encode("latin1")[:MAX_NOTES], quote)
+    return Program(states[first], set(ids), values, "\n".join(notes).encode("latin1")[:MAX_NOTES], quote, tag)
 
 
 def pack_program(states, values, more=()):
@@ -1539,6 +1618,62 @@ O_TEXT, O_WHY = 1 << S_OUT, 2 << S_OUT
 ENDS = S_END1 | S_END2
 
 
+def form_json(tools, choice, parallel, think):
+    """form_qwen3 for a model without thoughts (Qwen2.5, Qwen3-Next, Granite 4.0 and 4.1): neither <think> nor its states"""
+    call, end = b"<tool_call>", b"</tool_call>"
+    some, forced = [i for i in range(len(tools)) if choice in ("auto", "required", i)], choice not in ("auto", "none")
+    go = (0, [], [(call, 1, 0)])
+    states = [go if forced else (S_FREE | ENDS | O_TEXT, [], [(call, 1, 0)] if choice != "none" else []),
+              (0, [(b'\n{"name": "' + tools[i][0] + b'", "arguments": ', 2, i, 1) for i in some], []),
+              (0, [(b"}\n", 3, None, 0)], []),
+              (0, [], [(end, 4, 0)]),
+              (ENDS, [(b"\n", 5, None, 0)] if parallel and type(choice) is str else [], []),
+              go]
+    return pack_program(states, [(x[1], x[2]) for x in tools], [end, call])
+
+
+def form_list(tools, choice, parallel, think, call=b"<|tool_call|>", tags=(b"<tool_call>",), lead=b"", tail=b"", end=None, why=False):
+    """A model that writes its calls as one list, [{"name": NAME, "arguments": {...}}, ...], which ends the answer: after the token
+    call, or after one of the texts tags if an answer begins with it.  lead, tail: what stands before and after the list; end: a token
+    after it; why: the model may think first, between <think> and </think>, and with think the prompt has left the thoughts open.
+    Granite 3.0 and 3.1 as it stands; Mistral, Phi-4-mini, and TIE's own form (server/toolcalls.go)"""
+    some, forced = [i for i in range(len(tools)) if choice in ("auto", "required", i)], choice not in ("auto", "none")
+    head = lambda i: b'{"name": "' + tools[i][0] + b'", "arguments": '
+    texts, toks = [(t, 1, None, 0) for t in tags] if choice != "none" else [], [(call, 1, 0)] if call and choice != "none" else []
+    start = 0 if forced else S_FREE | ENDS | O_TEXT | (S_LINES if texts else 0)
+    states = [(start, texts, toks),
+              (0, [(lead + b"[" + head(i), 2, i, 1) for i in some], []),
+              (0, [(b"}]" + tail, 3, None, 0)] + ([(b"}, " + head(i), 2, i, 1) for i in some] if parallel and type(choice) is str else []), []),
+              (0, [], [(end, 4, 0)]) if end else (ENDS, [], [])] + ([(ENDS, [], [])] if end else [])
+    more = [x for x in (call, end) if x]
+    if why:
+        n, t0, t1 = len(states), b"<think>", b"</think>"
+        thoughts = (S_FREE | O_WHY | (0 if forced else ENDS), [], [(t1, n, 0)])
+        states += [states[0], thoughts]
+        states[0] = thoughts if think else (start, texts, toks + [(t0, n + 1, 0)])
+        more += [t0, t1]
+    return pack_program(states, [(x[1], x[2]) for x in tools], more)
+
+
+form_mistral = functools.partial(form_list, call=b"[TOOL_CALLS]", tags=(), lead=b" ")
+form_phi = functools.partial(form_list, tags=(), end=b"<|/tool_call|>")
+form_own = functools.partial(form_list, call=None, tail=b"</tool_call>")
+form_r1 = functools.partial(form_list, call=None, tags=(b"<tool_call>", b"\n<tool_call>", b"\n\n<tool_call>"), tail=b"</tool_call>", why=True)
+
+
+def form_llama(tools, choice, parallel, think, tag=b"<|python_tag|>"):
+    """Llama 3.1 to 3.3: an answer that begins with {"name": "NAME", and goes on with "parameters": {...}} is a call, the only one.
+    Before it the token tag may stand"""
+    some, forced = [i for i in range(len(tools)) if choice in ("auto", "required", i)], choice not in ("auto", "none")
+    heads = [(b'{"name": "' + tools[i][0] + b'"', 1, i, 0) for i in some]
+    states = [(0 if forced else S_FREE | ENDS | O_TEXT | (S_LINES if heads else 0), heads, [(tag, 4, 0)] if choice != "none" else []),
+              (0, [(b', "parameters": ', 2, None, 1)], []),
+              (0, [(b"}", 3, None, 0)], []),
+              (ENDS, [], []),
+              (0, heads, [])]
+    return pack_program(states, [(x[1], x[2]) for x in tools], [tag])
+
+
 def form_qwen3(tools, choice, parallel, think):
     """<tool_call>\\n{"name": NAME, "arguments": {...}}\\n</tool_call>, one or more, after text and thoughts"""
     call, end, t0, t1 = b"<tool_call>", b"</tool_call>", b"<think>", b"</think>"
@@ -1558,30 +1693,89 @@ def form_qwen3(tools, choice, parallel, think):
     return pack_program(states, [(x[1], x[2]) for x in tools], more)
 
 
+def form_inkling(tools, choice, parallel, think):
+    """Inkling 2: messages, each <|message_model|>HEAD TEXT<|end_message|>.  HEAD is <|content_thinking|>, <|content_text|>, or for a call
+    NAME<|content_invoke_tool_json|>, with {"name":NAME,"args":{...}} as the text.  After a call only more of them"""
+    model, text, why, end, invoke = b"<|message_model|>", b"<|content_text|>", b"<|content_thinking|>", b"<|end_message|>", b"<|content_invoke_tool_json|>"
+    some, forced = [i for i in range(len(tools)) if choice in ("auto", "required", i)], choice not in ("auto", "none")
+    # 0 a message begins, 1 its head, 2 thoughts, 3 a text, 4 a message has ended, 5 a call's end, 6 the next call's name, 7 after a
+    # call, 8 a call's tail; the calls' texts and the names follow
+    states = [(0, [], [(model, 1, 0)]), None, (S_FREE | O_WHY, [], [(end, 4, 0)]), (S_FREE | O_TEXT, [], [(end, 4, 0)]),
+              (0 if forced else ENDS, [], [(model, 1, 0)]), (0, [], [(end, 7, 0)]), None,
+              (ENDS, [], [(model, 6, 0)] if parallel and type(choice) is str else []), (0, [(b"}", 5, None, 0)], [])]
+    calls = {}
+    for i in some:
+        calls[tools[i][0]] = len(states)
+        states.append((0, [(b'{"name":"' + tools[i][0] + b'","args":', 8, i, 1)], []))
+
+    def names(at):
+        texts = []
+        for x in sorted(x for x in calls if x != at and x.startswith(at)):
+            if not texts or not x.startswith(texts[-1]):
+                texts.append(x)
+        out = []
+        for x in texts:
+            s = (0, names(x), [(invoke, calls[x], 0)])
+            if s not in states:
+                states.append(s)
+            out.append((x[len(at):], states.index(s), None, 0))
+        return out
+    first = names(b"")
+    states[1], states[6] = (0, first, [(why, 2, 0)] + ([] if forced else [(text, 3, 0)])), (0, first, [])
+    return pack_program(states, [(x[1], x[2]) for x in tools])
+
+
 def form_xml(tools, choice, parallel, think, family):
     """<tool_call>\\n<function=NAME>\\n ARGUMENTS </function>\\n</tool_call>.  Thinking on: the prompt has left the thoughts open.
     family: "qwen35" (3.5, 3.6, 3.8), "qwen4", "nemotron" (Nemotron 3.5 Lightning: a newline before the first call, also where the
-    prompt has closed the thoughts, and one after every call)"""
+    prompt has closed the thoughts, and one after every call), "coder" (Qwen3-Coder: 3.5's without thoughts, and an answer that begins
+    with <function=NAME> is a call too)"""
     call, end, t0, t1 = b"<tool_call>", b"</tool_call>", b"<think>", b"</think>"
     some, forced = [i for i in range(len(tools)) if choice in ("auto", "required", i)], choice not in ("auto", "none")
     more = parallel and type(choice) is str
     # 0 the start, 1 a call's head, 2 its tail, 3 its end, 4 after a call, 5 before the next, 6 the answer's text, 7 thoughts, 8 after
     # them in an answer that must call
-    text = (S_FREE | ENDS | O_TEXT, [], [(t0, 7, 0), (t1, 6, 0)] + ([(call, 1, 0)] if choice != "none" else []))
+    bare = [(b"<function=" + tools[i][0] + b">\n", 2, i, 1) for i in some] if family == "coder" else []
+    text = (S_FREE | ENDS | O_TEXT | (S_LINES if bare else 0), bare, [(t0, 7, 0), (t1, 6, 0)] + ([(call, 1, 0)] if choice != "none" else []))
     why = (S_FREE | O_WHY | (0 if forced else ENDS), [], [(t1, 8 if forced else 6, 0)])
     go = (0, [], [(call, 1, 0)])
-    gap = {"qwen35": b"\n\n", "qwen4": None, "nemotron": b"\n"}[family]
+    gap = {"qwen35": b"\n\n", "coder": b"\n\n", "qwen4": None, "nemotron": b"\n"}[family]
     before = (0, [(gap, 9, None, 0)] if gap else [], [] if gap else [(call, 1, 0)])
     states = [why if think else text if not forced else before if family == "nemotron" else go,
               (0, [(b"\n<function=" + tools[i][0] + b">\n", 2, i, 1) for i in some], []),
               (0, [(b"\n", 3, None, 0)], []),
               (0, [], [(end, 4, 0)]),
-              (ENDS, [(b"\n", 5, None, 0)] if family == "nemotron" or more and family == "qwen35" else [], [(call, 1, 0)] if more and family == "qwen4" else []),
+              (ENDS, [(b"\n", 5, None, 0)] if family == "nemotron" or more and family in ("qwen35", "coder") else [], [(call, 1, 0)] if more and family == "qwen4" else []),
               (ENDS if family == "nemotron" else 0, [], [(call, 1, 0)] if family != "nemotron" or more else []),
               text, why,
               before,
               go]
     return pack_program(states, [(x[1], x[2] | V_XML) for x in tools], [end, t0, t1, call])
+
+
+def form_dsml(tools, choice, parallel, think):
+    """DeepSeek V4.1: \\n\\n<|DSML| calls>\\n and for each call <|DSML| invoke name="NAME">\\n ARGUMENTS, </|DSML| invoke>\\n; then
+    </|DSML| calls> ends the answer.  Thinking on: the prompt has left the thoughts open; otherwise it has closed them.  The "<" in
+    front of the first |DSML| is free text yet"""
+    tag, t0, t1 = DSML_TOKEN, b"<think>", b"</think>"
+    some, forced = [i for i in range(len(tools)) if choice in ("auto", "required", i)], choice not in ("auto", "none")
+    # 0 the start, 1 the calls' head, 2, 3 a call's, 4 after a call, 5 another or the end, 6 to 8 the end, 9 the answer's text, 10 thoughts,
+    # 11 after them in an answer that must call, 12 before the calls' head
+    text = (S_FREE | ENDS | O_TEXT, [], [(t0, 10, 0), (t1, 9, 0)] + ([(tag, 1, 0)] if choice != "none" else []))
+    why = (S_FREE | O_WHY | (0 if forced else ENDS), [], [(t1, 11 if forced else 9, 0)])
+    before = (0, [(b"\n\n<", 12, None, 0)], [])
+    states = [why if think else before if forced else text,
+              (0, [(b" calls>\n<", 2, None, 0)], []),
+              (0, [], [(tag, 3, 0)]),
+              (0, [(b' invoke name="' + tools[i][0] + b'">\n', 4, i, 1) for i in some], []),
+              (0, [(b"\n<", 5, None, 0)], []),
+              (0, [(b"/", 6, None, 0)], [(tag, 3, 0)] if parallel and type(choice) is str else []),
+              (0, [], [(tag, 7, 0)]),
+              (0, [(b" calls>", 8, None, 0)], []),
+              (ENDS, [], []),
+              text, why, before,
+              (0, [], [(tag, 1, 0)])]
+    return pack_program(states, [(x[1], x[2] | V_XML | V_DSML) for x in tools], [t0, t1, tag])
 
 
 def form_harmony(tools, choice, parallel, think):
@@ -1608,21 +1802,24 @@ def form_harmony(tools, choice, parallel, think):
     return pack_program(states, [(x[1], x[2]) for x in tools])
 
 
-def form_gemma(tools, choice, parallel, think):
+def form_gemma(tools, choice, parallel, think, within=False):
     """Gemma 4: <|tool_call>call:NAME{ARGUMENTS}<tool_call|>, one directly after the other, after text and thoughts.  After the last
-    one the model writes <|tool_response>, where its result would stand; that ends the answer too"""
+    one the model writes <|tool_response>, where its result would stand; that ends the answer too.  within: the prompt has opened the
+    thoughts, as it does behind results with thinking on"""
     call, end, wait, t0, t1 = b"<|tool_call>", b"<tool_call|>", b"<|tool_response>", b"<|channel>", b"<channel|>"
     some, forced = [i for i in range(len(tools)) if choice in ("auto", "required", i)], choice not in ("auto", "none")
     # 0 the answer's text, 1 a call's head, 2 its end, 3 after a call, 4 the model waits for results, 5 thoughts' head, 6 thoughts,
-    # 7 after them, in an answer that must call
-    states = [(0, [], [(call, 1, 0), (t0, 5, 0)]) if forced else (S_FREE | ENDS | O_TEXT, [], [(t0, 5, 0)] + ([(call, 1, 0)] if choice != "none" else [])),
+    # 7 after them, in an answer that must call; within: 0 those thoughts, 8 the text
+    text = (0, [], [(call, 1, 0), (t0, 5, 0)]) if forced else (S_FREE | ENDS | O_TEXT, [], [(t0, 5, 0)] + ([(call, 1, 0)] if choice != "none" else []))
+    why = (S_FREE | O_WHY | (0 if forced else ENDS), [], [(t1, 7 if forced else 8 if within else 0, 0)])
+    states = [why if within else text,
               (0, [(b"call:" + tools[i][0] + b"{", 2, i, 1) for i in some], []),
               (0, [], [(end, 3, 0)]),
               (ENDS, [], [(wait, 4, 0)] + ([(call, 1, 0)] if parallel and type(choice) is str else [])),
               (ENDS, [], []),
               (0, [(b"thought\n", 6, None, 0)], []),
-              (S_FREE | O_WHY | (0 if forced else ENDS), [], [(t1, 7 if forced else 0, 0)]),
-              (0, [], [(call, 1, 0)])]
+              why,
+              (0, [], [(call, 1, 0)])] + [text] * within
     return pack_program(states, [(x[1], x[2] | V_GEMMA) for x in tools],
                         [end, wait, b"<tool_response|>", t0, t1, call, b"<|turn>", b"<|tool>", b"<tool|>"])
 
@@ -1685,7 +1882,8 @@ class Frame:
         return f
 
 
-X_START, X_OPEN, X_NAME, X_NL, X_END, X_AFTER, X_CLOSE, X_ANYNAME, X_DONE = range(9)
+X_START, X_OPEN, X_NAME, X_NL, X_END, X_AFTER, X_CLOSE, X_ANYNAME, X_DONE, X_KIND, X_TRUE, X_FALSE = range(12)
+X_SAYS = {X_KIND: b'string="', X_TRUE: b'true">', X_FALSE: b'false">'}       # (V_DSML)
 
 
 def utf8_first(f, b):
@@ -1845,6 +2043,7 @@ class Matcher:
     def __init__(self, root):
         self.prog = root if isinstance(root, Program) else None
         self.gemma = self.prog is not None and self.prog.quote is not None
+        self.quote = self.prog and (self.prog.quote if self.gemma else self.prog.tag)       # the token that is QUOTE among the arguments
         self.root = root.first if self.prog else resolve(root)
         self.reset()
 
@@ -1901,6 +2100,8 @@ class Matcher:
             f = self.stack[-1]
             n = f.node
             if f.st == 0 and n.kind < K_STATE:
+                if b == 0x22 and len(self.stack) == 3 and self.prog and self.prog.tag is not None:
+                    return False                # (string="false")
                 if b in WS and self.gemma:
                     return False
                 if b in WS:
@@ -1968,7 +2169,7 @@ class Matcher:
             f.node = c or n.str
             return PUSH_REDO
         if k == K_STATE:
-            if n.flags & S_FREE:
+            if n.flags & S_FREE and (f.st == 2 or not n.lits):
                 return OK
             if f.st == 0:
                 f.st, f.a, f.b, f.c = 1, 0, len(n.lits), 0
@@ -1978,6 +2179,9 @@ class Matcher:
             j = i
             while j < hi and lits[j][0][p] == b:
                 j += 1
+            if i == j and n.flags & S_FREE:     # (free text it is)
+                f.st = 2
+                return OK
             if i == j:
                 return REJECT
             f.a, f.b, f.c = i, j, p + 1
@@ -2294,8 +2498,19 @@ class Matcher:
                 f.st, f.d = st, 0
             return OK
 
+        def value(v, st):
+            f.a, f.ws, f.d = 0 if n.anykeys else f.b + 1, 1, 0
+            f.st, f.b = st, 0
+            return OK if self.push(v) else REJECT
+
         if f.st == X_START:             # a parameter, or the end
             may = fits(n.valnode, len(self.stack)) if n.anykeys else allowed_keys(n, f.a, len(self.stack)) != 0
+            if f.d == 0 and w.typed and not f.ws:       # the first, or none
+                if b == 0x0A and can_close(n, f.a):
+                    f.st = X_CLOSE
+                    return OK
+                if not may:
+                    return REJECT
             if f.d == 0:
                 if b != 0x3C:
                     return REJECT
@@ -2304,7 +2519,7 @@ class Matcher:
             if b == w.open_par[1] and may:
                 f.st, f.d = X_OPEN, 2
                 return OK
-            if b == 0x2F and can_close(n, f.a):
+            if b == 0x2F and can_close(n, f.a) and (f.ws or not w.typed):
                 f.st, f.d = X_CLOSE, 2
                 return OK
             return REJECT
@@ -2338,10 +2553,21 @@ class Matcher:
             if b != w.named[1]:
                 return REJECT
             v = n.valnode if n.anykeys else n.props[f.b][2]
-            f.a, f.ws, f.d = 0 if n.anykeys else f.b + 1, 1, 0
-            f.st = X_AFTER if v.kind >= K_XSTR else X_END
-            f.b = 0
-            return OK if self.push(v) else REJECT
+            if w.typed:
+                f.st, f.d = X_KIND, 0
+                return OK
+            return value(v, X_AFTER if v.kind >= K_XSTR else X_END)
+        if f.st in X_SAYS:
+            v, says = n.valnode if n.anykeys else n.props[f.b][2], X_SAYS[f.st]
+            if f.st == X_KIND and f.d == len(says):
+                f.st, f.d = X_TRUE if b == 0x74 else X_FALSE, 1
+                return OK if b == 0x74 and v.str or b == 0x66 and v.obj else REJECT
+            if b != says[f.d]:
+                return REJECT
+            f.d += 1
+            if f.st == X_KIND or f.d < len(says):
+                return OK
+            return value(v.str, X_AFTER) if f.st == X_TRUE else value(v.obj, X_END)
         if f.st == X_END:
             return follow(w.end_par, X_AFTER)
         if f.st == X_AFTER:
@@ -2361,7 +2587,7 @@ class Matcher:
         if b == end[k]:
             if k == len(end) - 1:
                 return POP_DONE if ends else REJECT
-            if ends or f.st < 2 and n.rx is None and cnt + k + 1 <= n.maxlen:
+            if ends or b != QUOTE and f.st < 2 and n.rx is None and cnt + k + 1 <= n.maxlen:
                 f.ws = k + 1
                 return OK
             return REJECT
@@ -2369,6 +2595,8 @@ class Matcher:
         if f.st == 2:
             f.a = cnt + 1
             return OK if null else REJECT
+        if QUOTE in end[:k]:            # (it is END_PAR, then)
+            return REJECT
         cnt += k                        # it was text after all (no pattern takes what END_PAR begins with)
         if k and n.rx or cnt > n.maxlen:
             return REJECT
@@ -2406,7 +2634,7 @@ class Matcher:
         f = self.stack[0]
         n = f.node
         if n.kind == K_STATE:
-            return f.st == 0 and (n.flags & (S_END1 | S_END2)) != 0
+            return (f.st == 0 or n.flags & S_FREE) and (n.flags & (S_END1 | S_END2)) != 0
         if n.kind == K_NUM:
             return num_can_end(n, f)
         if n.kind == K_LIT:
@@ -2448,7 +2676,7 @@ class Vocab:
 
 def between(m):
     """the state of a tools program, where a control token may come, or None"""
-    if m.prog and not m.dead and len(m.stack) == 1 and m.stack[0].st == 0:
+    if m.prog and not m.dead and len(m.stack) == 1 and (m.stack[0].st == 0 or m.stack[0].node.flags & S_FREE):
         return m.stack[0].node
     return None
 
@@ -2462,7 +2690,7 @@ def ends(m, voc):
 
 
 def quote_fits(m):
-    if not m.gemma or m.dead or len(m.stack) == 1:
+    if m.quote is None or m.dead or len(m.stack) == 1:
         return False
     s = m.snapshot()
     ok = m.feed(QUOTE)
@@ -2485,9 +2713,9 @@ def mask_brute(m, voc):
             if ok:
                 out.add(i)
     if m.prog:
-        if quote_fits(m) and m.prog.quote < voc.sample_n:
-            out.add(m.prog.quote)
         out -= m.prog.controls
+        if quote_fits(m) and m.quote < voc.sample_n:
+            out.add(m.quote)
         if between(m) is not None:
             out |= {i for i in between(m).toks if i < voc.sample_n}
     fin = (not m.dead) and m.can_finish()
@@ -2502,10 +2730,12 @@ def check_token(m, voc, tid):
         return False
     if tid in voc.eos:
         return tid in ends(m, voc)
+    if m.prog and tid == m.quote and len(m.stack) > 1:
+        return quote_fits(m)
     if m.prog and tid in m.prog.controls:
         return between(m) is not None and tid in between(m).toks
-    if m.gemma and tid == m.prog.quote:
-        return quote_fits(m)
+    if m.gemma and tid == m.quote:
+        return False
     if tid not in voc.elig_set:
         return False
     s = m.snapshot()
@@ -2532,12 +2762,14 @@ def accept_token(m, voc, tid):
 
     if m.prog:
         told()                          # (before the first token: what the first state is)
-        if tid in m.prog.controls:
+        if tid in m.prog.controls and (tid != m.quote or len(m.stack) == 1):
             n = between(m)
             if n is None or tid not in n.toks:
                 m.dead = True
                 return False
-            m.stack[0].node, start = n.toks[tid]
+            f = m.stack[0]
+            f.node, start = n.toks[tid]
+            f.st = f.a = f.b = f.c = 0
             told()
             if start:
                 if not m.arguments():
@@ -2550,7 +2782,7 @@ def accept_token(m, voc, tid):
     if m.gemma and tid == m.prog.quote and len(m.stack) == 1:
         m.dead = True
         return False
-    for b in bytes([QUOTE]) if m.gemma and tid == m.prog.quote else voc.toks[tid]:
+    for b in bytes([QUOTE]) if m.prog and tid == m.quote else voc.toks[tid]:
         depth = len(m.stack)
         gap = depth == 2 and m.stack[1].st == 0 and b in WS
         xml = depth > 1 and m.stack[1].node.kind == K_XOBJ
@@ -2574,6 +2806,10 @@ def accept_token(m, voc, tid):
         elif depth > 1 and len(m.stack) == 1:
             ev.append((E_END, 0))
         told()
+    if m.prog and len(m.stack) == 1 and voc.toks[tid][-1] == 0x0A:
+        f = m.stack[0]
+        if f.st == 2 and f.node.flags & S_LINES:
+            f.st = f.a = f.b = f.c = 0
     return True
 
 

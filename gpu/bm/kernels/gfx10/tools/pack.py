@@ -8,7 +8,7 @@ it) and the pack's name. The rows gfx11 serves by WMMA (fast mode's 64 x 128
 prompt GEMMs, the f16 Q6_K GEMM, fast mode's prompt attention) have no
 gfx10 row: their calls take the next row that matches (the exact rows'
 GEMMs, k_attn_g, the GEMVs), which keep docs/EXACT.md's steps.
-Run: python3 gpu/bm/kernels/gfx10/tools/pack.py
+The builds and the tests run it (scripts/gpu/ops_gfx10.sh, tests/isarec10.py): what it writes is in no commit.
 """
 import os
 
@@ -57,6 +57,8 @@ GROW OP_ATTENTION, WT_NONE, LA, ANY, Q3, FMT_F32, FMT_F32, PC_ANY, p_att, 0, k_a
 GROW OP_SWIGLU, WT_NONE, LA, ANY, Q3, FMT_F32, FMT_F32, PC_ANY, p_glu, 0, k_swiglu_kd, 0, 0, 256, 1, a_swiglu, 0, 0, 0
 GROW OP_SWIGLU, WT_NONE, LA, ANY, Q3, FMT_F32, FMT_F32|FMT_Q8E, PC_ANY, p_glu, 0, k_swiglu_kd, 0, 0, 256, 1, a_swiglu_q, 0, 0, 0
 GROW OP_ARGMAX, WT_NONE, LA, ONE, Q3, FMT_F32, 0, PC_ANY, 0, 0, k_argmax1_kd, 0, 0, 256, 2, a_argmax, 0, 0, 0
+; a chunk's rows at the last layer (runtime/ops/finite.inc)
+GROW OP_FINITE, WT_NONE, LA, ANY, 0, FMT_F32, 0, PC_ANY, p_fin, 0, k_fin_kd, 0, 0, 256, 1, a_fin, 0, 0, 0
 GROW OP_LAST_ROW, WT_NONE, LA, ONE, Q3, FMT_F32, FMT_F32, PC_ANY, 0, 0, k_copy_kd, 0, 0, 256, 1, a_last_row, 0, 0, 0
 ; load-time conversions to exact mode's Q8_0 prompt rows (pack_derive_alt)
 GROW OP_QUANT,  WT_Q6_K, LQ8, ONE, Q3, 0, 0, PC_ANY, p_cv, 0, k_embed_kd, 0, 0, 256, 1, a_cv, 0, 0, 0
@@ -129,8 +131,10 @@ def main():
         assert old in out, old
         out = out.replace(old, new)
     out = refuse(out, 'pack_name:      db "gfx10", 0\n')
-    with open(os.path.join(G10, "ops_pack.asm"), "w") as f:
+    path = os.path.join(G10, "ops_pack.asm")
+    with open(path + ".%d" % os.getpid(), "w") as f:
         f.write(out)
+    os.replace(f.name, path)
     print("wrote kernels/gfx10/ops_pack.asm")
 
 

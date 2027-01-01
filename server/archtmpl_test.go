@@ -25,21 +25,26 @@ var testArch = map[uint32]struct {
 	vocab, eos1, eos2 uint32
 	ids               []uint32
 }{
-	tplLlama31: {128256, 128009, 128001, []uint32{128000, 128006, 128007, 128009}},
-	tplLlama30: {128256, 128009, 128001, []uint32{128000, 128006, 128007, 128009}},
-	tplR1:      {152064, 151643, 151643, []uint32{151646, 151644, 151645, 151643}},
-	tplR1Think: {152064, 151643, 151643, []uint32{151646, 151644, 151645, 151648, 151643}},
-	tplQwen25:  {151936, 151645, 151643, []uint32{151644, 151645}},
-	tplChatML:  {151936, 151645, 151643, []uint32{151644, 151645}},
-	tplMistral: {32768, 2, 2, []uint32{1, 3, 4, 2}},
-	tplSmolLM:  {49152, 2, 0, []uint32{1, 2}},
-	tplGranite: {49155, 0, 0, []uint32{49152, 49153, 0}},
-	tplPhi4:    {200064, 200020, 199999, []uint32{200021, 200020, 200019, 200022}},
-	tplGemma4:  {262144, 106, 1, []uint32{2, 105, 106, 100, 101}},
-	tplGemma4N: {262144, 106, 1, []uint32{2, 105, 106}},
-	tplGptOss:  {201088, 200002, 200012, []uint32{200006, 200008, 200007, 200005}},
-	tplMuse:    {202048, 200008, 200001, []uint32{200000, 200022, 200023, 200008, 200007}},
-	tplInkling: {200058, 200006, 200006, []uint32{200002, 200004, 200010, 200000, 200006, 200008}},
+	tplLlama31:   {128256, 128009, 128001, []uint32{128000, 128006, 128007, 128009}},
+	tplLlama30:   {128256, 128009, 128001, []uint32{128000, 128006, 128007, 128009}},
+	tplR1:        {152064, 151643, 151643, []uint32{151646, 151644, 151645, 151643}},
+	tplR1Think:   {152064, 151643, 151643, []uint32{151646, 151644, 151645, 151648, 151643}},
+	tplQwen25:    {151936, 151645, 151643, []uint32{151644, 151645}},
+	tplChatML:    {151936, 151645, 151643, []uint32{151644, 151645}},
+	tplMistral:   {32768, 2, 2, []uint32{1, 3, 4, 2}},
+	tplSmolLM:    {49152, 2, 0, []uint32{1, 2}},
+	tplGranite:   {49155, 0, 0, []uint32{49152, 49153, 0}},
+	tplGranite30: {49155, 0, 0, []uint32{49152, 49153, 0}},                   // granite-3.0-2b-instruct
+	tplQwen3N:    {151936, 151645, 151643, []uint32{151644, 151645}},         // Qwen3-4B-Instruct-2507
+	tplPhi4Sep:   {100352, 100265, 100257, []uint32{100264, 100266, 100265}}, // Phi-4
+	tplPhi4:      {200064, 200020, 199999, []uint32{200021, 200020, 200019, 200022}},
+	tplGemma4:    {262144, 106, 1, []uint32{2, 105, 106, 100, 101}},
+	tplGemma4N:   {262144, 106, 1, []uint32{2, 105, 106}},
+	tplGptOss:    {201088, 200002, 200012, []uint32{200006, 200008, 200007, 200005}},
+	tplMuse:      {202048, 200008, 200001, []uint32{200000, 200022, 200023, 200008, 200007}},
+	tplInkling:   {200058, 200006, 200006, []uint32{200002, 200004, 200010, 200000, 200006, 200008}},
+	// DeepSeek V4.1 Flash; its </think> is 128822
+	tplDeepSeek: {129280, 1, 1, []uint32{0, 128803, 128804, 128821, 1, 128799}},
 	// Nemotron 3 Nano 4B: <s>, <|im_start|>, <|im_end|>, <think>, </think>
 	tplChatMLBos: {131072, 11, 0, []uint32{1, 10, 11, 12, 13}},
 	tplChatMLTh:  {131072, 11, 0, []uint32{10, 11, 12, 13}}, // Nemotron 3.5
@@ -69,6 +74,8 @@ func dumpSegs(segs []Segment) string {
 			fmt.Fprint(&b, s.Tokens)
 		case segText:
 			fmt.Fprintf(&b, "%q", s.Text)
+		case segNamed:
+			fmt.Fprintf(&b, "{%s}", s.Text)
 		default:
 			fmt.Fprintf(&b, "<kind %d>", s.Kind)
 		}
@@ -215,6 +222,14 @@ func TestArchTemplates(t *testing.T) {
 			`[1 3]"   Hi  "[4]" <think>\nx\n</think>\n\nHello. "[2 3]"  What is the capital of France? "[4]`},
 		{tplSmolLM, `[1]"system\nYou are a helpful AI assistant named SmolLM, trained by Hugging Face"[2]"\n"[1]"user\n""What is the capital of France?"[2]"\n"[1]"assistant\n"`, `[1]"system\n"" Be brief. "[2]"\n"[1]"user\n"" Hi "[2]"\n"[1]"assistant\n""<think>\nx\n</think>\n\nHello. "[2]"\n"[1]"user\n""What is the capital of France?"[2]"\n"[1]"assistant\n"`},
 		{tplGranite, `[49152]"system"[49153]"Knowledge Cutoff Date: April 2024. You are Granite, developed by IBM. You are a helpful AI assistant."[0]" "[49152]"user"[49153]"What is the capital of France?"[0]" "[49152]"assistant"[49153]`, `[49152]"system"[49153]" Be brief. "[0]" "[49152]"user"[49153]" Hi "[0]" "[49152]"assistant"[49153]"<think>\nx\n</think>\n\nHello. "[0]" "[49152]"user"[49153]"What is the capital of France?"[0]" "[49152]"assistant"[49153]`},
+		{tplQwen3N,
+			`[151644]"user\n""What is the capital of France?"[151645]"\n"[151644]"assistant\n"`,
+			`[151644]"system\n"" Be brief. "[151645]"\n"[151644]"user\n"" Hi "[151645]"\n"[151644]"assistant\n"` +
+				`"Hello. "[151645]"\n"[151644]"user\n""What is the capital of France?"[151645]"\n"[151644]"assistant\n"`},
+		{tplPhi4Sep,
+			`[100264]"user"[100266]"What is the capital of France?"[100265 100264]"assistant"[100266]`,
+			`[100264]"system"[100266]" Be brief. "[100265 100264]"user"[100266]" Hi "[100265 100264]"assistant"[100266]` +
+				`"<think>\nx\n</think>\n\nHello. "[100265 100264]"user"[100266]"What is the capital of France?"[100265 100264]"assistant"[100266]`},
 		{tplPhi4,
 			`[200021]"What is the capital of France?"[200020 200019]`,
 			`[200022]" Be brief. "[200020 200021]" Hi "[200020 200019]"<think>\nx\n</think>\n\nHello. "` +
@@ -243,7 +258,7 @@ func TestArchTemplates(t *testing.T) {
 	for _, c := range cases {
 		info := archInfo(c.kind)
 		for _, think := range []bool{false, true} { // no thinking switch: the same either way
-			if _, off, _ := info.thinking(); think && c.kind == tplChatMLBos && off {
+			if _, off, _ := info.thinking(); think && (c.kind == tplChatMLBos || c.kind == tplGemma4 || c.kind == tplGemma4N) && off {
 				continue // (TestThinkTemplate)
 			}
 			if got := dumpSegs(BuildPromptFor(info, user, think)); got != c.one {
@@ -267,10 +282,46 @@ func TestArchTemplates(t *testing.T) {
 			t.Errorf("kind %d, open prompt:\n got %s\nwant %s", c.kind, got, want)
 		}
 	}
+	// DeepSeek V4.1, as the release's template renders them (text only): thinking on is its default
+	ds, dsOff := archInfo(tplDeepSeek), []Message{{"user", "a"}, {"user", "b"}, {"system", "S"}, {"assistant", "c"}, {"assistant", "d"}, {"user", "e"}}
+	for _, c := range []struct {
+		msgs  []Message
+		think bool
+		want  string
+	}{
+		{user, false, `[0 128803]"What is the capital of France?"[128804 128822]`},
+		{user, true, `[0 128799]"Reasoning Effort: 75 (range 1-100, the higher the value, the more thorough the reasoning)\n\n"[128803]"What is the capital of France?"[128804 128821]`},
+		{archMsgs, false, `[0 128799]" Be brief. "[128803]" Hi "[128804 128822]"\n\nHello. "[1 128803]"What is the capital of France?"[128804 128822]`},
+		{archMsgs, true, `[0 128799]"Reasoning Effort: 75 (range 1-100, the higher the value, the more thorough the reasoning)\n\n Be brief. "[128803]" Hi "[128804 128822]"\n\nHello. "[1 128803]"What is the capital of France?"[128804 128821]`},
+		{dsOff, false, `[0 128803]"a\n\nb"[128799]"S"[128804 128822]"c"[1]"d"[1 128803]"e"[128804 128822]`},
+	} {
+		if got := dumpSegs(BuildPromptFor(ds, c.msgs, c.think)); got != c.want {
+			t.Errorf("DeepSeek V4.1, think %v:\n got %s\nwant %s", c.think, got, c.want)
+		}
+		prefix, reply := openPrompt(ds, c.msgs)
+		if got := dumpSegs(append(prefix, reply...)); !c.think && got != strings.TrimSuffix(c.want, "[128804 128822]")+"[128804 128822]" {
+			t.Errorf("DeepSeek V4.1, open prompt: %s", got)
+		}
+	}
 	// Mistral: an empty answer is no text
 	if got := dumpSegs(BuildPromptFor(archInfo(tplMistral), []Message{{"user", "a"}, {"assistant", ""}, {"user", "b"}},
 		false)); got != `[1 3]"  a "[4 2 3]"  b "[4]` {
 		t.Errorf("Mistral, empty answer: %s", got)
+	}
+	// Gemma 4 with thinking on: <|think|> at the start of the system message, which is there for it, and no empty thoughts
+	for _, c := range []struct {
+		msgs []Message
+		want string
+	}{
+		{[]Message{{"user", " a "}}, `[2 105]"system\n"{<|think|>}"\n"[106]"\n"[105]"user\n""a"[106]"\n"[105]"model\n"`},
+		{[]Message{{"system", " S "}, {"user", "a"}, {"assistant", "<think>\nhm\n</think>\n\nb"}, {"user", "c"}},
+			`[2 105]"system\n"{<|think|>}"\nS"[106]"\n"[105]"user\n""a"[106]"\n"[105]"model\n""b"[106]"\n"[105]"user\n""c"[106]"\n"[105]"model\n"`},
+	} {
+		for _, kind := range []uint32{tplGemma4, tplGemma4N} {
+			if got := dumpSegs(BuildPromptFor(archInfo(kind), c.msgs, true)); got != c.want {
+				t.Errorf("Gemma 4, kind %d, thinking on:\n got %s\nwant %s", kind, got, c.want)
+			}
+		}
 	}
 	// Gemma 4: an answer's thought channels dropped, assistant messages in a
 	// row one turn (strip_thinking, continue_same_model_turn)
@@ -356,7 +407,7 @@ func TestThinkSwitch(t *testing.T) {
 		{tplChatMLTh, js, false, ""}, {tplChatMLTh, on + js, false, "response_format"},
 		{0, "", false, ""}, {0, on, true, ""}, {0, kwOff, false, ""},
 		{tplGptOss, "", false, ""}, {tplGptOss, on, true, ""},
-		{tplLlama31, "", false, ""}, {tplLlama31, off, false, ""}, {tplLlama31, on, false, "think"}, {tplGemma4, kwOn, false, "chat_template_kwargs"},
+		{tplLlama31, "", false, ""}, {tplLlama31, off, false, ""}, {tplLlama31, on, false, "think"}, {tplGemma4, kwOn, true, ""}, {tplGemma4, "", false, ""}, {tplGemma4N, on, true, ""}, {tplGemma4, on + js, false, "response_format"}, {tplPhi4, kwOn, false, "chat_template_kwargs"},
 		{tplR1Think, "", true, ""}, {tplR1Think, on, true, ""}, {tplR1Think, js, true, ""}, {tplR1, off, false, "think"},
 		{tplChatMLBos, `,"reasoning_effort":"low"`, false, "reasoning_effort"}, {0, `,"reasoning_effort":"low"`, false, "reasoning_effort"},
 		{qwen38, "", false, ""}, {qwen38, on, true, ""}, {qwen38, kwOff, false, ""}, {qwen38, none, false, ""}, {qwen38, off + none, false, ""},
@@ -370,6 +421,9 @@ func TestThinkSwitch(t *testing.T) {
 		{0, none, false, ""}, {tplR1Think, none, false, "reasoning_effort"}, {tplQwen4, none, false, ""},
 		{tplInkling, "", false, ""}, {tplInkling, on, true, ""}, {tplInkling, none, false, ""}, {tplInkling, on + low, true, ""}, {tplInkling, js, false, ""},
 		{tplInkling, `,"reasoning_effort":"max"`, false, ""}, {tplInkling, `,"reasoning_effort":"off"`, false, "reasoning_effort"},
+		{tplDeepSeek, "", true, ""}, {tplDeepSeek, off, false, ""}, {tplDeepSeek, none, false, ""}, {tplDeepSeek, low, true, ""}, {tplDeepSeek, js, false, ""},
+		{tplDeepSeek, `,"reasoning_effort":"max"`, true, ""}, {tplDeepSeek, `,"reasoning_effort":"off"`, false, "reasoning_effort"},
+		{tplDeepSeek, off + low, false, "reasoning_effort"}, {tplDeepSeek, on + none, false, "reasoning_effort"}, {tplDeepSeek, on + js, false, "response_format"},
 	} {
 		var info ReadyInfo
 		if c.kind == qwen38 {
@@ -411,7 +465,7 @@ func TestThinkSwitch(t *testing.T) {
 	}
 }
 
-// fakeArchWorker (FAKE_WORKER=arch:KIND:SLOTS): READY of a Llama / Qwen2 GGUF
+// fakeArchWorker (FAKE_WORKER=arch:KIND:TIE_SLOTS): READY of a Llama / Qwen2 GGUF
 // file; a GENERATE answers with the prompt it got (dumpSegs) as one token,
 // then DONE with stop reason EOS, as the engine does at an end-of-turn id.
 func fakeArchWorker(mode string) {
@@ -556,15 +610,14 @@ func TestArchFakeEngine(t *testing.T) {
 				t.Fatalf("kind %d slots %d stream: %q %s", kind, slots, finish, text.String())
 			}
 
-			ends := archInfo(kind).Arch.EndTexts()
-			stop, _ := json.Marshal(ends)
-			resp, m = post(t, ts, strings.Replace(string(body), `"max_tokens"`, `"stop":`+string(stop)+`,"max_tokens"`, 1))
-			if resp.StatusCode != 200 {
-				t.Fatalf("kind %d stop %s: %d %v", kind, stop, resp.StatusCode, m)
-			}
-			resp, m = post(t, ts, strings.Replace(string(body), `"max_tokens"`, `"stop":"\n","max_tokens"`, 1))
-			if resp.StatusCode != 400 || errCode(m) != "unsupported_parameter" || !strings.Contains(m["error"].(map[string]any)["message"].(string), ends[0]) {
-				t.Fatalf("kind %d stop newline: %d %v", kind, resp.StatusCode, m)
+			if words := strings.Fields(want); len(words) > 1 { // a stop text in what the client sees of the reply
+				last := words[len(words)-1]
+				stop, _ := json.Marshal(last)
+				resp, m = post(t, ts, strings.Replace(string(body), `"max_tokens"`, `"stop":`+string(stop)+`,"max_tokens"`, 1))
+				before, _, _ := strings.Cut(want, last)
+				if got, finish := chatContent(t, m); resp.StatusCode != 200 || got != before || finish != "stop" {
+					t.Fatalf("kind %d stop %s: %d %q %s, want %q", kind, stop, resp.StatusCode, got, finish, before)
+				}
 			}
 		}
 	}
@@ -859,6 +912,33 @@ func TestMuseFilter(t *testing.T) {
 			}
 			if string(out) != want {
 				t.Errorf("think %v: %q, want %q", think, out, want)
+			}
+		}
+	}
+}
+
+// What a client gets of a Gemma 4 reply with thinking on, and without: the switch off leaves the tokens as they are.
+func TestGemmaFilter(t *testing.T) {
+	for _, c := range []struct {
+		reply []string
+		want  string
+	}{
+		{[]string{"<|channel>", "thought", "\n", "One", ".\n", "<channel|>", "Two"}, "<think>\nOne.\n</think>\n\nTwo"},
+		{[]string{"<|channel>", "thought\nOne", "<channel|>", "Two"}, "<think>\nOne\n</think>\n\nTwo"},
+		{[]string{"<|channel>", "thought\n", "<channel|>", "Two", "<channel|>", "!"}, "<think>\n</think>\n\nTwo!"},
+		{[]string{"Two", " <|channel> ", "3"}, "Two <|channel> 3"},
+		{[]string{"<|channel>", "tho"}, "<think>\n"},
+	} {
+		for _, kind := range []uint32{tplGemma4, tplGemma4N} {
+			f, got := (&ArchTemplate{Kind: kind}).NewFilter(true), ""
+			for _, s := range c.reply {
+				got += string(f.cut(0, []byte(s)))
+			}
+			if got != c.want {
+				t.Errorf("%q: %q, want %q", c.reply, got, c.want)
+			}
+			if (&ArchTemplate{Kind: kind}).NewFilter(false) != nil {
+				t.Error("a filter with thinking off")
 			}
 		}
 	}

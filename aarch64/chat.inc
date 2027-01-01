@@ -9,7 +9,7 @@
 // -1: the template refuses the messages, CR_WHY says why
 // chat_reply(x0 = CF_*, x1 = bytes, x2 = n, w3 = token id, x4 = READY's ids) -> x1, x2: a
 // token of the reply as the client gets it (server/archtmpl.go harmonyFilter,
-// museFilter, inklingFilter, TrimsReplySpace). Leaf; clobbers x9-x12
+// museFilter, inklingFilter, gemmaFilter, TrimsReplySpace). Leaf; clobbers x9-x12
 // chat_name(x0 = kind) -> x0 = its family's name, 0: no such kind
 // chat_thinks(x0 = kind, x1 = CRF_* of the model) -> w0 = CTH_*: what a request's think
 // switch can do (server/archtmpl.go thinking). Leaf; clobbers x9
@@ -24,15 +24,21 @@
         .equ    CR_END,         56
         .equ    CR_SEGS,        64              // out: segments
         .equ    CR_WHY,         72              // out: the refusal
-        .equ    CR_SIZE,        80
+        .equ    CR_SPLIT,       80              // out, with CRF_SPLIT: where the last message's text ends in CR_OUT,
+        .equ    CR_SPLITN,      88              // and the segments up to there
+        .equ    CR_SIZE,        96
         .equ    CRF_THINK,      1               // thinking is on
         .equ    CRF_OPENS,      2               // kind 0: the prompt then ends in <think> \n (Qwen3.5)
         .equ    CRF_NOBLOCK,    4               // kind 0: the template has no think block (Qwen3-Next)
+        .equ    CRF_SPLIT,      16              // the last message, a user's, stays open: what closes it and starts the reply is in
+                                                // segments of its own (server/template.go openPrompt)
         .equ    CRF_ANSWER,     8               // the reply is JSON: the prompt opens the answer's message
 
         .equ    CTH_ON,         1               // thinking can be turned on
         .equ    CTH_OFF,        2               // and off
         .equ    CTH_DEFAULT,    4               // and is on without the switch
+        .equ    CTH_LEVELS,     8               // levels of effort
+        .equ    CTH_ALWAYS,     16              // the model reasons with the switch off, too
 
         .equ    CF_KIND,        0               // u32; the rest zero when the reply starts
         .equ    CF_THINK,       4               // u32 thinking is on
@@ -99,12 +105,13 @@ ct_k_\n:
         CT_ENUM \pre, \rest
         .endif
 .endm
-        CT_ENUM CTO, ID, LIT, SEP, CUT, ROLE, BODY, DATE, EACH, NEXT, TAKE, AGAIN, WHEN, END, TURNS, DONE, IDN
+        CT_ENUM CTO, ID, LIT, SEP, CUT, ROLE, BODY, DATE, EACH, NEXT, TAKE, AGAIN, WHEN, END, TURNS, DONE, IDN, NAME
         .set    ct_n, 0
         CT_ENUM CTB, RAW, TRIM, AFTER, AFTERTRIM, VISIBLE, REASON, THOUGHTS, AFTEREND, ESC, ESCVIS, INSTR
         .set    ct_n, 0
         CT_ENUM CTC, USER, ASST, SYSTEM, NOTASST, ASST_TEXT, FIRSTSYS, NOTFIRSTSYS, FIRSTSYS_TEXT
         CT_ENUM CTC, SYS_ID, SYS_TEXT, THINK, NOTHINK, CLOSED, OPENED, TURN, TURNEND, THINKSYS, THINKSYS_TEXT, NOSTRENGTH, NOTSYS1, ANSWER
+        CT_ENUM CTC, SYSNOTHINK, OPENS, JOINS, ANSWERS
         .set    ct_n, 0
         .equ    CTR_PLAIN,      0
         .equ    CTR_GEMMA,      1
@@ -124,6 +131,9 @@ ct_k_\n:
 .endm
 .macro  CT_SEP text
         CT_OP   SEP, CTT_\text
+.endm
+.macro  CT_NAME text
+        CT_OP   NAME, CTT_\text
 .endm
 .macro  CT_CUT
         CT_OP   CUT
@@ -215,6 +225,7 @@ chat_render:
         .hword  .Lo_role - .Lct_ops, .Lo_body - .Lct_ops, .Lo_date - .Lct_ops, .Lo_each - .Lct_ops
         .hword  .Lo_next - .Lct_ops, .Lo_take - .Lct_ops, .Lo_again - .Lct_ops, .Lo_when - .Lct_ops
         .hword  .Lct_op - .Lct_ops, .Lo_turns - .Lct_ops, .Lo_done - .Lct_ops, .Lo_idn - .Lct_ops
+        .hword  .Lo_name - .Lct_ops
         .balign 4
 
 .Lo_idn:
@@ -284,6 +295,27 @@ chat_render:
         bl      chat_text
         cbz     x0, .Lct_op
         b       .Lct_long
+.Lo_name:                                       // a segment of its own: the token of this text
+        CT_ADDR x9, ct_toffs
+        add     x9, x9, w28, uxtw #1
+        ldrh    w10, [x9]
+        ldrh    w1, [x9, #2]
+        sub     w1, w1, w10
+        CT_ADDR x0, ct_texts
+        add     x0, x0, x10
+        add     x9, x21, x1
+        add     x9, x9, #8
+        cmp     x9, x22
+        b.hi    .Lct_long
+        mov     w9, #7
+        bl      .Lct_open
+        str     w1, [x26, #4]
+        mov     x26, #0
+1:      ldrb    w9, [x0], #1
+        strb    w9, [x21], #1
+        subs    x1, x1, #1
+        b.ne    1b
+        b       .Lct_op
 .Lo_cut:
         bl      chat_cut
         b       .Lct_op
@@ -354,8 +386,45 @@ chat_render:
         .hword  .Lw_sysid - .Lct_conds, .Lw_systx - .Lct_conds, .Lw_think - .Lct_conds, .Lw_nothink - .Lct_conds
         .hword  .Lw_closed - .Lct_conds, .Lw_opened - .Lct_conds, .Lw_turn - .Lct_conds, .Lw_turnend - .Lct_conds
         .hword  .Lw_thsys - .Lct_conds, .Lw_thsysx - .Lct_conds, .Lw_nostr - .Lct_conds, .Lw_nsys1 - .Lct_conds
-        .hword  .Lw_answer - .Lct_conds
+        .hword  .Lw_answer - .Lct_conds, .Lw_sysnoth - .Lct_conds, .Lw_opens - .Lct_conds, .Lw_joins - .Lct_conds
+        .hword  .Lw_answers - .Lct_conds
         .balign 4
+.Lw_sysnoth:
+        tbnz    w1, #0, .Lw_no                  // CRF_THINK
+        b       .Lw_sys
+.Lw_opens:                                      // a user's, not after a user's
+        cmp     w0, #CM_USER
+        b.ne    .Lw_no
+        ldr     x9, [x19, #CR_MSGS]
+        cmp     x23, x9
+        b.eq    .Lct_op
+        ldr     x9, [x23, #CM_ROLE - CM_SIZE]
+        cmp     x9, #CM_USER
+        b.ne    .Lct_op
+        b       .Lw_no
+.Lw_joins:                                      // a user's after a user's
+        cmp     w0, #CM_USER
+        b.ne    .Lw_no
+        ldr     x9, [x19, #CR_MSGS]
+        cmp     x23, x9
+        b.eq    .Lw_no
+        ldr     x9, [x23, #CM_ROLE - CM_SIZE]
+        cmp     x9, #CM_USER
+        b       .Lw_eq
+.Lw_answers:                                    // an assistant's after a user's, or after a system message
+        cmp     w0, #CM_ASST                    // that isn't the first message
+        b.ne    .Lw_no
+        ldr     x9, [x19, #CR_MSGS]
+        subs    x9, x23, x9
+        b.eq    .Lw_no
+        ldr     x10, [x23, #CM_ROLE - CM_SIZE]
+        cmp     x10, #CM_USER
+        b.eq    .Lct_op
+        cmp     x10, #CM_SYSTEM
+        b.ne    .Lw_no
+        cmp     x9, #CM_SIZE
+        b.ne    .Lct_op
+        b       .Lw_no
 .Lw_answer:
         tst     w1, #CRF_ANSWER
         b.ne    .Lct_op
@@ -481,7 +550,25 @@ chat_render:
 // ---- CT_BODY: x0, x1 = the message's text ----
 .Lo_body:
         ldp     x0, x1, [x23, #CM_TEXT]
-        CT_JUMP 28, .Lct_bodies
+        cmp     x24, #1
+        b.ne    3f
+        ldr     w9, [x19, #CR_FLAGS]
+        tbz     w9, #4, 3f                      // CRF_SPLIT
+        ldr     x9, [x23, #CM_ROLE]
+        cmp     x9, #CM_USER
+        b.ne    3f
+        cmp     w28, #CTB_ESC                   // (what follows is trimmed with it, or not at all)
+        b.eq    1f
+        bl      chat_text
+        b       2f
+1:      mov     x2, #(ct_esc_i - ct_esc)
+        bl      chat_esc
+2:      cbnz    x0, .Lct_long
+        ldr     x9, [x19, #CR_SEGS]
+        stp     x21, x9, [x19, #CR_SPLIT]       // and CR_SPLITN
+        mov     x26, #0
+        b       .Lct_op
+3:      CT_JUMP 28, .Lct_bodies
 .Lct_bodies:
         .hword  .Lct_piece - .Lct_bodies, .Lb_trim - .Lct_bodies, .Lb_after - .Lct_bodies, .Lb_atrim - .Lct_bodies
         .hword  .Lb_visible - .Lct_bodies, .Lb_reason - .Lct_bodies, .Lb_thoughts - .Lct_bodies, .Lb_aend - .Lct_bodies
@@ -554,7 +641,10 @@ chat_render:
         sub     x1, x1, #7
         b       .Lb_trim
 .Lb_thoughts:                                   // of each piece up to a <channel|>, what is before its
-        stp     x21, x1, [sp, #96]              // <|channel>, in the output, trimmed there
+        ldr     w9, [x19, #CR_FLAGS]            // <|channel>, in the output, trimmed there
+        tbz     w9, #0, 5f                      // CRF_THINK
+        bl      chat_after
+5:      stp     x21, x1, [sp, #96]
         mov     x28, x0                         // the rest ([sp, #104]: its length)
         bl      chat_cut
 1:      mov     x0, x28
@@ -836,6 +926,9 @@ chat_reply:
         b.eq    .Lcf_muse
         cmp     w9, #22
         b.eq    .Lcf_inkling
+        cmp     w9, #11
+        ccmp    w9, #12, #4, ne
+        b.eq    .Lcf_gemma
         cmp     w9, #7                          // Mistral: SentencePiece's space in front of a reply
         b.ne    1f
         cbz     x2, 1f
@@ -916,6 +1009,58 @@ chat_reply:
         CT_ADDR x1, ct_think_close
         mov     x2, #11
         ret
+.Lcf_gemma:                                     // <|channel>thought LF ... <channel|>, by the tokens' texts: with
+        ldr     w9, [x0, #CF_THINK]             // thinking on alone
+        cbz     w9, 9f
+        cmp     x2, #10
+        b.ne    3f
+        ldr     x9, [x1]
+        ldrh    w10, [x1, #8]
+        CT_ADDR x12, ct_chan_start
+        ldr     x11, [x12]
+        ldrh    w12, [x12, #8]
+        cmp     x9, x11
+        ccmp    w10, w12, #0, eq
+        b.ne    1f
+        mov     w9, #1
+        strh    w9, [x0, #CF_STATE]             // (CF_CHAN 0)
+        mov     w9, #10
+        strb    w9, [x0, #CF_HDR]
+        CT_ADDR x1, ct_think_open
+        mov     x2, #8
+        ret
+1:      CT_ADDR x12, ct_chan_end
+        ldr     x11, [x12]
+        ldrh    w12, [x12, #8]
+        cmp     x9, x11
+        ccmp    w10, w12, #0, eq
+        b.ne    3f
+        ldrb    w9, [x0, #CF_STATE]
+        strb    wzr, [x0, #CF_STATE]
+        cbz     w9, .Lcf_none
+        ldrb    w9, [x0, #CF_HDR]
+        CT_ADDR x1, ct_think_close
+        mov     x2, #11
+        cmp     w9, #10                         // the thoughts end a line themselves
+        b.ne    9f
+        add     x1, x1, #1
+        mov     x2, #10
+        ret
+3:      ldrb    w9, [x0, #CF_STATE]
+        cmp     w9, #1
+        b.ne    5f
+4:      cbz     x2, 9f                          // the channel's name, up to its line's end
+        ldrb    w9, [x1], #1
+        sub     x2, x2, #1
+        cmp     w9, #10
+        b.ne    4b
+        mov     w9, #2
+        strb    w9, [x0, #CF_STATE]
+5:      cbz     x2, 9f
+        add     x9, x1, x2
+        ldurb   w9, [x9, #-1]
+        strb    w9, [x0, #CF_HDR]
+9:      ret
 .Lcf_inkling:                                   // <|content_text|> 1, <|end_message|> 2, <|content_thinking|> 5
         ldp     w9, w10, [x4, #4]
         cmp     w3, w10
@@ -1001,11 +1146,26 @@ chat_reply:
         .type chat_thinks, %function
 chat_thinks:
         mov     x9, x0
+        mov     w0, #(CTH_ON | CTH_OFF | CTH_LEVELS | CTH_ALWAYS)
+        cmp     x9, #13                         // gpt-oss, Muse Glimmer, Inkling 2
+        ccmp    x9, #21, #4, ne
+        ccmp    x9, #22, #4, ne
+        b.eq    1f
+        mov     w0, #(CTH_ON | CTH_OFF | CTH_LEVELS)
+        cmp     x9, #20                         // Qwen3.8
+        b.eq    1f
         mov     w0, #(CTH_ON | CTH_OFF)
         cbz     x9, 2f
-        cmp     x9, #13                         // gpt-oss
+        cmp     x9, #11                         // Gemma 4
+        ccmp    x9, #12, #4, ne
         b.eq    1f
-        cmp     x9, #18                         // Qwen4, Ornith 1.5, Qwen3.8, Muse Glimmer, Inkling 2
+        mov     w10, #(CTH_ON | CTH_OFF | CTH_DEFAULT)
+        cmp     x9, #26                         // DeepSeek V4.1
+        csel    w0, w10, w0, eq
+        b.eq    1f
+        cmp     x9, #23                         // Granite 3.0, Qwen3 without thoughts, Phi-4
+        b.hs    3f
+        cmp     x9, #18                         // Qwen4, Ornith 1.5
         b.hs    1f
         mov     w0, #(CTH_ON | CTH_DEFAULT)
         cmp     x9, #3                          // DeepSeek-R1
@@ -1017,7 +1177,7 @@ chat_thinks:
         b.eq    1f
         cmp     x9, #17
         b.eq    1f
-        mov     w0, #CTH_OFF
+3:      mov     w0, #CTH_OFF
 1:      ret
 2:      tbz     x1, #2, 1b                      // (CRF_NOBLOCK)
         mov     w0, #CTH_OFF

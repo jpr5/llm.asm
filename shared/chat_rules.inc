@@ -11,15 +11,20 @@ CT_NOTE CT_LIT text, CT_ROLE, CT_BODY how: text into the piece. CT_CUT ends the 
 CT_NOTE CT_ROLE GEMMA: the role, model for an assistant. CT_DATE: today, YYYY-MM-DD
 CT_NOTE CT_BODY: the text of the message. RAW as it is, TRIM without white space at its ends, AFTER what follows its
 CT_NOTE last end-of-think tag, AFTERTRIM that, trimmed, AFTEREND that without white space at its end, VISIBLE that without leading newlines, REASON what is before the
-CT_NOTE tag, without the opening one, THOUGHTS without Gemma thought channels, trimmed. ESC with a space in each
+CT_NOTE tag, without the opening one, THOUGHTS without Gemma thought channels, trimmed, with thinking on what follows its last end-of-think tag. ESC with a space in each
 CT_NOTE start of a special token and in the media placeholders, ESCVIS VISIBLE and ESC, INSTR ESC with strength for the
 CT_NOTE effort of Reasoning effort, all three Muse Glimmer
+CT_NOTE White space at the ends of a message stays, also where the template of a maker cuts it (Qwen3.5 and later): as it was released
+CT_NOTE CT_NAME text: the one token whose text this is
 CT_NOTE CT_SEP text: the text, but not the first time
 CT_NOTE CT_EACH to CT_NEXT: once per message left. CT_TAKE: this message is done with. CT_AGAIN: from the first one again
 CT_NOTE CT_WHEN condition to CT_END: only if it holds. They do not nest. FIRSTSYS: the message at hand is a system message
 CT_NOTE THINKSYS: that, and thinking is on
 CT_NOTE NOSTRENGTH: the piece so far names no reasoning strength
 CT_NOTE ANSWER: the reply is JSON (response_format): a program whose replies are messages then opens the answer
+CT_NOTE SYSNOTHINK: the message at hand is a system message, and thinking is off. OPENS: it is a user message and the one
+CT_NOTE before it is not, JOINS: both are. ANSWERS: it is an assistant message and the one before it is a user message or
+CT_NOTE a system message that is not the first message
 CT_NOTE NOTSYS1: the message at hand is no system message, or none is left: the first time only
 CT_NOTE CT_TURNS: refuse messages that are not user and assistant in turn. CT_DONE: the prompt is complete
 
@@ -69,6 +74,8 @@ CT_S "model"
 CT_TEXT model_nl
 CT_S "model"
 CT_B 10
+CT_TEXT gemma_think
+CT_S "<|think|>"
 CT_TEXT thought_nl
 CT_S "thought"
 CT_B 10
@@ -162,6 +169,10 @@ CT_TEXT to_user
 CT_S " to=user"
 CT_TEXT inkling_effort
 CT_S "Thinking effort level: 0.9"
+CT_TEXT deepseek_effort
+CT_S "Reasoning Effort: 75 (range 1-100, the higher the value, the more thorough the reasoning)"
+CT_B 10
+CT_B 10
 CT_TEXT end
 
 CT_NOTE ---- 0: Qwen3, and Qwen3.5 with the ids of its READY frame: im_start, im_end, think, end of think, user
@@ -423,9 +434,24 @@ CT_ID 2
 CT_DONE
 
 CT_NOTE ---- 11 Gemma 4, 12 without the empty thought channel. Assistant messages in a row are one turn:
-CT_NOTE TURN: this message starts one, TURNEND: it ends one ----
+CT_NOTE TURN: this message starts one, TURNEND: it ends one. With thinking on a token of the system message says
+CT_NOTE so, and the model opens its thoughts itself ----
 CT_KIND 11, "gemma-4"
 CT_ID 0
+CT_WHEN THINK
+CT_ID 1
+CT_LIT system_nl
+CT_NAME gemma_think
+CT_LIT nl
+CT_END
+CT_WHEN THINKSYS
+CT_BODY TRIM
+CT_TAKE
+CT_END
+CT_WHEN THINK
+CT_ID 2
+CT_LIT nl
+CT_END
 CT_EACH
 CT_WHEN TURN
 CT_ID 1
@@ -446,12 +472,28 @@ CT_END
 CT_NEXT
 CT_ID 1
 CT_LIT model_nl
+CT_WHEN NOTHINK
 CT_ID 3
 CT_LIT thought_nl
 CT_ID 4
+CT_END
 CT_DONE
 CT_KIND 12, "gemma-4"
 CT_ID 0
+CT_WHEN THINK
+CT_ID 1
+CT_LIT system_nl
+CT_NAME gemma_think
+CT_LIT nl
+CT_END
+CT_WHEN THINKSYS
+CT_BODY TRIM
+CT_TAKE
+CT_END
+CT_WHEN THINK
+CT_ID 2
+CT_LIT nl
+CT_END
 CT_EACH
 CT_WHEN TURN
 CT_ID 1
@@ -571,8 +613,8 @@ CT_LIT assistant
 CT_ID 1
 CT_DONE
 
-CT_NOTE ---- 16 Granite 4.2, Nemotron 3.5: ChatML with a system turn, a closed think block before every earlier answer,
-CT_NOTE an open one for the reply when thinking is on. 17 Nemotron 3: the same after a BOS ----
+CT_NOTE ---- 16 Granite 4.2, Nemotron 3.5: ChatML with a system turn, a closed think block before every earlier
+CT_NOTE answer, an open one for the reply when thinking is on. 17 Nemotron 3: the same after a BOS ----
 CT_KIND 16, "granite-4"
 CT_ID 0
 CT_LIT system_nl
@@ -867,4 +909,101 @@ CT_IDN 3
 CT_ID 1
 CT_END
 CT_DONE
-CT_KIND 23, "end"
+
+CT_NOTE ---- 23 Granite 3.0: the turns of 15 (its functions are another form: tools.rules) ----
+CT_KIND 23, "granite-3"
+CT_EACH
+CT_ID 0
+CT_ROLE PLAIN
+CT_ID 1
+CT_BODY RAW
+CT_ID 2
+CT_LIT nl
+CT_NEXT
+CT_ID 0
+CT_LIT assistant
+CT_ID 1
+CT_DONE
+
+CT_NOTE ---- 24 Qwen3 without thoughts (Instruct-2507): ChatML, an earlier answer without its reasoning ----
+CT_KIND 24, "qwen3"
+CT_EACH
+CT_ID 0
+CT_ROLE PLAIN
+CT_LIT nl
+CT_CUT
+CT_WHEN ASST
+CT_BODY VISIBLE
+CT_END
+CT_WHEN NOTASST
+CT_BODY RAW
+CT_END
+CT_ID 1
+CT_LIT nl
+CT_NEXT
+CT_ID 0
+CT_LIT assistant_nl
+CT_DONE
+
+CT_NOTE ---- 25 Phi-4: <|im_sep|> behind the role, no newlines ----
+CT_KIND 25, "phi-4"
+CT_EACH
+CT_ID 0
+CT_ROLE PLAIN
+CT_ID 1
+CT_BODY RAW
+CT_ID 2
+CT_NEXT
+CT_ID 0
+CT_LIT assistant
+CT_ID 1
+CT_DONE
+
+CT_NOTE ---- 26 DeepSeek V4.1, reasoning effort 75 (the default of its template) when thinking is on. IDs: start of
+CT_NOTE text, User, Assistant, think, end of text, System. The end-of-think tag is the id after think. User messages in a
+CT_NOTE row are one turn. Earlier answers come after a closed think block, without their reasoning ----
+CT_KIND 26, "deepseek-v4.1"
+CT_ID 0
+CT_WHEN THINK
+CT_ID 5
+CT_LIT deepseek_effort
+CT_END
+CT_WHEN SYSNOTHINK
+CT_ID 5
+CT_END
+CT_WHEN FIRSTSYS
+CT_BODY RAW
+CT_TAKE
+CT_END
+CT_EACH
+CT_WHEN SYSTEM
+CT_ID 5
+CT_BODY RAW
+CT_END
+CT_WHEN OPENS
+CT_ID 1
+CT_END
+CT_WHEN JOINS
+CT_LIT nl2
+CT_END
+CT_WHEN USER
+CT_BODY RAW
+CT_END
+CT_WHEN ANSWERS
+CT_ID 2
+CT_IDN 3
+CT_END
+CT_WHEN ASST
+CT_BODY AFTER
+CT_ID 4
+CT_END
+CT_NEXT
+CT_ID 2
+CT_WHEN THINK
+CT_ID 3
+CT_END
+CT_WHEN NOTHINK
+CT_IDN 3
+CT_END
+CT_DONE
+CT_KIND 27, "end"

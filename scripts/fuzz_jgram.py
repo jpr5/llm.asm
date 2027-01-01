@@ -247,14 +247,14 @@ def adversarial():
             o["properties"]["%d" % i] = {"type": "integer", "minimum": -1, "maximum": 1}
         o["properties"]["n"] = nxt
         o = nxt
-        if len(js(many)) > 15000:
+        if len(js(many)) > 125000:
             break
     a(("max objects", js(many), None))
-    arr = js({"enum": [0] * 1024, "description": "x" * 12000})
-    a(("max dom nodes", js({"type": "array", "items": {"enum": [[0] * 2]}, "examples": [[0] * 7000]}), None))
+    arr = js({"enum": [0] * 1024, "description": "x" * 120000})
+    a(("max dom nodes", js({"type": "array", "items": {"enum": [[0] * 2]}, "examples": [[0] * 60000]}), None))
     a(("enum 1024 described", arr, None))
-    a(("16384 bytes", b'{"type":"string","description":"' + b"x" * 16350 + b'"}', None))
-    a(("16385 bytes", b'{"type":"string","description":"' + b"x" * 16351 + b'"}', None))
+    a(("131072 bytes", b'{"type":"string","description":"' + b"x" * 131038 + b'"}', None))
+    a(("131073 bytes", b'{"type":"string","description":"' + b"x" * 131039 + b'"}', None))
     # anyOf of reference chains 63 deep
     defs = {"r%d" % i: {"$ref": "#/$defs/r%d" % (i + 1)} for i in range(62)}
     defs["r62"] = {"type": "string"}

@@ -15,11 +15,15 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"llm-asm/server/internal/lines"
 )
 
 // Engine is what the HTTP layer needs; Supervisor implements it, tests fake it.
@@ -132,6 +136,8 @@ type workerProc struct {
 	info   ReadyInfo
 	log    *slog.Logger
 	killed atomic.Bool
+	said   atomic.Pointer[string] // the last line of its stderr
+	quiet  chan struct{}          // closed when that has ended
 }
 
 // maxFramesHeld bounds the frames that were read from one engine and wait for their request.
@@ -331,6 +337,7 @@ func (g *slotGate) unlock(exclusive bool) {
 
 type SupervisorConfig struct {
 	Argv           []string // runner prefix + engine binary + arguments
+	Model          string   // its model's file (toolWords)
 	StartupTimeout time.Duration
 	CancelTimeout  time.Duration
 	StopTimeout    time.Duration
@@ -338,9 +345,14 @@ type SupervisorConfig struct {
 	BackoffMax     time.Duration
 	StableAfter    time.Duration       // a run this long resets the backoff
 	CPUs           []int               // the engine's affinity (its threads inherit it); empty = this process's
+	MaxRequest     int64               // --max-request, 0: not given (requestRoom)
 	Name           string              // worker name in log lines, e.g. "w1"; empty with one worker
 	Slots          int                 // > 1: start the engine with --slots (Argv already has it); requests per slot
+	Drafts         bool                // it is to take a draft model's tokens: an engine that can't (readyNoDraft) is refused
 	Unchanged      func() error        // nil, or looked at when an engine has loaded its files: an error, and it isn't used
+	Plan           []byte              // what the engine reads at planPath (--steer); nil: nothing
+	Needs          uint32              // READY feature bits: an engine without them would do something else than it is asked, and isn't used
+	Split          *splitJoin          // nil, or the other machines that the model runs on with this one (split.go)
 	OnRefused      func(reason string) // the engine does not start with this model and these settings (engineRefused): Run has given up
 }
 
@@ -350,6 +362,13 @@ type SupervisorConfig struct {
 // engines say so when the model needs more memory than there is (mem_enough);
 // when it does not load for another reason they exit 2, and are started again.
 const engineRefused = 78
+
+// engineWrong is the exit status of an engine that has seen its processor compute wrongly, on a prompt that is known to be
+// sound (shared/prove.inc). The next one starts with proveFirst: it looks before READY, and refuses to start if that is still so.
+const (
+	engineWrong = 6
+	proveFirst  = "TIE_PROVE=1"
+)
 
 // refusedError: the engine ended before READY with engineRefused.
 type refusedError struct{ reason string }
@@ -494,6 +513,7 @@ func (s *Supervisor) Run() {
 	defer close(s.stopped)
 	backoff := s.cfg.BackoffMin
 	first := true
+	prove := false
 	for {
 		if !first {
 			s.restarts.Add(1)
@@ -506,7 +526,7 @@ func (s *Supervisor) Run() {
 		}
 		first = false
 		t0 := time.Now()
-		p, err := s.start()
+		p, err := s.start(prove)
 		if err == nil && s.cfg.Unchanged != nil {
 			if err = s.cfg.Unchanged(); err != nil {
 				s.shutdownWorker(p)
@@ -524,6 +544,7 @@ func (s *Supervisor) Run() {
 			backoff = min(backoff*2, s.cfg.BackoffMax)
 			continue
 		}
+		prove = false
 		s.began(p)
 		s.log.Info("engine ready", "pid", p.pid, "ctx", p.info.MaxSeq, "threads", p.info.Pool,
 			"startup", time.Since(t0).Round(time.Millisecond).String())
@@ -531,6 +552,7 @@ func (s *Supervisor) Run() {
 		case <-p.exited:
 			s.ended(p)
 			s.logExit(p)
+			prove = p.status.Exited() && p.status.ExitStatus() == engineWrong
 		case <-s.stop:
 			s.ended(p)
 			s.shutdownWorker(p)
@@ -554,8 +576,37 @@ func (s *Supervisor) logExit(p *workerProc) {
 	}
 }
 
-func (s *Supervisor) start() (*workerProc, error) {
+// planPath is where an engine finds its plan: the first file after its stdio.
+var planPath = map[bool]string{true: "/dev/fd/3", false: "/proc/self/fd/3"}[runtime.GOOS == "darwin"]
+
+// givePlan gives cmd the plan as a pipe, so that no file in between could be changed. send, called once cmd was started or has
+// failed to, writes it; an engine that ends without reading it ends the writing too.
+func givePlan(cmd *exec.Cmd, plan []byte) (send func(), err error) {
+	if plan == nil {
+		return func() {}, nil
+	}
+	r, w, err := os.Pipe()
+	if err != nil {
+		return nil, err
+	}
+	cmd.ExtraFiles = []*os.File{r}
+	return func() {
+		r.Close()
+		go func() {
+			w.Write(plan) // an engine that got only a part of it refuses it
+			w.Close()
+		}()
+	}, nil
+}
+
+// start starts a worker; prove: the last one said that it computes wrongly (engineWrong).
+func (s *Supervisor) start(prove bool) (*workerProc, error) {
 	cmd := exec.Command(s.cfg.Argv[0], s.cfg.Argv[1:]...)
+	// (--ple says it to the engine whose model has a second file; a draft's has none)
+	cmd.Env = slices.DeleteFunc(os.Environ(), func(e string) bool { return strings.HasPrefix(e, "TIE_PLE_PATH=") })
+	if prove {
+		cmd.Env = append(cmd.Env, proveFirst)
+	}
 	inR, inW, err := os.Pipe()
 	if err != nil {
 		return nil, err
@@ -576,12 +627,30 @@ func (s *Supervisor) start() (*workerProc, error) {
 	}
 	// *os.File stdio: no copying goroutines, nothing that needs cmd.Wait.
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = inR, outW, errW
+	sendPlan, err := givePlan(cmd, s.cfg.Plan)
+	if err != nil {
+		for _, f := range []*os.File{inR, inW, outR, outW, errR, errW} {
+			f.Close()
+		}
+		return nil, err
+	}
 	var statusCh <-chan syscall.WaitStatus
-	err = startPinned(s.cfg.CPUs, func() (e error) {
-		statusCh, e = s.reaper.Start(cmd)
-		return e
-	})
-	inR.Close()
+	begin := func() error {
+		return startPinned(s.cfg.CPUs, func() (e error) {
+			statusCh, e = s.reaper.Start(cmd)
+			return e
+		})
+	}
+	var group *splitGroup
+	if s.cfg.Split != nil {
+		group, err = s.cfg.Split.start(s.stop, cmd, inR, begin)
+	} else {
+		err = begin()
+	}
+	sendPlan()
+	if group == nil {
+		inR.Close()
+	}
 	outW.Close()
 	errW.Close()
 	if err != nil {
@@ -591,7 +660,7 @@ func (s *Supervisor) start() (*workerProc, error) {
 		return nil, err
 	}
 	p := &workerProc{pid: cmd.Process.Pid, proc: cmd.Process, stdin: inW, stdout: outR,
-		frames: make(chan frame, 64), gone: make(chan struct{}), exited: make(chan struct{}), log: s.log}
+		frames: make(chan frame, 64), gone: make(chan struct{}), exited: make(chan struct{}), log: s.log, quiet: make(chan struct{})}
 	go func() {
 		p.status = <-statusCh
 		close(p.exited)
@@ -600,22 +669,20 @@ func (s *Supervisor) start() (*workerProc, error) {
 		p.leave()
 		_ = p.proc.Release()
 	}()
-	var lastLine string // valid once errDone is closed
-	errDone := make(chan struct{})
+	if group != nil {
+		go s.cfg.Split.watch(group, p, func() { s.ended(p) })
+	}
 	go func() { // engine stderr -> our log, line by line
-		defer close(errDone)
+		defer close(p.quiet)
 		defer errR.Close()
-		sc := bufio.NewScanner(errR)
-		sc.Buffer(make([]byte, 4096), 64<<10)
-		for sc.Scan() {
-			line := sc.Text()
-			lastLine = line
+		lines.Each(errR, func(line string) {
+			p.said.Store(&line)
 			if strings.HasPrefix(line, "cpu: ") {
 				s.log.Info("engine cpu", "line", line) // the startup line (docs/USAGE.md)
 			} else {
 				s.log.Warn("engine stderr", "line", line)
 			}
-		}
+		})
 	}()
 	go p.readLoop()
 
@@ -628,9 +695,9 @@ func (s *Supervisor) start() (*workerProc, error) {
 			if p.status.Exited() && p.status.ExitStatus() == engineRefused {
 				ref := &refusedError{reason: describe(p.status)}
 				select {
-				case <-errDone:
-					if lastLine != "" {
-						ref.reason = lastLine
+				case <-p.quiet:
+					if l := p.said.Load(); l != nil && *l != "" {
+						ref.reason = *l
 					}
 				case <-time.After(2 * time.Second): // someone else holds its stderr open
 				}
@@ -648,6 +715,18 @@ func (s *Supervisor) start() (*workerProc, error) {
 			p.kill()
 			return nil, err
 		}
+		if s.cfg.Drafts && info.Features&readyNoDraft != 0 {
+			s.shutdownWorker(p)
+			return nil, &refusedError{reason: errNoDraft.Error()}
+		}
+		if info.Arch != nil && info.Arch.Kind == tplLlama31 {
+			info.Arch.Words = toolWords(s.cfg.Model)
+		}
+		info.Room = requestRoom(info.MaxSeq, s.cfg.MaxRequest)
+		if lacks := s.cfg.Needs &^ info.Features; lacks != 0 {
+			p.kill()
+			return nil, &refusedError{reason: fmt.Sprintf("this engine can't do what the settings ask for (READY features %#x, and %#x is needed)", info.Features, s.cfg.Needs)}
+		}
 		p.info = info
 		if info.Slots > 1 {
 			p.slotCh = make([]chan frame, info.Slots)
@@ -655,6 +734,9 @@ func (s *Supervisor) start() (*workerProc, error) {
 				p.slotCh[i] = make(chan frame, 1024)
 			}
 			go p.dispatch()
+		}
+		if group != nil && s.cfg.Split.follows {
+			go p.drain()
 		}
 		return p, nil
 	case <-timer.C:
@@ -720,7 +802,8 @@ func (s *Supervisor) Point(ctx context.Context, req *PointRequest) ([]Hidden, *D
 }
 
 func (s *Supervisor) generate(ctx context.Context, slot int, req *GenRequest, onToken func(uint32, []byte) error) (*Done, error) {
-	data, err := req.forEngine(s.Info()).Encode()
+	info := s.Info()
+	data, err := req.forEngine(info).Encode(info.room())
 	if err != nil {
 		return nil, err
 	}
@@ -729,7 +812,7 @@ func (s *Supervisor) generate(ctx context.Context, slot int, req *GenRequest, on
 }
 
 func (s *Supervisor) score(ctx context.Context, slot int, req *ScoreRequest) ([]Scored, *Done, error) {
-	data, err := req.Encode()
+	data, err := req.Encode(s.Info().room())
 	if err != nil {
 		return nil, nil, err
 	}
@@ -743,7 +826,7 @@ func (s *Supervisor) score(ctx context.Context, slot int, req *ScoreRequest) ([]
 }
 
 func (s *Supervisor) point(ctx context.Context, slot int, req *PointRequest) ([]Hidden, *Done, error) {
-	data, err := req.Encode()
+	data, err := req.Encode(s.Info().room())
 	if err != nil {
 		return nil, nil, err
 	}
@@ -974,6 +1057,7 @@ func (s *Supervisor) run(ctx context.Context, slot int, decision bool, data []by
 				if dropped { // it ended by itself before the cancel arrived, but not all of it was passed on: no whole answer
 					d.Stop = stopCancelled
 				}
+				d.Read = filesRead(p.info.Features)
 				return &d, nil
 			case frameError:
 				e, err := parseError(f.payload)

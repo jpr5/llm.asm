@@ -3,7 +3,6 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/base64"
 	"encoding/binary"
@@ -30,6 +29,7 @@ var fuzzSeeds = []string{
 	`{"messages":[{"role":"user","content":"hi"}]}`,
 	`{"messages":[{"role":"system","content":"s"},{"role":"assistant","content":"<think>x</think>\n\ny"},{"role":"user","content":[{"type":"text","text":"a"},{"type":"text","text":"b"}]}],"max_tokens":3,"temperature":0.5,"top_p":0.9,"seed":-1,"stream":true,"stream_options":{"include_usage":true}}`,
 	`{"messages":[{"role":"user","content":"hi"}],"logprobs":true,"top_logprobs":20,"logit_bias":{"1":100,"151935":-100},"max_completion_tokens":8192}`,
+	`{"messages":[{"role":"user","content":"hi"}],"stop":["a","\u4e2d","ab"],"stream":true}`,
 	`{"messages":[{"role":"user","content":"😀\u0000\ud800"}],"n":1,"stop":[],"tools":null,"think":true,"chat_template_kwargs":{"enable_thinking":false}}`,
 	`{"messages":[{"role":"developer","content":""}],"model":"qwen3-0.6b","logit_bias":{"-1":1e309}}`,
 	`{"input":"is it?","questions":[{"id":"a","prompt":"yes?","type":"bool"},{"prompt":"which","options":["x","y z","é"]}]}`,
@@ -172,7 +172,7 @@ func FuzzGGUFArch(f *testing.F) {
 	f.Add(str(le.AppendUint32(str(kv, "general.architecture"), 8), "llama"))
 	f.Add(le.AppendUint64(le.AppendUint32(le.AppendUint32(str(head, "a"), 9), 8), 1<<63))
 	f.Fuzz(func(t *testing.T, b []byte) {
-		arch, err := ggufArchFrom(bufio.NewReader(bytes.NewReader(b)))
+		arch, err := ggufTextFrom(bytes.NewReader(b), int64(len(b)), "general.architecture")
 		if err == nil && len(arch) > len(b) {
 			t.Fatalf("%d bytes gave an architecture of %d", len(b), len(arch))
 		}

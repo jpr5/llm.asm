@@ -60,6 +60,15 @@
         .endif
         .include "constants.inc"
 
+// ROW0: rows x4 .. x5 of a job as the matrix's: the job of a range of rows (tp_matmul_part), or of one machine of
+// several (split.inc), begins at its first row
+.macro  ROW0
+        adrp    x9, tp_row0
+        ldr     x9, [x9, :lo12:tp_row0]
+        add     x4, x4, x9
+        add     x5, x5, x9
+.endm
+
 // Spin bounds before blocking on a futex. A spin ends at whichever comes
 // first: A64_SPIN_LIMIT polls (ldar; + isb in the joins), or a time budget measured with the
 // generic timer (cntvct_el0 / cntfrq_el0), so the default does not depend on
@@ -126,22 +135,32 @@
 // range of a job's rows / items, [ceil(t*M/N), ceil((t+1)*M/N)), the static
 // slice of llama.cpp and of A64_STATIC_PARTITION, held in a word in its own
 // cache line (tp_rng: generation << 32 | next). It takes its range in
-// A64_NCH chunks (claims on that word: no other thread touches the line
+// chunks (claims on that word: no other thread touches the line
 // while the owner keeps up), then what is left of the ranges of the next
 // A64_STEAL_WIN - 1 threads. The job is done when the rows the threads
 // report (tp_done_arr: rows << 32 | generation) add up to M; a caller still
 // waiting long after its own range (twice its time) takes what is left
 // anywhere. A64_POOL=0: the shared claim word above.
-//   A64_NCH           chunks per range                         (default 4)
+//   A64_NCH           the smallest chunk is this part of a range (default 16)
 //   A64_STEAL_WIN     ranges a thread takes leftovers from     (default 8)
+// A chunk is half of what is left of the range, down to the smallest: few claims,
+// and the last ones are small.  With 4 chunks of one size a quarter of a written
+// token's time was waiting for the last thread's last chunk at 64 threads, and an
+// eighth at 16 on Graviton5; 16 of one size cost Qwen3.5, whose matrices are
+// smaller, 3% on Graviton4.  The leftovers are looked for in 16 ranges with more
+// than A64_MANY threads (32; docs/BENCHMARKS.md, "48 and 64 cores").
         .ifndef A64_POOL
         .equ    A64_POOL, 1
         .endif
+        .equ    A64_MANY, 32
         .ifndef A64_NCH
-        .equ    A64_NCH, 4
+        .equ    A64_NCH, 16
         .endif
         .ifndef A64_STEAL_WIN
         .equ    A64_STEAL_WIN, 8
+        .equ    A64_STEAL_WIN_MANY, 16
+        .else
+        .equ    A64_STEAL_WIN_MANY, A64_STEAL_WIN
         .endif
         .ifndef A64_MM_UNIT_SHIFT               // matmul rows per unit: 1 << this
         .equ    A64_MM_UNIT_SHIFT, 2
@@ -214,7 +233,6 @@
         .equ    JOIN_WORD,  0           // u32 futex word, incremented per wake
         .equ    JOIN_WAIT,  4           // u32 main thread is in the join sleep path
         .equ    DONE_SHIFT, 7           // 128-byte done slots
-        .equ    CPUSET_BYTES, 1024      // sched_getaffinity buffer: 8192 CPUs
         .equ    CG_PATH_BYTES, 4096     // cgroup quota file path buffer
         .equ    CG_PROC_BYTES, 4096     // /proc/self/cgroup read buffer
         // x86 flags (CLONE_THREAD_FLAGS) | CLONE_SYSVSEM. CLONE_SYSVSEM only
@@ -593,6 +611,7 @@ tp_init:
         cbz     x3, 3f
         mov     x4, x23
         mov     x5, x24
+        ROW0
         bl      matmul_q8_0_range
         b       .Lw_done
 3:
@@ -837,6 +856,7 @@ tp_run_claims:
         cbz     x3, 4f
         mov     x4, x23
         mov     x5, x24
+        ROW0
         bl      matmul_q8_0_range
         b       5f
 4:
@@ -973,7 +993,7 @@ tp_wait_rows:
         .if A64_POOL
 // ----------------------------------------------------------------------------
 // uint64 tp_work(x0 = tid, w1 = generation G, x2 = mode)   (A64_POOL)
-// Thread tid's part of job G. Mode 0: its own range in A64_NCH chunks, then
+// Thread tid's part of job G. Mode 0: its own range in chunks, then
 // what is left in the ranges of the next A64_STEAL_WIN - 1 threads; mode 1
 // (the caller, waiting long): what is left in every other range. Returns
 // the rows (items) it ran. A range's word (tp_rng[r]: G << 32 | next, +8
@@ -1029,6 +1049,9 @@ tp_work:
         sub     x27, x22, #1                    // mode 1: every other range
         cbnz    x25, .Lwk_steal
         mov     x9, #(A64_STEAL_WIN - 1)
+        mov     x10, #(A64_STEAL_WIN_MANY - 1)
+        cmp     x22, #A64_MANY
+        csel    x9, x10, x9, hi
         cmp     x27, x9
         csel    x27, x9, x27, hi
         mov     x0, x21
@@ -1124,6 +1147,7 @@ tp_work:
         ldr     x2, [x19, #CTL_OUT]
         ldr     x3, [x19, #CTL_K]
         cbz     x3, 1f
+        ROW0
         bl      matmul_q8_0_range
         b       2f
 1:
@@ -1135,7 +1159,7 @@ tp_work:
         ret
 
 // x0 = range r -> x1 = ceil(r*M / N), x2 = ceil((r+1)*M / N), x3 = its
-// chunk, max(x28, ceil(len / A64_NCH)). Leaf: x9, x10.
+// smallest chunk, max(x28, ceil(len / A64_NCH)). Leaf: x9, x10.
 .Lwk_bounds:
         sub     x9, x22, #1
         mul     x10, x0, x23
@@ -1146,8 +1170,9 @@ tp_work:
         add     x10, x10, x9
         udiv    x2, x10, x22
         sub     x3, x2, x1
-        add     x3, x3, #(A64_NCH - 1)
         mov     x10, #A64_NCH
+        add     x3, x3, x10
+        sub     x3, x3, #1
         udiv    x3, x3, x10
         cmp     x3, x28
         csel    x3, x28, x3, lo
@@ -1187,7 +1212,7 @@ tpc_init:
         .size tpc_init, . - tpc_init
 
 // tpc_claim(x0 = range, x1 / x2 / x3 = start, end, chunk; w20 = G, x19 =
-// &tp_ctl): the range's next chunk, setting the range up for G if nobody
+// &tp_ctl): the range's next chunk, half of what is left and x3 at least, setting the range up for G if nobody
 // has. x0 = 0: rows [x1, x2); 1: nothing left; 2: a later job's word, or
 // the descriptor is no longer G's (G is over). Leaf: x9-x17.
         .type tpc_claim, %function
@@ -1206,7 +1231,11 @@ tpc_claim:
         mov     w12, w10                        // next
         cmp     x12, x2
         b.hs    6f
-        add     x13, x12, x3
+        sub     x13, x2, x12                    // half of what is left, a chunk at least
+        lsr     x13, x13, #1
+        cmp     x13, x3
+        csel    x13, x3, x13, lo
+        add     x13, x12, x13
         cmp     x13, x2
         csel    x13, x2, x13, hi
         orr     x14, x13, x20, lsl #32
@@ -1497,6 +1526,7 @@ tp_shutdown:
         .if A64_TP_PROF
         bl      tp_prof_print
         .endif
+        SP_CALL sp_report
         ADDR    x19, tp_ctl
         ldr     x20, [x19, #CTL_N]
         cmp     x20, #1
@@ -1558,6 +1588,12 @@ tp_shutdown:
 
         .type tp_matmul_q8_0, %function
 tp_matmul_q8_0:
+        .if     SPLITTING
+        adrp    x9, sp_n                        // several machines (split.inc)
+        ldr     x9, [x9, :lo12:sp_n]
+        cbnz    x9, sp_matmul
+        .endif
+.Ltp_whole:
         stp     x29, x30, [sp, #-DF_FRAME]!
         mov     x29, sp
         stp     x19, x20, [sp, #16]
@@ -1590,6 +1626,7 @@ tp_matmul_q8_0:
         mov     x3, x23
         mov     x4, #0
         mov     x5, x22
+        ROW0
         ldp     x19, x20, [sp, #16]
         ldp     x21, x22, [sp, #32]
         ldp     x23, x24, [sp, #48]
@@ -1750,6 +1787,7 @@ tp_matmul_q8_0:
         mov     x3, x23
         mov     x4, #0
         mov     x5, x22
+        ROW0
         bl      matmul_q8_0_range
         b       .Ldisp_ret
 3:
@@ -1798,6 +1836,7 @@ tp_matmul_q8_0:
         mov     x3, x23
         mov     x4, #0
         mov     x5, x9
+        ROW0
         bl      matmul_q8_0_range
         b       .Ljoin
 2:
@@ -1819,6 +1858,29 @@ tp_matmul_q8_0:
         ldp     x29, x30, [sp], #DF_FRAME
         ret
         .size tp_matmul_q8_0, . - tp_matmul_q8_0
+
+// tp_matmul_part(tp_matmul_q8_0's arguments, x5 = first): rows [first, first + rows) of W into the same places of out,
+// on this machine alone
+        .global tp_matmul_part
+        .type tp_matmul_part, %function
+tp_matmul_part:
+        stp     x29, x30, [sp, #-16]!
+        mov     x29, sp
+        ADDR    x9, tp_row0
+        str     x5, [x9]
+        bl      .Ltp_whole
+        ADDR    x9, tp_row0
+        str     xzr, [x9]
+        ldp     x29, x30, [sp], #16
+        ret
+        .size tp_matmul_part, . - tp_matmul_part
+        .bss
+        .balign 8
+tp_row0:        .skip   8                       // the first row of the job
+        .text
+        .if     SPLITTING
+        .include "split.inc"
+        .endif
 
 // ----------------------------------------------------------------------------
 // void tp_gqa_attn(uint64 layer_kv_base, uint64 pos, uint64 scale_gqa_packed,
@@ -1957,7 +2019,7 @@ tp_get_spin_us:
         .type tp_affinity_cpus, %function
 tp_affinity_cpus:
         mov     x0, #0                          // pid 0 = calling thread
-        mov     x1, #CPUSET_BYTES
+        mov     x1, #CPUMASK_BYTES
         ADDR    x2, tp_cpuset
         mov     x8, #SYS_sched_getaffinity
         svc     #0                              // -> bytes written, or -errno
@@ -2575,7 +2637,6 @@ mem_avail:
 // if there is enough, if nothing says how much there is, for less than
 // MEM_SMALL, and with g_mem_any (--no-mem-check).
 // ----------------------------------------------------------------------------
-        .equ    MEM_LEAST, 0x800000             // 8 MiB: less than any start has been seen to take
         .equ    MEM_SMALL, 0x4000000            // 64 MiB
         .type mem_enough, %function
 mem_enough:
@@ -3076,10 +3137,12 @@ d_names:
 tp_spin_limit:
         .word   A64_SPIN_LIMIT
 
-        .bss
-        .balign 128
+        .data                           // W is a function of some jobs: in front of every buffer that a file's
+        .balign 128                     // numbers are written into
 tp_ctl:
         .skip   128                     // gen, stop, n, W, x, out, M, K (one line)
+        .bss
+        .balign 128
 tp_waiters:
         .skip   128                     // u32 sleeping-or-about-to-sleep workers (own line)
 tp_join:
@@ -3103,7 +3166,7 @@ tp_prof_pub:
 tp_stacks:
         .skip   MAX_THREADS * 8         // mmap'd worker stack bases (0 = none)
 tp_cpuset:
-        .skip   CPUSET_BYTES
+        .skip   CPUMASK_BYTES
         .balign 8
 tp_cpus_ovr:
         .skip   8                       // tp_set_cpus value (0 = none)

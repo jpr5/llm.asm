@@ -24,6 +24,7 @@ bits 64
 default rel
 
 %include "constants.inc"
+%include "cr_names.inc"
 
 %ifndef FAST_Q8
 %define FAST_Q8 1
@@ -44,7 +45,7 @@ default rel
 %define CONTEND_RETRY_JOBS  16384   ; jobs after a latch before spinning is tried again
 %endif
 %define DEFAULT_MAX_THREADS MAX_THREADS ; the automatic -t: every usable CPU
-%define PL_MAX_CPUS 1024          ; the 128-byte CPU mask of tp_plan
+%define PL_MAX_CPUS 1024          ; so many of the CPUs that the pool may run on are looked at (tp_plan)
 %define CG_PATH_BYTES       4096
 %define CG_PROC_BYTES       4096
 
@@ -55,6 +56,22 @@ default rel
 %ifndef PROC_CGROUP
 %define PROC_CGROUP         "/proc/self/cgroup"
 %endif
+
+; POOL_CPUS 1: every thread may run on all of the pool's CPUs; 0: as the plan has it (tp_pin_all)
+%macro POOL_CPUS 1
+%ifndef BARE_METAL
+    push    rdi
+    push    rdx
+    push    r8
+    push    r10
+    mov     edx, %1
+    call    tp_pin_all
+    pop     r10
+    pop     r8
+    pop     rdx
+    pop     rdi
+%endif
+%endmacro
 
 extern sys_mmap_anon
 extern g_q8v1_paired
@@ -229,6 +246,13 @@ global tp_run
     mov     ecx, [rel g_wq4]
     cmp     ecx, 2
     je      %%q4
+%ifdef QWEN35
+    cmp     ecx, CR_FIRST               ; compact rows: groups of 16
+    jb      %%nc
+    mov     eax, 16
+    jmp     %%u
+%%nc:
+%endif
     cmp     ecx, 4
     jne     %%u
 %%q4:
@@ -423,6 +447,8 @@ tp_init:
     test    rax, rax
     jz      .worker_entry
     js      .spawn_fail
+    lea     rdx, [rel tp_ktid]
+    mov     [rdx + rbx * 4], eax
 
     inc     rbx
     jmp     .spawn_lp
@@ -765,6 +791,9 @@ tp_prof_report:
 ; void tp_shutdown(void)
 ; ----------------------------------------------------------------------------
 tp_shutdown:
+%if SPLIT
+    SP_CALL sp_report
+%endif
 %ifdef TP_PROF
     call    tp_prof_report
 %endif
@@ -788,6 +817,11 @@ tp_shutdown:
 ; rdi = W, rsi = x (f32), rdx = out (f32), rcx = M, r8 = K
 ; ----------------------------------------------------------------------------
 tp_matmul_q8_0:
+%if SPLIT
+    cmp     qword [rel sp_n], 0         ; several machines (split.inc)
+    jne     sp_matmul
+..@tp_matmul_whole:
+%endif
 %if FAST_Q8
     cmp     qword [rel q8b_n], 0     ; batched: activations already quantized
     jne     .quant_done
@@ -901,6 +935,7 @@ tp_matmul_q8_0:
     cmp     eax, CONTEND_RETRY_JOBS
     jb      .w_start
     mov     dword [rel tp_latched], 0
+    POOL_CPUS 0
     mov     dword [rel tp_yields], 0
     mov     [rel tp_ywin], r12d
     mov     dword [rel tp_worker_spin], SPIN_LIMIT_FAST
@@ -997,6 +1032,7 @@ tp_matmul_q8_0:
     mov     dword [rel tp_worker_spin], SPIN_LIMIT_CONTEND
     mov     dword [rel tp_wait_spin], WAIT_SPIN_CONTEND
     mov     dword [rel tp_latched], 1
+    POOL_CPUS 1
     mov     [rel tp_ywin], r12d         ; when (CONTEND_RETRY_JOBS)
 %ifdef TP_PROF
     inc     dword [rel tp_nlatch]
@@ -1059,6 +1095,7 @@ tp_matmul_q8_0:
     cmp     eax, CONTEND_RETRY_JOBS
     jb      .wait_start
     mov     dword [rel tp_latched], 0
+    POOL_CPUS 0
     mov     dword [rel tp_yields], 0
     mov     [rel tp_ywin], r12d
     mov     dword [rel tp_worker_spin], SPIN_LIMIT_FAST
@@ -1104,6 +1141,7 @@ tp_matmul_q8_0:
     mov     dword [rel tp_worker_spin], SPIN_LIMIT_CONTEND
     mov     dword [rel tp_wait_spin], WAIT_SPIN_CONTEND
     mov     dword [rel tp_latched], 1
+    POOL_CPUS 1
     mov     [rel tp_ywin], r12d
 .do_yield:
     mov     eax, SYS_sched_yield
@@ -1129,7 +1167,15 @@ tp_matmul_q8_0:
     mov     r9,  rcx                    ; r1 = M
     mov     rcx, r8                     ; K
     xor     r8d, r8d                    ; r0 = 0
+%if SPLIT
+    mov     r8, [rel tp_row0]
+    add     r9, r8
+%endif
     jmp     matmul_q8_0_range_any
+
+%if SPLIT
+%include "split.inc"
+%endif
 
 %if FAST_Q8
 ; ----------------------------------------------------------------------------
@@ -1474,6 +1520,10 @@ tp_run_rows:
     jz      .attn
     cmp     rcx, TP_JOB_FN
     je      .fn
+%if SPLIT
+    add     r8, [rel tp_row0]
+    add     r9, [rel tp_row0]
+%endif
     mov     eax, edx
     lea     r10, [rel tp_alone]
     mov     r10d, [r10 + rax * 4]
@@ -1928,12 +1978,24 @@ tp_wt_init:
     ret
 %endif
 
+%ifndef BARE_METAL
+%include "numa.inc"
+%endif
+
 ; ----------------------------------------------------------------------------
 ; Thread placement. When the pool has no more threads than the CPUs it may
-; run on, the threads are pinned to CPUs chosen round-robin over the L3 cache
+; run on, each thread is given a CPU, round-robin over the L3 cache
 ; domains, one per physical core before any second hardware thread of a core:
 ; on chips with several L3 domains (AMD CCDs) or SMT, the scheduler can
-; otherwise stack the threads on one domain or one core, and the job ranges
+; otherwise stack the threads on one domain or one core.  It isn't bound to that
+; CPU: which ones are free only the scheduler knows, and every engine on the
+; machine would choose the same ones (four with 12 threads each on 48 cores wrote
+; 34 tokens a second together, and 96 so).  A thread may run on every CPU of that
+; one's L3 domain that is a first (or a second) hardware thread as that one is.
+; The plan begins with the domain and the side that the engine was started on, for
+; the scheduler has just put it where there was little to do; and while others
+; keep the CPUs busy (tp_latched) every thread may run on all of the pool's CPUs.
+; The job ranges
 ; (TP_SET_JOB) need each thread's domain and core: ranks go domain by domain
 ; and, within a domain, core by core, so a job with fewer items than threads
 ; (attention) gets one thread per core before it doubles up on a core (in
@@ -1985,7 +2047,7 @@ tp_plan:
     cmp     eax, MAX_THREADS
     jb      .rk_id
     mov     dword [rel tp_shared], 0
-    mov     qword [rsp], 0              ; 1: as many threads as CPUs (no pinning)
+    mov     qword [rsp], 0              ; 1: as many threads as CPUs
     cmp     qword [rel tp_place_test], 0
     jne     .list
     cmp     qword [rel tp_cpus_ovr], 0
@@ -1995,6 +2057,7 @@ tp_plan:
     test    rax, rax
     jz      .out
     mov     r13, rax
+    mov     [rel pl_ncpu], eax
     cmp     r13, r12
     ja      .topo                       ; no fewer threads than CPUs: nothing to
     mov     qword [rsp], 1              ; choose, only whether they share cores
@@ -2083,14 +2146,17 @@ tp_plan:
     je      .choose
     mov     [rel tp_shared], r14d       ; every CPU: threads share cores on SMT
     cmp     r13, r12                    ; more threads than CPUs: not pinned;
-    jne     .out                        ; one per CPU: pinned as below, so the
+    jne     .out                        ; one per CPU: as below, so the
 .choose:                                ; ranks know the domains and cores
     cmp     rbp, 1
     ja      .order
     test    r14d, r14d
     jz      .out                        ; one L3 domain, no SMT: leave it to the scheduler
 .order:
-    ; pass 0: first hardware thread of each core; pass 1: the rest.
+    call    pl_home                     ; -> eax, edx: the domain and the side to begin with
+    mov     [rel pl_dom0], eax
+    mov     [rel pl_side0], edx
+    ; pass 0: one hardware thread of each core, the first unless pl_side0; pass 1: the rest.
     ; Each round takes the next free CPU of every domain in turn.
     xor     r15d, r15d                  ; placed
     xor     r14d, r14d                  ; pass
@@ -2100,8 +2166,14 @@ tp_plan:
 .dom_lp:
     cmp     r8, rbp
     jae     .round_end
+    mov     eax, [rel pl_dom0]
+    add     eax, r8d
+    cmp     eax, ebp
+    jb      .dom_i
+    sub     eax, ebp
+.dom_i:
     lea     rbx, [rel pl_dom]
-    mov     eax, [rbx + r8 * 4]
+    mov     eax, [rbx + rax * 4]
     xor     ecx, ecx
 .find:
     cmp     rcx, r13
@@ -2115,7 +2187,8 @@ tp_plan:
     test    r14d, r14d
     jnz     .take
     lea     rbx, [rel pl_prim]
-    cmp     byte [rbx + rcx], 0
+    movzx   edx, byte [rbx + rcx]
+    cmp     edx, [rel pl_side0]
     je      .find_next
 .take:
     lea     rbx, [rel pl_used]
@@ -2285,7 +2358,7 @@ tp_plan:
 ; PL_MAX_CPUS; 0 = unknown (sched_getaffinity failed)
 pl_list:
     push    rbx
-    sub     rsp, 128                    ; 128-byte CPU mask
+    sub     rsp, CPUMASK_BYTES
     lea     rbx, [rel pl_cpu]
     mov     rcx, [rel tp_place_test]
     test    rcx, rcx
@@ -2303,7 +2376,7 @@ pl_list:
     jmp     .ret
 .real:
     xor     edi, edi
-    mov     esi, 128
+    mov     esi, CPUMASK_BYTES
     mov     rdx, rsp
     mov     eax, SYS_sched_getaffinity
     syscall
@@ -2328,7 +2401,7 @@ pl_list:
 .zero:
     xor     eax, eax
 .ret:
-    add     rsp, 128
+    add     rsp, CPUMASK_BYTES
     pop     rbx
     ret
 
@@ -2337,7 +2410,10 @@ pl_list:
 ; Measured (docs/BENCHMARKS.md, "Automatic thread count"): every CPU is
 ; fastest on a 16-vCPU Graviton and Zen 4, on a Sapphire Rapids c7i.4xlarge
 ; with SMT in all but one case (Qwen3-0.6B decode with 2,000 tokens in the
-; cache, -3%), and under docker --cpus=N.
+; cache, -3%), and under docker --cpus=N. With more CPUs than MAX_THREADS on
+; fewer cores than that, one per core: 64 threads on a c8i.24xlarge (48 cores,
+; 96 CPUs) are 16 cores with two and 32 with one, and read prompts at 0.85 to
+; 0.94 of what 48 do.
 tp_auto_threads:
     mov     rax, rdi
     test    rax, rax
@@ -2346,31 +2422,227 @@ tp_auto_threads:
 .max:
     cmp     rax, DEFAULT_MAX_THREADS
     jbe     .done
+    call    tp_cores
+    dec     rax                         ; (0, unknown: above every count)
+    cmp     rax, DEFAULT_MAX_THREADS - 1
+    lea     rax, [rax + 1]
+    jb      .done
     mov     eax, DEFAULT_MAX_THREADS
 .done:
     ret
 
-; void tp_pin_self(uint64 tid): pin the calling thread to tp_place[tid] when tp_pin
+; uint64 tp_cores(void): the physical cores of the CPUs that the pool may run
+; on, or 0 where the topology is unknown or --cpus stands for it
+tp_cores:
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    xor     r14d, r14d                  ; cores
+    cmp     qword [rel tp_place_test], 0
+    jne     .list
+    cmp     qword [rel tp_cpus_ovr], 0
+    jne     .ret
+.list:
+    call    pl_list
+    mov     r13, rax                    ; CPUs
+    xor     r12d, r12d
+.lp:
+    cmp     r12, r13
+    jae     .ret
+    call    pl_corekey
+    test    rax, rax
+    js      .none
+    lea     rbx, [rel pl_core]
+    mov     [rbx + r12 * 4], eax
+    xor     ecx, ecx
+.scan:                                  ; a core that no earlier CPU is on?
+    cmp     rcx, r12
+    jae     .new
+    cmp     [rbx + rcx * 4], eax
+    je      .next
+    inc     rcx
+    jmp     .scan
+.new:
+    inc     r14
+.next:
+    inc     r12
+    jmp     .lp
+.none:
+    xor     r14d, r14d
+.ret:
+    mov     rax, r14
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
+    ret
+
+; int64 pl_corekey(r12 = index into pl_cpu): that CPU's core (package << 20 |
+; core), or negative. Clobbers rbp and what pl_readnum does.
+pl_corekey:
+    lea     rax, [rel pl_cpu]
+    mov     edi, [rax + r12 * 4]
+    lea     rsi, [rel s_pl_pkg]
+    call    pl_readnum
+    test    rax, rax
+    js      .ret
+    shl     rax, 20
+    mov     rbp, rax
+    lea     rax, [rel pl_cpu]
+    mov     edi, [rax + r12 * 4]
+    lea     rsi, [rel s_pl_core]
+    call    pl_readnum
+    test    rax, rax
+    js      .ret
+    or      rax, rbp
+.ret:
+    ret
+
+; pl_home() -> eax the index in pl_dom[0..rbp) of the L3 domain that the caller
+; runs on now, edx 1 if on the second hardware thread of a core, where every
+; core has one (both 0 where that isn't known, and under --placement-test)
+pl_home:
+    push    rax
+    cmp     qword [rel tp_place_test], 0
+    jne     .none
+    mov     rdi, rsp
+    xor     esi, esi
+    xor     edx, edx
+    mov     eax, SYS_getcpu
+    syscall
+    test    rax, rax
+    jnz     .none
+    mov     edx, [rsp]
+    mov     esi, [rel pl_ncpu]
+    lea     rdi, [rel pl_cpu]
+.cpu:
+    dec     rsi
+    js      .none
+    cmp     [rdi + rsi * 4], edx
+    jne     .cpu
+    xor     edx, edx                    ; the side
+    lea     rdi, [rel pl_prim]
+    cmp     byte [rdi + rsi], 0
+    jne     .dom
+    mov     ecx, [rel pl_ncpu]
+    xor     r8d, r8d
+.prims:
+    movzx   eax, byte [rdi + rcx - 1]
+    add     r8d, eax
+    dec     ecx
+    jnz     .prims
+    add     r8d, r8d
+    cmp     r8d, [rel pl_ncpu]
+    sete    dl
+.dom:
+    lea     rdi, [rel pl_l3]
+    mov     ecx, [rdi + rsi * 4]
+    lea     rdi, [rel pl_dom]
+    xor     eax, eax
+.dom_lp:
+    cmp     [rdi + rax * 4], ecx        ; (it is there: pl_dom has every CPU's)
+    je      .ret
+    inc     eax
+    jmp     .dom_lp
+.none:
+    xor     eax, eax
+    xor     edx, edx
+.ret:
+    pop     rcx
+    ret
+
+; void tp_pin_self(uint64 tid): the calling thread, of number tid, may run where the plan says
+; void tp_pin_tid(rdi tid, esi the kernel's number of that thread, 0: the caller,
+;                 edx 1: on all of the pool's CPUs, 2: on the plan's alone)
+; clobbers: rax, rcx, rdx, rsi, rdi, r8-r11
+; tp_pin_self puts it on the CPU of the plan first: from there the scheduler moves it only if others are there
 tp_pin_self:
+    push    rdi
+    xor     esi, esi
+    mov     edx, 2
+    call    tp_pin_tid
+    pop     rdi
+    xor     esi, esi
+    xor     edx, edx
+tp_pin_tid:
     cmp     dword [rel tp_pin], 0
     je      .ret
     cmp     qword [rel tp_place_test], 0
     jne     .ret
-    sub     rsp, 136
+    push    rbx
+    push    rsi
+    sub     rsp, CPUMASK_BYTES
     xor     eax, eax
-    mov     ecx, 16
+    mov     ecx, CPUMASK_BYTES / 8
 .clr:
     mov     [rsp + rcx * 8 - 8], rax
     loop    .clr
+    lea     r8, [rel pl_cpu]
+    lea     r9, [rel pl_l3]
+    lea     r10, [rel pl_prim]
+    mov     ecx, [rel pl_ncpu]
     lea     rax, [rel tp_place]
     mov     eax, [rax + rdi * 4]
+    mov     edi, ecx                    ; its CPU's place in the lists
+.own:
+    dec     edi
+    cmp     [r8 + rdi * 4], eax
+    jne     .own
+    mov     r11d, [r9 + rdi * 4]        ; domain
+    mov     bl, [r10 + rdi]             ; side
+    cmp     edx, 2
+    jne     .cpu
+    mov     eax, [r8 + rdi * 4]
     bts     [rsp], rax
-    xor     edi, edi
-    mov     esi, 128
+    jmp     .set
+.cpu:
+    test    edx, edx
+    jnz     .add
+    cmp     [r9 + rcx * 4 - 4], r11d
+    jne     .next
+    cmp     [r10 + rcx - 1], bl
+    jne     .next
+.add:
+    mov     eax, [r8 + rcx * 4 - 4]
+    bts     [rsp], rax
+.next:
+    dec     ecx
+    jnz     .cpu
+.set:
+    mov     edi, [rsp + CPUMASK_BYTES]
+    mov     esi, CPUMASK_BYTES
     mov     rdx, rsp
     mov     eax, SYS_sched_setaffinity
     syscall
-    add     rsp, 136
+    add     rsp, CPUMASK_BYTES
+    pop     rsi
+    pop     rbx
+.ret:
+    ret
+
+; void tp_pin_all(edx): every thread of the pool, for the main thread; edx as above
+tp_pin_all:
+    cmp     dword [rel tp_pin], 0
+    je      .ret
+    push    rbx
+    push    rbp
+    mov     ebp, edx
+    mov     rbx, [rel tp_n_threads]
+.lp:
+    dec     rbx
+    js      .done
+    lea     rax, [rel tp_ktid]
+    mov     esi, [rax + rbx * 4]        ; (0 for the main thread itself)
+    mov     rdi, rbx
+    mov     edx, ebp
+    call    tp_pin_tid
+    jmp     .lp
+.done:
+    pop     rbp
+    pop     rbx
 .ret:
     ret
 
@@ -3042,7 +3314,6 @@ mem_avail:
 ; nothing says how much there is, for less than MEM_SMALL, and with g_mem_any
 ; (--no-mem-check).
 ; ----------------------------------------------------------------------------
-%define MEM_LEAST       0x800000        ; 8 MiB: less than any start has been seen to take
 %ifndef MEM_SMALL
 %define MEM_SMALL       0x4000000       ; 64 MiB
 %endif
@@ -3405,26 +3676,28 @@ s_cg_v1b:   db "/cpu,cpuacct", 0
 s_cg_v1q:   db "/cpu.cfs_quota_us", 0
 s_cg_v1p:   db "/cpu.cfs_period_us", 0
 
-section .bss
-alignb 64
-tp_gen:         resd 1
-tp_stop:        resd 1
-tp_worker_spin: resd 1
-tp_wait_spin:   resd 1
-tp_yields:      resd 1
-tp_ywin:        resd 1                  ; job that opened the miss window, or that latched
-tp_latched:     resd 1                  ; 1: contended mode by the latch (tried again later)
-tp_dgen:        resd 1                  ; generation whose descriptor is written (TP_SET_JOB)
+; the job at hand, what the pool jumps to among it: in .data, in front of every buffer that a file's numbers are written into
+section .data align=64
+tp_gen:         dd 0
+tp_stop:        dd 0
+tp_worker_spin: dd 0
+tp_wait_spin:   dd 0
+tp_yields:      dd 0
+tp_ywin:        dd 0                    ; job that opened the miss window, or that latched
+tp_latched:     dd 0                    ; 1: contended mode by the latch (tried again later)
+tp_dgen:        dd 0                    ; generation whose descriptor is written (TP_SET_JOB)
 %ifdef TP_PROF
-tp_nlatch:      resd 1                  ; latches so far (tp_prof_report)
+tp_nlatch:      dd 0                    ; latches so far (tp_prof_report)
 %endif
-tp_n_threads:   resq 1
-tp_W:         resq 1
-tp_x:         resq 1
-tp_out:       resq 1
-tp_M:         resq 1
-tp_K:         resq 1
+tp_n_threads:   dq 0
+tp_W:         dq 0
+tp_x:         dq 0
+tp_out:       dq 0
+tp_M:         dq 0
+tp_K:         dq 0
+align 64, db 0
 
+section .bss
 %if FAST_Q8
 alignb 64
 tp_chunk_align: resq 1                  ; 0, or tp_run claims in multiples of this
@@ -3462,7 +3735,8 @@ tp_prof_rc:   resb MAX_THREADS * 64     ; per thread and kind (16 bytes): cycles
 
 alignb 8
 tp_cpus_ovr:  resq 1                    ; tp_set_cpus value (0 = none)
-tp_pin:       resd 1                    ; 1: threads pinned to tp_place (tp_plan)
+tp_pin:       resd 1                    ; 1: a plan, tp_place (tp_plan)
+tp_ktid:      resd MAX_THREADS          ; the kernel's number of each thread
 tp_sysfs_cpu: resq 1                    ; tp_set_sysfs_cpu value (0 = /sys/devices/system/cpu/cpu)
 tp_place_test: resq 1                   ; tp_place_report: fake CPU count (0 = real)
 tp_place:     resd MAX_THREADS          ; CPU of each thread id
@@ -3496,6 +3770,9 @@ tp_acc:       resq 2 * MAX_THREADS * 2  ; per kind and thread: cycles, rows
 tp_rate:      resq MAX_THREADS          ; tp_adapt scratch
 tp_acnt:      resd 2                    ; jobs counted per kind
 %endif
+pl_ncpu:      resd 1                    ; the CPUs in pl_cpu, pl_l3
+pl_dom0:      resd 1                    ; the domain that thread 0 is in, an index of pl_dom
+pl_side0:     resd 1                    ; 1: it is a core's second hardware thread
 pl_cpu:       resd PL_MAX_CPUS          ; tp_plan scratch, per allowed CPU
 pl_l3:        resd PL_MAX_CPUS
 pl_core:      resd PL_MAX_CPUS

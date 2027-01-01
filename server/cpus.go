@@ -6,6 +6,7 @@ import (
 	"os"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -15,7 +16,7 @@ const (
 	procCgroup = "/proc/self/cgroup"
 )
 
-// cpuCount returns the CPU count used for -t when THREADS is 0 (a variable so
+// cpuCount returns the CPU count used for -t when TIE_THREADS is 0 (a variable so
 // tests can replace it).
 var cpuCount = func() int {
 	return usableCPUs(os.DirFS(cgroupRoot), readProcCgroup(procCgroup), runtime.NumCPU())
@@ -41,10 +42,51 @@ func usableCPUs(root fs.FS, proc string, affinity int) int {
 // automatic -t picks (one thread per usable CPU).
 const maxThreads = 64
 
-// defaultThreads is the engines' automatic -t for u usable CPUs: one thread
-// per CPU, at least 1, at most maxThreads (the engines' MAX_THREADS).
-func defaultThreads(u int) int {
+// sysCPU is where the kernel describes the CPUs (a variable so tests can
+// replace it).
+var sysCPU fs.FS = os.DirFS("/sys/devices/system/cpu")
+
+// defaultThreads is the engines' automatic -t for u usable CPUs out of cpus
+// (the affinity mask, nil = unknown): one thread per CPU, at least 1, at most
+// maxThreads (the engines' MAX_THREADS). With more CPUs than that on fewer
+// cores, one per core: 64 threads on 48 cores of two CPUs each load 16 cores
+// twice, and the others wait for them (shared/threads.asm tp_auto_threads).
+func defaultThreads(u int, cpus []int) int {
+	if u > maxThreads {
+		if c := coreCount(sysCPU, cpus); c > 0 && c < maxThreads {
+			return c
+		}
+	}
 	return min(maxThreads, max(1, u))
+}
+
+// leaveOne is the automatic -t of an engine beside a server that has to answer it at once, thousands of times a second (split.go): one of
+// the u usable CPUs has none of its threads, which don't give theirs up while they wait. With fewer than 4 a CPU is worth more to the engine
+// (measured with 8, 4 and 2: docs/MODELS.md). The configured count, if there is one, stays.
+func leaveOne(plans []workerPlan, u, threads int) {
+	if threads != 0 || u < 4 {
+		return
+	}
+	for i := range plans {
+		plans[i].Threads = min(plans[i].Threads, u-1)
+	}
+}
+
+// coreCount is the number of physical cores that cpus are on, 0 if unknown.
+func coreCount(root fs.FS, cpus []int) int {
+	cores := map[string]bool{}
+	for _, c := range cpus {
+		key := ""
+		for _, f := range []string{"physical_package_id", "core_id"} {
+			b, err := fs.ReadFile(root, "cpu"+strconv.Itoa(c)+"/topology/"+f)
+			if err != nil {
+				return 0
+			}
+			key += strings.TrimSpace(string(b)) + ":"
+		}
+		cores[key] = true
+	}
+	return len(cores)
 }
 
 // readProcCgroup returns at most the first 4095 bytes of the file (what the

@@ -16,12 +16,19 @@ quota or mask. stdout is the same in every run.
 Thread placement (tp_plan): over fake topologies (--sysfs-cpu, with
 --placement-test printing the plan for CPUs 0..n-1) the pool's CPUs go
 round-robin over the L3 domains, first hardware threads of cores before
-siblings (as many threads as CPUs too), and nothing is pinned with one L3
+siblings (as many threads as CPUs too); there is no plan with one L3
 domain and no SMT, with more threads than CPUs, or when the topology files
-are missing; then a real run on
-a fake two-domain topology has its one thread pinned to CPU 0. With -t 0,
+are missing.  Then real runs on
+fake topologies: each thread may run on those CPUs of its L3 domain that are first
+(or second) hardware threads, beginning with where the engine was started. With -t 0,
 --placement-test also prints the automatic count over those CPUs ("auto:
-<n>"): one per CPU, 64 at most.
+<n>"): one per CPU, 64 at most, or one per core with more CPUs than 64 on
+fewer cores.
+
+Memory policy (shared/numa.inc): the model is loaded interleaved over the
+memory nodes, by itself with two nodes or more and three threads or more
+(--numa-online: a node list in place of the kernel's), and the kernel's own
+policy is set again after it (set_mempolicy calls, by strace or qemu-x86_64).
 python3 stdlib only. Exit 0 if every check passes.
 """
 
@@ -33,6 +40,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import e2e  # noqa: E402
@@ -58,11 +66,29 @@ def write(root, files):
             f.write(text)
 
 
+def affinities(cmd, want):
+    """the CPUs that each thread of a running engine may use, once they are one of want (or after 5 s)"""
+    proc, got = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL), None
+    try:
+        end = time.monotonic() + 5
+        while got not in want and proc.poll() is None and time.monotonic() < end:
+            time.sleep(0.02)
+            try:
+                got = [os.sched_getaffinity(int(t)) for t in sorted(os.listdir("/proc/%d/task" % proc.pid), key=int)]
+            except OSError:
+                pass
+    finally:
+        proc.kill()
+        proc.wait()
+    return got
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--bin", required=True)
     ap.add_argument("--model", required=True)
     ap.add_argument("--run", default="")
+    ap.add_argument("--gguf", default="", help="a small GGUF file: the memory policy refused")
     a = ap.parse_args()
     run = shlex.split(a.run)
     aff = len(os.sched_getaffinity(0))
@@ -97,7 +123,10 @@ def main():
         ("no-proc", {"a/cpu.max": "100000 100000\n"}, None, 0),
         ("big", {"cpu.max": "9900000 100000\n"}, "0::/\n", 99),
     ]
+    # the engine takes 63 bytes of --sysfs-cpu's path and leaves the threads unplanned beyond that: names from the folder itself
+    a.bin, a.model, a.gguf = (x and os.path.abspath(x) for x in (a.bin, a.model, a.gguf))
     with tempfile.TemporaryDirectory(prefix="x86_threads.") as tmp:
+        os.chdir(tmp)
         for name, files, proc_text, want in cases:
             root = os.path.join(tmp, name)
             os.makedirs(root, exist_ok=True)
@@ -156,17 +185,16 @@ def main():
                     "cpu%d/cache/index3/id" % i: "%d\n" % l3,
                     "cpu%d/topology/core_id" % i: "%d\n" % core,
                     "cpu%d/topology/physical_package_id" % i: "%d\n" % pkg})
-            return os.path.join(tmp, name, "cpu")
+            return os.path.join(name, "cpu")
 
         topos = {
             "amd16": topo("amd16", [(i // 8, 0, i) for i in range(16)]),
             "smt16": topo("smt16", [(0, 0, i % 8) for i in range(16)]),
             "flat8": topo("flat8", [(0, 0, i) for i in range(8)]),
             "dual16": topo("dual16", [(p, p, c) for p in (0, 1) for c in range(4)] * 2),
-            "two": topo("two", [(0, 0, 0), (1, 0, 1)]),
         }
         write(tmp, {"broken/cpu0/topology/core_id": "0\n"})
-        topos["broken"] = os.path.join(tmp, "broken", "cpu")
+        topos["broken"] = os.path.join("broken", "cpu")
         cases = [("amd16", 16, 8, "0,8,1,9,2,10,3,11"), ("amd16", 16, 4, "0,8,1,9"),
                  ("amd16", 16, 15, "0,8,1,9,2,10,3,11,4,12,5,13,6,14,7"), ("amd16", 16, 16, "0,8,1,9,2,10,3,11,4,12,5,13,6,14,7,15"),
                  ("amd16", 16, 1, "0"), ("smt16", 16, 8, "0,1,2,3,4,5,6,7"),
@@ -180,45 +208,72 @@ def main():
             check(p.returncode == 0 and got == "placement: " + want,
                   "placement %s %d CPUs -t %d: %r, want %r" % (name, ncpu, nthr, got, want))
         topos["big40"] = topo("big40", [(0, 0, i) for i in range(40)])
+        topos["smt96"] = topo("smt96", [(0, 0, i % 48) for i in range(96)])
+        topos["smt192"] = topo("smt192", [(0, 0, i % 96) for i in range(192)])
+        topos["flat96"] = topo("flat96", [(0, 0, i) for i in range(96)])
+        seq = lambda n: ",".join(map(str, range(n)))  # noqa: E731
         for name, ncpu, want in [("amd16", 16, "auto: 16\nplacement: 0,8,1,9,2,10,3,11,4,12,5,13,6,14,7,15"),
                                  ("smt16", 16, "auto: 16\nplacement: 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15"),
                                  ("smt16", 6, "auto: 6\nplacement: none"),
                                  ("dual16", 16, "auto: 16\nplacement: 0,4,1,5,2,6,3,7,8,12,9,13,10,14,11,15"),
                                  ("smt16", 12, "auto: 12\nplacement: 0,1,2,3,4,5,6,7,8,9,10,11"),
                                  ("flat8", 8, "auto: 8\nplacement: none"),
-                                 ("big40", 40, "auto: 40\nplacement: none")]:
+                                 ("big40", 40, "auto: 40\nplacement: none"),
+                                 ("smt96", 96, "auto: 48\nplacement: " + seq(48)),
+                                 ("smt96", 60, "auto: 60\nplacement: " + seq(60)),
+                                 ("smt192", 192, "auto: 64\nplacement: " + seq(64)),
+                                 ("flat96", 96, "auto: 64\nplacement: none")]:
             p = subprocess.run(run + [a.bin, "--sysfs-cpu", topos[name], "--placement-test", str(ncpu),
                                       "-t", "0"], capture_output=True, timeout=60)
             got = p.stderr.decode(errors="replace").strip()
             check(p.returncode == 0 and got == want,
                   "auto %s %d CPUs: %r, want %r" % (name, ncpu, got, want))
-        if not run and {0, 1} <= os.sched_getaffinity(0) and shutil.which("taskset"):
-            # a real run, CPUs 0 and 1 as two L3 domains: the one thread is pinned to CPU 0
-            proc = subprocess.Popen(["taskset", "-c", "0,1", a.bin, "-m", a.model, "-p", "Hi", "-n", "4000",
-                                     "-t", "1", "--sysfs-cpu", topos["two"]],
-                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            allowed = None
-            try:
-                for _ in range(50):
-                    try:
-                        with open("/proc/%d/status" % proc.pid) as f:
-                            m = re.search(r"Cpus_allowed_list:\s*(\S+)", f.read())
-                        if m and m.group(1) == "0":
-                            allowed = "0"
-                            break
-                        allowed = m.group(1) if m else None
-                    except OSError:
-                        break
-                    if proc.poll() is not None:
-                        break
-                    import time
-                    time.sleep(0.05)
-            finally:
-                proc.kill()
-                proc.wait()
-            check(allowed == "0", "pinning: Cpus_allowed_list %r, want '0'" % allowed)
+        if not run and len(os.sched_getaffinity(0)) >= 4 and shutil.which("taskset"):
+            # real runs on four CPUs: two L3 domains of two cores, one of two cores with two threads each
+            cpus = sorted(os.sched_getaffinity(0))[:4]
+            half = [set(cpus[:2]), set(cpus[2:])]
+            turned = lambda sets: [sets[i:] + sets[:i] for i in range(len(sets))]  # noqa: E731
+            for name, l3, core, cases in (("caches", (0, 0, 1, 1), (0, 1, 2, 3), {1: [[h] for h in half], 2: turned(half), 4: turned(half * 2)}),
+                                          ("cores", (0, 0, 0, 0), (0, 1, 0, 1), {1: [[h] for h in half], 2: [[h, h] for h in half], 4: [[h, h, g, g] for h, g in turned(half)]})):
+                for i, c in enumerate(cpus):
+                    write(os.path.join(tmp, name), {"cpu%d/cache/index3/id" % c: "%d\n" % l3[i], "cpu%d/topology/core_id" % c: "%d\n" % core[i],
+                                                    "cpu%d/topology/physical_package_id" % c: "0\n"})
+                for t, want in cases.items():
+                    got = affinities(["taskset", "-c", ",".join(map(str, cpus)), a.bin, "-m", a.model, "-p", "Hi", "-n", "4000",
+                                      "-t", str(t), "--sysfs-cpu", os.path.join(name, "cpu")], want)
+                    check(got in want, "-t %d, %s: the threads may run on %r, want one of %r" % (t, name, got, want))
         else:
-            print("x86_threads_test: pinning check skipped (needs taskset, CPUs 0 and 1, no runner)")
+            print("x86_threads_test: pinning check skipped (needs taskset, four CPUs, no runner)")
+
+        # where the model goes in memory
+        # (a program has one tracer: under scripts/ci/needed/trace.c, as in CI, strace can't trace)
+        strace = shutil.which("strace") and subprocess.run(["strace", "-f", "-e", "trace=set_mempolicy", "true"], capture_output=True).returncode == 0
+        tracer = (["strace", "-f", "-e", "trace=set_mempolicy"] if strace else
+                  ["qemu-x86_64", "-strace"] if shutil.which("qemu-x86_64") else None)
+        if run or not tracer:
+            print("x86_threads_test: memory policy checks skipped (a runner, or neither a strace that may trace nor qemu-x86_64)")
+        else:
+            for opts, t, want in ((["--numa-online", "0"], 8, False), (["--numa-online", "0-1"], 1, False),
+                                  (["--numa-online", "0-1"], 2, False), (["--numa-online", "0-1"], 3, True),
+                                  (["--numa-online", "0,2-3"], 8, True), (["--numa-online", "1"], 8, False),
+                                  (["--numa-online", ""], 8, False), (["--numa-online", "x"], 8, False),
+                                  (["--numa-online", "0-1", "--numa-interleave=0"], 8, False),
+                                  (["--numa-online", "0", "--numa-interleave=1"], 1, True)):
+                p = subprocess.run(tracer + [a.bin, "-m", a.model, "-p", "Hi", "-n", "4", "-t", str(t)] + opts,
+                                   capture_output=True, timeout=120)
+                got = [re.sub(rb"MPOL_INTERLEAVE", b"3", re.sub(rb"MPOL_DEFAULT", b"0", x)).decode()
+                       for x in re.findall(rb"set_mempolicy\((\w+)", p.stdout + p.stderr)]
+                check(p.returncode == 0 and got == (["3", "0"] if want else []),
+                      "memory policy -t %d %s: calls %r, rc %d" % (t, opts, got, p.returncode))
+            if tracer[0] == "strace" and a.gguf:   # refused, as with Docker's default rights: the loader goes from node to node
+                p = subprocess.run(["strace", "-f", "-e", "trace=set_mempolicy,sched_setaffinity", "-e",
+                                    "inject=set_mempolicy:error=EPERM", a.bin, "-m", a.gguf, "-p", "Hi", "-n", "32",
+                                    "-t", "3", "--numa-online", "0-1"], capture_output=True, timeout=120)
+                plain = subprocess.run([a.bin, "-m", a.gguf, "-p", "Hi", "-n", "32", "-t", "3"], capture_output=True, timeout=60)
+                calls = re.findall(rb"(set_mempolicy|sched_setaffinity)\(", p.stderr)
+                check(p.returncode == 0 and p.stdout == plain.stdout and calls[:3] ==
+                      [b"set_mempolicy", b"sched_setaffinity", b"sched_setaffinity"],
+                      "memory policy refused: rc %d, calls %r" % (p.returncode, calls[:6]))
 
         # usage text names the default
         p = subprocess.run(run + [a.bin], capture_output=True, timeout=60)

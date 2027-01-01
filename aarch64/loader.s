@@ -45,11 +45,17 @@
         .arch   armv8.2-a+dotprod
         .include "constants.inc"
 
+        .equ    LD_RPS, 8                       // kinds of repack functions in one load, at most
+
         .text
         .global model_load
-        .global ld_linux_load
+        .global ld_linux_load, ld_rp_keep
         .global g_ld
+        .if     SPLITTING
+        .global g_ld_part
+        .endif
         // for gguf.s
+        .global ld_parts
         .global ld_read, ld_alloc, ld_free, ld_add_item, ld_add_citem, ld_scratch, ld_mats, ld_msg, ld_desc
 
 .macro  ADDR reg, sym
@@ -78,8 +84,11 @@
         .equ    L_SROW, 104
         .equ    L_CNT, 112
         .equ    L_CONV, 120                     // function that turns file rows into engine rows
+        .equ    L_OWN, 128                      // the rows this machine reads of each product: first, end,
+        .equ    L_PM, 144                       // and the rows of one (ld_own)
+        .equ    L_LOOK, 160                     // where a piece lies in the file, its bytes
 model_load:
-        stp     x29, x30, [sp, #-128]!
+        stp     x29, x30, [sp, #-176]!
         mov     x29, sp
         stp     x19, x20, [sp, #16]
         stp     x21, x22, [sp, #32]
@@ -470,6 +479,7 @@ model_load:
         ldr     x22, [x21, #LD_SIZE]
         ldr     x9, [x21, #LD_GGUF]
         cbz     x9, 1f
+        bl      gg_q6_room
         bl      gg_plan                         // layer table, matrices, items of a GGUF file
         cbnz    x0, .Lml_err_shape
         b       .Lml_planned
@@ -713,6 +723,15 @@ model_load:
         msub    x12, x17, x0, x12
 5:
         str     x15, [x9, #ME_DST]
+        mov     x0, x9                          // (another machine's rows take no memory: --split)
+        bl      ld_own
+        sub     x1, x1, x0
+        sub     x1, x2, x1                      // rows of a product left out
+        ldr     x3, [x9, #ME_DBYTES]
+        udiv    x3, x3, x2
+        ldr     x0, [x21, #LD_SKIP]
+        madd    x0, x1, x3, x0
+        str     x0, [x21, #LD_SKIP]
         ldr     x0, [x9, #ME_DBYTES]
         add     x0, x0, #63
         and     x0, x0, #~63
@@ -827,6 +846,8 @@ model_load:
         ldr     x9, [x9]
         cbz     x9, .Lml_enough
         add     x0, x27, x25
+        ldr     x1, [x21, #LD_SKIP]
+        sub     x0, x0, x1
         blr     x9
 .Lml_enough:
         mov     x0, x27
@@ -857,6 +878,11 @@ model_load:
         b.hi    .Lml_err_wide
         bl      ld_read
         cbnz    x0, .Lml_err_read
+        ldr     x2, [x21, #LD_SCR]
+        ldr     x0, [x25, #IT_OFF]
+        ldr     x1, [x25, #IT_SRC]
+        bl      gg_look                         // (such items are a GGUF file's alone)
+        cbnz    x0, .Lml_err_shape
         ldp     x2, x9, [x25, #IT_POS]
         add     x2, x2, x27
         str     x2, [x9]
@@ -876,7 +902,8 @@ model_load:
         cbz     x0, 81f
         ldr     x9, [x25, #IT_SLOT]
         str     x0, [x9]
-        b       82f
+        mov     x2, x0
+        b       83f
 81:
         ldp     x0, x1, [x25, #IT_OFF]
         ldp     x2, x9, [x25, #IT_POS]
@@ -884,6 +911,27 @@ model_load:
         str     x2, [x9]
         bl      ld_read
         cbnz    x0, .Lml_err_read
+        ldr     x2, [x25, #IT_POS]
+        add     x2, x2, x27
+83:
+        ldr     x9, [x21, #LD_GGUF]             // no infinity, no NaN in what comes from a GGUF file
+        cbnz    x9, 84f
+        ADDR    x9, ld_items                    // nor in an .asmbin's vectors: all items but the tokenizer's four tables
+        add     x9, x9, #(4 * IT_SIZE)
+        cmp     x25, x9
+        b.lo    82f
+        mov     x0, x2
+        ldr     x1, [x25, #(IT_OFF + 8)]
+        lsr     x1, x1, #2
+        mov     x2, #1
+        mov     w3, #0                          // F32
+        bl      gg_look_tensor
+        cbnz    x0, .Lml_err_finite
+        b       82f
+84:
+        ldp     x0, x1, [x25, #IT_OFF]
+        bl      gg_look
+        cbnz    x0, .Lml_err_shape
 82:
         add     x25, x25, #IT_SIZE
         sub     x26, x26, #1
@@ -905,6 +953,9 @@ model_load:
         mov     w10, w1
         subs    x9, x9, #1
         b.pl    10b
+        ldr     w1, [x21, #LD_TOKLEN]           // and end where they did when the bytes were given their place
+        cmp     w1, w10
+        b.ne    .Lml_err_tok
         // token ids stored in the tables: every byte's token and every
         // merged token below vocab_size (they index the embedding and the
         // offsets), and one empty merge slot at least, or a probe for an
@@ -968,6 +1019,23 @@ model_load:
         mov     x2, x27
         bl      ld_read
         cbnz    x0, .Lml_err_read
+        ldr     x9, [x21, #LD_GGUF]
+        cbnz    x9, 141f
+        mov     x0, x27                         // an .asmbin's rows (behind an embedding there are some of what follows it)
+        ldr     x1, [x25, #ME_M]
+        ldr     x9, [x25, #ME_XROWS]
+        sub     x1, x1, x9
+        ldr     x2, [x25, #ME_K]
+        ldr     w3, [x25, #ME_TYPE]
+        ldr     w4, [x19, #CTX_SCALE_SHIFT]
+        bl      ab_rows
+        cbnz    x0, .Lml_err_finite
+        b       18f
+141:
+        ldp     x0, x1, [x25, #ME_OFF]
+        mov     x2, x27
+        bl      gg_look
+        cbnz    x0, .Lml_err_shape
         b       18f
 15:
         bl      ld_scratch
@@ -985,6 +1053,7 @@ model_load:
         cmp     x12, x28
         csel    x12, x12, x28, hi
         udiv    x20, x20, x12
+        cbz     x20, .Lml_err_wide              // (not one row in the buffer: nothing would move on)
         ldr     x12, [x25, #ME_TYPE]            // rows in groups of 16 (types 8-11): whole ones
         cmp     x12, #8
         b.lo    152f
@@ -1011,6 +1080,10 @@ model_load:
         mov     x1, x10
         bl      ld_zero
 161:
+        mov     x0, x25
+        bl      ld_own
+        stp     x0, x1, [sp, #L_OWN]
+        str     x2, [sp, #L_PM]
         mov     x24, #0
         str     xzr, [sp, #L_SEG]
 16:
@@ -1026,6 +1099,18 @@ model_load:
         ldr     x14, [sp, #L_SROW]
         subs    x15, x13, x14
         b.eq    173f
+        ldp     x9, x10, [sp, #L_OWN]           // --split: in each product, up to this machine's rows
+        ldr     x11, [sp, #L_PM]                // and from their end on, nothing is read or written
+        udiv    x16, x24, x11
+        msub    x16, x16, x11, x24              // the row in its product
+        subs    x17, x9, x16
+        b.hi    165f
+        sub     x17, x11, x16
+        cmp     x16, x10
+        b.hs    165f
+        sub     x17, x10, x16
+        cmp     x15, x17
+        csel    x15, x15, x17, lo
         cmp     x15, x20
         csel    x15, x15, x20, lo
         ldr     x16, [x25, #ME_GMASK]           // a run of blocks of ME_GRP rows, one every
@@ -1057,8 +1142,33 @@ model_load:
         madd    x0, x14, x9, x12
         mul     x1, x15, x9
         ldr     x2, [x21, #LD_SCR]
+        stp     x0, x1, [sp, #L_LOOK]
         bl      ld_read
         cbnz    x0, .Lml_err_read
+        ldr     x9, [x21, #LD_GGUF]
+        cbnz    x9, 166f
+        ldr     x1, [x25, #ME_M]                // an .asmbin's rows, as above
+        ldr     x9, [x25, #ME_XROWS]
+        sub     x1, x1, x9
+        ldr     x9, [sp, #L_SROW]               // (one run: its row is the matrix's)
+        subs    x1, x1, x9
+        b.ls    167f
+        ldr     x9, [sp, #L_CNT]
+        cmp     x1, x9
+        csel    x1, x1, x9, lo
+        ldr     x0, [x21, #LD_SCR]
+        ldr     x2, [x25, #ME_K]
+        ldr     w3, [x25, #ME_TYPE]
+        ldr     w4, [x19, #CTX_SCALE_SHIFT]
+        bl      ab_rows
+        cbnz    x0, .Lml_err_finite
+        b       167f
+166:
+        ldp     x0, x1, [sp, #L_LOOK]
+        ldr     x2, [x21, #LD_SCR]
+        bl      gg_look
+        cbnz    x0, .Lml_err_shape
+167:
         ldr     x0, [x21, #LD_SCR]
         ldr     x9, [sp, #L_SEG]
         add     x9, x25, x9, lsl #5
@@ -1092,7 +1202,17 @@ model_load:
         mov     x4, x27
         mov     x5, #0
         ldr     x9, [x25, #ME_RP]
+        sub     x9, x9, #1
+        cmp     x9, #LD_RPS
+        b.hs    .Lml_err_range
+        ADDR    x10, ld_rps
+        ldr     x9, [x10, x9, lsl #3]
         blr     x9
+        b       174f
+165:
+        cmp     x15, x17
+        csel    x15, x15, x17, lo
+        str     x15, [sp, #L_CNT]
 174:
         ldr     x9, [sp, #L_CNT]
         add     x24, x24, x9
@@ -1163,6 +1283,9 @@ model_load:
         b       .Lml_err_shape
 .Lml_err_range:
         ADDR    x0, me_range
+        b       .Lml_err_shape
+.Lml_err_finite:
+        ADDR    x0, me_finite
 .Lml_err_shape:
         adrp    x9, g_model_err
         str     x0, [x9, :lo12:g_model_err]
@@ -1178,9 +1301,61 @@ model_load:
         ldp     x23, x24, [sp, #48]
         ldp     x25, x26, [sp, #64]
         ldp     x27, x28, [sp, #80]
-        ldp     x29, x30, [sp], #128
+        ldp     x29, x30, [sp], #176
         ret
         .size model_load, . - model_load
+
+// ld_own(x0 = an entry of ld_mats) -> x2 = the rows of one product of it (all; or an expert's, ME_PM),
+// x0, x1 = the rows [x0, x1) of each product that this machine reads: all of
+// them where the model isn't split (g_ld_part), of a product too small to split, of an .asmbin file
+// and of the embedding, whose rows are looked up. Else those that sp_matmul gives it; of a matrix that is only some rows
+// of a product (ME_OF) those of its own, maybe none. Leaf: x3, x4
+        .type ld_own, %function
+ld_own:
+        mov     x4, x0
+        ldr     x1, [x4, #ME_M]
+        ldr     x2, [x4, #ME_PM]
+        cmp     x2, #0
+        csel    x2, x1, x2, eq
+        mov     x1, x2
+        mov     x0, #0
+        .if     SPLITTING
+        ADDR    x3, g_ld_part
+        ldr     x3, [x3, #8]
+        cbz     x3, 9f
+        ADDR    x3, g_ld
+        ldr     x3, [x3, #LD_GGUF]
+        cbz     x3, 9f
+        stp     x5, x6, [sp, #-16]!
+        ldr     x5, [x4, #ME_OF]                // the product's rows, and its first one here
+        lsr     x6, x5, #32
+        ands    x5, x5, #0xFFFFFFFF
+        csel    x5, x2, x5, eq
+        cmp     x5, #SP_MIN
+        b.lo    8f
+        ldr     x4, [x4, #ME_SLOT]
+        ADDR    x3, g_ctx + CTX_EMB_PTR
+        cmp     x4, x3
+        b.eq    8f
+        ADDR    x1, g_ld_part
+        ldp     x0, x1, [x1]
+        add     x4, x0, #1
+        SP_FIRST x0, x5, x1, x3
+        SP_FIRST x4, x5, x1, x3
+        subs    x0, x0, x6
+        csel    x0, x0, xzr, hs
+        subs    x1, x4, x6
+        csel    x1, x1, xzr, hs
+        cmp     x0, x2
+        csel    x0, x0, x2, lo
+        cmp     x1, x2
+        csel    x1, x1, x2, lo
+8:
+        ldp     x5, x6, [sp], #16
+9:
+        .endif
+        ret
+        .size ld_own, . - ld_own
 
 // ----------------------------------------------------------------------------
 // ld_add_mat(x0 file offset, x1 M, x2 K, w3 Q4C_* group bit or 0 for the
@@ -1208,6 +1383,7 @@ ld_add_mat:
         csel    w10, w10, wzr, ne
 1:
         str     xzr, [x19, #ME_XROWS]
+        stp     xzr, xzr, [x19, #ME_PM]         // (and ME_OF)
         stp     x0, xzr, [x19, #ME_OFF]
         stp     x1, x2, [x19, #ME_M]
         stp     x10, x4, [x19, #ME_TYPE]
@@ -1252,6 +1428,7 @@ ld_add_mat:
         ldr     x1, [x19, #ME_BYTES]
         mov     x2, #0
 2:
+        bl      ld_rp_keep
         stp     x1, x0, [x19, #ME_DBYTES]
         str     x2, [x19, #ME_THP]
         ldp     x9, x10, [x19, #ME_BYTES]
@@ -1269,6 +1446,26 @@ ld_add_mat:
         ldp     x29, x30, [sp], #32
         ret
         .size ld_add_mat, . - ld_add_mat
+
+// ld_rp_keep(x0 = a repack function, or 0) -> x0 = its number in ld_rps, 1 .. LD_RPS, or 0: the list of matrices lies
+// among the buffers, so it has a number, and what is called is in .data. Leaf; clobbers x9-x11
+        .type ld_rp_keep, %function
+ld_rp_keep:
+        cbz     x0, 3f
+        ADDR    x9, ld_rps
+        mov     x10, #0
+1:      ldr     x11, [x9, x10, lsl #3]
+        cbz     x11, 2f
+        cmp     x11, x0
+        b.eq    2f
+        add     x10, x10, #1
+        cmp     x10, #LD_RPS
+        b.lo    1b
+        brk     #0                              // (there are fewer kinds of rows)
+2:      str     x0, [x9, x10, lsl #3]
+        add     x0, x10, #1
+3:      ret
+        .size ld_rp_keep, . - ld_rp_keep
 
 // ----------------------------------------------------------------------------
 // ld_sort_mats(): ld_mats by file offset (insertion sort; a v1 / v2 file is
@@ -1494,12 +1691,53 @@ ld_layout_key:
         bl      q8_layout_id
         ADDR    x9, g_gg_q6
         ldr     x9, [x9]
-        cmp     x9, #0
-        cset    x9, ne
+        cmp     x9, #1                          // (2: --fast)
+        cset    x9, eq
         orr     x0, x0, x9, lsl #32
         ldp     x29, x30, [sp], #16
         ret
         .size ld_layout_key, . - ld_layout_key
+
+// gg_q6_room(): --fast (g_gg_q6 2) keeps the file's Q6_K rows for generating besides the 8-bit
+// ones for prompts where this process may have half as much again as the weights take with both
+// (gg_q6_bytes; 6 GiB more at most: contexts don't grow with the weights), and 256 MiB for what every start needs beside them. Not where nobody says what
+// there is (bare metal). Else g_gg_q6 = 0
+        .type gg_q6_room, %function
+gg_q6_room:
+        ADDR    x9, g_gg_q6
+        ldr     x10, [x9]
+        cmp     x10, #2
+        b.ne    1f
+        stp     x29, x30, [sp, #-32]!
+        mov     x29, sp
+        mov     x0, #0
+        ADDR    x9, ld_room                     // Linux: how much there is (mem_avail, threads.s)
+        ldr     x9, [x9]
+        cbz     x9, 2f
+        blr     x9
+2:      ADDR    x9, g_mem_share                 // (so many engines have it together)
+        ldr     x9, [x9]
+        cmp     x9, #1
+        csinc   x9, x9, xzr, hs
+        udiv    x0, x0, x9
+        str     x0, [sp, #16]
+        bl      gg_q6_bytes
+        ldr     x9, [sp, #16]
+        lsr     x10, x0, #1
+        mov     x11, #0x180000000
+        cmp     x10, x11
+        csel    x10, x10, x11, lo
+        add     x0, x0, x10
+        mov     x10, #0x10000000
+        add     x0, x0, x10
+        cmp     x9, x0
+        mov     x10, #2
+        csel    x10, x10, xzr, hs
+        ADDR    x9, g_gg_q6
+        str     x10, [x9]
+        ldp     x29, x30, [sp], #32
+1:      ret
+        .size gg_q6_room, . - gg_q6_room
 
 // ld_free_scratch(): give the scratch buffer back
         .type ld_free_scratch, %function
@@ -1561,6 +1799,8 @@ ld_zero:
 // ============================================================================
         .equ    LDL_MADVISE,        233         // include/uapi/asm-generic/unistd.h
         .equ    LDL_MADV_HUGEPAGE,  14          // include/uapi/asm-generic/mman-common.h
+        .equ    LDL_MADV_NOHUGEPAGE, 15
+        .equ    LDL_MAP_NORESERVE,  0x4000      // include/uapi/asm-generic/mman.h
 
 // ----------------------------------------------------------------------------
 // int64 ld_linux_load(x0 fd, x1 file size): model_load with pread and mmap.
@@ -1578,8 +1818,13 @@ ld_linux_load:
         ADDR    x9, ld_enough
         ADDR    x10, start_enough
         str     x10, [x9]
+        ADDR    x9, ld_room
+        ADDR    x10, mem_avail
+        str     x10, [x9]
         mov     x0, #1
         bl      q8_load_policy
+        ADDR    x9, numa_nodes
+        stp     x0, x1, [x9]                    // and numa_refused
         ADDR    x0, ld_linux_ops
         mov     x1, x19
         ADDR    x2, ld_linux_map
@@ -1587,24 +1832,53 @@ ld_linux_load:
         mov     x19, x0
         mov     x0, #0
         bl      q8_load_policy
+        ADDR    x9, numa_nodes
+        stp     xzr, xzr, [x9]
         mov     x0, x19
         ldp     x19, x20, [sp, #16]
         ldp     x29, x30, [sp], #32
         ret
         .size ld_linux_load, . - ld_linux_load
 
-// read(x0 offset, x1 length, x2 dst): pread until all of it is there
+        .include "spread.inc"
+
+        .include "load_ahead.inc"
+
+// read(x0 offset, x1 length, x2 dst): pread until all of it is there, LD_PIECE at a time; what lies on the disk is asked for ahead (load_ahead.inc)
 ld_linux_read:
+        stp     x29, x30, [sp, #-32]!
+        mov     x29, sp
+        str     x0, [sp, #16]
+        ADDR    x12, ld_linux_fd
+        ldr     x12, [x12]
+        ADDR    x9, ld_parts                    // a model in several files (parts.inc): which one, and where
+        ldr     x9, [x9]
+        cbz     x9, 0f
+        blr     x9
+        cmn     x0, #2
+        b.eq    2f                              // (its bytes are made, not read)
+        tbnz    x0, #63, 3f
+        mov     x12, x0
+        mov     x0, x3
+0:
         mov     x9, x0                          // offset
         mov     x10, x1                         // left
         mov     x11, x2
-        ADDR    x12, ld_linux_fd
-        ldr     x12, [x12]
+        ldr     x15, [sp, #16]                  // the offset in the model
 1:
         cbz     x10, 2f
+        mov     x14, #LD_PIECE
+        cmp     x10, x14
+        csel    x14, x10, x14, lo
+        mov     x0, x12
+        mov     x1, x9
+        mov     x2, x14
+        mov     x3, x15
+        bl      ld_ahead
+        mrs     x13, cntvct_el0
         mov     x0, x12
         mov     x1, x11
-        mov     x2, x10
+        mov     x2, x14
         mov     x3, x9
         mov     x8, #SYS_pread64
         svc     #0
@@ -1612,13 +1886,20 @@ ld_linux_read:
         b.le    3f                              // error, or the file ends early
         add     x9, x9, x0
         add     x11, x11, x0
+        add     x15, x15, x0
         sub     x10, x10, x0
+        mov     x1, x0
+        mrs     x0, cntvct_el0
+        sub     x0, x0, x13
+        bl      ld_took
         b       1b
 2:
         mov     x0, #0
-        ret
+        b       4f
 3:
         mov     x0, #-1
+4:
+        ldp     x29, x30, [sp], #32
         ret
 
 // alloc(x0 bytes, x1 flags) -> block or 0
@@ -1628,14 +1909,46 @@ ld_linux_alloc:
         stp     x19, x20, [sp, #16]
         mov     x19, x0
         mov     x20, x1
-        bl      sys_mmap_anon
+        .if     SPLITTING
+        ADDR    x9, g_ld_part
+        ldr     x9, [x9, #8]
+        cbnz    x9, 5f
+        .endif
+        bl      numa_map
         tbnz    x0, #63, 8f
-        tbz     x20, #0, 9f                     // LD_ALLOC_HUGE
+        mov     x10, x20
         mov     x20, x0
         mov     x1, x19
+        b       6f
+        .if     SPLITTING
+5:                                              // --split: addresses for the whole model, more than this
+        mov     x1, x0                          // machine's memory maybe, and pages for its own rows alone.
+        mov     x0, #0                          // The kernel refuses that unless it's told not to count it.
+        mov     x2, #PROT_RW                    // No huge pages, one at the edge of these rows would fill
+        mov     x3, #(MAP_PRIV_ANON | LDL_MAP_NORESERVE) // with others' places, and none touched for its
+        mov     x4, #-1                         // node's sake
+        mov     x5, #0
+        mov     x8, #SYS_mmap
+        svc     #0
+        cmn     x0, #4096
+        b.hi    8f
+        mov     x20, x0
+        mov     x1, x19
+        mov     x2, #LDL_MADV_NOHUGEPAGE
+        mov     x8, #LDL_MADVISE
+        svc     #0
+        mov     x0, x20
+        b       9f
+        .endif
+6:
+        tbz     x10, #0, 7f                     // LD_ALLOC_HUGE
         mov     x2, #LDL_MADV_HUGEPAGE
         mov     x8, #LDL_MADVISE
         svc     #0                              // advisory: result ignored
+7:
+        mov     x0, x20
+        mov     x1, x19
+        bl      numa_spread
         mov     x0, x20
         b       9f
 8:
@@ -1651,14 +1964,25 @@ ld_linux_free:
 // map(x0 offset, x1 length) -> address of those file bytes, or 0. The mapping
 // starts on a 64 KiB boundary of the file (a multiple of every page size).
 ld_linux_map:
+        ADDR    x4, ld_linux_fd
+        ldr     x4, [x4]
+        ADDR    x9, ld_parts
+        ldr     x9, [x9]
+        cbz     x9, 0f
+        mov     x16, x30
+        mov     x2, #0
+        blr     x9
+        mov     x30, x16
+        tbnz    x0, #63, 1f
+        mov     x4, x0
+        mov     x0, x3
+0:
         and     x9, x0, #0xFFFF                 // bytes before the offset
         sub     x5, x0, x9                      // file offset of the mapping
         add     x1, x1, x9                      // length
         mov     x0, #0
         mov     x2, #PROT_READ
         mov     x3, #MAP_PRIVATE
-        ADDR    x4, ld_linux_fd
-        ldr     x4, [x4]
         mov     x8, #SYS_mmap
         svc     #0
         cmn     x0, #4096
@@ -1678,13 +2002,25 @@ ld_e_read:      .asciz "error: cannot read the model file\n"
 ld_linux_ops:
         .quad   ld_linux_read, ld_linux_alloc, ld_linux_free
 
-        .bss
+        // what the load jumps to: in .data, in front of every buffer that a file's numbers are written into
+        .data
         .balign 64
 g_ld:
         .skip   LD_END
-ld_linux_fd:
+ld_parts:                                       // files_at (parts.inc), or 0: one file
         .skip   8
 ld_enough:                                      // what looks whether the memory holds the model, or 0
+        .skip   8
+ld_room:                                        // what says how much memory is left, or 0: nobody knows
+        .skip   8
+ld_rps: .skip   LD_RPS * 8                      // the repack functions of this load (ld_rp_keep)
+        .bss
+        .balign 64
+        .if     SPLITTING
+g_ld_part:                                      // --split: this machine, machines (0: the whole model); main.s
+        .skip   16
+        .endif
+ld_linux_fd:
         .skip   8
         .balign 64
         .global ld_layer_tab

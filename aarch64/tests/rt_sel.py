@@ -426,17 +426,20 @@ def cmd_numa(a):
                 check(f"{' '.join(k)} {desc_extra}: set_mempolicy modes {[x.decode() for x in pol]} == "
                       f"{[x.decode() for x in exp]}, rc {p.returncode}", p.returncode == 0 and pol == exp)
         # huge pages for an interleaved kernel's weights, not with the NUMA
-        # placement on (2 MiB pages would put each 2 MiB on one node)
+        # placement on (2 MiB pages would put each 2 MiB on one node). A model
+        # with a block of weights that spread.inc would take (above 12 MB)
+        big = os.path.join(os.path.dirname(model), "synth-s4-v2.asmbin")
         for extra, want in ((["--kernel", "il16sdot", "--numa-online", "0"], True),
                             (["--kernel", "il16sdot", "--numa-online", "0-1"], False),
                             (["--kernel", "il16sdot", "--numa-online", "0", "--numa-interleave=1"], False),
                             (["--kernel", "il16sdot", "--numa-online", "0-1", "--numa-interleave=0"], True),
                             (["--kernel", "r1none", "--numa-online", "0"], False)):
-            cmd = runner[:1] + ["-strace"] + runner[1:] + [os.path.abspath(a.rt), "-m", model, "-p", "a",
+            cmd = runner[:1] + ["-strace"] + runner[1:] + [os.path.abspath(a.rt), "-m", big, "-p", "a",
                                                            "-n", "1", "-t", "4"] + extra
             p = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-            got = b"MADV_HUGEPAGE" in p.stdout + p.stderr
-            check(f"-t 4 {' '.join(extra)}: weights with MADV_HUGEPAGE {got} == {want}, rc {p.returncode}",
+            err = p.stdout + p.stderr   # (MADV_NOHUGEPAGE: spread.inc, where the policy was refused, and nowhere else)
+            got = b"MADV_HUGEPAGE" in err and b"MADV_NOHUGEPAGE" not in err
+            check(f"-t 4 {' '.join(extra)}: weights with huge pages {got} == {want}, rc {p.returncode}",
                   p.returncode == 0 and got == want)
     else:
         print("SKIP  the placement rule: it is read from qemu's trace of the system calls. nightly.yml runs this under qemu")

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -154,8 +155,9 @@ func TestCgroupWalkDir(t *testing.T) {
 }
 
 func TestEngineArgvThreads(t *testing.T) {
-	old := cpuCount
-	defer func() { cpuCount = old }()
+	old, oldSys := cpuCount, sysCPU
+	defer func() { cpuCount, sysCPU = old, oldSys }()
+	sysCPU = fstest.MapFS{} // the counts below aren't this machine's CPUs, so neither are its cores
 	c := Config{EnginePath: "/asm-llm", ModelPath: "/m", CtxLen: 2048}
 	for _, n := range []struct {
 		cpus int
@@ -169,10 +171,53 @@ func TestEngineArgvThreads(t *testing.T) {
 	cpuCount = func() int { return 3 }
 	c.Threads = 16
 	if a := strings.Join(engineArgv(c), " "); !strings.Contains(a, " -t 16 --worker") {
-		t.Errorf("THREADS=16: argv %q", a)
+		t.Errorf("TIE_THREADS=16: argv %q", a)
 	}
 	// the default path really consults the quota files of this host
 	if got := old(); got < 1 || got > max(runtime.NumCPU(), 1) {
 		t.Errorf("cpuCount() = %d, NumCPU %d", got, runtime.NumCPU())
+	}
+}
+
+// A split model's engine leaves one CPU to the server beside it; a count that somebody has set stays.
+func TestLeaveOne(t *testing.T) {
+	for _, c := range []struct{ plan, usable, set, want int }{{8, 8, 0, 7}, {4, 4, 0, 3}, {3, 3, 0, 3}, {2, 2, 0, 2}, {1, 1, 0, 1}, {1, 0, 0, 1}, {64, 64, 0, 63},
+		{64, 65, 0, 64}, {48, 96, 0, 48}, {8, 8, 8, 8}, {16, 8, 16, 16}} {
+		plans := []workerPlan{{Threads: c.plan}}
+		if leaveOne(plans, c.usable, c.set); plans[0].Threads != c.want {
+			t.Errorf("%+v: %d threads", c, plans[0].Threads)
+		}
+	}
+}
+
+// One thread per CPU up to 64; past that one per core, where there are fewer
+// cores than 64 (the counts of aarch64/tests/x86_threads_test.py).
+func TestDefaultThreads(t *testing.T) {
+	old := sysCPU
+	defer func() { sysCPU = old }()
+	topo := func(n, cores, pkgs int) []int {
+		m, cpus := fstest.MapFS{}, []int{}
+		for i := range n {
+			c := i % cores
+			m[fmt.Sprintf("cpu%d/topology/core_id", i)] = &fstest.MapFile{Data: []byte(fmt.Sprintf("%d\n", c/pkgs))}
+			m[fmt.Sprintf("cpu%d/topology/physical_package_id", i)] = &fstest.MapFile{Data: []byte(fmt.Sprintf("%d\n", c%pkgs))}
+			cpus = append(cpus, i)
+		}
+		sysCPU = m
+		return cpus
+	}
+	for _, c := range []struct{ cpus, cores, pkgs, usable, want int }{
+		{16, 8, 1, 16, 16}, {64, 32, 1, 64, 64}, {96, 48, 1, 96, 48}, {96, 48, 2, 96, 48}, {96, 48, 1, 60, 60},
+		{192, 96, 1, 192, 64}, {96, 96, 1, 96, 64}, {8, 8, 1, 0, 1}} {
+		if got := defaultThreads(c.usable, topo(c.cpus, c.cores, c.pkgs)); got != c.want {
+			t.Errorf("%+v: %d threads", c, got)
+		}
+	}
+	sysCPU = fstest.MapFS{}
+	if got := defaultThreads(96, []int{0, 1}); got != 64 {
+		t.Errorf("topology unknown: %d threads, want 64", got)
+	}
+	if got := defaultThreads(96, nil); got != 64 {
+		t.Errorf("mask unknown: %d threads, want 64", got)
 	}
 }

@@ -65,10 +65,10 @@ recipes:
     title: Your own server
     status: untested
     text: >-
-      On the machine you built on, start the server on both files; `API_KEY` turns on the bearer token.
+      On the machine you built on, start the server on both files; `TIE_API_KEY` turns on the bearer token.
     code: |-
       TOKEN=$(openssl rand -hex 24)
-      API_KEY=$TOKEN build/server/server -listen 127.0.0.1:8080 -engine build/a64/asm-llm \
+      TIE_API_KEY=$TOKEN build/server/server -listen 127.0.0.1:8080 -engine build/a64/asm-llm \
         -model models/qwen4-35b-a3b.gguf -ple models/qwen4-table.gguf -ctx 8192
     gotchas:
       - "Without `-ple` the server stops and says which file is missing."
@@ -81,7 +81,7 @@ gpu_large:
     cards: "an A10G, L4 or L40S"
     exact: "Add `-e TIE_EXACT=1` for exact mode: the answers are then the CPU engine's, byte for byte, and can come with [a receipt](/developers/#receipts)."
     notes:
-      - "By itself it takes as long a context as fits on the card, up to 32,768 tokens, which an L40S holds. `-e CTX_LEN=32768` asks for as much on an A10G or L4."
+      - "By itself it takes as long a context as fits on the card, up to 32,768 tokens, which an L40S holds. `-e TIE_CTX_LEN=32768` asks for as much on an A10G or L4."
     machine: g6.xlarge
     proof_cards: "an NVIDIA A10G, L4 or L40S (`g5.xlarge`, `g6.xlarge` or `g6e.xlarge`)"
 endpoints:
@@ -102,7 +102,7 @@ licence:
   - "Qwen4-35B-A3B is Apache-2.0, and so are Unsloth's converted files."
   - TIE itself is MIT.
 limits:
-  - "On an NVIDIA GPU the context goes up to 32,768 tokens, prompt and answer together. An L40S takes that many by itself, in both modes. An A10G takes 28,672 in fast mode and 14,848 in exact mode, an L4 27,648 and 14,336. `CTX_LEN` can ask for more there, as far as the card's free memory holds it. An answer ends when the context is full."
+  - "On an NVIDIA GPU the context goes up to 32,768 tokens, prompt and answer together. An L40S takes that many by itself, in both modes. An A10G takes 28,672 in fast mode and 14,848 in exact mode, an L4 27,648 and 14,336. `TIE_CTX_LEN` can ask for more there, as far as the card's free memory holds it. An answer ends when the context is full."
   - One request at a time.
   - "No ready-made image for a CPU."
   - "Text only: no images or video. Thinking has not been tested."

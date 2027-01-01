@@ -3,8 +3,8 @@
 `POST /v1/chat/completions` takes OpenAI's `response_format`. With a JSON
 Schema the reply is a JSON value of that schema; with `json_object` it is a
 JSON object.  To let the model call your functions, see [TOOLS.md](TOOLS.md).  The Go front end and the bare-metal images (ARM64 and x86) both
-serve it, with the same answers and the same errors.  It works on CPUs and on
-[NVIDIA GPUs](#on-a-gpu); on a Mac's GPU it's refused.
+serve it, with the same answers and the same errors.  It works on CPUs, on
+[NVIDIA GPUs](#on-a-gpu) and on a Mac's GPU.
 
 ```bash
 curl -s localhost:8080/v1/chat/completions -H 'Content-Type: application/json' -d '{
@@ -79,7 +79,8 @@ messages of reasoning, start with the answer.
 
 - With `finish_reason` `"stop"` the content parses as JSON and satisfies
   the schema. The end of text is allowed only once the value is complete,
-  and nothing follows it.
+  and nothing follows it. The exception is a request with
+  [`stop`](../server/README.md#stop-texts): a stop text can cut the value off.
 - With `"length"` (`max_tokens` reached, or the context full) the content is
   the value cut off where generation stopped. Give `max_tokens` room; the
   extraction examples need 60 to 270 tokens.
@@ -97,7 +98,7 @@ messages of reasoning, start with the answer.
 
 Streaming works as without a schema, except that the head of the event
 stream waits for the first token: a schema the engine refuses is a plain
-400, not an error event. `logprobs` (Go front end) describe the tokens the
+400, not an error event. `logprobs` describe the tokens the
 schema allowed: the others count as probability 0 (-9999 in the answer).
 `logit_bias` is added first, then the schema decides.
 
@@ -118,7 +119,7 @@ text, gets a 500 with `code` `engine_error` in place of an answer.
 | `enum`, `const` | strings, numbers, booleans, null; at most 1024 values; with `type` or a limit beside it, the values that those allow |
 | `anyOf`, `oneOf` | 1 to 16 branches that start with different JSON types (string or object or number ...): the first byte decides; at most 64 with a branch that is a recursive `$ref` |
 | `allOf` | one schema, nothing next to it |
-| `$ref`, `$defs`, `definitions` | `#`, `#/$defs/NAME`, `#/definitions/NAME`; recursion is allowed, a cycle of plain references is not; at most 127 definitions |
+| `$ref`, `$defs`, `definitions` | `#`, `#/$defs/NAME`, `#/definitions/NAME`; recursion is allowed, a cycle of plain references is not; at most 127 definitions, none of them twice.  A NAME is written as in any JSON pointer: `~1` for `/`, `~0` for `~`, and `%XX` for what a URI can't have |
 | `description`, `title`, `$schema`, `$id`, `$comment`, `default`, `examples`, `deprecated`, `readOnly`, `writeOnly` | ignored |
 | `uniqueItems` | `false` only |
 
@@ -170,7 +171,7 @@ text, or 64 schemas inside each other counting the definitions a `$ref`
 leads through), `pattern: groups nested too deeply (at most 32)`, `too many
 patterns (at most 64)`, `no string of this length matches the pattern`,
 `pattern: too complex for its lengths` (loops of several unequal lengths beside a
-`minLength` of more than 255), `schema too large (at most 16384 bytes)`, `schema is
+`minLength` of more than 255), `schema too large (at most 131072 bytes)`, `schema is
 not valid JSON`, `no value of it ends within 64 levels`, `no value of "enum" is allowed by the
 keywords beside it`, `a value of "enum" can't be checked against the keywords
 beside it`, `"properties" has the name "a" twice`. An envelope that is
@@ -220,6 +221,10 @@ makes the compiler recurse more than 64 schemas or 32 pattern groups deep.
 The compiler also counts its steps and refuses a schema with `schema too
 complex` after four million, far more than any schema within the limits
 needs: a mistake in it ends in a 400 and doesn't hold up the engine.
+A function's schema without `strict` that has an error is compiled a second
+time without the part that is wrong ([TOOLS.md](TOOLS.md)).  Of all the
+functions of a request together that happens to 512 KiB of schemas; past
+that, a schema with an error counts for its `type` alone.
 A mask costs at most one walk of the vocabulary's bytes, which is what a
 string with a pattern that takes nearly any text asks for (the plain-string
 shortcut does not apply there).
@@ -234,8 +239,7 @@ x86 and the arm64 runners (`structured-compare`).
 The GPU computes the scores of all tokens, and the CPU engine's own code picks the next one from them
 (`shared/pick.inc`, `shared/jgram.asm`): the same schemas, limits, refusals and messages.  In exact mode the scores are
 the CPU engine's bytes, so the answer is too, and so is its [receipt](RECEIPTS.md).  `logprobs` and `logit_bias` work
-the same way.  The no-OS GPU image takes `response_format`; like the CPU image it refuses `logprobs` and ignores
-`logit_bias`.
+the same way, and all three work in the no-OS GPU image too.
 
 The GPU copies the scores into the computer's memory, 4 bytes for each token of the vocabulary: 0.6 MB a token with
 Qwen3's 151,936, 1 MB with Qwen3.5's 248,320 or Gemma's 262,144.  The GPU's copy engine writes them; the CPU never reads the card's memory
@@ -260,7 +264,8 @@ and Muse Glimmer on an L4 (g6.xlarge), and Qwen3.8-27B on an L40S (g6e.xlarge). 
 schema with every value right.
 
 On a Radeon PRO V710 the CPU does read the scores out of the card's memory, which takes longer, as for every
-[sampled answer there](GPU-AMD.md); schemas haven't been tried on that card.
+[sampled answer there](GPU-AMD.md).  Qwen3-4B Q4_K_M gave the CPU engine's bytes there in exact mode for schemas,
+`logprobs` and `logit_bias`, and its receipts replay on the CPU engine.
 
 A greedy request (`temperature` 0) without any of the three stays as it is: the GPU picks the token itself, and nothing is
 copied.  The GPU answers one request at a time, so a request with a schema holds up the others for its own answer only,

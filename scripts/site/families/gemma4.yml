@@ -135,7 +135,7 @@ container:
     model_name: gemma-4-12b-it
     text: >-
       The 8-bit file, for answers closest to llama.cpp's: mount it into the small Qwen3 server image and point
-      `MODEL_PATH` at it. Needs 16 GB of memory.
+      `TIE_MODEL_PATH` at it. Needs 16 GB of memory.
     gotchas:
       - "This exact command has not been run."
 gpu_large:
@@ -265,8 +265,7 @@ limits:
   - "With no operating system: build the image with `tie build --raw` ([how](/models/build-your-own/)).  E2B (Q8_0) ran this way on AWS, on ARM (m7g.xlarge) and Intel (m7i.xlarge), and gave the container's answers in exact mode."
   - "Output checked on an Apple M5 Max (ARM64, in a Linux container), on AWS (Graviton4, Sapphire Rapids, AMD Zen 4) and on GitHub's x86-64 and ARM64 runners."
   - "E2B and E4B: 8-bit files only. The 26B-A4B has run from ggml-org's 8-bit file and Unsloth's UD-Q4_K_M."
-  - "One request at a time on a CPU. The NVIDIA container takes several side by side with the 26B-A4B, with `-e SLOTS=8`."
-  - "Tools: with the 26B-A4B and the 31B. The others refuse `tools`."
+  - "One request at a time on a CPU. The NVIDIA container takes several side by side with the 26B-A4B, with `-e TIE_SLOTS=8`."
   - "Thinking mode is off; the file's thinking switch isn't offered."
 docs:
   - label: Gemma 4 in MODELS.md

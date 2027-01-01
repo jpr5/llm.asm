@@ -36,7 +36,7 @@ Prebuilt, with the Qwen3-0.6B Q8_0 weights inside (about 615 MB per platform):
 ```bash
 docker run --rm -it ghcr.io/jpr5/tie:eval-qwen3-0.6b
 docker run --rm ghcr.io/jpr5/tie:eval-qwen3-0.6b -p "Hello" -n 64
-docker run --rm -p 127.0.0.1:8080:8080 -e NO_API_KEY=1 --read-only ghcr.io/jpr5/tie:server-qwen3-0.6b
+docker run --rm -p 127.0.0.1:8080:8080 -e TIE_NO_API_KEY=1 --read-only ghcr.io/jpr5/tie:server-qwen3-0.6b
 curl -s localhost:8080/v1/chat/completions -H 'Content-Type: application/json' \
   -d '{"messages":[{"role":"user","content":"What is 2+2?"}],"max_tokens":32}'
 ```
@@ -76,13 +76,13 @@ exporter.
 ### Images for another model
 
 Tags follow the pattern `eval-<model>` / `server-<model>`, e.g.
-`eval-qwen3-1.7b`. Set `MODEL_NAME` so the server reports the right model id
+`eval-qwen3-1.7b`. Set `TIE_MODEL_NAME` so the server reports the right model id
 (`/v1/models`, the `model` field of responses):
 
 ```bash
 make image-eval   WEIGHTS=models/qwen3-1.7b-bf16 TAG=qwen3-1.7b                        # -> asm-llm:qwen3-1.7b-eval
-make image-server WEIGHTS=models/qwen3-1.7b-bf16 TAG=qwen3-1.7b MODEL_NAME=qwen3-1.7b
-make image-server-multi WEIGHTS=models/qwen3-4b-bf16 MODEL_NAME=qwen3-4b IMAGE=registry.example.com/llm.asm:server-qwen3-4b PUSH=1
+make image-server WEIGHTS=models/qwen3-1.7b-bf16 TAG=qwen3-1.7b TIE_MODEL_NAME=qwen3-1.7b
+make image-server-multi WEIGHTS=models/qwen3-4b-bf16 TIE_MODEL_NAME=qwen3-4b IMAGE=registry.example.com/llm.asm:server-qwen3-4b PUSH=1
 docker buildx build --platform linux/amd64,linux/arm64 --target eval \
   --build-arg HF_DOWNLOAD=1 --build-arg HF_REPO=Qwen/Qwen3-1.7B \
   -t registry.example.com/llm.asm:eval-qwen3-1.7b --push .
@@ -101,21 +101,22 @@ Images for redistribution are built with `scripts/dist/build-push.sh`, which
 adds the licence files (`/licenses`), labels and attestations to the targets
 below: [docs/DISTRIBUTION.md](../docs/DISTRIBUTION.md). Further build
 arguments it uses: `MODEL_ARCH` (`qwen3`, or `qwen35` for the x86 engine of
-a Qwen3.5 model), `KEV_HEAD` (server image of a Kev model), and the build
+a Qwen3.5 model), `TIE_KEV_HEAD` (server image of a Kev model), and the build
 context `licenses`. A directory with one stock `.gguf` file is accepted as
 weights; both engines read it (`MODEL_ARCH=qwen35` for a Qwen3.5 file on
 x86-64).
 
 The `server-fetch` target is a server image without a model: build
-arguments `MODEL_URL`, `MODEL_SHA256`, `MODEL_SIZE` and `MODEL_FILE` give
+arguments `TIE_MODEL_URL`, `TIE_MODEL_SHA256`, `TIE_MODEL_SIZE` and `MODEL_FILE` give
 the file the server downloads into `/models` on first start and checks
-(`PLE_URL`, `PLE_SHA256`, `PLE_SIZE` and `PLE_FILE`: a Qwen4 model's PLE table)
+(`TIE_PLE_URL`, `TIE_PLE_SHA256`, `TIE_PLE_SIZE` and `PLE_FILE`: a Qwen4 model's PLE table; `TIE_MTP_URL`, `TIE_MTP_SHA256`,
+`TIE_MTP_SIZE` and `MTP_FILE`: a model's guessing layer)
 ([server/README.md](../server/README.md#model-file-downloaded-at-start)).
 `make image-server SERVER_TARGET=server-fetch` builds it. Run it with a
 volume, so the file is downloaded once:
 
 ```bash
-docker run --rm -p 127.0.0.1:8080:8080 -e NO_API_KEY=1 -v tie-models:/models ghcr.io/jpr5/tie:server-qwen3.6-35b-a3b-ud-q4_k_m
+docker run --rm -p 127.0.0.1:8080:8080 -e TIE_NO_API_KEY=1 -v tie-models:/models ghcr.io/jpr5/tie:server-qwen3.6-35b-a3b-ud-q4_k_m
 ```
 
 ## Build
@@ -153,8 +154,8 @@ docker buildx build --platform linux/amd64,linux/arm64 --target server \
 ```
 
 Other build arguments: `SCALE_DTYPE` (`fp16` default, `fp32` for `.asmbin`
-v1), `HF_REPO` (`Qwen/Qwen3-0.6B`), `HF_REVISION` (`main`), `MODEL_NAME`
-(`qwen3-0.6b`, server image only). `make` passes `HF_REPO` and `MODEL_NAME`
+v1), `HF_REPO` (`Qwen/Qwen3-0.6B`), `HF_REVISION` (`main`), `TIE_MODEL_NAME`
+(`qwen3-0.6b`, server image only). `make` passes `HF_REPO` and `TIE_MODEL_NAME`
 when they are set.
 
 ## Run the eval image
@@ -177,10 +178,10 @@ Without `-t` both engines run one thread per usable CPU: the affinity
 mask, capped by the cgroup CPU quota (`docker run --cpus=N` sets one,
 rounded up); at most 64 threads. So `--cpus=4` gives 4 threads, and
 `--cpuset-cpus` limits the count through the affinity mask. The server image
-passes the same count as `-t` when `THREADS=0`. The amd64 eval image with
+passes the same count as `-t` when `TIE_THREADS=0`. The amd64 eval image with
 `--cpus=1` runs 1 thread ([docs/VERIFICATION.md](../docs/VERIFICATION.md#threads-cpu-quotas-numa)).
 
-More threads than CPUs costs a lot, so do not set `-t` or `THREADS` above
+More threads than CPUs costs a lot, so do not set `-t` or `TIE_THREADS` above
 the CPUs the container may use. With the engine confined to 8 cores
 (Graviton2, decode tok/s): 16 threads 123.2, 32 threads 74.7.
 
@@ -210,12 +211,12 @@ copy. The copy also adds load time: 0.18-0.37 s instead of 0.08-0.15 s for a
 16-token run.
 
 The KV cache is an anonymous mapping sized for the full context (`-c`,
-`CTX_LEN`: about 470 MB for Qwen3-0.6B at 2,048 tokens); its pages become
+`TIE_CTX_LEN`: about 470 MB for Qwen3-0.6B at 2,048 tokens); its pages become
 resident as the context fills, so a long conversation adds up to that much
 to the numbers above. The server's context is as long as the memory allows
-unless `CTX_LEN` says otherwise, so with long prompts it uses up to three
+unless `TIE_CTX_LEN` says otherwise, so with long prompts it uses up to three
 quarters of what is free after the model has loaded. Give the container a
-limit (`--memory`) or set `CTX_LEN` when the machine has other work too.
+limit (`--memory`) or set `TIE_CTX_LEN` when the machine has other work too.
 
 Larger models (estimates: the mapped file, plus the KV cache at a
 context of 2,048, plus the embedding again when the weights are copied;
@@ -235,34 +236,34 @@ reserves 2048 MiB.
 
 ## Run the server image
 
-The server listens on port 8080 (`LISTEN`, default `:8080`). Every setting
+The server listens on port 8080 (`TIE_LISTEN`, default `:8080`). Every setting
 is a flag or an environment variable; the ones most often changed are
-`THREADS` (0 = automatic), `CTX_LEN` (as long as the memory allows), `QUEUE_SIZE` (32),
-`QUEUE_TIMEOUT` (5m, waiting), `REQUEST_TIMEOUT` (30m, working), `DEFAULT_MAX_TOKENS` (4096), `MODEL_NAME`
-(`qwen3-0.6b`), `LOG_FORMAT` (`text` or `json`), `ENGINE_ARGS` (extra engine flags) and `TIE_EXACT`. The engine's mode flags change only how prompt chunks read Q4_K weights; with the Q8_0 weights of the released images every mode gives exact output ([server/README.md](../server/README.md#engine-mode)). `TIE_EXACT=1` keeps exact mode for Q4_K weights. Make `QUEUE_SIZE` short
+`TIE_THREADS` (0 = automatic), `TIE_CTX_LEN` (as long as the memory allows), `TIE_QUEUE_SIZE` (32),
+`TIE_QUEUE_TIMEOUT` (5m, waiting), `TIE_REQUEST_TIMEOUT` (30m, working), `TIE_DEFAULT_MAX_TOKENS` (4096), `TIE_MODEL_NAME`
+(`qwen3-0.6b`), `TIE_LOG_FORMAT` (`text` or `json`), `TIE_ENGINE_ARGS` (extra engine flags) and `TIE_EXACT`. The engine's mode flags change only how prompt chunks read Q4_K weights; with the Q8_0 weights of the released images every mode gives exact output ([server/README.md](../server/README.md#engine-mode)). `TIE_EXACT=1` keeps exact mode for Q4_K weights. Make `TIE_QUEUE_SIZE` short
 behind a load balancer and leave it long for a single instance:
 [server/README.md](../server/README.md#queue-size-behind-a-load-balancer-or-on-its-own). The image sets
-`ENGINE_PATH=/asm-llm` and `MODEL_PATH=/model/model.asmbin`. Full table:
+`TIE_ENGINE_PATH=/asm-llm` and `TIE_MODEL_PATH=/model/model.asmbin`. Full table:
 [server/README.md](../server/README.md#configuration).
 
 HTTPS is off by default. To let the server terminate TLS, mount a
-certificate and key readable by user 65532 and set `TLS_CERT` and `TLS_KEY`
-(optionally `TLS_CLIENT_CA` for client certificates); the port stays 8080
+certificate and key readable by user 65532 and set `TIE_TLS_CERT` and `TIE_TLS_KEY`
+(optionally `TIE_TLS_CLIENT_CA` for client certificates); the port stays 8080
 and the image's health check follows
-([server/README.md](../server/README.md#tls)). `API_KEY`, or
-`API_KEY_FILE` with a mounted file, requires a bearer token on everything
+([server/README.md](../server/README.md#tls)). `TIE_API_KEY`, or
+`TIE_API_KEY_FILE` with a mounted file, requires a bearer token on everything
 except `/healthz` and `/readyz`
 ([server/README.md](../server/README.md#bearer-token)). Without a token the
-server starts only with `NO_API_KEY=1`, as in the commands on this page that
+server starts only with `TIE_NO_API_KEY=1`, as in the commands on this page that
 stay on `127.0.0.1`. HTTPS and the token file weren't tested in the images:
 
 ```bash
 docker run --rm -p 8443:8080 --read-only --cap-drop ALL -v /etc/asm-llm/tls:/tls:ro \
-    -e TLS_CERT=/tls/tls.crt -e TLS_KEY=/tls/tls.key -e API_KEY_FILE=/tls/api-key ghcr.io/jpr5/tie:server-qwen3-0.6b
+    -e TIE_TLS_CERT=/tls/tls.crt -e TIE_TLS_KEY=/tls/tls.key -e TIE_API_KEY_FILE=/tls/api-key ghcr.io/jpr5/tie:server-qwen3-0.6b
 ```
 
 ```bash
-docker run --rm -p 127.0.0.1:8080:8080 -e NO_API_KEY=1 --read-only --cap-drop ALL \
+docker run --rm -p 127.0.0.1:8080:8080 -e TIE_NO_API_KEY=1 --read-only --cap-drop ALL \
   --security-opt no-new-privileges --cpus=8 asm-llm:latest-server
 
 curl -s localhost:8080/readyz
@@ -274,8 +275,8 @@ curl -s localhost:8080/v1/models
 curl -s localhost:8080/metrics
 ```
 
-Speculative decoding: set `DRAFT_MODEL_PATH` to a draft model of the same
-tokenizer (`DRAFT_K`, `DRAFT_P_MIN` optional); greedy answers stay the
+Speculative decoding: set `TIE_DRAFT_MODEL_PATH` to a draft model of the same
+tokenizer (`TIE_DRAFT_K`, `TIE_DRAFT_P_MIN` optional); greedy answers stay the
 model's own, byte for byte
 ([server/README.md](../server/README.md#speculative-decoding)). The
 `server-qwen3-0.6b-q8_0` image carries Qwen3-0.6B, the draft for Qwen3-8B
@@ -287,13 +288,13 @@ draft:
 ```bash
 mkdir -p models && curl -L -o models/Qwen3-8B-Q4_K_M.gguf \
   https://huggingface.co/Qwen/Qwen3-8B-GGUF/resolve/7c41481f57cb95916b40956ab2f0b139b296d974/Qwen3-8B-Q4_K_M.gguf
-docker run --rm -p 127.0.0.1:8080:8080 -e NO_API_KEY=1 -v $PWD/models:/models:ro \
-  -e MODEL_PATH=/models/Qwen3-8B-Q4_K_M.gguf -e MODEL_NAME=qwen3-8b \
-  -e DRAFT_MODEL_PATH=/model/model.asmbin ghcr.io/jpr5/tie:server-qwen3-0.6b-q8_0
+docker run --rm -p 127.0.0.1:8080:8080 -e TIE_NO_API_KEY=1 -v $PWD/models:/models:ro \
+  -e TIE_MODEL_PATH=/models/Qwen3-8B-Q4_K_M.gguf -e TIE_MODEL_NAME=qwen3-8b \
+  -e TIE_DRAFT_MODEL_PATH=/model/model.asmbin ghcr.io/jpr5/tie:server-qwen3-0.6b-q8_0
 ```
 
 The image's 0.6B model holds at most 4,096 tokens of context; for a longer
-`CTX_LEN`, mount Qwen's `Qwen3-0.6B-Q8_0.gguf` as the draft instead.
+`TIE_CTX_LEN`, mount Qwen's `Qwen3-0.6B-Q8_0.gguf` as the draft instead.
 
 API, configuration and limitations: [server/README.md](../server/README.md).
 The image's `HEALTHCHECK` runs `/server -healthcheck` (GET `/readyz` on the

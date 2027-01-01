@@ -65,7 +65,7 @@ The x86-64 engine (`01-qwen3-inference/`, `shared/`) is upstream's, with these c
 - Q4_0 and Q4_K weights in the default build, from upstream pull request #64, see [MODELS.md](MODELS.md#qwen3-with-4-bit-weights-q4_0-q4_k). Each build refuses the version 3 layout of the other with one line that names the build to use.
 - `--dump-all-logits <path>` writes the logits of every prompt position (used by `scripts/eval_quant.py`).
 - `-m model.gguf` loads a stock Qwen3, Llama 3.x, Qwen2 / Qwen2.5 or Mistral v0.3 GGUF file (default build) or Qwen3.5 GGUF file (Qwen3.5 build) with the ARM64 engine's checks and error lines (`shared/gguf.asm`): the `.asmbin` of the model is built in memory and run as a mapped `.asmbin`. A tensor group whose type changes from layer to layer runs as Q8_0; the Q4_K matrices of a Qwen3.5 file run as Q4_K, as on the ARM64 engine ([MODELS.md](MODELS.md#on-the-x86-64-engine)).
-- SmolLM2 and Granite 3.x GGUF files run on the ARM64 engine only ([MODELS.md](MODELS.md#smollm2-and-granite-3x-gguf)); the x86 engine refuses them with one line.
+- SmolLM2 and Granite 3.x GGUF files run on both engines ([MODELS.md](MODELS.md#smollm2-and-granite-3x-gguf)).
 - The regex pre-tokenizer of the Qwen tokenizers (`shared/pretok.asm`, tables in `shared/unicode.inc`), on by default; `--no-pretok` turns it off. Upstream's tokenizer has no such step, so with the default a prompt can get other token ids than upstream's engine gives it. The bare-metal x86 kernel is unchanged.
 
 ## Exact and fast mode
@@ -78,12 +78,12 @@ The x86-64 engine (`01-qwen3-inference/`, `shared/`) is upstream's, with these c
 | `A64_EXACT` | AArch64 | build option: unset (default): both modes in one binary; `1` or `0`: the exact or the fast kernels only (a smaller binary that refuses the other modes, exit 1). `Q8_VARIANT` picks the fast Q8 kernel (default `rt`: chosen at startup; a number builds one fixed variant) |
 
 - Exact mode (`--exact`, the default) produces byte-identical output on ARM and x86 (`FAST_Q8=1`) for the same model, prompt and seed, at every thread count, on every kernel (AVX2, AVX-512 VNNI, AMX; `sdot`, `smmla`): one exact integer total per 32-value block and one fused multiply-add per block ([VERIFICATION.md](VERIFICATION.md#what-exact-means), [EXACT.md](EXACT.md)). While generating it reads a GGUF file's Q6_K matrices (and a q|k|v group whose attn_v is Q6_K) as the file has them, as `--fast-native` does, in exact mode's order; prompts read the Q8_0 rows the loader also keeps, so the loader holds both (more memory, faster loading). Until December 15, 2026 exact mode read those matrices as Q8_0 rows; files with Q6_K tensors give other bytes since then. `--exact-q6`, the name this mode had while it was optional, is kept as the same option. Every build with an exact mode does this with the same bytes: x86 and its bare-metal image, and on ARM the default, one-mode exact (`A64_EXACT=1`) and ARMv8.0 builds and the bare-metal images. Qwen3.5 files keep the Q8_0 rows on every build; the x86 `AVX1=1` and `FAST_Q8=0` builds are outside exact mode's definition ([EXACT.md](EXACT.md)).
-- `--fast` and `--fast-prompt` differ from exact mode in two places: Q4_K matrices read in prompt chunks, whose activations are rounded to 8 bits with one scale per 256 values, as llama.cpp's q8_K does (x86 q4kf on AVX-512 VNNI and AMX, q4kf2 on AVX2; ARM q4kb on i8mm), and the KV cache, kept in 16-bit floats (`--kv f16`, below). Everything else, Q8_0 matrices included, is exact mode's arithmetic in every mode. The bytes are the same at any thread count, with `--no-batch` and in `--chat`, and on ARM and x86; `--no-q4k-batch` turns the Q4_K prompt kernel off, which with `--kv f32` gives exact mode's bytes. The x86 Qwen3.5 build reads prompts in the same chunks as the ARM engine (all but the last prompt token, in chunks of up to 128, a chunk of one excepted), with the same per-token arithmetic, so Qwen3.5 output matches on both engines in every mode. On x86 the mode flags run on any CPU the engine runs on: without AVX512F, DQ, BW, VL and AVX512_VNNI, and with `--kernel avx2`, the Q4_K prompt kernel is q4kf2 (`vpmaddubsw`, `vpmaddwd`: the same integers and the same two fused steps per super-block as q4kf, so the same bytes; `make test-q4kf`) and every other matmul runs on the exact AVX2 kernels.
-- `--fast-native` is `--fast-prompt`, and while generating it reads a GGUF file's Q6_K matrices as the file has them (6.56 bits a weight) instead of the 8.5-bit Q8_0 rows they become at load, and a q|k|v group whose attn_v is Q6_K next to Q4_K attn_q and attn_k (half the layers of a Q4_K_M file) as Q4_K and Q6_K rows instead of one Q8_0 group. Per 32-weight block it keeps exact mode's order: one exact integer total (the Q6_K codes times their 16-weight scales against the 8-bit activations) and one fused multiply-add. While it reads a prompt (every prompt token, in chunks or one at a time) it reads the Q8_0 rows with `--fast-prompt`'s arithmetic, so the loader keeps both: more memory (peak RSS on c7a: Qwen3-1.7B Q4_K_M +11%, Mistral-7B +20%, Qwen3-14B +16%; [BENCHMARKS.md](BENCHMARKS.md#amd---fast-native-december-2026)), prompts at `--fast-prompt`'s speed. The LM head and a tied embedding are Q6_K rows only, in a prompt too (an embedding row is widened as the loader would when it is looked up), so the logits after a prompt differ from `--fast-prompt`'s only where the LM head is Q6_K. The output is not `--fast-prompt`'s; it is the same on ARM and x86 and at every thread count (`make test-fast-native-x86`, `make test-arch-parity`). A file without Q6_K matrices, and an .asmbin, give `--fast-prompt`'s bytes. On AVX2 CPUs (and with `--kernel avx2`) the Q6_K rows run on AVX2 kernels (q6v2, and q6c2 for an embedding row) with the same bytes. The server turns it on by itself on AMD CPUs with AVX-512 VNNI (Zen 4 and later) and on x86 CPUs without AVX-512 VNNI (AVX2, FMA and F16C: Zen 3 and earlier, Haswell to Skylake), where generating reads fewer bytes for each token and runs faster; Intel and ARM keep their modes (`--fast-native` runs there too, slower on Graviton4 and Graviton2). The ARM one-mode builds (`A64_EXACT=0` or `1`) refuse it (the exact build runs exact mode, which reads the Q6_K rows the same way).
+- `--fast` and `--fast-prompt` differ from exact mode in two places: Q4_K matrices read in prompt chunks, whose activations are rounded to 8 bits with one scale per 256 values, as llama.cpp's q8_K does, but each 32 of them have the 1 to 8 eighths of it that they need (x86 q4kf on AVX-512 VNNI and AMX, q4kf2 on AVX2; ARM q4kb), and the KV cache, kept in 16-bit floats (`--kv f16`, below). Everything else, Q8_0 matrices included, is exact mode's arithmetic in every mode. The bytes are the same at any thread count, with `--no-batch` and in `--chat`; `--fast-prompt`'s are the same on ARM and x86, and so are `--fast`'s where ARM keeps no second rows for writing ([below](#kernel-selection)), except on Intel CPUs with AMX: there the activations have 15 bits, one scale per 256 values, and a weight's code times its scale is rounded to 8 bits, which is nearer still to the unrounded matrix; `--no-q4k-batch` turns the Q4_K prompt kernel off, which with `--kv f32` gives exact mode's bytes. The x86 Qwen3.5 build reads prompts in the same chunks as the ARM engine (all but the last prompt token, in chunks of up to 128, a chunk of one excepted), with the same per-token arithmetic, so Qwen3.5's output matches on both engines in exact mode and with `--fast-prompt`. On x86 the mode flags run on any CPU the engine runs on: without AVX512F, DQ, BW, VL and AVX512_VNNI, and with `--kernel avx2`, the Q4_K prompt kernel is q4kf2 (`vpmaddubsw`, `vpmaddwd`: the same integers and the same two fused steps per super-block as q4kf, so the same bytes; `make test-q4kf`) and every other matmul runs on the exact AVX2 kernels.
+- `--fast-native` is `--fast-prompt`, and while generating it reads a GGUF file's Q6_K matrices as the file has them (6.56 bits a weight) instead of the 8.5-bit Q8_0 rows they become at load, and a q|k|v group whose attn_v is Q6_K next to Q4_K attn_q and attn_k (half the layers of a Q4_K_M file) as Q4_K and Q6_K rows instead of one Q8_0 group. Per 32-weight block it keeps exact mode's order: one exact integer total (the Q6_K codes times their 16-weight scales against the 8-bit activations) and one fused multiply-add. While it reads a prompt (every prompt token, in chunks or one at a time) it reads the Q8_0 rows with `--fast-prompt`'s arithmetic, so the loader keeps both: more memory (peak RSS on c7a: Qwen3-1.7B Q4_K_M +11%, Mistral-7B +20%, Qwen3-14B +16%; [BENCHMARKS.md](BENCHMARKS.md#amd---fast-native-december-2026)), prompts at `--fast-prompt`'s speed. The LM head and a tied embedding are Q6_K rows only, in a prompt too (an embedding row is widened as the loader would when it is looked up), so the logits after a prompt differ from `--fast-prompt`'s only where the LM head is Q6_K. The output is not `--fast-prompt`'s; it is the same on ARM and x86 and at every thread count (`make test-fast-native-x86`, `make test-arch-parity`). A file without Q6_K matrices, and an .asmbin, give `--fast-prompt`'s bytes. Qwen3.5, Qwen3.6, Qwen3.8 and Qwen4 on x86-64 with AVX-512 VNNI are different: there a matrix of Q4_K, Q5_K, Q6_K, IQ4_XS, IQ4_NL, Q3_K or IQ3_S, the embedding and the LM head too, stands in memory in the file's bits only (the last two in Q6_K's), for prompts and for generating, so it takes less memory than `--fast-prompt`, and the output isn't ARM's ([MODELS.md](MODELS.md#compact-rows)). On AVX2 CPUs (and with `--kernel avx2`) the Q6_K rows run on AVX2 kernels (q6v2, and q6c2 for an embedding row) with the same bytes. The server turns it on by itself on AMD CPUs with AVX-512 VNNI (Zen 4 and later) and on x86 CPUs without AVX-512 VNNI (AVX2, FMA and F16C: Zen 3 and earlier, Haswell to Skylake), where generating reads fewer bytes for each token and runs faster; Intel and ARM keep their modes (`--fast-native` runs there too, slower on Graviton4 and Graviton2). The ARM one-mode builds (`A64_EXACT=0` or `1`) refuse it (the exact build runs exact mode, which reads the Q6_K rows the same way).
 - On an NVIDIA GPU, fast mode also adds the parts of a large product in an order that depends on the card, so the last bits of its scores can differ from exact mode's and from another card's.  A sampled answer can then leave exact mode's at some word ([why](GPU-OPS.md#fast-split-products)).
 - `--kv f16` stores each K and V row rounded to 16-bit floats (round to nearest even) and widens it exactly when attention reads it, before the same 32-bit arithmetic as `--kv f32`: the cache takes half the memory, decoding at long contexts reads half the bytes, and the bytes are the same on ARM and x86 and at every thread count, in every mode. It is the default with `--fast` and `--fast-prompt`; exact mode keeps 32 bits unless `--kv f16` is given. Accuracy and speed: [VERIFICATION.md](VERIFICATION.md#16-bit-kv-cache), [BENCHMARKS.md](BENCHMARKS.md#16-bit-kv-cache-december-2026).
 - `--kv q8` stores each K and V row in blocks of 32 as llama.cpp's q8_0 does (32 int8 and a 16-bit scale: 8.5 bits a value, a quarter of the 32-bit cache plus 6%) and reads it as llama.cpp reads a q8_0 K cache: the query is quantized the same way and each score is int8 dot products per block (exact integers), scaled by the two blocks' scales and added in a fixed order; V values are widened exactly (int8 times scale) before the 32-bit arithmetic. The same bytes on ARM and x86 and at every thread count, in every mode. Opt-in; nothing uses it by default. Accuracy and speed: [VERIFICATION.md](VERIFICATION.md#8-bit-kv-cache), [BENCHMARKS.md](BENCHMARKS.md#long-contexts-december-2026).
-- On x86 prompt chunks of 16 tokens or more run on AMX-INT8 where the CPU has it (Sapphire Rapids and later), for Q8_0 matrices and for Q4_K matrices in both modes, else on AVX-512 VNNI, else on AVX2; `--kernel vnni` keeps AMX out, `--kernel avx2` uses AVX2 only. All give the same bytes.
+- On x86 prompt chunks of 16 tokens or more (in fast mode for Q4_K matrices all) run on AMX-INT8 where the CPU has it (Sapphire Rapids and later), for Q8_0 matrices and for Q4_K matrices in both modes, else on AVX-512 VNNI, else on AVX2; `--kernel vnni` keeps AMX out, `--kernel avx2` uses AVX2 only. All give the same bytes, except in fast mode for Q4_K matrices with AMX (below).
 - Both engines cut prompt text with the reference tokenizer's pre-tokenizer before BPE ([MODELS.md](MODELS.md#tokenizer)), in every build; `--no-pretok` gives upstream's tokenization (the text as one piece), `--pretok` is the default spelled out. The expression is the one of the model's architecture: Qwen3.5's counts combining marks as letters.
 
 The ARM engine has five int8 matmul kernels (all exact), a `clone()` + `futex()` thread pool, weights placed interleaved across nodes on NUMA machines, and a default thread count taken from a container's CPU quota. The sections below describe each.
@@ -128,7 +128,7 @@ The fast build picks its matmul kernel at startup from the CPU (MIDR_EL1, read f
 | any other / unreadable | - | `r2pf512` | `q4r1` |
 
 - `--kernel <name>` forces one of `r1legacy`, `r1none`, `r2pf512`, `il16sdot`, `il8mmla`, `il4sdot`.
-- Each engine takes the other one's kernel names (x86: `avx2`, `vnni`) and keeps its own automatic choice, so one `ENGINE_ARGS` works on both; any other name exits with status 1 and the same error line on both.
+- Each engine takes the other one's kernel names (x86: `avx2`, `vnni`) and keeps its own automatic choice, so one `TIE_ENGINE_ARGS` works on both; any other name exits with status 1 and the same error line on both.
 - `il8mmla` needs i8mm. Without it `--kernel il8mmla` exits with status 4, and a table row that picks it gets `il16sdot`.
 - Where the table names `il16sdot` and the CPU has i8mm, the engine takes `il8mmla`, so that prompts can be read in chunks; turning the chunks off ([below](#prompts-in-chunks-batched-decode)) or `--kernel il16sdot` keeps the table's choice.
 - `il16sdot` and `il8mmla` work on an interleaved layout of the weights, written as the model is loaded (the only copy in memory).
@@ -144,10 +144,11 @@ Q4 matrices ([MODELS.md](MODELS.md#qwen3-with-4-bit-weights-q4_0-q4_k)) have the
 | `q4il` | a layout written at load time: four rows interleaved with their scale data inline, one sequential stream per row group |
 
 - `--q4-kernel q4r1|q4il` forces the Q4 kernel. `--kernel` still selects the kernel for the Q8_0 matrices of the file, by default the embedding / LM head.
-- With `--fast` or `--fast-prompt`, prompt chunks read Q4_K matrices with each token's activations quantized to int8 with one scale per 256 values, as llama.cpp does for Q4_K and as the x86 engine does: `smmla` with i8mm (Graviton3 and later), `sdot` without it (Graviton2) or on the file layout. The bytes are the same on every CPU, with either Q4 kernel and at any thread count, and differ slightly from reading the prompt one token at a time. `--no-q4k-batch` reads them with the one-vector Q4 kernel instead, the bytes of one token at a time. Exact mode reads them one token at a time.
+- With `--fast` or `--fast-prompt`, prompt chunks read Q4_K matrices with each token's activations quantized to int8 with one scale per 256 values, of which each 32 have the 1 to 8 eighths that they need, as the x86 engine does: `smmla` with i8mm (Graviton3 and later), `sdot` without it (Graviton2) or on the file layout. The bytes are the same on every ARM CPU, with either Q4 kernel and at any thread count, and differ slightly from reading the prompt one token at a time. `--no-q4k-batch` reads them with the one-vector Q4 kernel instead, the bytes of one token at a time. Exact mode reads them one token at a time.
 - For a model with Q4 tensors the statistics line ends with `kernel=<name>, q4=<name>`.
 - In exact mode a Q4 file gives the x86 engine's output byte for byte at any thread count, with every kernel.
 - `--fast-native` on ARM: as on x86 (above), with the q|k copy of a mixed group kept in the file layout (`q4r1`) whatever Q4 kernel the other matrices take.
+- `--fast` on ARM writes from the file's own Q6_K and Q5_K rows, where the engine may have half as much memory again as the weights then take, 6 GB more at most (10 GB for Llama-3.1-8B Q4_K_M). It keeps them beside the 8-bit rows that prompts read: 10 to 30% of the file more is resident (Qwen3-4B Q4_K_M 3.56 GB instead of 2.89, Llama-3.1-8B Q4_K_M 7.10 instead of 5.82, Qwen3.5-4B Q4_K_M 3.7 instead of 3.3), and Graviton5 with 16 cores writes 3 to 17% faster. With less memory, and in the bare-metal images, it writes from the 8-bit rows; those answers can differ.
 - `--fast-prompt` on ARM keeps the weights in the file's layout, which the exact kernels read too (Q8 `r2pf512`, Q4 `q4r1`), with no interleaved copies and no NUMA copy, so prompts read somewhat slower than with `--fast`; the bytes are `--fast`'s.
 - The NUMA placement and worker mode work with Q4 files.
 
@@ -199,11 +200,22 @@ with `0x..` IDs on `arm64` only, and `kernels` with two names, `kernel` with one
 
     tie chip --bench [-m MODEL] [-t T ...] [-n TOKENS] [-r ROUNDS]
 
-runs the engine's own pick and every forced kernel combination (ARM64: the six Q8 kernels times the two Q4 kernels; x86-64: `avx2`, `vnni`) that gives other kernels than the pick, skipping the ones the CPU refuses, with a prompt of about 600 tokens in exact mode, at each thread count (default: 4 or fewer if the machine has fewer CPUs, and all of them). Each setting runs `-r` times (default 3), the settings interleaved round by round; the estimate of runs and time comes first. It records prompt and decode tok/s (the median, with the lowest and highest round) and a checksum of each answer, then prints a GitHub issue body: the cpu line, `/proc/cpuinfo`, the release tag or commit, the model, the thread counts, the timings table, whether all checksums are equal (exact mode gives the same bytes with every kernel: `no` is a bug), and the forced combination that beats the engine's pick by 5% or more without losing over 2% elsewhere, in every round or by more than the rounds' spread, if one does. Progress goes to stderr, the issue body to stdout. Without `-m` it says so and downloads the Qwen3-1.7B Q4_K_M file of the site's Qwen3 page once (1.1 GB, checked against its SHA-256) into `~/.cache/tie` (`TIE_CACHE`). The engine is `--engine`, `TIE_ENGINE`, `/asm-llm`, the one that `make` wrote beside this `tie`, or `asm-llm` on PATH; where none of these is there it's the one that the release of `tie` published. On a Mac it runs with Docker or Podman.
+runs the engine's own pick and every forced kernel combination (ARM64: the six Q8 kernels times the two Q4 kernels; x86-64: `avx2`, `vnni`) that gives other kernels than the pick, skipping the ones the CPU refuses, with a prompt of about 600 tokens in exact mode, at each thread count (default: 4 or fewer if the machine has fewer CPUs, and all of them). Each setting runs `-r` times (default 3), the settings interleaved round by round; the estimate of runs and time comes first. It records prompt and decode tok/s (the median, with the lowest and highest round) and a checksum of each answer, then prints a GitHub issue body: the cpu line, `/proc/cpuinfo`, the release tag or commit, the model, the thread counts, the timings table, whether all checksums are equal (exact mode gives the same bytes with every kernel: `no` is a bug), and the forced combination that beats the engine's pick by 5% or more without losing over 2% elsewhere, in every round or by more than the rounds' spread, if one does. Progress goes to stderr, the issue body to stdout. Without `-m` it says so and downloads the Qwen3-1.7B Q4_K_M file of the site's Qwen3 page once (1.1 GB, checked against its SHA-256) into `~/.cache/tie` (`TIE_CACHE`). The engine is `--engine`, `TIE_ENGINE_PATH`, `/asm-llm`, the one that `make` wrote beside this `tie`, or `asm-llm` on PATH; where none of these is there it's the one that the release of `tie` published. On a Mac it runs with Docker or Podman.
 
 ## NUMA
 
-On a machine with more than one NUMA node online, at 3 threads or more, the fast build loads the model into memory interleaved across the nodes (`set_mempolicy` around the load; no second copy). `--numa-interleave=0` or `=1` overrides the automatic choice. The table below was measured when this was a copy of mapped weights; the placement is the same, the load path is not, and it has not been measured again.
+On a machine with more than one NUMA node online, at 3 threads or more, both engines load the model into memory interleaved across the nodes (`set_mempolicy` around the load; no second copy).
+
+Docker's default rights don't allow that call.  The engine then spreads the model itself: its loader goes to a CPU of each node in turn and touches that node's part of the memory first.  That gives most of the speed, and **`--cap-add SYS_NICE` gives all of it**:
+
+| Writing, tok/s, 128 tokens | c8i.24xlarge, Qwen3-4B Q8_0 | Q4_K_M | c9g.16xlarge, Qwen3-4B Q8_0 | Q4_K_M |
+|---|---:|---:|---:|---:|
+| outside a container | 77 | 106 | 72 | 102 |
+| in a container, before | 43 | 64 | 40 | 59 |
+| in a container, now | 75 | 83 | 67 | 84 |
+| with `--cap-add SYS_NICE` | 77 | 106 | not measured | not measured |
+
+`--numa-interleave=0` or `=1` overrides the automatic choice. The table below was measured when this was a copy of mapped weights; the placement is the same, the load path is not, and it has not been measured again.
 
 Measured on Graviton5 (2 nodes), decode tok/s:
 
@@ -222,25 +234,25 @@ With the interleaved placement on, the weights of the interleaved kernels (`il16
 
 ## Context length
 
-- `-c N` (the server's `CTX_LEN`) sets the context, the KV cache, in tokens: 2,048 by default, at most the model's own maximum (an `.asmbin`'s header, a GGUF file's `context_length`). A larger `-c` is lowered to that maximum. `-c auto` (or `-c 0`) is the server's default: the longest context that the memory allows, up to that maximum.
-- `-c auto` counts what every slot needs to have a whole context at the same time: the KV cache, and once the attention scratch of a prompt's chunk. All of it fits in three quarters of the memory available less 256 MiB. The rest is for the engine's other buffers, the answers that the server keeps, and whatever else runs. A model that runs one request at a time (Qwen3.5, 4-bit weights, Gemma 4 and others) needs one cache, whatever `--slots` says. The pages come as the context fills, so a long context that nobody uses costs no memory and no time at the start. It never gets fewer tokens than `-c 8192` would. Where the kernel counts a mapping as memory at once (`vm.overcommit_memory=2`) it stops at 8,192.
-- A context of N tokens (`-c N`) is also lowered to what the memory available holds of the KV cache, so that a long request is refused ("prompt too long", the server's 400 `context_length_exceeded`) instead of the engine running out of memory part way through it. On Linux, once the model is loaded: MemAvailable of `/proc/meminfo`, at most the cgroup's limit less its usage without its file pages, which the kernel can drop (`memory.max`, `memory.current` and `memory.stat` at the cgroup mount root, or cgroup v1's `memory.limit_in_bytes`, `memory.usage_in_bytes`, `memory.stat`; of a mapped `.asmbin`, on x86, only the inactive ones; `--cgroup-root DIR` reads them under DIR), of which 7/8 may go to the KV cache: one copy per worker slot (`--slots`), times `--mem-share N` when N engines share the machine (the server passes its `WORKERS`). Not below 256 tokens. The engine says so on stderr (`[asm-llm] context: N tokens, what the memory available holds of the KV cache (asked for M)`), and READY carries the lowered context. The image without an operating system doesn't lower a `ctx=N`; without the line it goes by the largest free piece of its memory as `-c auto` does, and takes 2,048 tokens at least ([BAREMETAL.md](BAREMETAL.md#requests-at-once)).
+- `-c N` (the server's `TIE_CTX_LEN`) sets the context, the KV cache, in tokens: 2,048 by default, at most the model's own maximum (an `.asmbin`'s header, a GGUF file's `context_length`). A larger `-c` is lowered to that maximum. `-c auto` (or `-c 0`) is the server's default: the longest context that the memory allows, up to that maximum.
+- `-c auto` counts what every slot needs to have a whole context at the same time: the KV cache, and once the attention scratch of a prompt's chunk and, for a model with a running state, that state with its [copies](../server/README.md#the-next-message-of-a-chat). All of it fits in three quarters of the memory available less 256 MiB. The rest is for the engine's other buffers, the answers that the server keeps, and whatever else runs. A model that runs one request at a time (Qwen3.5, 4-bit weights, Gemma 4 and others) needs one cache, whatever `--slots` says. The pages come as the context fills, so a long context that nobody uses costs no memory and no time at the start. It never gets fewer tokens than `-c 8192` would. Where the kernel counts a mapping as memory at once (`vm.overcommit_memory=2`) it stops at 8,192.
+- A context of N tokens (`-c N`) is also lowered to what the memory available holds of the KV cache, so that a long request is refused ("prompt too long", the server's 400 `context_length_exceeded`) instead of the engine running out of memory part way through it. On Linux, once the model is loaded: MemAvailable of `/proc/meminfo`, at most the cgroup's limit less its usage without its file pages, which the kernel can drop (`memory.max`, `memory.current` and `memory.stat` at the cgroup mount root, or cgroup v1's `memory.limit_in_bytes`, `memory.usage_in_bytes`, `memory.stat`; of a mapped `.asmbin`, on x86, only the inactive ones; `--cgroup-root DIR` reads them under DIR), of which 7/8 may go to the KV cache, and 15/16 to it, the attention scratch of a prompt's chunk and that chunk's activations together: one copy per worker slot (`--slots`; one alone for a model that runs one request at a time), times `--mem-share N` when N engines share the machine (the server passes its `TIE_WORKERS`). Not below 256 tokens. The engine says so on stderr (`[asm-llm] context: N tokens, what the memory available holds of the KV cache (asked for M)`), and READY carries the lowered context. The image without an operating system doesn't lower a `ctx_len=N`; without the line it goes by the largest free piece of its memory as `-c auto` does, and takes 2,048 tokens at least ([BAREMETAL.md](BAREMETAL.md#requests-at-once)).
 - Before the engine reads the weights of a GGUF file (on ARM64, of an `.asmbin` too) it looks whether they, and what a start takes beside them, fit into the memory available, swap included. If not, it ends with a line that has both numbers and with status 78, instead of being killed by the kernel. `--no-mem-check` leaves that out. Weights of less than 64 MiB aren't looked at.
-- On an NVIDIA GPU the container goes by the card's free memory. `CTX_LEN=N` asks for N tokens, also for more than the engine takes by itself. If they don't fit, it takes as many as do and says so at the start ([GPU-OPS.md](GPU-OPS.md#the-context-by-itself)).  In the image without an operating system `ctx=N` in `LLM.CFG` does the same ([how to set it](build-your-own.md#another-context-length-for-a-gpu-disk)).
+- On an NVIDIA GPU the container goes by the card's free memory. `TIE_CTX_LEN=N` asks for N tokens, also for more than the engine takes by itself. If they don't fit, it takes as many as do and says so at the start ([GPU-OPS.md](GPU-OPS.md#the-context-by-itself)).  In the image without an operating system `ctx_len=N` in `LLM.CFG` does the same ([how to set it](build-your-own.md#another-context-length-for-a-gpu-disk)).
 - The KV cache grows with `-c`: the per-model figures are in [MODELS.md](MODELS.md), in 32-bit floats; `--kv f16` (the default with `--fast`, `--fast-prompt` and `--fast-native`) halves them, `--kv q8` takes 17/64 of them.
 - A prompt holds up to the larger of 8,192 tokens and the context (`-p`, `--tokens`, a worker request). Linux passes at most 128 KiB in one argument, so a longer `-p` text goes through the worker (`--worker`, the server) instead.
-- A worker request is one frame of at most 1 MiB (TOKENS, TEXT and CHAT segments together); a TEXT segment needs room for its tokens, a CHAT segment its bytes plus 16.
+- A worker request is one frame (TOKENS, TEXT and CHAT segments together) of at most 16 bytes for each token of the context, 1 MiB at least and 16 MiB at most; `--max-request BYTES` gives it more, up to those 16 MiB; a TEXT segment needs room for its tokens, a CHAT segment its bytes plus 16.
 
 ## Thread count and CPU quotas
 
-- Without `-t` (or with `-t 0`), both engines run one thread per usable CPU, at most 64 (the most `-t` takes). Under a CPU quota (`docker run --cpus=N`) they run N threads: N beat N - 1 by 10 to 35%, and by 1 to 24% with another process busy in the container. On x86 with SMT (hyperthreads) too: 16 threads on 8 cores beat 15 in all but one case measured. Upstream left one CPU free everywhere, which cost up to 30% on a 4-vCPU instance. Every CPU means every CPU on AMD EPYC too: `-t 64` on the c7a.16xlarge runs 64 threads ([BENCHMARKS.md](BENCHMARKS.md#x86-every-cpu)).
+- Without `-t` (or with `-t 0`), both engines run one thread per usable CPU, at most 64 (the most `-t` takes). With more CPUs than 64 on fewer cores, the x86-64 engine and the server run one per core. Under a CPU quota (`docker run --cpus=N`) they run N threads: N beat N - 1 by 10 to 35%, and by 1 to 24% with another process busy in the container. On x86 with SMT (hyperthreads) too: 16 threads on 8 cores beat 15 in all but one case measured. Upstream left one CPU free everywhere, which cost up to 30% on a 4-vCPU instance. Every CPU means every CPU on AMD EPYC too: `-t 64` on the c7a.16xlarge runs 64 threads ([BENCHMARKS.md](BENCHMARKS.md#x86-every-cpu)).
 - Usable CPUs are the CPUs in the process's affinity mask, capped by the CPU quota of its cgroup. The quota is found through `/proc/self/cgroup`, including quotas set on parent cgroups. The quota cap is this repository's addition.
-- The server with `THREADS=0` passes the same count.
+- The server with `TIE_THREADS=0` passes the same count.
 - So `docker run --cpus=4` on a larger host gives 3 threads.
 - Speed by thread count and instance size, and which size to pick on Graviton4 and Graviton5: [BENCHMARKS.md](BENCHMARKS.md#thread-count-and-instance-size).
 - `-t N` is clamped to [1, 64] on both engines, and the decode statistics line reports the pool size.
 - Attention past 512 positions runs in chunks of 512 per head on both engines, merged in a fixed order, so long contexts use more threads and the output does not depend on the thread count ([aarch64/DESIGN.md](../aarch64/DESIGN.md)).
-- Thread placement (x86 engine): when the pool has fewer threads than usable CPUs, its threads are pinned round-robin over the L3 cache domains, one per physical core before any second hardware thread of a core. On an AMD chip with two L3 domains (CCDs), eight threads left to the scheduler can land on one domain and run at about half speed. Nothing is pinned with one L3 domain and no SMT, with as many threads as CPUs, with `--cpus`, or when `/sys/devices/system/cpu` has no topology. A tighter `taskset` or cpuset still applies, because only the CPUs in the affinity mask are used.
+- Thread placement (x86 engine): the threads are spread over the L3 cache domains, one per physical core before any second hardware thread of a core. On an AMD chip with two L3 domains (CCDs), eight threads left to the scheduler can land on one domain and run at about half speed. No thread is bound to one CPU: each may run on every CPU of its domain (with two hardware threads per core on the first ones, or on the second ones), and on all of them while other programs keep the CPUs busy. So several engines on one machine, or containers with `--cpus`, find the CPUs that are free. Nothing is bound at all with one L3 domain and no SMT, with `--cpus`, or when `/sys/devices/system/cpu` has no topology. A tighter `taskset` or cpuset still applies, because only the CPUs in the affinity mask are used. The ARM64 engine binds nothing.
 
 Containers: [docker/README.md](../docker/README.md#threads-and---cpus). Server: [server/README.md](../server/README.md#thread-count).
 
@@ -301,16 +313,16 @@ tokens are those of a single run of the same token list.
 
 ## Worker mode and server
 
-`asm-llm --worker` (both engines) loads the model once and answers framed requests on stdin/stdout. The protocol is specified in [aarch64/DESIGN.md](../aarch64/DESIGN.md), "Worker mode". With `--slots N` (2 to 16) the worker runs N requests side by side and decodes them together, each giving the bytes it would give alone: the ARM engine in every mode with every kernel (`il8mmla` reads the slots' vectors together, the others one at a time), the x86 engine in its default build (AVX2) in every mode, both for Qwen3 with Q8_0 weights. Where batched decode does not apply (Qwen3.5, Q4 matrices, the x86 AVX1 build) it has one slot. With more than one slot both engines also run SCORE and POINT requests (`/v1/decide`, `/v1/systemone`) in a slot while the others generate, and say so in READY. The server sets it from `SLOTS` (default 4).
+`asm-llm --worker` (both engines) loads the model once and answers framed requests on stdin/stdout. The protocol is specified in [aarch64/DESIGN.md](../aarch64/DESIGN.md), "Worker mode". With `--slots N` (2 to 16) the worker runs N requests side by side and decodes them together, each giving the bytes it would give alone: the ARM engine in every mode with every kernel (`il8mmla` reads the slots' vectors together, the others one at a time), the x86 engine in its default build (AVX2) in every mode, both for Qwen3 with Q8_0 weights. Where batched decode does not apply (Qwen3.5, Q4 matrices, the x86 AVX1 build) it has one slot. With more than one slot both engines also run SCORE and POINT requests (`/v1/decide`, `/v1/systemone`) in a slot while the others generate, and say so in READY. The server sets it from `TIE_SLOTS` (default 4).
 
 The Go front end in [server/](../server/README.md) supervises a worker and serves an OpenAI-compatible API on port 8080:
 
 ```bash
 make server
-NO_API_KEY=1 build/server/server -listen 127.0.0.1:8080 -engine build/asm-llm -model models/qwen3-0.6b-q8_0.asmbin
+TIE_NO_API_KEY=1 build/server/server -listen 127.0.0.1:8080 -engine build/asm-llm -model models/qwen3-0.6b-q8_0.asmbin
 ```
 
-`NO_API_KEY=1` with `127.0.0.1` is for a try on your own machine.  Without it the server needs a token, `API_KEY` or `API_KEY_FILE`, or it doesn't start.
+`TIE_NO_API_KEY=1` with `127.0.0.1` is for a try on your own machine.  Without it the server needs a token, `TIE_API_KEY` or `TIE_API_KEY_FILE`, or it doesn't start.
 
 With a check file beside the model the server refuses a damaged file at
 start (`make tie-crc`, then `build/tie-crc write models/qwen3-0.6b-q8_0.asmbin`
@@ -319,9 +331,113 @@ the model is not verified; `TIE_VERIFY=0` skips the check
 ([server/README.md](../server/README.md#model-check-at-start)). The
 bare-metal image does the same with `MODEL.CRC` ([BAREMETAL.md](BAREMETAL.md#the-model-check)).
 
+### Chat templates
+
+TIE writes a model's prompt itself, in a form of its own for each family.  At its start the server runs the chat template in the GGUF file on ten conversations and looks for the form that gives the same text.  So a file whose uploader has only worded the template anew starts like its maker's.  The log names the form:
+
+```
+level=INFO msg="chat template" form="Qwen3 2507" by="its text, the same as TIE's"
+```
+
+Some files' templates write only their functions otherwise than the maker's own does today, as Unsloth's and LM Studio's of Qwen3-Coder-30B.  TIE takes the form, writes functions as the maker does, and says so in a warning.  The gpt-oss files of Unsloth, LM Studio and bartowski leave out an empty line behind the system message that OpenAI's template has.  TIE writes it, and the log says that too.
+
+If no form writes the same, the log has a warning with the first difference.  The model still starts if the engine knows its family by the template's control tokens, as with a fine-tune that has another system message.  If the engine doesn't know it, the start ends with `the chat template in the GGUF file is none the engine knows`.  A model that was made for one of the forms all the same starts with the form's name, or its number:
+
+```bash
+TIE_CHAT_FORM="Llama 3.1" ...        # the server; -chat-form
+build/asm-llm -m model.gguf --chat-form 1 -p "Hello"
+```
+
+The engines alone don't run the template.  They know it by its text or its control tokens, and `--chat-form N` is what the server tells them.
+
+| Form | N | | Form | N |
+|---|---|---|---|---|
+| Llama 3.1 | 1 | | Granite 4.2 | 16 |
+| Llama 3 | 2 | | Nemotron 3.5 | 16 |
+| DeepSeek-R1 | 3 | | Nemotron 3 | 17 |
+| DeepSeek-R1, thinking | 4 | | Qwen4 | 18 |
+| Qwen2.5 | 5 | | Muse Glimmer | 21 |
+| ChatML | 6 | | Inkling 2 | 22 |
+| Mistral v0.3 | 7 | | Granite 3.0 | 23 |
+| SmolLM2 | 8 | | Qwen3 2507 | 24 |
+| Granite 3.1 | 9 | | Phi-4 | 25 |
+| Phi-4-mini | 10 | | Qwen3 | 32 |
+| Gemma 4 | 11 | | Qwen3.5 | 34 |
+| Gemma 4 E | 12 | | Ornith 1.5 | 35 |
+| gpt-oss | 13 | | Qwen3.8 | 36 |
+| Granite 4.0 | 14 | | Qwen3-Next | 38 |
+| Granite 4.1 | 15 | | Qwen3-Coder-Next | 39 |
+| | | | Qwen3-Coder (30B) | 40 |
+
+### Guess-ahead
+
+Much of what a model writes stood in the prompt or in its answer before: the code that it changes, the names in a summary, the keys of a JSON list.  So the CPU engines look where the
+last tokens stood before, take what followed there as a guess, and compute the scores behind up to 15 guessed tokens in the same pass as those for the next one.  This is on by default.  To switch it off:
+
+| | |
+|---|---|
+| the engine by itself | `--guess off` |
+| a container | `TIE_ENGINE_ARGS="--guess off"` |
+| an image without an operating system | `engine_args=--guess off` in `LLM.CFG`, behind the words that are there |
+
+The program for AMD GPUs doesn't have it, and doesn't know the setting.  The one for a Mac's GPU guesses with files that have the model's [own guessing layer](#the-models-own-guessing-layer), and with no others.
+
+- **On a CPU the answer is the same, byte for byte,** in exact and in fast mode.  Every token is chosen as always, greedily or drawn, with a schema, a `logit_bias` or `logprobs`.  When it is the one that was guessed, the scores for the next are there already.  When it isn't, the rest is thrown away.
+- It needs no second model, and looks only at the request's own text.
+- **With `tools`, a call's names and signs can be guessed from its first token on.**  The server and the images without an operating system write an outline of the calls behind the prompt, each function once with a place for each value, in the words that the model has for them.  From a call's first token on the guesser goes along there, and waits at such a place until the model has written the value.  Only the guesser reads it: it isn't part of the prompt, and isn't counted as such.
+  Functions whose names and arguments together are beyond 6,000 bytes are left out of it.  Models with [TIE's own form](TOOLS.md) of calls have no outline, and neither has DeepSeek V4.1, for which the engines don't guess.
+- `--guess auto`, the default, starts once a text has shown that it repeats, and stops when guessing no longer pays: it adds up what each guess would have won or lost, also of those that it doesn't run, and runs them only while that is a gain.  It measures what a pass takes with more tokens in it, on this machine and at this length of text.  Guesses run
+  only if every request in the pass could bear it should all of them be wrong: it may lose half a pass, 0.4% of its time, part of what guesses have won for it, and an eighth of what they are worth in its text by then.  Guesses that can't run are looked at all the same, so a text whose first guesses were wrong gets them later if it repeats.
+- `--guess N` always checks N guesses (1 to 15), whether it pays or not.  It is for tests.
+- With `--guess` given, the engine says at its end on stderr how many guesses were right.
+- **Someone who watches an encrypted stream can see how much of an answer repeats, and roughly where,** because tokens that were guessed right arrive together; never the words ([SECURITY.md](SECURITY.md)).  `--guess off` ends that.
+- **The NVIDIA container has it too,** with two or more slots, for the models that take several requests at a time: Qwen3, gpt-oss, Gemma 4 and Llama on an A10G, an L4 and an L40S.  It is on by default where two or three rounds of six to eight kinds of text on that card had none that got more than 0.5% slower:
+  in both modes for Qwen3-4B, Qwen3-8B and Gemma 4 12B on all three cards, in fast mode for Gemma 4 26B-A4B on the L40S, and in both modes for Llama 3.1 8B on the A10G, and on the L4 with `TIE_SLOTS=2` or more (Q4_K_M files).  Three kinds of text do get slower, all in exact mode: new code with Qwen3-4B by 0.1% on the A10G and 0.4% on the L40S, and a chat with Qwen3-8B by 0.3% on the A10G.  Elsewhere `--guess auto` asks for it.  With gpt-oss-20b it hardly pays.
+  - Here guesses start later than on a CPU: only once they would have saved three passes in this text, or with the outline of a request's functions, and only as many as make a pass better by half.  When guesses have won two passes for the request, a quarter is enough.
+  - In exact mode the answer is the same byte for byte.  In fast mode a request's scores with guesses are those that it has beside other requests, which can differ from those it has alone ([docs](GPU-OPS.md#fast-mode-beside-others)), so an answer can be another one than with `--guess off`.
+  - Whether and how much it guesses follows from the request and from constants for the model and the card, never from a clock.
+- **Which models on CPUs:** Qwen3, Llama, Qwen2, Granite and the others whose layers keep nothing but their keys and values, gpt-oss, Gemma 4, Qwen3.5, 3.6 and 3.8, Qwen4, Qwen's mixtures, and those with Mamba-2 layers (Nemotron 3 and 3.5, Granite 4.0-H).  On x86-64 the output matrix has to be Q8_0 (or a type that is read as Q8_0), but for Gemma 4.
+  Qwen3.5 to 3.8, Qwen4 and Mamba-2 layers carry a state from token to token that a wrong guess would change.  The guesses of a pass leave it alone: the engine keeps what each would have changed, and the next pass applies that for those that were right.  Nothing runs twice, and when several requests write at the same time, a wrong guess touches no other request's state.  (Qwen4 runs one request at a time.)  Inkling 2 runs as without guesses.
+
+#### The model's own guessing layer
+
+Some files of Qwen3.5, 3.6, 3.8 and Qwen4, of models made from them, and of Nemotron 3.5 Lightning have a small extra layer that was trained to guess the token after the next one (multi-token prediction, `nextn_predict_layers` 1).  For Gemma 4 Google has trained small models that do the same, in files of their own: one for each size, with four layers that read what the big model has kept of the text.  The CPU engines use either as a second source of guesses, also in a text that never repeats.  It makes one guess at a time and says how sure it is of it.  How often it's right when it is so sure, each text shows as it goes.  So the engine checks as many of its guesses as pay, up to seven in a pass, and stops where the layer isn't sure enough.  With a model that carries a running state (Qwen3.5 to 3.8, Qwen4, Mamba-2) three is the most.  Whatever gives more tokens for the time runs: the text's guesses, the layer's or none.  The answers stay the same, byte for byte, in every mode.
+
+| | |
+|---|---|
+| on where it pays (the default) | `--guess-layer auto` |
+| off, and not loaded | `--guess-layer off`, or `--guess off` for all guesses |
+| always N of its guesses, 1 to 7 (3 with a running state), where the text has none (for tests) | `--guess-layer N` |
+| from a file of its own | `--mtp FILE`; the server: `TIE_MTP_PATH`; `tie serve`: by itself, see below |
+
+**The layer in a file of its own.**  For Gemma 4 and some other models the layer is published beside the model, as `mtp-*.gguf` (ggml-org's files, and some of Unsloth's).  Name it with `--mtp`:
+
+```
+asm-llm -m Qwen3.6-35B-A3B-UD-Q4_K_M.gguf --mtp mtp-Qwen3.6-35B-A3B-Q8_0.gguf -p "..."
+```
+
+- `tie serve MODEL.gguf` takes the one that lies beside the model by itself.  `--mtp get` downloads the one that goes with the model, at a pinned revision, and checks its SHA-256: Gemma 4 E2B, E4B, 12B, 26B-A4B and 31B, Qwen3.5-4B, Qwen3.6-27B, Qwen3.6-35B-A3B, Qwen3.8-27B and Nemotron 3.5 Lightning.  `--mtp FILE` names one, `--mtp off` leaves it out.
+- The layer's file may come from somebody else than the model's, and have other types.  Only the layer is read from it.  Its embedding and output matrix, if it has them, stay in the file: the model's own are used.  Gemma 4's files have an output matrix of their own, much smaller than the model's, and that one is used.
+- A file that is damaged, or isn't this model's, is refused before the model is loaded, with one line that says why: another architecture, another number of layers, another width or other settings, or the embedding of another model or version (Qwen3.6-27B's file with Qwen3.8-27B).  Gemma 4's files are held against the model by its width, its attention heads and its windows, which differ between the five sizes.  Models made from one of the sizes can use its file.  `tie check MODEL --mtp FILE` looks at the headers alone.
+- [Receipts](RECEIPTS.md) and `/v1/models` say whether the engine uses the file, `used` with its SHA-256 or `not used` and why.  [Attestation](ATTESTATION.md) measures it, as it does the model.
+- The CPU engines read it, and the engine for NVIDIA cards on x86-64.  There it is as with a file that has the layer inside: it guesses for as long as that pays, and `TIE_DRAFT=0` leaves it out.  On a card that hasn't run a model of this kind with its layer, or has no room for the layer, the engine says so and starts the model without it.
+- On a Mac's GPU `tie-metal` reads it for Qwen3.5, 3.6 and 3.8.  With another model it starts without the file and says so there.
+
+- How often its first guess is right, with Ornith 1.5 9B and greedy answers: 58% in a story, 80% in new code, 91 to 97% in edits, JSON and tool calls.
+- With Nemotron 3.5 Lightning 30B-A3B: 75% of its first guesses, over a story, new code, an edit, JSON, a summary and tool calls together.
+- **Which files have it:** the table is in [MODELS.md](MODELS.md#files-with-a-guessing-layer).  A file without it runs as before.
+- It guesses for each of several requests that write at the same time, too: what it has read of one stays with that one, and is wiped when the request ends.  A pass has room for 16 tokens, so 16 requests at once leave none for guesses.
+- **On a Mac's GPU** (`tie-metal`) it is on by default as well, with the same switches, in fast and in exact mode: up to three guesses in a pass, the text's or the layer's, for its one request at a time.  Here too the answer is the same, byte for byte.  A call's outline is read there, too.
+- **On a DGX Spark** (`tie-nv`) `--guess-layer auto` asks for it, in both modes.  It has run on the emulator only.
+- Gemma 4's takes the memory of its weights alone, 45 MB for E4B and 0.3 GB for 12B.  Qwen's takes that of its weights (about one layer's), keys and values as those of one more attention layer for each slot, and less than two more running states, for all slots together.
+- With `--guess` or `--guess-layer` given, the engine says at its end how many of the guesses were the layer's, and how many of those were right.
+- The NVIDIA container uses the layer of Qwen4, 3.8, 3.6 and 3.5 files too, in each text for as long as it pays; `TIE_DRAFT=0` leaves it out ([QWEN4.md](QWEN4.md#drafting)).  The container for AMD's V710 does the same with files of Qwen3.5 to 3.8 ([GPU-AMD.md](GPU-AMD.md#qwen35-on-the-v710)).  On the A10G, L4 and L40S the layer of Qwen3.5 to 3.8 guesses for several requests at a time, too.  Files of Qwen3.5 to 3.8 with such a layer start on NVIDIA's cards in fast mode on the L40S and the RTX PRO 4500, the mixtures on an A10G too, and in exact mode on the RTX PRO 4500, but for Qwen3.8-27B's, which start on more ([gpu/README.md](../gpu/README.md)).
+
+`make test-guess-x86`, `make test-guess-a64` and, on a Mac, `make test-metal-guess` and `make test-metal-mtp-file` compare every frame of an engine's answers with and without guesses.  `tests/guess/bench.py` measures a model of yours.  How fast it is by task, and against llama.cpp: [BENCHMARKS.md](BENCHMARKS.md#by-task-with-guess-ahead-december-29-2026).
+
 ### Speculative decoding
 
-With `DRAFT_MODEL_PATH` the server runs a small draft model of the same
+With `TIE_DRAFT_MODEL_PATH` the server runs a small draft model of the same
 tokenizer beside the model and decodes greedy requests speculatively: the
 draft proposes tokens, the model checks them in one batched pass and keeps
 those that are its own, so the text is the model's own byte for byte
@@ -329,7 +445,7 @@ those that are its own, so the text is the model's own byte for byte
 engines speak the SPEC frame it uses ([aarch64/DESIGN.md](../aarch64/DESIGN.md#speculative-decoding-spec-frames)).
 
 ```bash
-NO_API_KEY=1 build/server/server -listen 127.0.0.1:8080 -engine build/asm-llm -model Qwen3-14B-Q4_K_M.gguf \
+TIE_NO_API_KEY=1 build/server/server -listen 127.0.0.1:8080 -engine build/asm-llm -model Qwen3-14B-Q4_K_M.gguf \
     -draft-model Qwen3-0.6B-Q8_0.gguf
 ```
 
@@ -377,7 +493,7 @@ Qwen3-0.6B answers (x86-64 engine, numbers rounded):
 
 For field extraction (invoices, claims, forms) `/v1/chat/completions` takes OpenAI's `response_format`: with `{"type": "json_schema", "json_schema": {"schema": {...}}}` the reply is a JSON value of the schema, with `{"type": "json_object"}` a JSON object. The engine allows only tokens that continue a valid value, so a reply that ends with `finish_reason` `"stop"` always parses and matches; a schema outside the supported subset is refused with a 400 that says where. The bare-metal image serves it too, and so do the GPU container and the GPU image for NVIDIA cards ([on a GPU](STRUCTURED.md#on-a-gpu)). Supported keywords, examples, cost and limits: [STRUCTURED.md](STRUCTURED.md).
 
-Agents can use OpenAI's `tools` with Qwen3, Qwen3.5, 3.6 and 3.8, Qwen4, gpt-oss, Muse Glimmer 1.5, Gemma 4 and Nemotron 3.5 Lightning: the model answers with calls of your functions, and their arguments fit the schemas ([TOOLS.md](TOOLS.md)).
+Agents can use OpenAI's `tools` with [every model](TOOLS.md) that chats: the model answers with calls of your functions, and their arguments fit the schemas ([TOOLS.md](TOOLS.md)).
 
 ```bash
 curl -s localhost:8080/v1/chat/completions -H 'Content-Type: application/json' -d '{
@@ -390,7 +506,7 @@ curl -s localhost:8080/v1/chat/completions -H 'Content-Type: application/json' -
 
 This reads a general chat model's scores. It is not a model trained or calibrated for decisions, and how good a 0.6B model's decisions are has not been measured: the request and answer in full, the cost, the limits and a benchmark that would measure it are in [server/README.md](../server/README.md#decisions-v1decide). The bare-metal image does not serve this route.
 
-The server can terminate TLS itself: `-tls-cert` and `-tls-key` (`TLS_CERT`, `TLS_KEY`) switch it to HTTPS (TLS 1.2 or later, HTTP/1.1 and HTTP/2), and `-tls-client-ca` (`TLS_CLIENT_CA`) requires client certificates. Renewed certificate files are picked up without a restart. Without these it serves plain HTTP. `API_KEY` or `API_KEY_FILE` (`-api-key`, `-api-key-file`) requires `Authorization: Bearer <token>` on everything except `/healthz` and `/readyz`; without a token or a client CA the server starts only with `NO_API_KEY=1`. Details: [server/README.md](../server/README.md#tls). The bare-metal image has no TLS ([BAREMETAL.md](BAREMETAL.md#not-tested-and-limits)); on a cloud it takes its bearer token from a `TIE_TOKEN=<token>` line in the instance's user data, falls back to `token=` in its `LLM.CFG`, and refuses every `/v1/` request without either ([BAREMETAL.md](BAREMETAL.md#token-from-the-instance-metadata)), so one released image serves every deployment.
+The server can terminate TLS itself: `-tls-cert` and `-tls-key` (`TIE_TLS_CERT`, `TIE_TLS_KEY`) switch it to HTTPS (TLS 1.2 or later, HTTP/1.1 and HTTP/2), and `-tls-client-ca` (`TIE_TLS_CLIENT_CA`) requires client certificates. Renewed certificate files are picked up without a restart. Without these it serves plain HTTP. `TIE_API_KEY` or `TIE_API_KEY_FILE` (`-api-key`, `-api-key-file`) requires `Authorization: Bearer <token>` on everything except `/healthz` and `/readyz`; without a token or a client CA the server starts only with `TIE_NO_API_KEY=1`. Details: [server/README.md](../server/README.md#tls). The bare-metal images that a release has speak HTTPS themselves, with a key that each start makes anew ([SECURITY.md](SECURITY.md#https-in-the-image)); on a cloud an image takes its bearer token from a `TIE_API_KEY=<token>` line in the instance's user data, falls back to `api_key=` in its `LLM.CFG`, and refuses every `/v1/` request without either ([BAREMETAL.md](BAREMETAL.md#token-from-the-instance-metadata)), so one released image serves every deployment.
 
 ## Images and AWS
 
@@ -399,7 +515,7 @@ Prebuilt images (linux/amd64 and linux/arm64 under one tag, Qwen3-0.6B Q8_0 weig
 ```bash
 docker run --rm -it ghcr.io/jpr5/tie:eval-qwen3-0.6b                       # chat REPL
 docker run --rm ghcr.io/jpr5/tie:eval-qwen3-0.6b -p "Hello" -n 64           # one-shot
-docker run --rm -p 127.0.0.1:8080:8080 -e NO_API_KEY=1 ghcr.io/jpr5/tie:server-qwen3-0.6b   # OpenAI-compatible server
+docker run --rm -p 127.0.0.1:8080:8080 -e TIE_NO_API_KEY=1 ghcr.io/jpr5/tie:server-qwen3-0.6b   # OpenAI-compatible server
 ```
 
 One `Dockerfile` builds an `eval` image (REPL or one-shot) and a `server` image; linux/amd64 carries the x86 engine and linux/arm64 the A64 engine, also as one multi-arch tag (`make image-server-multi`). See [docker/README.md](../docker/README.md).

@@ -37,27 +37,6 @@ None has a NOTICE file.
 
 It also has files of others in it.
 
-  Chat templates, to recognise the one in a model file:
-
-    Qwen3's, from the files of the models
-    License: Apache-2.0 (the text in Apache-2.0.txt). No NOTICE file.
-    Copyright 2024 Alibaba Cloud
-      qwen3_chat_template.jinja, qwen3_chat_template_hf.jinja
-      qwen3_chat_template_unsloth_a.jinja, qwen3_chat_template_unsloth_b.jinja:
-      as Unsloth changed them for its files, which are under Apache-2.0 too
-
-    Qwen3.5's, Qwen3.6's and Qwen3.8's, as Unsloth changed them for its files,
-    which are under Apache-2.0 too
-    License: Apache-2.0 (the text in Apache-2.0.txt). No NOTICE file.
-    Copyright 2026 Alibaba Cloud
-      qwen35_chat_template.jinja, qwen36_chat_template.jinja,
-      qwen38_chat_template.jinja
-
-    Ornith 1.5's, from https://huggingface.co/ornith-ai/Ornith-1.5-9B-GGUF
-    License: MIT, as the model's page says (the terms are in MIT-llm.asm.txt).
-    Neither the page nor the files there have a copyright line.
-      ornith15_chat_template.jinja
-
   Certificates that Google and NVIDIA publish, to check signatures with:
 
     Google LLC           google-root.pem (EK/AK CA Root)

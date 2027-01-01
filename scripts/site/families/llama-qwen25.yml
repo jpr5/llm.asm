@@ -118,7 +118,7 @@ container:
     url: https://huggingface.co/bartowski/Llama-3.2-1B-Instruct-GGUF/resolve/067b946cf014b7c697f3654f621d577a3e3afd1c/Llama-3.2-1B-Instruct-Q8_0.gguf
     model_name: llama-3.2-1b-instruct
     text: >-
-      Any other file on this page: mount it into a server image and point `MODEL_PATH` at it. The Qwen3 0.6B
+      Any other file on this page: mount it into a server image and point `TIE_MODEL_PATH` at it. The Qwen3 0.6B
       image is the smallest to pull; its x86-64 and ARM64 engines both read these GGUF files. Shown with
       Llama-3.2-1B-Instruct, from the URL in its recipe above.
     gotchas:
@@ -218,7 +218,7 @@ numbers:
   - what: Llama-3.2-1B vs llama.cpp, 8 and 16 threads
     value: "Graviton3 and 4: reading a prompt 1.55 to 2.20x, writing 1.05 to 1.49x. Graviton2: reading 0.99 to 1.02x, writing 1.10 to 1.58x. AMD: reading 1.61 to 1.81x, writing 1.00 to 1.12x. Intel: reading 1.06 to 1.12x at 16 threads and 1.07x or more at 8, writing 0.99 to 1.15x"
     where: c6g, c7g, c8g, c7a and c7i (.4xlarge, 16 vCPU each), 8 and 16 threads, prompts of 512 and 2,048 tokens
-how: [terms, q8, threads, chunks, context, decide, tiers]
+how: [terms, q8, threads, chunks, context, tools, decide, tiers]
 licence:
   - >-
     Each file is under its publisher's licence: Llama 3.2 under Meta's Llama 3.2 Community License, the
@@ -230,7 +230,7 @@ limits:
   - GGUF files only; TIE's own `.asmbin` format isn't available for these.
   - "Files that use rope scaling (`rope.scaling.type` other than `none`, a way to stretch the context) are refused, and so are chat formats TIE doesn't recognize."
   - "Qwen2.5-7B and Llama-3.1-8B ran with the engine only, not yet through the server."
-  - The context goes up to what the file says as far as the memory allows (`CTX_LEN` sets another). On a CPU, past 4,096 tokens is tested on Qwen3 and Mistral, not on these files. On an NVIDIA L4, A10G and L40S Llama 3.1 8B has answered questions about texts of up to 130,922 tokens in fast mode and 40,810 in exact mode ([how well](https://github.com/jpr5/llm.asm/blob/main/docs/GPU-OPS.md#contexts-that-ran)).
+  - The context goes up to what the file says as far as the memory allows (`TIE_CTX_LEN` sets another). On a CPU, past 4,096 tokens is tested on Qwen3 and Mistral, not on these files. On an NVIDIA L4, A10G and L40S Llama 3.1 8B has answered questions about texts of up to 130,922 tokens in fast mode and 40,810 in exact mode ([how well](https://github.com/jpr5/llm.asm/blob/main/docs/GPU-OPS.md#contexts-that-ran)).
 docs:
   - label: Llama 3.x and Qwen2.5 in MODELS.md
     url: https://github.com/jpr5/llm.asm/blob/main/docs/MODELS.md#llama-3x-and-qwen25-gguf

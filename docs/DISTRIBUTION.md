@@ -51,6 +51,9 @@ Contents: [Settings](#settings) · [Model matrix](#model-matrix) ·
 | `WEIGHTS` | the model file of the row being built | none |
 | `COSIGN_KEY`, `COSIGN_PUBKEY` | signing with a key instead of keyless | empty |
 
+These are the release scripts' own names.  For `tie build --row` run by hand each has `TIE_` in front (`TIE_PROJECT`, `TIE_WEIGHTS`);
+`scripts/dist/tie.sh` starts `tie` with the names of this table.
+
 The cloud wrappers add `AWS_PROFILE`, `AWS_REGION`, `BUCKET`,
 `PUBLISH_REGIONS`; `SUBSCRIPTION`, `LOCATION`, `RG`, `GALLERY`,
 `PUBLISHER_EMAIL`, `EULA_URL`; `GCP_PROJECT`, `GCP_LOCATION`. Each script's
@@ -119,7 +122,7 @@ Qwen3.5-4B raw images on AWS, Azure and Google Cloud.
 | `mistral-7b-instruct-v0.3-q8_0` | gguf (bartowski), 7.7 GB | amd64, arm64 | server image from 0.6.0 | none | Graviton4, c7i, c7a: output matches an independent reference ([MODELS.md](MODELS.md#mistral-v03-gguf)) |
 | `phi-4-mini-instruct-q8_0` | gguf (bartowski), 4.1 GB | amd64, arm64 | server image from 0.6.0 | none | Graviton4, c7i, c7a: output matches an independent reference ([MODELS.md](MODELS.md#phi-4-mini-gguf)) |
 | `granite-3.1-2b-instruct-q8_0` | gguf (bartowski), 2.7 GB | amd64, arm64 | server image from 0.6.0 | none | Graviton4, c7i, c7a: output matches an independent reference ([MODELS.md](MODELS.md#smollm2-and-granite-3x-gguf)) |
-| `qwen3.6-35b-a3b-ud-q4_k_m` | fetch (Unsloth), 22.1 GB, downloaded on first start | amd64, arm64 | server image from 0.6.0 (no model inside); no smoke run in the release (a hosted runner has neither the disk nor the 25 GiB of memory) | none | M5 Max (ARM engine): correct answers, 24.4 GiB peak; x86 engine reads the same file ([MODELS.md](MODELS.md#qwen36-35b-a3b-mixture-of-experts-gguf-arm-and-x86-engines)) |
+| `qwen3.6-35b-a3b-ud-q4_k_m` | fetch (Unsloth), 22.1 GB, and its guessing layer (ggml-org), 2.0 GB, both downloaded on first start | amd64, arm64 | server image from 0.6.0 (no model inside); no smoke run in the release (a hosted runner has neither the disk nor the 25 GiB of memory) | none | M5 Max (ARM engine): correct answers, 24.4 GiB peak; x86 engine reads the same file ([MODELS.md](MODELS.md#qwen36-35b-a3b-mixture-of-experts-gguf-arm-and-x86-engines)) |
 | `gemma-4-12b-it-q4_k_m` | gguf (Unsloth), 7.1 GB | amd64, arm64 | server image from 0.6.2; baked in like Mistral's 7.7 GB file (under GHCR's 10 GB per layer) | none: the file (7,121,861,440 B) would go on the disk in parts ([BAREMETAL.md](BAREMETAL.md#models-of-4-gib-and-more)); not built or booted | M5 Max, Graviton4, c7i, c7a and GitHub's runners: one md5 of the exact-mode logits on every machine; 6 of 8 greedy answers equal llama.cpp's on the same file ([VERIFICATION.md](VERIFICATION.md#gemma-4-real-files)) |
 | `gemma-4-e2b-it-q8_0` | gguf (ggml-org), 5.0 GB | amd64, arm64 | server image from release 0.7.1; run as `granite-4.0-h-micro-q8_0` (4.6 GB in use). linux/amd64 smoke-tested by the v0.7.1 release | none: the file (4,967,491,520 B) would go on the disk in parts ([BAREMETAL.md](BAREMETAL.md#models-of-4-gib-and-more)); not built or booted | M5 Max: 6 of 8 greedy answers equal llama.cpp's; one md5 of the exact-mode logits on GitHub's runners, Graviton4 and Sapphire Rapids ([VERIFICATION.md](VERIFICATION.md#gemma-4-real-files)) |
 | `gemma-4-e4b-it-q8_0` | gguf (ggml-org), 8.0 GB | amd64, arm64 | server image from release 0.7.1; run as `granite-4.0-h-micro-q8_0` (7.5 GB in use). linux/amd64 smoke-tested by the v0.7.1 release | none, as `gemma-4-e2b-it-q8_0` | as E2B |
@@ -144,27 +147,38 @@ The Dockerfile's settings for rows other than a Qwen3 `.asmbin`:
 - the weights directory may hold one stock `.gguf` instead of an `.asmbin`
   (`docker/export_weights.sh`);
 - a Kev head `NAME.asmbin.kev` beside the `.asmbin` goes to
-  `/model/model.asmbin.kev`, and `--build-arg KEV_HEAD=` sets the server's
-  `KEV_HEAD`;
+  `/model/model.asmbin.kev`, and `--build-arg TIE_KEV_HEAD=` sets the server's
+  `TIE_KEV_HEAD`;
 - `--build-context licenses=DIR` puts the licence files into `/licenses`.
 
 ### Fetch rows
 
 A fetch row's image is the Dockerfile's `server-fetch` target: engine,
 server, Debian's CA list for HTTPS, an empty `/models` (a volume, owned by
-the server's user) and `MODEL_URL`, `MODEL_SHA256`, `MODEL_SIZE`,
-`MODEL_PATH=/models/FILE` from the pin file. On first start the server
+the server's user) and `TIE_MODEL_URL`, `TIE_MODEL_SHA256`, `TIE_MODEL_SIZE`,
+`TIE_MODEL_PATH=/models/FILE` from the pin file. On first start the server
 downloads the file, continues a cut transfer, checks size and sha256 and
 only then serves ([server/README.md](../server/README.md#model-file-downloaded-at-start)):
 
-    docker run --rm -p 127.0.0.1:8080:8080 -e NO_API_KEY=1 -v tie-models:/models ghcr.io/jpr5/tie:server-qwen3.6-35b-a3b-ud-q4_k_m
+    docker run --rm -p 127.0.0.1:8080:8080 -e TIE_NO_API_KEY=1 -v tie-models:/models ghcr.io/jpr5/tie:server-qwen3.6-35b-a3b-ud-q4_k_m
 
 A Qwen4 model is two files. The second line of its pin file, with `ple` as
 the sixth field, pins the PLE table: any repository, the file with its folder
-there, and a size. The image then has `PLE_URL`, `PLE_SHA256`, `PLE_SIZE` and
-`PLE_PATH` too, labels `LABEL_NS.model.ple.sha256`, `.bytes` and `.url`, and
+there, and a size. The image then has `TIE_PLE_URL`, `TIE_PLE_SHA256`, `TIE_PLE_SIZE` and
+`TIE_PLE_PATH` too, labels `LABEL_NS.model.ple.sha256`, `.bytes` and `.url`, and
 the table's own paragraph in `NOTICE.TXT`. `FETCH_SMOKE_MAX` is compared with
 the sum of both files.
+
+A model's [guessing layer](USAGE.md#the-models-own-guessing-layer) in a file of
+its own has a line too, with `mtp` or `mtp-cpu` as the sixth field. The image
+then has `TIE_MTP_URL`, `TIE_MTP_SHA256`, `TIE_MTP_SIZE` and `TIE_MTP_PATH`,
+the labels `LABEL_NS.model.mtp.sha256`, `.bytes` and `.url`, and a paragraph in
+`NOTICE.TXT`. With `mtp-cpu` the CPU engines' images have it, with `mtp` the
+NVIDIA container too. The server starts without the layer, and says so in its
+log, when the file can't be downloaded or has no room on the volume: answers are the same without it, and slower. A file in its
+place that isn't the pinned one stops the start. For another model in such an
+image (`TIE_MODEL_URL` or `TIE_MODEL_PATH` of your own) set `TIE_MTP_URL` and
+`TIE_MTP_PATH` to nothing; the Helm chart does that with `modelFile`.
 
 The signed image pins the file by its sha256, so the signature covers the
 weights as it does for a baked image. The volume serves every later
@@ -425,6 +439,8 @@ buildx attestations:
 the `.sigstore.json` bundle. The checksum shows that the download is whole. Only
 the signature shows that this repository's release workflow made the file, so
 without the bundle the check fails (`CHECKSUM_ONLY=1` for an image you built).
+From v0.9.4 on the checksum is signed, too (`.sha256.sigstore.json`), and with it the
+file's name: a file of another model or release under this name is refused.
 Use cosign 3.1.3 or newer, or 2.6.5 or newer of the 2.x line:
 [older ones](https://github.com/sigstore/cosign/security/advisories/GHSA-fx35-mq7g-6g98)
 can be made to accept a file somebody else signed.
@@ -479,18 +495,23 @@ registry.
 ### Running a failed release job again
 
 The cloud jobs (`ami`, `azure`, `gcp`) go on where they stopped:
-`publish-aws.sh`, `publish-azure.sh` and `publish-gcp.sh` take up an image of
-that name that was made of the same raw image (by its sha256), and refuse any
-other. They take the raw image from the draft release, and hold it to the sha256 that the
+`publish-aws.sh`, `publish-azure.sh` and `publish-gcp.sh` write down each image that they make
+in the file `IDS` (`IMG.ids.txt` beside the image, without it): the id that the cloud gave it
+(on Azure, which gives a version none, the time at which it was made) and the raw image's sha256.
+Run again, they take up what stands there and refuse any other image of that name, because
+anybody who may make images in the account can give one a name and a description. The
+workflow hands the file from one attempt of a job to the next, as the artifact `ids-JOB-NUMBER`.
+A new run of the workflow doesn't have it: delete the image, or, if you know that it was made of
+this raw image, add the line that the refusal prints. They take the raw image from the draft release, and hold it to the sha256 that the
 job which built it wrote down as an artifact of the run (`made-ROW-ARCH`): a release's
 files can be exchanged, and another image of the release is signed too. What passes through a
 bucket has a key that no other run has (`dist/32 hex digits/NAME`). S3's SHA-256 of it, or
 Google's MD5, has to be the file's after the upload, and the object has to be the very same one after the
 import (when it was written; its generation); otherwise no AMI is registered, or the Google image gets neither its
 family, its description nor its users, and the object stays, because it is somebody else's. The snapshot or
-image that was made of it stays too, private: the log names it. `gpu-amis.yml` waits 15 minutes for the first instance type of a GPU
-family when there is no capacity; after that, run that boot job again with
-the button beside it.
+image that was made of it stays too, private: the log names it. `gpu-amis.yml` asks for an instance type
+without capacity for almost two hours more, once the other images are public; after that, start the
+workflow again with `-f rows=ROW`.
 
 A job that fails after its push (mirror, sign, verify, promote) can be run
 again from the Actions page ("Re-run failed jobs") without deleting
@@ -580,12 +601,12 @@ them; [BAREMETAL-X86.md](BAREMETAL-X86.md)), `\LLM.CFG`, `\MODEL.BIN`,
 to boot a damaged model; [BAREMETAL.md](BAREMETAL.md#the-model-check)); a
 model of 4 GiB or more goes on in parts of 4000 MiB, `\MODEL.BIN`,
 `\MODEL.BIN.2` ... ([BAREMETAL.md](BAREMETAL.md#models-of-4-gib-and-more)),
-`\LICENSES\`. `LLM.CFG` has `mode`, `model`, `port`, `name` and `engine`
+`\LICENSES\`. `LLM.CFG` has `mode`, `model_path`, `port`, `model_name` and `engine_args`
 only: no token, and the token lookup in the instance metadata left on
-(`metadata=auto`, the default). `engine=--fast` on arm64, as the server
-picks there; `engine=--exact` on amd64, which runs on any x86-64 CPU with
+(`metadata=auto`, the default). `engine_args=--fast` on arm64, as the server
+picks there; `engine_args=--exact` on amd64, which runs on any x86-64 CPU with
 AVX2 (`--fast` needs AVX-512 VNNI, and on a Q8_0 file every mode gives the
-same bytes). `set-config.sh IMG engine=--fast-prompt` changes it in a copy. Every cloud image is made
+same bytes). `set-config.sh IMG engine_args=--fast-prompt` changes it in a copy. Every cloud image is made
 from the unpacked file, so what runs on a cloud is what was checksummed and
 signed. The file is not reproducible bit for bit: `mkfs.fat` picks a volume
 id and writes timestamps.
@@ -594,7 +615,7 @@ The release workflow's `raw` job runs, for each row of the release with a
 `raw` form and each of its two architectures, `fetch-weights.sh` and then `raw-image.sh` with
 `STEPS="build pack"`; on a tag also `sign`, `verify.sh --raw` on both files
 with exactly this ref's identity, and `upload`. The upload step refuses an
-image whose `LLM.CFG` has `token=`, `metadata=off` or `metadata_addr=`
+image whose `LLM.CFG` has `api_key=`, `metadata=off` or `metadata_addr=`
 (`cfg_gate` in `config.sh`, the check of `publish-*.sh`), and a `.img.gz`
 that does not unpack to the checked `.img`. A `draft` job creates the
 release as a draft beforehand if the tag has none. Nothing is public
@@ -720,7 +741,7 @@ What the clouds' documents say:
     --filters 'Name=name,Values=tie-qwen3-0.6b-q8_0-v*-arm64' \
     --query 'sort_by(Images,&CreationDate)[-1].ImageId' --output text)
   aws ec2 run-instances --region us-west-2 --image-id "$AMI" --instance-type c7g.xlarge \
-    --metadata-options HttpTokens=required --user-data 'TIE_TOKEN=<token>'
+    --metadata-options HttpTokens=required --user-data 'TIE_API_KEY=<token>'
   ```
 
   The name filter is `tie-<row>-v*-arm64` (or `-amd64`, with a c7i or c7a
@@ -742,7 +763,7 @@ What the clouds' documents say:
     --filters 'Name=name,Values=tie-qwen3-0.6b-q8_0-v*-arm64' \
     --query 'sort_by(Images,&CreationDate)[-1].ImageId' --output text)
   aws ec2 run-instances --region us-west-2 --image-id "$AMI" --instance-type c7g.xlarge \
-    --metadata-options HttpTokens=required --user-data 'TIE_TOKEN=<token>'
+    --metadata-options HttpTokens=required --user-data 'TIE_API_KEY=<token>'
   ```
 
   The name filter is `tie-<row>-v*-arm64` (or `-amd64`, with a c7i or c7a
@@ -907,7 +928,10 @@ architecture of the `raw` job:
 1. `azure` and `gcp` download the image from the draft release
    (`fetch-raw.sh`), check its sha256 and this run's signature, and run
    `publish-azure.sh` or `publish-gcp.sh` with `VISIBILITY=public`; each
-   attaches its ids (`IMG.azure.txt`, `IMG.gcp.txt`) to the release.
+   signs its ids (`IMG.azure.txt`, `IMG.gcp.txt`) and attaches them to the release.
+   The images that Azure's boot test starts are made by `boot-azure` in the
+   same way.  Each of its jobs waits for the `raw` job of its own row alone
+   (`scripts/ci/wait-job.sh`), and starts the image as soon as Azure has it.
 2. `boot-azure` and `boot-gcp` boot the release's new image of the same rows
    as the AMI boot by its public name, as a user would,
    wait for its answer (`smoke.sh`) and a 401 without the token, and delete
@@ -972,7 +996,7 @@ What a user runs (the model pages have the full commands):
 
 ```bash
 # ud.txt has the token in it, for you alone: delete it afterwards
-install -m 600 /dev/null ud.txt && echo "TIE_TOKEN=$(openssl rand -hex 32)" > ud.txt
+install -m 600 /dev/null ud.txt && echo "TIE_API_KEY=$(openssl rand -hex 32)" > ud.txt
 # Azure: the community gallery's public name is GALLERY
 az vm create -g tie -n tie --size Standard_D2pls_v7 --disk-controller-type NVMe \
   --image /CommunityGalleries/GALLERY/Images/tie-qwen3-0.6b-q8_0-arm64/Versions/latest \
@@ -1112,10 +1136,12 @@ AMI=$(docker run --rm -v ~/.aws:/root/.aws:ro -e AWS_PROFILE \
 1. checks the credentials (`sts get-caller-identity`) and the region, and
    refuses if the account has an AMI of that name there already;
 2. downloads `PROJECT-ROW-vV-arm64.img.gz`, its bundle, the bundle of the
-   unpacked image and its `.sha256` from the GitHub release `vV`;
+   unpacked image and its `.sha256`, from v0.9.4 on with a bundle of its own,
+   from the GitHub release `vV`;
 3. `cosign verify-blob` on the `.img.gz` and, unpacked, on the `.img`, with
    the certificate identity `https://github.com/jpr5/llm.asm/.github/workflows/release.yml@refs/tags/vV`
-   exactly and the GitHub Actions issuer, and compares the sha256;
+   exactly and the GitHub Actions issuer, and compares the sha256.  The same check on
+   the `.sha256`, which names the image, shows that it is this one and no other of the release;
 4. `coldsnap upload --wait` (EBS direct APIs) makes the snapshot: no S3
    bucket, no `vmimport` role;
 5. `aws ec2 register-image` with the settings of `publish-aws.sh` (arm64,
@@ -1161,8 +1187,9 @@ docker run --rm ghcr.io/sigstore/cosign/cosign:v3.1.7 verify ghcr.io/jpr5/tie:im
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
-Its build pins Debian and Rust by digest, coldsnap by version (built from
-crates.io with `--locked`), and the cosign and AWS CLI downloads by sha256
+Its build pins Debian and Rust by digest, coldsnap by its sha256 and its crates by
+ours (`docker/import/coldsnap.lock`: those of its own list, and newer ones where
+a hole was known), and the cosign and AWS CLI downloads by sha256
 (`docker/import/Dockerfile`).
 
 **By hand, without Docker** (AWS CLI and cosign; the route `publish-aws.sh`
@@ -1298,15 +1325,15 @@ signed (with a key made for it) and verified both of its images there, each in a
 gpu-amis.yml --ref vVERSION`), boots each GPU AMI on its instance types
 (default g5.xlarge for `nvidia-ga10x`, g6.xlarge and g6e.xlarge for
 `nvidia-ad10x`, g7.2xlarge and g7e.2xlarge for `nvidia-gb20x`, of those only the ones that `scripts/dist/gpu-instances.tsv` names, if the row
-has a line there; five at a time, on-demand, terminated whatever happens) and
+has a line there; side by side as far as the quota goes, on-demand, terminated whatever happens) and
 waits for the row's `smoke.sh` answer.  Then the instance has to prove with
 NitroTPM that it runs this release's image, model and settings (`tie verify`
 with the release's `IMAGE.img.expect.json`); one that can't counts as failed.
-With `make_public` it then makes the
-GPU AMIs public with `public-amis.sh ROW:amd64:FAMILY` (as the quota allows)
-and attaches their AMI lists, once every row and family answered on at
-least one instance type; a type without capacity counts as not booted (the
-first of a family is asked again for 15 minutes).  Which AMIs they are is looked up
+With `make_public` it then makes each
+GPU AMI public with `public-amis.sh ROW:amd64:FAMILY` (as the quota allows) that answered on at
+least one instance type and failed on none (`gpu-outcomes.py`), and attaches its AMI list.  A type
+without capacity holds nothing up: when the others are public, every zone is asked for it each minute, for almost two hours, and
+what answers then goes public too.  The last job names what is still missing, and is red if an image stays private.  Which AMIs they are is looked up
 once, at the start (`ami-ids.sh`).  From then on the workflow goes by their ids, so
 what goes public is what answered, also if an AMI's name has passed to another one meanwhile.
 To publish AMIs that an earlier run showed, without booting them again:
@@ -1314,7 +1341,7 @@ To publish AMIs that an earlier run showed, without booting them again:
 to be a run of this workflow at the same tag, at most 30 days old, and the ids have to be the same.
 It needs, in the release account, the GPU instance types in the role's
 `BootRunInstance` statement and an on-demand G and VT instance quota
-(`L-DB2E81BA`) of at least 8 vCPUs in us-west-2: g7 and g7e have 8, the others 4.
+(`L-DB2E81BA`) of at least 8 vCPUs in us-west-2: g7 and g7e have 8, the others 4.  With more, more of them run at once.
 
 The `prune` job cleans up the GPU AMIs with the others: per row and GPU family,
 the newest ten releases stay, the newest public one, and those that
@@ -1554,14 +1581,19 @@ With it, a tag does two more things:
 
 ```
 tie-macos-arm64  tie-macos-amd64  tie-linux-amd64  tie-linux-arm64  tie-windows-amd64.exe
+tie-splitting-linux-amd64.tar.gz  tie-splitting-linux-arm64.tar.gz
 *.sigstore.json  tie-SHA256SUMS  tie-NOTICE.txt
 ```
+
+The two with splitting are for [one model on several machines](MODELS.md#one-model-on-several-machines): the `tie`, server and engines that have that module, from one build, in one folder.  The other five have nothing of it.
 
 `start-images.py` reads those rows' images back from the registry, without a login, and writes what each has to prove into `server/internal/start/images.json`.  `tie-program.sh` builds that into the program.  So whoever trusts the signed program needs no other file.  The same source, Go version and images give the same bytes.
 
 What [`tie build`](build-your-own.md) puts a model beside goes in too: `parts.py` reads the engine and the server for each platform out of the release's server images, and the GPU program out of its NVIDIA container, each a layer of its own, and writes their digests into `server/internal/imagebuild/parts.json`.  The models are not downloaded.  Those layers have to stay in the registry as long as that `tie` is in use.
 
 With the variable `DIST_PARTS` set to `yes`, the `parts` job also publishes them on their own, as the signed image `parts-vVERSION`, together with the boot files of the images without an operating system, and what a GPU's disk needs: a boot file for each family of cards, and NVIDIA's GSP firmware, unmodified, in a layer with NVIDIA's licence and a README.  `parts.py` takes no other firmware than the one that `gpu/firmware.pins` names.  Only then do `tie build --raw` and `tie build --gpu FAMILY` work, because the boot files are nowhere else but inside whole disks.  It is set, and v0.8.9 has that image.
+
+**Every program is in that image with every choice of modules that `tie build` has:** with the module that steers a model ([STEERING.md](STEERING.md)), as in everything that we publish, and without it; and the engines and servers for CPUs also with the one that runs a model on several machines ([MODELS.md](MODELS.md#one-model-on-several-machines)), which nothing that we publish has.  The job `boot-files` builds each of the four sets once, side by side (`build-parts.sh`), and passes on the sums.  A program without a module says so in a text of its own, and by that `parts.py` marks the others with `"steering": true` and `"splitting": true`.  If one of the programs that `tie build` can ask for is missing, the `parts` job is red and names it.
 
 The no-OS GPU images of the release go in as well, by the names of their AMIs.  Those AMIs are private until `gpu-amis.yml` makes them public, and until then `tie start aws --gpu` finds none.  The program also knows which regions have them, from `DIST_AMI_REGIONS`, the first one first, and sends nobody to another.
 
@@ -1583,7 +1615,7 @@ With it, `tie start azure --no-os` and `tie start google --no-os` find images.  
 1. The `raw` job builds each row's image a second time with `tie build --form raw --attest`: `PROJECT-ROW-vVERSION-amd64-attest.img`.  It is signed and attached like the ordinary one, with `IMG.expect.json`, which says what the image has to prove, and that file's signature.  The ordinary image stays as it is, and AWS gets no AMI of this one.
 2. `azure` and `gcp` publish it under a name of its own that ends in `-attest`, for confidential VMs only.  On Azure it goes to `westus` too, where `tie start` makes its machines.
 3. `boot-azure` starts one for each boot file on AMD SEV-SNP (Standard_DC2as_v5 in `westus`), and `boot-gcp` on Intel TDX (c3-standard-4).  Each has to answer, and to pass `tie verify` against its `IMG.expect.json`.
-4. The `tie` job waits for both clouds, and `machines.sh` puts the images' names there into the program.
+4. The `tie` job waits for both clouds' jobs of these images (`scripts/ci/wait-job.sh`), and `machines.sh` puts the images' names there into the program.
 
 A cloud without its variables is skipped here too.  A failure holds the release back.
 
@@ -1599,7 +1631,7 @@ They have HTTPS of their own, as every image does.
 
 Tried by hand on December 24, 2026, with Qwen3-0.6B in a private gallery: `publish-azure.sh` made the image, and `boot-azure.sh` started it on Standard_DC2as_v5 (AMD SEV-SNP) and Standard_DC2es_v6 (Intel TDX) in `westus`.  It answered on both, and `tie verify` passed.  Nobody has tried it from a community gallery yet.
 
-By hand: `RAW_ARCH=amd64 tie build --row ROW --form raw --attest`, then `publish-azure.sh` and `publish-gcp.sh` with `ATTEST=1`, and `start-images.py --machine`.
+By hand: `TIE_RAW_ARCH=amd64 tie build --row ROW --form raw --attest`, then `publish-azure.sh` and `publish-gcp.sh` with `ATTEST=1`, and `start-images.py --machine`.
 
 ### The Mac programs
 
@@ -1619,7 +1651,7 @@ line, none of which is fixed yet.
 | Work | Licence | Notice | Read where |
 |---|---|---|---|
 | llm.asm upstream (x86 engine, format, exporter) | MIT | "Copyright (c) 2026 Alexey Fateev (alesha-pro)" | `LICENSE` of this repository |
-| ARM64 engine, bare-metal platform, server | MIT | `COPYRIGHT_NOTICE`, to be decided | - |
+| ARM64 engine, bare-metal platform, server | MIT | "Copyright (c) 2026 Trusted Inference LLC" (`COPYRIGHT_NOTICE`) | `LICENSE` of this repository |
 | Go runtime and standard library in `/server` | BSD-3-Clause | "Copyright 2009 The Go Authors." | `LICENSE` of the Go distribution |
 | go-tpm, go-sev-guest, go-configfs-tsm, google/logger (Apache-2.0); google/uuid, golang.org/x/sys, x/crypto, google.golang.org/protobuf (BSD-3-Clause); go.uber.org/multierr (MIT) in `/server` | Apache-2.0; BSD-3-Clause; MIT | "Copyright (c) 2018, Google LLC"; "Copyright 2022 Google LLC"; "Copyright 2023 Google LLC"; "Copyright 2016 Google Inc."; "Copyright (c) 2009,2014 Google Inc."; "Copyright 2009 The Go Authors."; "Copyright (c) 2017-2021 Uber Technologies, Inc." | `LICENSE` of each module |
 | goxmldsig, clockwork (Apache-2.0); etree (BSD-2-Clause) and the other modules in `tie`, a program of its own and in no image | Apache-2.0; BSD-2-Clause; others | [`licenses/notices/tie.txt`](../licenses/notices/tie.txt) | `LICENSE` of each module |
@@ -1641,7 +1673,7 @@ file it is.
 Unclear, to be decided by the owner before any weights ship:
 
 1. **This project's own copyright line.** Settled: `Copyright (c) 2026
-   Jordan Ritter`, in `LICENSE` beside upstream's line and in
+   Trusted Inference LLC`, in `LICENSE` beside upstream's line and in
    `COPYRIGHT_NOTICE`.
 2. **The licence texts, compared word for word.** The
    `LICENSE` files of Qwen3-0.6B, 1.7B and 4B, Qwen3.5-2B and
@@ -1650,10 +1682,18 @@ Unclear, to be decided by the owner before any weights ship:
    the appendix's copyright line filled in: "2024 Alibaba Cloud" (Qwen3),
    "2026 Alibaba Cloud" (Qwen3.5), "2026 Jared Palmer" (Kev). The notices
    in `licenses/notices/` carry those lines.
-3. **Unsloth's conversions carry no licence of their own.** Settled: the
-   project ships only its own conversions, made from Qwen's weights; stock
-   GGUF files from other publishers stay something a user loads, not
-   something we ship.
+3. **Files that others converted.** Settled: GGUF files from other
+   publishers are shipped and posted unchanged, with credit to whoever
+   converted them and under the model's licence. What the pages of the
+   pinned files say of a licence, read at the pinned commits on December
+   30, 2026: Unsloth's (Qwen3-4B, Qwen3.5-2B and 4B, Qwen3.6, Qwen4 and
+   Gemma 4 12B, 26B-A4B and 31B), the GGML project's of
+   Qwen3-Reranker, gpt-oss-20b and Gemma 4 E2B and E4B, bartowski's of
+   Mistral 7B and Granite 3.1, and LM Studio's of Qwen3.8 state
+   `license: apache-2.0`, as the makers do, and add no terms.
+   bartowski's Phi-4-mini states none; the model is Microsoft's, under
+   MIT. The GGML project's Nemotron 3.5 Lightning says `license: other`
+   without a name; the model is NVIDIA's, under OpenMDW 1.1.
 4. **Kev's training data.** Settled: Kev ships with the Apache-2.0
    notices and a training-data notice. Kev's card lists thirteen Hugging
    Face datasets plus CodeReviewer, FlakeFlagger and data Kev's code
@@ -1710,7 +1750,7 @@ Container images, read from the `Dockerfile` (no image was built here):
   server image starts the engine with `--fast` on arm64 and `--fast-prompt`
   on x86-64 CPUs with AMX-INT8 or AVX-512 VNNI; `TIE_EXACT=1` keeps exact
   mode ([server/README.md](../server/README.md#engine-mode)). The AMIs and
-  the raw images start the engine with `engine=--fast` from their LLM.CFG.
+  the raw images start the engine with `engine_args=--fast` from their LLM.CFG.
 - No build argument is a secret. The optional download in the weights
   stage is anonymous. A Hugging Face token must not be added as a build
   argument (arguments end up in the image history and in the provenance);
@@ -1732,11 +1772,11 @@ To confirm on the first real build:
 Raw image:
 
 - `raw-image.sh` writes `LLM.CFG` with `mode`, `model`, `port`, `name` and
-  nothing else: no `trace`, **no `token`**. A token goes in only with
+  nothing else: no `trace`, **no `api_key`**. A token goes in only with
   `BAKE_TOKEN=yes TOKEN_FILE=file`, and the image's `.json` then says
   `"token_baked":true`.
 - The upload step of `raw-image.sh` and `publish-*.sh` read `LLM.CFG` out
-  of the image (`cfg_gate`) and refuse a `token=` line, `metadata=off`
+  of the image (`cfg_gate`) and refuse an `api_key=` line, `metadata=off`
   without a token and `metadata_addr=`. A carriage return counts as a line
   end, as in the image's own parser, and an image whose `LLM.CFG` cannot be
   read is refused. So is one that has anything but zeros where no file is
@@ -1750,17 +1790,17 @@ Raw image:
   AWS, upload the `LLM.CFG` to the rig's bucket. An AMI, VHD or image made
   by a rig must never be shared.
 - Consequence: a released raw image carries no secret, and on a cloud it
-  takes its token from `TIE_TOKEN` in the instance's user data at boot
+  takes its token from `TIE_API_KEY` in the instance's user data at boot
   ([BAREMETAL.md](BAREMETAL.md#token-from-the-instance-metadata)). An
   instance launched without one refuses every `/v1/` request (`/healthz`
   and `/readyz` stay open). Under QEMU, where there is no metadata service,
-  the image without `token=` is open as before. [SECURITY.md](SECURITY.md)
+  the image without `api_key=` is open as before. [SECURITY.md](SECURITY.md)
   still requires a private network with only the load balancer admitted:
   the token crosses it in clear text.
 
 ## The bearer token
 
-Containers: `API_KEY`, or `API_KEY_FILE` with a mounted file
+Containers: `TIE_API_KEY`, or `TIE_API_KEY_FILE` with a mounted file
 ([server/README.md](../server/README.md#bearer-token)). Per platform that
 is the platform's own secret mechanism (an ECS task `secrets` entry from
 Secrets Manager or Parameter Store, a Kubernetes Secret as a volume or
@@ -1769,18 +1809,18 @@ variable, a Cloud Run or Container Apps secret). The ECS template in
 
 Raw image: on a cloud it asks the instance metadata service for the
 user data right after DHCP and takes the token from a line
-`TIE_TOKEN=<token>` (AWS user data through IMDSv2, Azure `userData`,
-Google's `user-data` attribute); otherwise it uses `token=` of `LLM.CFG`;
+`TIE_API_KEY=<token>` (AWS user data through IMDSv2, Azure `userData`,
+Google's `user-data` attribute); otherwise it uses `api_key=` of `LLM.CFG`;
 with neither it refuses every `/v1/` request
 ([BAREMETAL.md](BAREMETAL.md#token-from-the-instance-metadata)).
 
 | Option | What it means |
 |---|---|
-| Public image, token in the user data | one released image for everyone: `TIE_TOKEN=...` in a user-data file at launch (`aws ec2 run-instances --user-data file://ud.txt`, `az vm create --user-data ud.txt`, `gcloud compute instances create --metadata-from-file user-data=ud.txt`). A new token is a new instance (or a restart after the user data is changed), not a new image. User data is not a secret store: anyone allowed to read the instance's attributes can read it ([SECURITY.md](SECURITY.md)) |
+| Public image, token in the user data | one released image for everyone: `TIE_API_KEY=...` in a user-data file at launch (`aws ec2 run-instances --user-data file://ud.txt`, `az vm create --user-data ud.txt`, `gcloud compute instances create --metadata-from-file user-data=ud.txt`). A new token is a new instance (or a restart after the user data is changed), not a new image. User data is not a secret store: anyone allowed to read the instance's attributes can read it ([SECURITY.md](SECURITY.md)) |
 | Public image, no user data | `/v1/` refused; only `/healthz` and `/readyz` answer |
-| Private copy with a token | download the released file, verify it, `set-config.sh my.img --token-file FILE`, import it into your own account (`VISIBILITY=private PUBLISH=yes publish-*.sh`, or the cloud's own import). Used when the user data has no `TIE_TOKEN`. The token is in the image: whoever can read the image or its snapshot has it. `set-config.sh` also overwrites what the change leaves on the disk, so an old token is gone from the image. On Azure a private image goes only into a gallery that is shared with nobody |
+| Private copy with a token | download the released file, verify it, `set-config.sh my.img --token-file FILE`, import it into your own account (`VISIBILITY=private PUBLISH=yes publish-*.sh`, or the cloud's own import). Used when the user data has no `TIE_API_KEY`. The token is in the image: whoever can read the image or its snapshot has it. `set-config.sh` also overwrites what the change leaves on the disk, so an old token is gone from the image. On Azure a private image goes only into a gallery that is shared with nobody |
 | Build your own image | `BAKE_TOKEN=yes TOKEN_FILE=file raw-image.sh ROW`; the same properties |
-| Open on purpose | a private copy with `metadata=off` and no `token=` (`set-config.sh my.img --no-token metadata=off`): anyone inside the allowed network can use it |
+| Open on purpose | a private copy with `metadata=off` and no `api_key=` (`set-config.sh my.img --no-token metadata=off`): anyone inside the allowed network can use it |
 
 Not built: a secret manager (it would need TLS and request signing inside
 the image; the load balancer or a sidecar would have to do it), and
@@ -1788,7 +1828,7 @@ the image; the load balancer or a sidecar would have to do it), and
 
 ## Scripts
 
-Every artifact is built through `tie build` ([build-your-own.md](build-your-own.md)): `--row ROW --form server|eval|raw|gpu|container` for a row of `models.tsv`, in a checkout, with the `tie` that `make tie` builds, a GGUF file for a model of a user's own. It checks the model file, records its reference answer in exact mode with the engine of the image, writes the build manifest (`BUILD.JSON`: `/licenses/BUILD.JSON` in the images, `\LICENSES\BUILD.JSON` on the raw image's boot partition, served at `GET /v1/build`), then for a row runs `build-push.sh` or `raw-image.sh` below with `BUILD_MANIFEST` set. Those scripts still run alone.
+Every artifact is built through `tie build` ([build-your-own.md](build-your-own.md)): `--row ROW --form server|eval|raw|gpu|container` for a row of `models.tsv`, in a checkout, with the `tie` that `make tie` builds, a GGUF file for a model of a user's own. It checks the model file, records its reference answer in exact mode with the engine of the image, writes the build manifest (`BUILD.JSON`: `/licenses/BUILD.JSON` in the images, `\LICENSES\BUILD.JSON` on the raw image's boot partition, served at `GET /v1/build`), then for a row runs `build-push.sh` or `raw-image.sh` below with `TIE_BUILD_MANIFEST` set. Those scripts still run alone.
 
 **Nothing is pushed unless you say `--push`.**  Without it `build-push.sh`, and so `tie build --row ROW --form server|eval`, writes the image to `build/dist/ROW/KIND.oci.tar` (or `OCI_OUT=FILE`), which `docker load -i` takes.  The release workflow passes `--push`.  `make image-server-multi` and `image-eval-multi` need `PUSH=1` or `OCI_OUT=FILE`.
 
@@ -1807,15 +1847,18 @@ All in `scripts/dist/`; each has its usage in its header.
 | `promote.sh ROW KIND` | moves the moving tags to the verified digest, unless a newer release is out |
 | `images.sh` | the plain-text list of published images (`TAGS_FILE=` instead of `crane ls`) |
 | `site-images.sh DIR` | writes that list as `images` into a `gh-pages` checkout, commits and pushes it if it changed |
-| `gpu-instances.tsv` | on which cards at AWS each GPU row has run, for `start-images.py` and `gpu-amis.yml` |
+| `gpu-instances.tsv` | the cards that `tie start` takes at AWS for each GPU row, the best first, for `start-images.py` and `gpu-amis.yml` |
+| `signed-expect.sh IMG.expect.json ...` | for the program `tie`: is what an image has to prove, or what a cloud calls it (`IMG.azure.txt`, `IMG.gcp.txt`), signed by this release's own run |
 | `start-images.py MODEL=REF ...` | what `tie start` may run and each image has to prove, read from the registry into `images.json` |
-| `parts.py REF ...` | the engine and the server that `tie build` takes, read from the registry into `parts.json`; `--layout DIR` and `--boot NAME=FILE`: an image of them, the boot files and NVIDIA's firmware |
+| `parts.py REF ...` | the engine and the server that `tie build` takes, read from the registry into `parts.json`; `--layout DIR` with `--from FOLDER` and `--boot NAME=FILE`: an image of them, the boot files and NVIDIA's firmware |
+| `build-parts.sh OUT` | the programs for `parts.py --from`: the boot files and the GPU container's; with `STEERING=0` or `SPLITTING=1` the engines and servers for CPUs, without the module that steers or with the one that splits |
 | `rehearse.py keep REF DIR`, `serve PORT DIR ...` | a dry run's images, without their models, from the job that built them to the jobs that read them |
 | `tie-program.sh MODEL=REF ...` | [the program `tie`](#images-with-attestation-and-the-program-tie): `STEPS="build sign upload"` |
 | `raw-image.sh ROW` | the raw image: `STEPS="build pack sign upload"` builds, gzips, signs and attaches it |
 | `set-config.sh IMG ...` | edits `LLM.CFG` inside a private copy |
 | `fat-rest.py check\|clear IMG` | whether a raw image has anything on its disk beside its files, and overwrites it |
-| `ami-ids.sh list\|proved ...` | the ids of a release's AMIs, and whether those very ones answered (`gpu-amis.yml`) |
+| `ami-ids.sh list ...` | the ids of a release's AMIs (`gpu-amis.yml`) |
+| `gpu-outcomes.py` | which of the GPU AMIs have answered and may be made public, and which cards are missing (`gpu-amis.yml`) |
 | `publish-aws.sh`, `publish-azure.sh`, `publish-gcp.sh` | the raw image as a cloud image; nothing without `PUBLISH=yes`; `RAW_ARCH=amd64` for the x86 image: an `x86_64` AMI, an `x64` gallery image definition `<project>-<row>-amd64` (arm64: `-arm64`), an `X86_64` Compute Engine image, named and in a family ending in `-amd64` (arm64: `-arm64`). `publish-azure.sh` makes the gallery only with `CREATE_GALLERY=yes` |
 | `fetch-raw.sh ROW` | the raw image of a row from the GitHub release (a draft too) into `build/dist/ROW/raw/`, unpacked, with its `.sha256` and bundle, where `publish-*.sh` look for it |
 | `boot-azure.sh ROW IMAGE`, `boot-gcp.sh ROW IMAGE` | boot a gallery image version or Compute Engine image as a user would, wait for `smoke.sh` and a 401 without the token, delete what they made.  With `ATTEST=1` on a confidential VM, and the image has to prove what it runs |
@@ -1833,6 +1876,8 @@ All in `scripts/dist/`; each has its usage in its header.
 | `image-diff.py A B`, `image-diff.py --raw A.img B.img` | two builds of an image compared file by file (sha256), with their labels and config; `--expect-same` files must be identical (the dry run's comparison) |
 | `check-guide.py` | whether the release publishes every image that [ATTESTED-GPU.md](ATTESTED-GPU.md) names: from its settings, and with `--images` in the list built into `tie` |
 | `check-release.sh [vVERSION]`, `repository.json` | the description and topics GitHub should show, against the live ones, and the version's entry in `CHANGELOG.md` ([Before the tag](#before-the-tag)) |
+| `own-run.py names`, `own-run.py line` | every job that has to have run on a release's commit, out of the workflow files; as one line, what a run on machines of our own says that it ran ([Before the tag](#before-the-tag)) |
+| `check-green.py COMMIT` | whether every job ran on exactly this commit and is green ([Before the tag](#before-the-tag)) |
 | `test.sh` | the scripts against stand-ins for `cosign`, `docker`, `make`, `aws`, `gh`, `curl` (`make test-dist`, also in CI) |
 
 One row by hand, in order:
@@ -1886,8 +1931,35 @@ The release workflow checks 1, 2 and 3, and
 and stops the release, before anything is built, if one is missing.  Nothing
 checks the others.
 
+It also stops a tag unless every job has run on exactly this commit and is green
+(`scripts/dist/check-green.py`).  Two things have to be so:
+
+- Each workflow that a push to main starts has run on this commit on GitHub, and
+  the newest run of every workflow that ran on it is green and over.
+- Every job of the workflows that can run "every job" (CI, Suites, GPU, Bare metal,
+  Models, Worker, Exact contract) has run.  An ordinary run isn't enough for that,
+  even if it's green: it leaves out the jobs whose files haven't changed
+  ([TESTING.md](TESTING.md)), and the ones that only run at night.
+
+GitHub shows the second one with a green run of each of these workflows with all
+jobs: `gh workflow run gpu.yml --ref BRANCH -f full=true`, and so on.  A run on
+machines of our own does it too, for all of them at once.  The commit has the status
+`own-run` then, set by the repository's owner, with the line that
+`python3 scripts/dist/own-run.py line` prints as its description: the number of the
+jobs and a sum over their names.  `own-run.py names` lists them.  They come out of the
+workflow files, so a job that was left out gives another line, and the tag stops.
+The one job that needs a Mac isn't in it: GitHub runs that one on every push.
+
+With our own run, GitHub's GPU and Suites runs needn't be over.  A run of GitHub's
+that failed, or that has a failed job so far, always stops the release.
+
+The reasons are in the plan job's log and summary, with the jobs that nothing shows.
+Ask it before the tag: `GH_REPO=OWNER/NAME python3 scripts/dist/check-green.py COMMIT`.
+
 1. **Changelog.**  `CHANGELOG.md` has the version's entry,
-   `## vVERSION (Month D, YYYY)`, with text under it.
+   `## vVERSION (Month D, YYYY)`, with text under it, and `changelog.d/` has
+   none left.  `python3 scripts/changelog.py fold vVERSION "Month D, YYYY"`
+   makes the one from the other.
 2. **Description and topics on GitHub.**  `scripts/dist/repository.json` still
    describes TIE, and GitHub shows the same.  `GH_REPO=OWNER/NAME sh
    scripts/dist/check-release.sh vVERSION` runs both checks and prints the
@@ -1955,10 +2027,10 @@ What it can't try: signatures, uploads, the mirrors, the clouds' images and thei
    model pages, which come from `scripts/site/`.  Not before: their commands use the
    newest release's number.
 3. **The site's `docker run` lines.  Once, for the first release after v0.8.6:** the server
-   doesn't start without a token any more.  The model pages have `-e API_KEY` already.  Three
+   doesn't start without a token any more.  The model pages have `-e TIE_API_KEY` already.  Three
    lines on `gh-pages` don't (December 24, 2026): `run-cmd` in `index.html` and in
-   `developers/index.html`, and the first example there.  Each needs `-e API_KEY` or
-   `-e NO_API_KEY=1`.  The `eval` images have no server and need nothing.
+   `developers/index.html`, and the first example there.  Each needs `-e TIE_API_KEY` or
+   `-e TIE_NO_API_KEY=1`.  The `eval` images have no server and need nothing.
 4. **The Big Picture.**  In `scripts/site/coverage.yml`, `next` becomes `released` for what
    the release really has, cell by cell, with the notes and the captions that say "next
    release".  `coverage.rb` writes it into both pages.
@@ -1979,7 +2051,7 @@ Run on the development host (x86-64):
 | `raw-image.sh` with the real Qwen3-0.6B Q8_0 export | the 664 MB image (model 643,469,504 B, `\LICENSES`, `LLM.CFG` of four lines) booted under `qemu-system-aarch64` (2 cores, 3 GB): listening 1.1 s after entry, `GET /v1/models` 200 without any token, `POST /v1/internal/poweroff` 403. No completion was requested |
 | `set-config.sh` | on that image: token from a file, keys replaced and added, token removed, token on the command line refused |
 | `publish-*.sh` | without `PUBLISH=yes`: plan printed, exit status 2, no call made; `--dry-run`; `PUBLISH=yes` with stand-ins for `aws`, `az`, `gcloud` (`vhd.py` and `pack.py` really ran on the small image); blocked public sharing stops before anything is created; an image with a token is refused |
-| `test.sh` (`make test-dist`) | `verify.sh`: a signature or attestation that comes late is waited for (5, 10, 20 s ...), never longer than `VERIFY_WAIT`; another signer, another predicate type and an attestation that does not verify fail without waiting. `build-push.sh`: a tag of an earlier attempt of the run, or signed by this ref, is taken up without a build; one of another commit, another run unsigned, or signed by someone else is refused. `publish-aws.sh`: unblocking only the blocked region and only with `UNBLOCK_PUBLIC_AMIS=yes`, waiting for `unblocked` before the upload; encryption by default and an encrypted snapshot stop it; `metadata=off` without a token and `token=` are refused; `AMI_ID` copies and publishes without an import; the home AMI is available before it is copied; the public AMI quota (one more than the quota in any region stops it before anything is created; a raised quota; an unreadable quota counts as 5; no check for private AMIs) and a deprecation time on every AMI (`DEPRECATE_AFTER_DAYS=0` turns it off). `raw-image.sh`: build and pack (the `.gz` unpacks to the image, no token, metadata lookup on, licences on the volume), keyless signing of both files, what the upload attaches, a new draft, `--clobber` on a draft, refusal on a published release that has the file, refusal of a token, of `metadata=off`, of a `.gz` that is not the image; `cfg_gate` with a token after a carriage return and with no readable `LLM.CFG`. `fetch-weights.sh`: a Kev row from its pin file, and the refusals (wrong sha256, a third repository, short commit, a path, two commits, a base commit other than `models.tsv`'s, an export that differs). `build-push.sh`: a Kev row's labels, attestation and notice name both commits. `images.sh` on a stand-in tag list: header, no `sha256-*` tags, references, versions in version order, `docker run` for server images only, unpublished rows left out, unknown tags kept, mirrors, footer, the same output for the tags in another order. `site-images.sh` against a local bare `gh-pages` that refuses non-fast-forward pushes: one commit with only `images`, none when unchanged, a refused push tried again on top of a commit made meanwhile, a checkout with changes refused. The x86 image: `raw-image.sh` with `RAW_ARCH=amd64` (`make baremetal-x86`, `BOOTX64.EFI`, `engine=--exact`, the manifest's `arch`; a qwen35 row with `BMX_ENGINE=asmllm-qwen35`, on arm64 the one image), `raw-sizes.tsv` (a line for every raw row that ships, every line a row of `models.tsv`, `raw_size` per cloud and architecture), `publish-aws.sh` registers `x86_64`, `publish-azure.sh` makes an `x64` definition, `publish-gcp.sh` an `X86_64` image without gVNIC. `public-amis.sh`: arm64 rows take the free places before amd64 ones, a row without `:ARCH` is arm64, a list file only for a public row. `check-release.sh`: the same topics in another order pass; another description, other topics, no answer from GitHub, a description over 350 characters, and a tag whose changelog entry is missing, undated or empty stop, with the command that fixes GitHub. `smoke.sh`: chat, embeddings, rerank and Kev requests, gpt-oss's low reasoning effort and longer answer, wrong answers fail, the retries and `WAIT`. `licenses.sh` for the Nemotron, Granite 4, Gemma 4 E2B / E4B and gpt-oss rows: their own notices, NVIDIA's licence as `WEIGHTS-LICENSE.TXT` and its notice line; `build-push.sh`: the licence label of a Nemotron row |
+| `test.sh` (`make test-dist`) | `verify.sh`: a signature or attestation that comes late is waited for (5, 10, 20 s ...), never longer than `VERIFY_WAIT`; another signer, another predicate type and an attestation that does not verify fail without waiting. `build-push.sh`: a tag of an earlier attempt of the run, or signed by this ref, is taken up without a build; one of another commit, another run unsigned, or signed by someone else is refused. `publish-aws.sh`: unblocking only the blocked region and only with `UNBLOCK_PUBLIC_AMIS=yes`, waiting for `unblocked` before the upload; encryption by default and an encrypted snapshot stop it; `metadata=off` without a token and `api_key=` are refused; `AMI_ID` copies and publishes without an import; the home AMI is available before it is copied; the public AMI quota (one more than the quota in any region stops it before anything is created; a raised quota; an unreadable quota counts as 5; no check for private AMIs) and a deprecation time on every AMI (`DEPRECATE_AFTER_DAYS=0` turns it off). `raw-image.sh`: build and pack (the `.gz` unpacks to the image, no token, metadata lookup on, licences on the volume), keyless signing of both files, what the upload attaches, a new draft, `--clobber` on a draft, refusal on a published release that has the file, refusal of a token, of `metadata=off`, of a `.gz` that is not the image; `cfg_gate` with a token after a carriage return and with no readable `LLM.CFG`. `fetch-weights.sh`: a Kev row from its pin file, and the refusals (wrong sha256, a third repository, short commit, a path, two commits, a base commit other than `models.tsv`'s, an export that differs). `build-push.sh`: a Kev row's labels, attestation and notice name both commits. `images.sh` on a stand-in tag list: header, no `sha256-*` tags, references, versions in version order, `docker run` for server images only, unpublished rows left out, unknown tags kept, mirrors, footer, the same output for the tags in another order. `site-images.sh` against a local bare `gh-pages` that refuses non-fast-forward pushes: one commit with only `images`, none when unchanged, a refused push tried again on top of a commit made meanwhile, a checkout with changes refused. The x86 image: `raw-image.sh` with `RAW_ARCH=amd64` (`make baremetal-x86`, `BOOTX64.EFI`, `engine_args=--exact`, the manifest's `arch`; a qwen35 row with `BMX_ENGINE=asmllm-qwen35`, on arm64 the one image), `raw-sizes.tsv` (a line for every raw row that ships, every line a row of `models.tsv`, `raw_size` per cloud and architecture), `publish-aws.sh` registers `x86_64`, `publish-azure.sh` makes an `x64` definition, `publish-gcp.sh` an `X86_64` image without gVNIC. `public-amis.sh`: arm64 rows take the free places before amd64 ones, a row without `:ARCH` is arm64, a list file only for a public row. `check-release.sh`: the same topics in another order pass; another description, other topics, no answer from GitHub, a description over 350 characters, and a tag whose changelog entry is missing, undated or empty stop, with the command that fixes GitHub. `smoke.sh`: chat, embeddings, rerank and Kev requests, gpt-oss's low reasoning effort and longer answer, wrong answers fail, the retries and `WAIT`. `licenses.sh` for the Nemotron, Granite 4, Gemma 4 E2B / E4B and gpt-oss rows: their own notices, NVIDIA's licence as `WEIGHTS-LICENSE.TXT` and its notice line; `build-push.sh`: the licence label of a Nemotron row |
 | `prune-amis.sh` | in `test.sh`: `KEEP` 10 by default; with `KEEP=2`, the newest two versions per row and architecture kept (0.5.10 above 0.5.9), the release's own kept though older, the newest public AMI of a row and architecture kept below the newest two (unless one of those is public), architectures and regions counted apart; an AMI not `available`, of another owner, or named with a version suffix left alone; a snapshot another AMI uses or the account does not own kept; a failed deregistration keeps its snapshots and fails the run; `KEEP=1`; nothing without `PUBLISH=yes`. `--dry-run` against the release account on 2026-12-07 (describe calls only) |
 | `prune-azure.sh`, `prune-gcp.sh` | in `test.sh`: the newest two of each image definition or family kept with `KEEP=2` (0.5.10 above 0.5.9), the release's own kept, a version not `Succeeded` or an image not `READY` left alone, a version with a suffix and another name left alone, `KEEP` 10 by default, nothing without `PUBLISH=yes` |
 | `publish-azure.sh`, `publish-gcp.sh` in `test.sh` | names (`tie-ROW-ARCH`; `tie-qwen3-0-6b-q8-0-v0-5-0-amd64` in `tie-qwen3-0-6b-q8-0-amd64`), the SCSI and NVMe feature, the sha256 as a tag or in the description, the upload deleted, the ids written for the release; no gallery without `CREATE_GALLERY=yes`, a public version only into a community gallery, the gallery not made or shared twice, a version with a suffix refused; `allAuthenticatedUsers` only when public, an image that exists taken up if it was made of the same raw image and refused if not, the upload deleted when a step fails |
@@ -2012,18 +2084,16 @@ Settled:
    `PROJECT=tie`, `OWNER=jpr5`; the source stays `github.com/jpr5/llm.asm`,
    so signatures name that repository's release workflow (`verify.sh` with
    `SOURCE_URL=https://github.com/jpr5/llm.asm`).
-2. **Registries**: `ghcr.io/jpr5/tie` canonical, one repository with a tag
-   per model and kind; ECR Public mirror `public.ecr.aws/jpr5/tie`
-   (the registry's default alias, `public.ecr.aws/l8v8o8l0/tie`, serves the
-   same images). No Docker Hub for now.
+2. **Registry**: `ghcr.io/jpr5/tie` canonical, one repository with a tag
+   per model and kind.
 3. **Signing identity**: keyless, through the release workflow.
 4. **Licences**: see questions 1 to 4 and 7 above.
 5. **Cloud images**: AWS us-west-2 (until 0.6.0 also us-east-1 and eu-west-1), from the
-   account `tie-release` (035136508051), a member of the Darkridge
-   organization that holds nothing but the AMIs. It exists because EBS
+   account 035136508051 ("Operations", first named `tie-release`), which
+   since December 23, 2026 is in TIE's own organization. It exists because EBS
    encryption by default is on in the Darkridge account in us-west-2:
    there, import and copy make encrypted snapshots, and an AMI with an
-   encrypted snapshot cannot be public. In `tie-release` encryption by
+   encrypted snapshot cannot be public. In this account encryption by
    default stays off and the block on public AMIs is lifted in the three
    regions. On a tag the release workflow makes the AMIs there through the
    role `tie-release-ami` (OIDC; tags `v*` of `jpr5/llm.asm` only), with
@@ -2068,8 +2138,14 @@ Settled:
    publisher URL `https://trustedinference.ai`, legal URL the repository's
    `LICENSE`. Google Cloud: the project `tie-release-images`, policy
    overridden there only (2026-12-09).
-6. **Versioning**: the first release is 0.5.0; a re-export of weights bumps
-   the patch version.
+6. **Versioning**: the first release is 0.5.0.
+
+What we do now, as a practice and not as a decision:
+
+- The images are mirrored to ECR Public, `public.ecr.aws/jpr5/tie` (the
+  registry's default alias, `public.ecr.aws/l8v8o8l0/tie`, serves the same
+  images). They are not on Docker Hub.
+- A re-export of weights bumps the patch version.
 
 Still open:
 

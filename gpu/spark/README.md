@@ -17,9 +17,11 @@ no setting changed, a summary without private data, the log in
 | 2 | `python3 gpu/spark/hello.py` | runs one kernel and checks 256 numbers, 100 times |
 | 3 | `python3 gpu/spark/steps.py` | plays the GPU's part of a small Qwen3 and a small Qwen3.5 in exact mode, launch by launch, and checks every byte |
 | 4 | `python3 gpu/spark/ask.py FILE` | asks Qwen3-4B or Qwen3.5-4B four questions, twice, and checks every token against the recorded answers.  With `--fast`: how far fast mode's scores are from exact mode's |
-| 5 | `python3 gpu/spark/pace.py FILE` | Qwen3-4B or Qwen3.5-4B, seven times: how fast with four ways of giving the GPU memory, and what each kernel takes.  With `--kernels`, six times: exact mode as it was before December 28, 2026, against the engine as it is; with `--fast`: exact mode against fast mode; with `--tiles`: fast mode as it was against the kernels and tiles that the x86-64 engine takes on Blackwell; with `--next`: fast mode as it was against its newer kernels, with gpt-oss-20b its own programs for a prompt's experts among them, and with Qwen's 35Bs both modes as they are and with the experts' converted rows kept, under test; with `--own`: both, and with none of their memory [the GPU's own](#memory); with `--ahead`, for Nemotron 3.5 Lightning alone: both, and with its experts' rows fetched ahead |
+| 4b | `python3 gpu/spark/kept.py FILE` | one of `ask.py`'s files, in exact mode: the long question cold, and again behind another one that begins like it, from what the engine kept.  Every token and probability has to be the same |
+| 5 | `python3 gpu/spark/pace.py FILE` | Qwen3-4B or Qwen3.5-4B, seven times: how fast with four ways of giving the GPU memory, and what each kernel takes.  With `--kernels`, six times: exact mode as it was before December 28, 2026, against the engine as it is; with `--fast`: exact mode against fast mode; with `--tiles`: fast mode as it was against the kernels and tiles that the x86-64 engine takes on Blackwell; with `--next`: fast mode as it was against its newer kernels, with gpt-oss-20b its own programs for a prompt's experts among them; with `--long`, for a mixture: fast mode as it is, with each part alone that is under test for its prompts, and with all of them; with `--own`: both, and with none of their memory [the GPU's own](#memory); with `--ahead`, for Nemotron 3.5 Lightning alone: both, and with its experts' rows fetched ahead |
 | 6 | `python3 gpu/spark/versus.py FILE ...` | TIE's fast mode and exact mode, llama.cpp and vLLM (with Qwen3-4B) one after the other, as the owner has them installed |
 | 7 | `python3 gpu/spark/gemm.py` | a prompt's matrix products one by one, without a model file: the older programs beside those on 8-bit tensor cores, most of which the engine takes now.  A Spark ran it on December 28, 2026, every result right |
+| 8 | `python3 gpu/spark/guess.py FILE` | Qwen3.6-35B-A3B, Ornith 1.5 9B or Qwen4-35B-A3B with the model's own guessing layer, six times: exact and fast mode, each without guesses, with one and with up to three a pass.  Every answer has to be the same bytes; tokens/s with and without |
 
 When step 6 ran on December 24, it had only TIE's exact mode to set beside llama.cpp
 and vLLM.  Those two may round as they like and exact mode may not, so that was no fair
@@ -35,7 +37,7 @@ that way with Qwen3-4B and Qwen3.5-4B on December 28, 2026
 | `hello.s`, `steps.s`, `gemm.s` | the programs of steps 2, 3 and 7 |
 | `job.py` | what their scripts share |
 | `tapes/` | step 3's launches: arguments, kernels, input, and the sum of the right bytes after each; written by `tape.py` |
-| `sm120.s` | kernels as bytes and the descriptor's fields, written by `gen.py` from the NASM sources (a Spark has no NASM) |
+| `sm120.s` | kernels as bytes and the descriptor's fields, written by `gen_sm120.py` from the NASM sources (a Spark has no NASM) |
 | `sys.s`, `say.s`, `spark.inc` | system calls, printing, macros |
 | `tests/` | a model of the driver and the GPU that the programs run against |
 

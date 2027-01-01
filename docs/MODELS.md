@@ -11,14 +11,17 @@ The engines read `.asmbin` files written by `scripts/export_weights.py`. Every d
 | Qwen3-30B-A3B, Qwen3.5-35B-A3B | ARM64, x86-64 | container with `tie build`; exact mode on the A10G, L4 and L40S, and Qwen3.5-35B-A3B's on an RTX PRO 4500 ([more](GPU-OPS.md#experts-in-4-bits-on-blackwell)) |
 | Qwen3.6-35B-A3B | ARM64, x86-64 | container with `tie build`, Unsloth's UD-Q4_K_M, on the A10G, the L4, the L40S and an RTX PRO 4500, in exact and fast mode ([more](GPU-OPS.md#mixture-of-experts-ops-14-16), [on the last](GPU-OPS.md#experts-in-4-bits-on-blackwell)) |
 | Qwen4-35B-A3B | ARM64, x86-64, from source | ready-made container, which downloads the model ([more](../gpu/README.md#images-that-download-their-model)), or with `tie build --ple`, Unsloth's UD-IQ4_XS; exact mode on the A10G, L4, L40S and an RTX PRO 4500 ([more](GPU-OPS.md#qwen4-on-blackwell)); from v0.9.0 on also an image without an operating system on AWS ([more](ATTESTED-GPU.md)) |
+| Qwen3.8-Flash-Next | ARM64, x86-64: 256 GB of memory ([more](QWEN4.md#qwen38-flash-next)) | |
 | Qwen3-Embedding, Qwen3-Reranker | ARM64, x86-64 | with `tie build` |
 | Llama 3.x, Qwen2.5, Granite 3.x, 4.1 and 4.2, SmolLM2-1.7B, Mistral v0.3, Phi-4-mini | ARM64, x86-64 | with `tie build` |
-| Nemotron 3 Nano 4B | ARM64, x86-64 | container with `scripts/gpu/container.sh`; exact mode on the A10G, L4 and L40S ([more](GPU-OPS.md#mamba-2-on-sm86-nemotron-3-nemotron-35-granite-40-h)) |
+| Nemotron 3 Nano 4B | ARM64, x86-64 | container with `scripts/gpu/container.sh`; exact mode on the A10G, L4, L40S and RTX PRO 4500 ([more](GPU-OPS.md#mamba-2-on-sm86-nemotron-3-nemotron-35-granite-40-h)) |
 | Nemotron 3.5 Lightning 30B-A3B | ARM64, x86-64 | ready-made container, which downloads the model ([more](../gpu/README.md#images-that-download-their-model)), or with `scripts/gpu/container.sh`; on the A10G, L4, L40S and RTX PRO 4500, ggml-org's Q4_0 file, in exact and fast mode ([more](GPU-OPS.md#mamba-2-on-sm86-nemotron-3-nemotron-35-granite-40-h)) |
-| Gemma 4 12B, 31B and 26B-A4B | ARM64, x86-64 | 26B-A4B, and from v0.8.9 on the 31B: ready-made container, which downloads the model ([more](../gpu/README.md#images-that-download-their-model)); container with `tie build`; exact mode on the A10G, L4 and L40S, the 31B's on the L40S; the 26B-A4B on an RTX PRO 4500 too, in both modes ([more](GPU-OPS.md#gemma-4-12b-31b-26b-a4b)); of the 26B-A4B from v0.8.9 on also an image without an operating system on AWS ([more](ATTESTED-GPU.md)) |
+| Gemma 4 12B, 31B and 26B-A4B | ARM64, x86-64 | 26B-A4B, and from v0.8.9 on the 31B: ready-made container, which downloads the model ([more](../gpu/README.md#images-that-download-their-model)); container with `tie build`; exact mode on the A10G, L4 and L40S, the 31B's on the L40S; the 26B-A4B on an RTX PRO 4500 too, in both modes, and the 12B there in exact mode ([more](GPU-OPS.md#gemma-4-12b-31b-26b-a4b)); of the 26B-A4B from v0.8.9 on also an image without an operating system on AWS ([more](ATTESTED-GPU.md)) |
 | Muse Glimmer 1.5 30B | ARM64, x86-64 | on the A10G, L4 and L40S, Meta's Q4_K file, in exact and fast mode: from v0.8.9 on a ready-made container, which downloads the model ([more](../gpu/README.md#images-that-download-their-model)), or with `tie build` ([more](GPU-OPS.md#muse-glimmer)); from v0.9.0 on also an image without an operating system on AWS ([more](ATTESTED-GPU.md)) |
-| gpt-oss-20b | ARM64, x86-64 | on the A10G, the L4 and the L40S, ggml-org's MXFP4 file, in exact and fast mode: ready-made container, which downloads the model ([more](../gpu/README.md#images-that-download-their-model)), or with `tie build` ([more](GPU-OPS.md#gpt-oss-on-sm86)); the engine starts it on an RTX PRO 4500 too, where the container hasn't run it ([more](GPU-OPS.md#gpt-oss-prompts-on-blackwell)); from v0.8.9 on also an image without an operating system on AWS ([more](ATTESTED-GPU.md)) |
+| gpt-oss-20b | ARM64, x86-64 | on the A10G, the L4 and the L40S, ggml-org's MXFP4 file, in exact and fast mode: ready-made container, which downloads the model ([more](../gpu/README.md#images-that-download-their-model)), or with `tie build` ([more](GPU-OPS.md#gpt-oss-on-sm86)); on an RTX PRO 4500 too, in the container ([more](GPU-OPS.md#gpt-oss-prompts-on-blackwell)); from v0.8.9 on also an image without an operating system on AWS ([more](ATTESTED-GPU.md)) |
 | Qwen3-Next, Gemma 4 E2B and E4B, Inkling 2 Mini, Nemotron 3 Nano 30B-A3B, Nemotron 3.5 Lightning 30B-A3B, Granite 4.0-H, SmolLM2-135M and 360M | ARM64, x86-64 | |
+| Phi-4, Qwen3-4B-Instruct-2507, Qwen3-30B-A3B-Instruct-2507, Qwen3-Coder-30B-A3B | ARM64, x86-64 | |
+| DeepSeek V4.1 Flash | ARM64, x86-64, exact mode; 298 GB of memory ([more](#deepseek-v41-gguf)) | |
 | Kev decision models | ARM64, x86-64 | |
 
 "Engine only" means the GPU engine runs the family from the command line ([docs/GPU-OPS.md](GPU-OPS.md)), and serving it from a GPU image is not checked yet.  What was checked, file by file: [gpu/README.md](../gpu/README.md#what-the-images-serve).
@@ -34,20 +37,22 @@ Apple GPUs: [METAL.md](METAL.md).
 | Qwen3-4B | `.asmbin` v2 (default), v1 | verified on hardware with the real weights (Graviton2-5, Apple M5, EPYC) |
 | Qwen3, 4-bit weights | `.asmbin` v4 with Q4_K or Q4_0 layer matrices (`--quant q4_k`, `--quant q4_0`) | real weights run on Graviton2-5 and an Apple M5; not on x86 hardware |
 | Qwen3.5-2B | `.asmbin` v3 | real weights run on Graviton2-5, an Apple M5 and an EPYC; test suites on synthetic models only |
-| Qwen3-8B, 14B, 32B | GGUF, `.asmbin` v2 / v1 with an untied LM head (both engines) | Qwen's Q8_0 GGUF files on Graviton4 (all three) and Sapphire Rapids (8B, 14B): perplexity within 0.5% of llama.cpp's, prompts 1.2–1.45× and decode 0.9–1.08× its speed on Graviton4; the `.asmbin` form on generated files only |
+| Qwen3-8B, 14B, 32B | GGUF, `.asmbin` v2 / v1 with an untied LM head (both engines) | Qwen's Q8_0 GGUF files on Graviton4 (all three) and Sapphire Rapids (8B, 14B): perplexity within 0.5% of llama.cpp's; the `.asmbin` form on generated files only |
 | Qwen3.5-4B | `.asmbin` v3 | runs as the base of Kev-4B on Graviton3 (0.840 accuracy on Kev's test suite, against Kev's 0.838); as a chat model it runs from its GGUF file ([Qwen3.5](#qwen35)) |
 | Qwen3.8-27B, Ornith-1.5-9B | GGUF (both engines) | real weights run on Google's Axion (c4a) and an EPYC (c2d): Unsloth's `Qwen3.8-27B-UD-Q4_K_M.gguf` (16,564,259,744 B) and Ornith's `Ornith-1.5-9B-Q4_K_M.gguf` (5,780,090,816 B), one question each from the command line, with `--think` and without: right answers, and in exact mode the same bytes on both machines; peak RSS 25.5 GiB and 6.4 GiB at 4,096 positions |
 | Llama 3.2-1B Instruct | GGUF (both engines) | stock Q8_0 file: prompt ids and logits match a numpy reference, coherent answers; on Graviton4 and on EPYC Genoa and Sapphire Rapids, also through the server |
 | Qwen2.5 (and Qwen2.5-Coder, DeepSeek-R1-Distill-Qwen, same architecture) | GGUF (both engines) | stock Qwen2.5-0.5B-Instruct, Qwen2.5-Coder-1.5B-Instruct and DeepSeek-R1-Distill-Qwen-1.5B Q8_0 files, as above |
-| Mistral-7B-Instruct v0.3 | GGUF (both engines) | real weights on Graviton4, EPYC Genoa and Sapphire Rapids: answers and logits match the numpy reference, also through the server; prompt ids match llama.cpp's tokenizer; on Graviton4 prompts 1.3–1.5× and decode up to 1.2× llama.cpp's speed; on x86 the 8-bit file decodes at about llama.cpp's speed and reads prompts more slowly |
-| SmolLM2 | GGUF (both engines) | SmolLM2-1.7B-Instruct Q8_0 on Graviton4, EPYC Genoa and Sapphire Rapids ([x86](#x86-on-the-real-files)): answers and logits match the numpy reference, also through the server; prompt ids match llama.cpp's tokenizer but for one case; on Graviton4 prompts 1.1–1.3× and decode 0.9–1.2× llama.cpp's speed |
-| Granite 3.0 / 3.1 | GGUF (both engines) | granite-3.1-2b- and 8b-instruct Q8_0 on Graviton4 and x86 ([x86](#x86-on-the-real-files)): answers and logits match the numpy reference, also through the server; prompt ids match llama.cpp's tokenizer; on Graviton4 prompts 1.3–1.7× and decode 1.05–1.3× llama.cpp's speed |
-| Phi-4-mini-instruct | GGUF (both engines) | Phi-4-mini-instruct Q8_0 on Graviton4, EPYC Genoa and Sapphire Rapids: answers and logits match the numpy reference, also through the server; prompt ids match llama.cpp's tokenizer; on Graviton4 prompts 1.3–1.4× and decode 0.99–1.08× llama.cpp's speed, on x86 decode about level and prompts slower |
+| Mistral-7B-Instruct v0.3 | GGUF (both engines) | real weights on Graviton4, EPYC Genoa and Sapphire Rapids: answers and logits match the numpy reference, also through the server; prompt ids match llama.cpp's tokenizer; on x86 the 8-bit file decodes at about llama.cpp's speed and reads prompts more slowly |
+| SmolLM2 | GGUF (both engines) | SmolLM2-1.7B-Instruct Q8_0 on Graviton4, EPYC Genoa and Sapphire Rapids ([x86](#x86-on-the-real-files)): answers and logits match the numpy reference, also through the server; prompt ids match llama.cpp's tokenizer but for one case |
+| Granite 3.0 | GGUF (both engines) | bartowski's granite-3.0-2b-instruct Q4_K_M on Graviton3 and an AMD EPYC: chat, calls of functions, and the no-OS image for ARM64 gives the server's answers; the logits weren't compared with another engine's |
+| Granite 3.1 | GGUF (both engines) | granite-3.1-2b- and 8b-instruct Q8_0 on Graviton4 and x86 ([x86](#x86-on-the-real-files)): answers and logits match the numpy reference, also through the server; prompt ids match llama.cpp's tokenizer |
+| Phi-4-mini-instruct | GGUF (both engines) | Phi-4-mini-instruct Q8_0 on Graviton4, EPYC Genoa and Sapphire Rapids: answers and logits match the numpy reference, also through the server; prompt ids match llama.cpp's tokenizer; on x86 decode about level and prompts slower |
 | Gemma 4 12B, 31B, E2B, E4B and 26B-A4B, text | GGUF (both engines) | 12B Q8_0 on an Apple M5 Max: prompt ids, chat ids and 8 of 8 greedy answers equal llama.cpp's, also after a 3,539-token prompt; 31B Q8_0 on Graviton4: 7 of 8; Q4_K_M runs its Q4_K matrices and LM head as Q4_K (6 of 8); E2B and E4B Q8_0 (per-layer embeddings, shared KV layers) on the M5 Max: 6 of 8 each; 26B-A4B Q8_0 (experts) on Graviton4 and Sapphire Rapids: 6 and 8 of 8; x86 (AVX2, AVX-512, AMX) and ARM64 the same bytes in exact mode for all six files |
 | Muse Glimmer 1.5 30B, text | GGUF (both engines) | Meta's Q4_K file on Neoverse V2 (ARM64) and an AMD EPYC (x86, AVX2): prompt ids equal the template's own; 5 of 9 greedy answers of 64 tokens equal llama.cpp's (llama.cpp with and without flash attention: 3 of 9), as close to it as those two are to each other; ARM64 and x86 the same answers in exact mode; needs about 16 GB of memory; speed not measured |
 | Inkling 2 Mini, text | GGUF (both engines) | Unsloth's UD-Q4_K_M file on Neoverse V2 (ARM64) and an AMD EPYC (x86, AVX2): the same logits and answers on both in exact mode; 5 of 10 greedy answers of up to 64 tokens equal llama.cpp's (llama.cpp with and without flash attention: 3 of 10), as close to it as those two are to each other; needs about 17 GB of memory |
-| gpt-oss-20b, text | GGUF (both engines) | ggml-org's MXFP4 file on an Apple M5, Graviton4 and Sapphire Rapids: chat ids equal llama.cpp's, 5 of 8 greedy answers equal (llama.cpp with and without flash attention differs from itself as much); MXFP4 experts run as they are; ARM64 and x86 the same bytes in exact mode; prompts 1.5–3.2× and writing 1.1–1.6× llama.cpp's speed on Graviton2 and Graviton4, Sapphire Rapids and Zen 4 ([benchmarks](BENCHMARKS.md#mixtures-of-experts-on-cpus)); reasoning shown as Qwen3's thinking; gpt-oss-120b takes the same path, not run |
-| Nemotron 3 Nano 4B | GGUF (both engines) | NVIDIA's Q4_K_M file on an Apple M5 Max, Graviton4 and Sapphire Rapids: chat ids equal llama.cpp's, 8 of 10 greedy answers equal, about as close to a float64 reference as llama.cpp; ARM64 and x86 the same bytes in exact mode; prompts 3.0–4.0× and writing 1.07–1.6× llama.cpp's speed; the 30B-A3B (experts): Unsloth's Q4_K_M file, as close to llama.cpp on Graviton3 as llama.cpp's own KV-cache settings are to each other, prompts 2.3–4.1× and writing 1.04–1.4× llama.cpp's speed on Graviton2 and Graviton4, Sapphire Rapids and Zen 4 ([benchmarks](BENCHMARKS.md#mixtures-of-experts-on-cpus)) |
+| DeepSeek V4.1 Flash, text | GGUF (both engines) | Unsloth's Q8_0 set (nine files, 514 GB) on Graviton4 and Xeon 6: ARM64, x86 and the Python reference give the same bytes in exact mode; right answers in four languages and calls of functions through the server; perplexity like llama.cpp's on a small sample; needs 298 GB of memory and a fast disk ([more](#deepseek-v41-gguf)) |
+| gpt-oss-20b, text | GGUF (both engines) | ggml-org's MXFP4 file on an Apple M5, Graviton4 and Sapphire Rapids: chat ids equal llama.cpp's, 5 of 8 greedy answers equal (llama.cpp with and without flash attention differs from itself as much); MXFP4 experts run as they are; ARM64 and x86 the same bytes in exact mode; prompts 1.5–3.2× and writing 1.1–1.6× llama.cpp's speed on Graviton2, Sapphire Rapids and Zen 4 ([benchmarks](BENCHMARKS.md#mixtures-of-experts-on-cpus)); reasoning shown as Qwen3's thinking; gpt-oss-120b takes the same path, not run |
+| Nemotron 3 Nano 4B | GGUF (both engines) | NVIDIA's Q4_K_M file on an Apple M5 Max, Graviton4 and Sapphire Rapids: chat ids equal llama.cpp's, 8 of 10 greedy answers equal, about as close to a float64 reference as llama.cpp; ARM64 and x86 the same bytes in exact mode; prompts 3.0–4.0× and writing 1.07–1.6× llama.cpp's speed; the 30B-A3B (experts): Unsloth's Q4_K_M file, as close to llama.cpp on Graviton3 as llama.cpp's own KV-cache settings are to each other, prompts 2.3–4.1× and writing 1.04–1.4× llama.cpp's speed on Graviton2, Sapphire Rapids and Zen 4 ([benchmarks](BENCHMARKS.md#mixtures-of-experts-on-cpus)) |
 | Granite 4.0-H micro, 1b, 350m; Granite 4.1 and 4.2 | GGUF (both engines) | IBM's files on an Apple M5: chat ids equal llama.cpp's, 9 of 10 (micro) and 6 / 7 of 10 (4.1 / 4.2 3B) greedy answers equal; 4.0-H (Mamba-2 hybrid) ARM64 and x86 the same bytes in exact mode on Graviton3/4, Sapphire Rapids and Zen 4 (Q8_0 files; for files with Q6_K attention matrices releases 0.8.0 to 0.8.3 differ, [EXACT.md](EXACT.md)), faster than llama.cpp but at one thread on Zen 4; 4.1 and 4.2 on x86 only on generated files ([below](#granite-40-h-mamba-2-hybrid-gguf)) |
 | Llama 3.1-8B, Qwen2.5-7B | GGUF (both engines) | bartowski's Q8_0 files on Graviton4 and Sapphire Rapids: correct answers; Qwen2.5-7B within 0.3% of llama.cpp's perplexity; Llama 3.1-8B 1% lower, with logits further from llama.cpp's than the Qwen files' (cause not found). Qwen2.5-14B not run |
 
@@ -174,12 +179,14 @@ Implementation notes: [aarch64/DESIGN.md](../aarch64/DESIGN.md), "Qwen3.5 (`.asm
 
 The file is read as llama.cpp writes it (`general.architecture qwen35moe`): the experts' gate, up and down tensors stacked per layer, an F32 router, an F32 gate for the shared expert. In exact mode the router's logits are F32 dots, top-k takes the larger logit and then the lower expert id, and the experts' outputs are added in ascending expert id, so the output is the same at every thread count; it is not llama.cpp's bit for bit (llama.cpp's sort is unstable on ties and sums in rank order). Prompts are read in chunks, by expert, with the bytes of one token at a time. Q8_0 needs 34.4 GiB of memory, Q4_K_M 24.4 GiB (its Q5_K / Q6_K expert rows become Q8_0 at load). The x86 engine reads the same files (`make inference MODEL_ARCH=qwen35`) with the same exact-mode bytes as ARM; in fast mode on AVX-512 VNNI CPUs its Q4_K rows match ARM fast too. On a Graviton3 r7g.4xlarge at 16 threads: Q8_0 183.2 prompt / 46.8 written tokens per second, Q4_K_M 146.4 / 50.5 (exact).  Those runs are from before the experts were kept in groups of rows; newer ones, for Qwen3.5-35B-A3B too, are in the [benchmarks](BENCHMARKS.md#mixtures-of-experts-on-cpus). Not yet: `.asmbin`, thinking on by default as the Qwen3.6 template has it (the CLI renders the built-in Qwen template, thinking off unless `--think`). Implementation notes: [aarch64/DESIGN.md](../aarch64/DESIGN.md), "Mixture of experts".
 
+The server image `server-qwen3.6-35b-a3b-ud-q4_k_m` downloads two files at its first start, 24.1 GB: the model above, and ggml-org's `mtp-Qwen3.6-35B-A3B-Q8_0.gguf` (1,990,649,920 B) with the model's [guessing layer](USAGE.md#the-models-own-guessing-layer).  It guesses where that pays, and the answers are the same.
+
 ## Qwen3-Next (mixture of experts, GGUF; ARM and x86 engines)
 
 | Model | Shape | File | Status |
 |---|---|---|---|
 | [Qwen3-Next-80B-A3B-Instruct](https://huggingface.co/Qwen/Qwen3-Next-80B-A3B-Instruct) | dim 2048, 48 layers: 12 x (3 Gated DeltaNet + 1 gated attention); DeltaNet 16 key heads and 32 value heads of 128; attention 16 heads / 2 KV heads of 256, RoPE on 64 dims, base 1e7; a mixture-of-experts FFN per layer: 512 experts of width 512, 10 per token, and a shared expert of width 512; untied LM head; the Qwen3 vocabulary (151,936) | Unsloth's `Qwen3-Next-80B-A3B-Instruct-Q4_K_M.gguf` (48,506,100,512 B) | real weights run on Graviton3 (r7g.4xlarge, ARM engine) and on Sapphire Rapids (r7i.4xlarge) and AMD Zen 4 (m7a.4xlarge, x86 engine): 7 of 8 greedy answers equal llama.cpp's, the same token ids, exact mode the same bytes on all three machines at 1 to 16 threads; peak RSS 48.7 GiB (ARM), 48.9 GiB (x86). Qwen's own Q4_K_M file (the older `ssm_in` layout, 48,410,988,384 B) on Graviton3: 3 of 4 answers equal llama.cpp's, the same bytes at 5 and 16 threads. Test suites: synthetic files (`make test-moe-a64`) |
-| [Qwen3-Coder-Next](https://huggingface.co/Qwen/Qwen3-Coder-Next) | the same shape, RoPE base 5e6 | - | the same architecture and keys; not run. Qwen's own GGUF files are split in four (merge them with llama.cpp's `llama-gguf-split --merge`); Unsloth's Q4_K_M file has MXFP4 tensors, which the loaders refuse |
+| [Qwen3-Coder-Next](https://huggingface.co/Qwen/Qwen3-Coder-Next) | the same shape, RoPE base 5e6 | LM Studio's `Qwen3-Coder-Next-Q4_K_M.gguf`, 48.5 GB | runs on x86-64 (Intel Xeon, exact mode, needs about 60 GB of memory), the no-OS image gives the server's answers; ARM64 not run. Qwen's own GGUF files are split in four (merge them with llama.cpp's `llama-gguf-split --merge`); Unsloth's Q4_K_M file has MXFP4 tensors, which the loaders refuse |
 
 Qwen3-Next is the architecture Qwen3.5 and Qwen3.6 grew out of, and its layers compute what Qwen3.6-35B-A3B's do: the same Gated DeltaNet (convolution, L2-normed q and k, gated delta rule, gated RMSNorm), the same gated attention (q and its sigmoid gate in one projection, q / k norms, RoPE on a quarter of each head), the same router (softmax, top-k, the selected weights renormalised) and the same shared expert with its sigmoid gate. What differs is in the file, so the support is in the loaders; the forward pass and its kernels are Qwen3.6's:
 
@@ -216,7 +223,7 @@ Speed (16 threads, a 492-token prompt, then 64 tokens written after it; median o
 
 On x86 the fast modes now read this model's prompts faster than llama.cpp too. Fast mode's Q4_K expert rows in a prompt chunk now run as pool jobs, as exact mode's do: each expert's rows once over all its tokens, the inputs in 8-bit blocks of 256 as llama.cpp's q8_K ([BENCHMARKS.md](BENCHMARKS.md#qwen3-next-80b-a3b-december-2026)); before, they went expert by expert, and `--fast-prompt` read 111.0 tok/s on Sapphire Rapids (0.84x llama.cpp) and 111.9 on AMD Zen 4 (0.72x). The 64 GiB m7a.4xlarge ran TIE (peak 48.9 GiB) but not llama.cpp's benchmark, whose mapped file and repacked weights together need more.
 
-Qwen3.8-Flash-Next (`qwen4_exp`, also on Hugging Face) is not Qwen3-Next's architecture: it adds hyper-connections, n-gram embeddings, a sparse-attention indexer and per-layer embeddings, and a vision tower. Its files are not run; the text model of the Qwen4 family (`qwen4exp`, below) has the same additions.
+Qwen3.8-Flash-Next (`qwen4_exp`) is not Qwen3-Next's architecture but [Qwen4's](#qwen4-35b-a3b-qwen4exp-gguf-arm-and-x86-engines).
 
 ## Qwen3-30B-A3B (mixture of experts, GGUF; ARM and x86 engines)
 
@@ -239,19 +246,19 @@ Newer speeds, on Graviton2, Graviton4, Sapphire Rapids and Zen 4, are in the [be
 
 | Machine | Mode | Prompt | Writing |
 |---|---|---:|---:|
-| Graviton3 r7g.4xlarge | `--fast` | 124.5 / 82.8 (1.50x) | 64.9 / 58.5 (1.11x) |
-| Graviton3 r7g.4xlarge | `--exact` | 101.1 / 82.8 (1.22x) | 64.9 / 58.5 (1.11x) |
+| Graviton3 r7g.4xlarge | `--fast` | 124.5 | 64.9 |
+| Graviton3 r7g.4xlarge | `--exact` | 101.1 | 64.9 |
 | Sapphire Rapids r7i.4xlarge | `--fast-prompt` | 176.2 / 118.1 (1.49x) | 38.3 / 33.1 (1.16x) |
 | Sapphire Rapids r7i.4xlarge | `--fast-native` | 175.3 / 118.1 (1.48x) | 38.3 / 33.1 (1.16x) |
 | Sapphire Rapids r7i.4xlarge | `--exact` | 170.7 / 118.1 (1.45x) | 38.0 / 33.1 (1.15x) |
 
-Not yet: the experts' Q6_K down rows, where a Q4_K_M file has them, become Q8_0 rows at load, as for Qwen3.6 (more bytes read per token than the file's 6.56 bits; Q4_K rows stay Q4_K); `--batch` / `--slots` (refused for a mixture of experts); Qwen3-235B-A22B and the 2507 Instruct / Thinking files (the same architecture; not run).
+Not yet: the experts' Q6_K down rows, where a Q4_K_M file has them, become Q8_0 rows at load, as for Qwen3.6 (more bytes read per token than the file's 6.56 bits; Q4_K rows stay Q4_K); `--batch` / `--slots` (refused for a mixture of experts); Qwen3-235B-A22B and the 2507 Thinking files (the same architecture; not run).
 
 ## Qwen4-35B-A3B (qwen4exp, GGUF; ARM and x86 engines)
 
 | Model | Shape | File | Status |
 |---|---|---|---|
-| [Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B) (Apache-2.0) | Qwen3.6-35B-A3B's layers (dim 2048, 40 layers, 30 Gated DeltaNet + 10 gated attention, 256 experts / 8 per token and a shared expert) with 4 hyper-connection streams, a sparse-attention indexer in the attention layers, n-gram embeddings (PLE) at layer 1, an MTP block (not run); vocabulary 248,320 | Unsloth's `Qwen4-35B-A3B-GGUF` UD-Q4_K_M (rev `3260a77d`): shard 1 the model (23,664,328,800 B), shard 2 the PLE table (11,520,258,240 B), given with `--ple` | UD-Q4_K_M with its table: Graviton4 (r8g.2xlarge) and Sapphire Rapids (r7i.2xlarge), 8 threads: the same exact-mode bytes on both, as close to upstream's float reference as llama.cpp ([QWEN4.md](QWEN4.md#checked)). Test suites: synthetic files (`aarch64/tests/gen_qwen4_gguf.py`, against upstream's NumPy reference; the x86 engine against the ARM exact build) |
+| [Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B) (Apache-2.0) | Qwen3.6-35B-A3B's layers (dim 2048, 40 layers, 30 Gated DeltaNet + 10 gated attention, 256 experts / 8 per token and a shared expert) with 4 hyper-connection streams, a sparse-attention indexer in the attention layers, n-gram embeddings (PLE) at layer 1, an MTP block, which the CPU engines run where it pays, and an A10G, an L4 and an L40S with `TIE_DRAFT=1` ([QWEN4.md](QWEN4.md#drafting)); vocabulary 248,320 | Unsloth's `Qwen4-35B-A3B-GGUF` UD-Q4_K_M (rev `3260a77d`): shard 1 the model (23,664,328,800 B), shard 2 the PLE table (11,520,258,240 B), given with `--ple` | UD-Q4_K_M with its table: Graviton4 (r8g.2xlarge) and Sapphire Rapids (r7i.2xlarge), 8 threads: the same exact-mode bytes on both, as close to upstream's float reference as llama.cpp ([QWEN4.md](QWEN4.md#checked)). Test suites: synthetic files (`aarch64/tests/gen_qwen4_gguf.py`, against upstream's NumPy reference; the x86 engine against the ARM exact build) |
 
 What the architecture adds, how the engines run it, the exact-mode steps and what the other engines need: [QWEN4.md](QWEN4.md). The family is one module in each engine, `aarch64/qwen4.inc` and `shared/qwen4.inc`.
 
@@ -268,7 +275,7 @@ The UD-IQ4_XS file at 16 threads, on Graviton2, Graviton4, Sapphire Rapids and Z
 
 wikitext-2, 4 chunks of 512 (1,020 scored tokens): perplexity 5.391 on both machines against llama.cpp's 5.383 (Graviton4) and 5.365 (Sapphire Rapids); the same top token as llama.cpp at 94.2% of positions, mean KL 0.024. Past 2,050 tokens a prompt is read one token at a time: 3,186 tokens in exact mode took 63 s on Graviton4 and 119 s on Sapphire Rapids (8 threads). Exact mode, the float reference and the greedy answers: [QWEN4.md](QWEN4.md#checked).
 
-Metal runs it in fast mode ([METAL.md](METAL.md#qwen4-the-qwen4-program)). NVIDIA GPUs run Unsloth's UD-IQ4_XS, with a context of up to 32,768 tokens on the A10G, the L4, the L40S and the RTX PRO 4500 and of 2,048 on the others, in fast mode and on these four in exact mode too ([QWEN4.md](QWEN4.md#on-an-nvidia-gpu)). Not yet: thinking on and tool calls; the MTP block; `--slots` / `--batch`; prompt chunks past 2,050 tokens; `.asmbin`.
+Metal runs it in fast mode ([METAL.md](METAL.md#qwen4-the-qwen4-program)). NVIDIA GPUs run Unsloth's UD-IQ4_XS, with a context of up to 32,768 tokens on the A10G, the L4, the L40S and the RTX PRO 4500 and of 2,048 on the others, in fast mode and on these four in exact mode too ([QWEN4.md](QWEN4.md#on-an-nvidia-gpu)). Not yet: thinking on and tool calls; the MTP block on anything but an A10G, an L4 or an L40S; `--slots` / `--batch`; prompt chunks past 2,050 tokens; `.asmbin`.
 
 ## Granite 4.0-H (Mamba-2 hybrid, GGUF)
 
@@ -280,7 +287,7 @@ Metal runs it in fast mode ([METAL.md](METAL.md#qwen4-the-qwen4-program)). NVIDI
 
 A Mamba-2 layer keeps a recurrent state per sequence (micro: 75.5 MB) in place of a KV cache; only the 4 attention layers have one. Prompts are read in chunks: the projections as batched matmuls, the convolution and the state update token after token, with the bytes of one token at a time. Exact mode gives the same bytes at every thread count; it is not llama.cpp's bit for bit (the state update's order and its exp / softplus differ). The chat prompt is the file's template with its default system message ("You are a helpful assistant. Please ensure responses are professional, accurate, and safe."), no tools; `tokenizer.ggml.pre` `dbrx` is Llama 3's expression without its whole-token rule.
 
-Checked on an Apple M5 (Linux VM): on 10 chat prompts the prompt ids equal llama.cpp's (`llama-tokenize` on the file's template rendered with jinja2) 10 of 10; KL to llama.cpp's logits over every prompt position 3.9e-3 (micro), 1.0e-2 (350m), about what llama.cpp's own 16-bit and 32-bit KV caches give between them on 350m; greedy answers equal on 9 / 10 (micro) and 6 / 10 (350m), each difference at a near tie. Against `scripts/arch_ref.py` (float64) TIE is as close as llama.cpp or closer on every prompt compared. On a Graviton4 (m8g.4xlarge, 16 threads, `--fast`) micro Q8_0 reads a 513-token prompt at 329 tok/s and writes at 64.9 tok/s, llama.cpp 291 and 60.1; TIE is faster on every model, thread count and mode measured ([benchmarks](BENCHMARKS.md#graviton4-granite-40-h-mamba-2-hybrid)). Implementation notes: [aarch64/DESIGN.md](../aarch64/DESIGN.md), "Mamba-2 layers". The x86-64 engine (default build, AVX2 and FMA) reads the same files with the same exact-mode bytes: on the four files above the same logits and text at 1 to 16 threads on m7i (AVX-512, AMX), m7a (AVX-512), c8g / c7g and the M5 ([VERIFICATION.md](VERIFICATION.md#granite-40-h-mamba-2-x86-64-against-arm64)); x86 speed: [benchmarks](BENCHMARKS.md#x86-granite-40-h-mamba-2-hybrid). Implementation notes for x86: [aarch64/DESIGN.md](../aarch64/DESIGN.md), "The x86-64 engine" under "Mamba-2 layers". Not yet: batched decode and slots with these models (one sequence; on x86 the worker's speculative steps are refused). Through the server, one request at a time: the server image of micro Q8_0 (`server-granite-4.0-h-micro-q8_0`) built as linux/arm64 and run under Docker on an Apple Mac answered chat requests, its exact-mode answer the bytes the CLI wrote.
+Checked on an Apple M5 (Linux VM): on 10 chat prompts the prompt ids equal llama.cpp's (`llama-tokenize` on the file's template rendered with jinja2) 10 of 10; KL to llama.cpp's logits over every prompt position 3.9e-3 (micro), 1.0e-2 (350m), about what llama.cpp's own 16-bit and 32-bit KV caches give between them on 350m; greedy answers equal on 9 / 10 (micro) and 6 / 10 (350m), each difference at a near tie. Against `scripts/arch_ref.py` (float64) TIE is as close as llama.cpp or closer on every prompt compared. On a Graviton4 (m8g.4xlarge, 16 threads, `--fast`) micro Q8_0 reads a 513-token prompt at 329 tok/s and writes at 64.9 tok/s; TIE is faster on every model, thread count and mode measured ([benchmarks](BENCHMARKS.md#graviton4-granite-40-h-mamba-2-hybrid)). Implementation notes: [aarch64/DESIGN.md](../aarch64/DESIGN.md), "Mamba-2 layers". The x86-64 engine (default build, AVX2 and FMA) reads the same files with the same exact-mode bytes: on the four files above the same logits and text at 1 to 16 threads on m7i (AVX-512, AMX), m7a (AVX-512), c8g / c7g and the M5 ([VERIFICATION.md](VERIFICATION.md#granite-40-h-mamba-2-x86-64-against-arm64)); x86 speed: [benchmarks](BENCHMARKS.md#x86-granite-40-h-mamba-2-hybrid). Implementation notes for x86: [aarch64/DESIGN.md](../aarch64/DESIGN.md), "The x86-64 engine" under "Mamba-2 layers". Not yet: batched decode and slots with these models (one sequence; on x86 the worker's speculative steps are refused). Through the server, one request at a time: the server image of micro Q8_0 (`server-granite-4.0-h-micro-q8_0`) built as linux/arm64 and run under Docker on an Apple Mac answered chat requests, its exact-mode answer the bytes the CLI wrote.
 
 ## Granite 4.1 and 4.2 (GGUF)
 
@@ -293,7 +300,7 @@ Checked on an Apple M5 (Linux VM): on 10 chat prompts the prompt ids equal llama
 | LM head | tied | untied (`output.weight`) |
 | End of turn | `<\|end_of_text\|>` | `<\|im_end\|>` |
 
-Checked on an Apple M5 (Linux VM), `granite-4.1-3b-Q4_K_M.gguf` and `granite-4.2-3b-Q4_K_M.gguf` (IBM's files): prompt ids equal llama.cpp's on 10 of 10 chat prompts for each; greedy 16-token answers equal on 6 / 10 (4.1) and 7 / 10 (4.2); KL to llama.cpp's logits over every prompt position 2.9e-2 and 8.9e-3, most of it at the template's own tokens, where neither engine's distribution is peaked. The x86-64 engine has the same pre-tokenizers and templates (checked on generated files, `make test-granite-cross`; the real 4.1 / 4.2 files have not run on it). Server images of both 3B Q4_K_M files (`server-granite-4.1-3b-q4_k_m`, `server-granite-4.2-3b-q4_k_m`), built as linux/arm64 and run under Docker on an Apple Mac, answered chat requests, their exact-mode answers the bytes the CLI wrote.
+Checked on an Apple M5 (Linux VM), `granite-4.1-3b-Q4_K_M.gguf` and `granite-4.2-3b-Q4_K_M.gguf` (IBM's files): prompt ids equal llama.cpp's on 10 of 10 chat prompts for each; greedy 16-token answers equal on 6 / 10 (4.1) and 7 / 10 (4.2); KL to llama.cpp's logits over every prompt position 2.9e-2 and 8.9e-3, most of it at the template's own tokens, where neither engine's distribution is peaked. The x86-64 engine has the same pre-tokenizers and templates (checked on generated files; the real 4.1 / 4.2 files have not run on it). Server images of both 3B Q4_K_M files (`server-granite-4.1-3b-q4_k_m`, `server-granite-4.2-3b-q4_k_m`), built as linux/arm64 and run under Docker on an Apple Mac, answered chat requests, their exact-mode answers the bytes the CLI wrote.
 
 ## Nemotron 3 Nano (Mamba-2 hybrid, GGUF)
 
@@ -305,7 +312,7 @@ Checked on an Apple M5 (Linux VM), `granite-4.1-3b-Q4_K_M.gguf` and `granite-4.2
 
 Each Nemotron-H layer is one block with an RMSNorm in front and the residual add after; the engine runs an FFN block together with the Mamba-2 or attention block before it, as one of its own layers (the 4B: 25), the Mamba-2 part as Granite 4.0-H's. The Mamba-2 state is 21 layers x 96 heads x 80 x 128 x 4 B = 82.6 MB per sequence; the KV cache is in 4 layers only. `Q5_0` becomes the engine's 8-bit rows with no arithmetic (q - 16 fits), so the engine computes with the file's weights. The chat prompt is the file's template for one user message (ChatML, an empty system turn, the reply opened by `<think>` and a newline: the model reasons first, unless `--no-think` or the server's `"think": false` opens it by `<think></think>`), after the BOS `<s>` where the file asks for one; so does a `--raw` prompt, as llama.cpp's. `tokenizer.ggml.pre` `pixtral` (llama.cpp's TEKKEN) is o200k's expression without its contractions and with one digit at a time.
 
-Checked on an Apple M5 Max (Linux arm64 container), exact mode: on 10 chat prompts the prompt ids equal llama.cpp's 10 of 10; greedy 32-token answers equal on 8 of 10 (each other one parts at a near tie); KL to llama.cpp's logits over every prompt position 1.2e-3 on average. Against `scripts/arch_ref.py` (float64) TIE is about as close as llama.cpp (KL 7.1e-6 to 4.9e-4 on 3 prompts, llama.cpp 4.7e-6 to 1.2e-3). ARM64 and x86-64 give the same bytes in exact mode at 1, 4 and 16 threads, prompt in chunks or one token at a time ([VERIFICATION.md](VERIFICATION.md#nemotron-3-nano-4b-mamba-2-hybrid-real-file-x86-64-against-arm64)). On a Graviton4 (m8g.4xlarge, 16 threads, exact mode) it reads a 505-token prompt at 265 tok/s and writes at 66.5 tok/s, llama.cpp 83.8 and 51.0 ([benchmarks](BENCHMARKS.md#nemotron-3-nano-4b-mamba-2-hybrid)). Implementation notes: [aarch64/DESIGN.md](../aarch64/DESIGN.md), "Nemotron-H layers". Not yet: batched decode and slots with this model (one sequence, as Granite 4.0-H). Through the server, one request at a time: the 4B's server image (`server-nemotron-3-nano-4b-q4_k_m`, [DISTRIBUTION.md](DISTRIBUTION.md#model-matrix)) built as linux/arm64 and run under Docker on an Apple Mac answered chat requests, its exact-mode answer the bytes the CLI wrote.
+Checked on an Apple M5 Max (Linux arm64 container), exact mode: on 10 chat prompts the prompt ids equal llama.cpp's 10 of 10; greedy 32-token answers equal on 8 of 10 (each other one parts at a near tie); KL to llama.cpp's logits over every prompt position 1.2e-3 on average. Against `scripts/arch_ref.py` (float64) TIE is about as close as llama.cpp (KL 7.1e-6 to 4.9e-4 on 3 prompts, llama.cpp 4.7e-6 to 1.2e-3). ARM64 and x86-64 give the same bytes in exact mode at 1, 4 and 16 threads, prompt in chunks or one token at a time ([VERIFICATION.md](VERIFICATION.md#nemotron-3-nano-4b-mamba-2-hybrid-real-file-x86-64-against-arm64)). On a Graviton4 (m8g.4xlarge, 16 threads, exact mode) it reads a 505-token prompt at 265 tok/s and writes at 66.5 tok/s ([benchmarks](BENCHMARKS.md#nemotron-3-nano-4b-mamba-2-hybrid)). Implementation notes: [aarch64/DESIGN.md](../aarch64/DESIGN.md), "Nemotron-H layers". Not yet: batched decode and slots with this model (one sequence, as Granite 4.0-H). Through the server, one request at a time: the 4B's server image (`server-nemotron-3-nano-4b-q4_k_m`, [DISTRIBUTION.md](DISTRIBUTION.md#model-matrix)) built as linux/arm64 and run under Docker on an Apple Mac answered chat requests, its exact-mode answer the bytes the CLI wrote.
 
 Nemotron 3.5 Lightning's Q4_0 experts are the weights `d * (c - 8)`. Both engines keep them in 4 bits, 16.5 GB as in the file, only in another order (groups of 16 rows), so they compute with the file's weights and give the same bytes; the GPU engine keeps them in 4 bits too. With a context of 2,560 tokens the engine takes about 19 GB. The ARMv8.0 build (`A64_PORTABLE=1`) turns the experts into 8-bit rows, about 31.2 GB. In fast mode it reads and writes faster than llama.cpp on Graviton2 and Graviton4, Sapphire Rapids, Ice Lake and Zen 4 ([benchmarks](BENCHMARKS.md#nemotron-35-lightning-30b-a3b-q4_0)). The first token follows the file's `tokenizer.ggml.add_bos_token`, for a chat and for `--raw`: Nemotron 3's files start with `<s>`, 3.5's don't. The server refuses `tools` for this family. The draft (MTP) files aren't read.
 
@@ -348,7 +355,7 @@ How it runs here:
 - **Engine.** A worker request, POINT, returns the final-norm hidden vector at marked tokens of a prefix and of groups that each continue from the end of the prefix: the SCORE request's structure without the LM head ([aarch64/DESIGN.md](../aarch64/DESIGN.md), "Worker mode"). ARM64 exact and fast builds and the x86-64 engine; the exact ARM64 build and the x86-64 engine send the same bytes.
 - **Server.** `POST /v1/systemone` in the request and response shape of Kev's own server; packing, head arithmetic, temperature and answer formulas in Go: [server/README.md](../server/README.md#kev-decision-models-v1systemone), which also lists the differences from Kev's server, the limits and what was measured.
 
-Limits, in short: Kev-0.8B is validated by its author to 8,192 tokens; one request to this server holds state and questions up to the context (`CTX_LEN`, at most the export's 4,096 by default). Kev-0.8B is the weakest Kev: its author reports accuracy 0.648 / 0.697 (development / test) on sources it was not trained on. The numbers here are those of Q8_0 weights with quantized activations, not Kev's float32 numbers; the difference is measured in the server's README.
+Limits, in short: Kev-0.8B is validated by its author to 8,192 tokens; one request to this server holds state and questions up to the context (`TIE_CTX_LEN`, at most the export's 4,096 by default). Kev-0.8B is the weakest Kev: its author reports accuracy 0.648 / 0.697 (development / test) on sources it was not trained on. The numbers here are those of Q8_0 weights with quantized activations, not Kev's float32 numbers; the difference is measured in the server's README.
 
 License and attribution: Kev's code, adapters and heads are Apache-2.0, "Copyright 2026 Jared Palmer"; Qwen3.5-0.8B-Base is Apache-2.0 as stated on its model page. This repository contains no Kev code and no weights; its Kev support is written from Kev's published format (`kev/model.py`, `kev/api.py`, `kev/checkpoint.py` at commit 556167b). An exported model file is a modified form of both works; distributing one (for example in an image) requires the Apache-2.0 text, both copyright notices and a statement of the changes (LoRA merged, Q8_0, `.asmbin`). The Qwen repository's own LICENSE / NOTICE files were not read here (only the model card's `license: apache-2.0`); read them before shipping weights.
 
@@ -361,13 +368,36 @@ The ARM64 engine (Linux binary and bare-metal image) loads a GGUF file as it is 
 | Container | GGUF version 3: header, key / value table, tensor table. Another version is refused as any file that is no model (`error: failed to load .asmbin model`) |
 | Architecture | `general.architecture` = `qwen3` or `qwen35` (and `llama`, `qwen2`, `granite`: [below](#llama-3x-and-qwen25-gguf); `phi3`: [Phi-4-mini](#phi-4-mini-gguf)); dimensions from `<architecture>.block_count`, `embedding_length`, `feed_forward_length`, `attention.head_count`, `head_count_kv`, `key_length`, `layer_norm_rms_epsilon`, `rope.freq_base`, `context_length`; a Qwen3.5 file also needs the keys listed [below](#qwen35-files). A key under the other architecture's prefix is refused |
 | LM head | the embedding, or `output.weight` where the file has one (Qwen3-8B and larger; Q4_K refused, other types become Q8_0; Qwen3.5-9B and larger, any type) |
-| MTP blocks | the layers after the last one that `nextn_predict_layers` counts, in a `qwen35` or `qwen35moe` file (Qwen3.8-27B, Ornith 1.5): not run, and not read |
-| Tensors | matrices of type Q8_0, Q4_K, Q6_K, Q5_K, Q3_K, Q2_K, Q4_0, Q5_0, Q5_1, IQ4_NL, IQ4_XS, IQ3_S, F32, F16 or BF16; F32 norm vectors. The types may change from tensor to tensor and from layer to layer, as in a Q4_K_M file. Q8_0 and Q4_K run as they are, every other type becomes Q8_0 at load ([tensor types](#tensor-types)). Any other type (Q4_1, the 1- to 3-bit IQ formats, ...), and a K type on rows that are not a multiple of 256 weights, is refused with one line naming the tensor and the type (`error: GGUF tensor blk.1.ffn_up.weight has type Q4_K, which is not supported`) |
+| Guessing layer (MTP block) | the layers after the last one that `nextn_predict_layers` counts, in a `qwen35`, `qwen35moe`, `qwen4exp` or `nemotron_h_moe` file.  One such layer guesses tokens ahead ([USAGE.md](USAGE.md#the-models-own-guessing-layer), [which files have it](#files-with-a-guessing-layer)); with `--guess off` or `--guess-layer off`, and in a file with several, they aren't read |
+| Tensors | matrices of type Q8_0, Q4_K, Q6_K, Q5_K, Q3_K, Q2_K, Q4_0, Q4_1, Q5_0, Q5_1, IQ4_NL, IQ4_XS, IQ3_S, IQ3_XXS, IQ2_S, IQ2_XS, IQ2_XXS, IQ1_M, IQ1_S, MXFP4, NVFP4, Q1_0, Q2_0, F32, F16 or BF16; F32 norm vectors. The types may change from tensor to tensor and from layer to layer, as in a Q4_K_M file. Q8_0 and Q4_K run as they are, every other type becomes Q8_0 at load ([tensor types](#tensor-types)). Any other type (TQ1_0, TQ2_0, ...), and rows that aren't whole blocks of their type (256 weights for a K or IQ type but IQ4_NL), is refused with one line naming the tensor and the type (`error: GGUF tensor blk.1.ffn_up.weight has type Q4_K, which is not supported`) |
 | Tokenizer | built at load from `tokenizer.ggml.tokens`, `token_type` and `merges` (`tokenizer.ggml.model` must be `gpt2`): the same tables an export has. Qwen3: the nine tokens of the chat template must be at the ids the engine has built in. Qwen3.5: their ids are taken from the vocabulary (the first token with each text) |
-| Chat template | not interpreted. The engine's built-in Qwen template is used, and a file whose `tokenizer.chat_template` is not a known Qwen template (by its hash) is refused. Known: for `qwen3`, Qwen3 as Qwen publishes it, the two variants in Unsloth's Qwen3 files (4761 bytes in the Qwen3-1.7B file, 4905 bytes in the Qwen3-0.6B files) and the one in ggml-org's Qwen3-0.6B-GGUF files (4168 bytes) and the one in Qwen's Qwen3-Embedding-0.6B-GGUF files (4116 bytes: tool responses found with `startswith` / `endswith` in the reversed loop, nothing the built-in template renders); for `qwen35`, the template in Unsloth's Qwen3.5-2B file, the two of Unsloth's Qwen3.5 and Qwen3.6 files, Qwen's own of Qwen3.6-27B and ggml-org's; Ornith 1.5's, whose earlier answers keep their think block; and Qwen3.8-27B's, Unsloth's and Qwen's, which do that too and with thinking on start the system turn with the reasoning effort (`reasoning_effort` in a request: `xhigh`, the default, `medium` or `low`). A template known for one architecture is refused in a file of the other |
+| Chat template | TIE writes the prompt itself, and the server finds the form by running the file's template ([USAGE.md](USAGE.md#chat-templates)). The engine alone goes by the text (its hash), by a line before it that `tie build` writes, or by `--chat-form`, and refuses what it doesn't know. Known by their text: for `qwen3`, Qwen3 as Qwen publishes it, the two variants in Unsloth's Qwen3 files (4761 bytes in the Qwen3-1.7B file, 4905 bytes in the Qwen3-0.6B files) and the one in ggml-org's Qwen3-0.6B-GGUF files (4168 bytes) and the one in Qwen's Qwen3-Embedding-0.6B-GGUF files (4116 bytes: tool responses found with `startswith` / `endswith` in the reversed loop, nothing the built-in template renders) and the one in LM Studio's and bartowski's files (4614 bytes); Qwen3 2507's, which writes no think block (Qwen's and Unsloth's); for `qwen35`, the template in Unsloth's Qwen3.5-2B file, the two of Unsloth's Qwen3.5 and Qwen3.6 files, Qwen's own of Qwen3.6-27B, ggml-org's and the one in LM Studio's Qwen3.5 files (7756 bytes); Ornith 1.5's, whose earlier answers keep their think block; and Qwen3.8-27B's, Unsloth's and Qwen's, which do that too and with thinking on start the system turn with the reasoning effort (`reasoning_effort` in a request: `xhigh`, the default, `medium` or `low`). A template known for one architecture is refused in a file of the other |
 | Context | up to `context_length` (at most 2^20), chosen with `-c` (default 2048) |
 | YaRN | a `qwen3` file with `qwen3.rope.scaling.type` = `yarn` (Unsloth's Qwen3-*-128K files: `factor` 4, `original_context_length` 32768, `context_length` 131072) runs with llama.cpp's YaRN: `beta_fast` 32, `beta_slow` 1, the frequencies past the ramp divided by `factor`, cos and sin times 1 + 0.1 ln `factor` ([DESIGN.md](../aarch64/DESIGN.md#yarn)). `none` is the same as no key; any other type, a `factor` not above 1 or no `original_context_length` is refused with one line. Both engines, the same bytes |
 | Exact mode | allowed: Q8_0 and Q4_K values are moved, not recomputed; every conversion is integer arithmetic and single IEEE float32 operations in a fixed order (no fused multiply-add), the same on any machine |
+
+### Models in several files
+
+Name the first file, and leave the others beside it under their own names:
+
+```
+asm-llm -m DeepSeek-V4.1-Flash-1214-Q8_0-00001-of-00009.gguf -p "..."
+```
+
+Both CPU engines and a Mac's GPU engine read such a model as it was downloaded, up to 256 files as llama.cpp's `gguf-split` writes them.  The answers are the ones the joined file gives, byte for byte.
+
+- **The n-gram table** of a Qwen4 or DeepSeek V4.1 model may be one of the files; then no `--ple` is needed.  With `--ple` the named file is taken, and the table's own may be missing.
+- **What doesn't fit is refused** with one line that names the file: one that is missing, cut short, from another place in the row, or that counts files or tensors otherwise than the first.  A file with the right numbers from another quantization of the same model isn't noticed when its tensors have the same names and shapes.
+- **The server** takes the first file as `TIE_MODEL_PATH` and compares every file with its own [check file](#check-files).  To [download](../server/README.md#model-file-downloaded-at-start) them, give `TIE_MODEL_URL`, `TIE_MODEL_SHA256` and `TIE_MODEL_SIZE` one value for each file, in order, with blanks between them.
+- **The model's SHA-256** is one over all files.  [Attestation](ATTESTATION.md) and [receipts](RECEIPTS.md) name it, and `tie verify --model` and `tie replay --model` compute it from the first file's name.  In a shell, in the folder of the files:
+  ```
+  (echo tie-model-files/1; sha256sum NAME-*-of-00009.gguf | cut -d' ' -f1) | sha256sum
+  ```
+  It is the SHA-256 of a text: that first line, then a line with the SHA-256 of each file in order, `-` for one that isn't there.  A Qwen4 model of two files whose second is named with `-ple` keeps the first file's own, and the table is named beside it.
+- **Or join them:** `llama-gguf-split --merge` makes one file, with the n-gram table inside.  The engines find it there without `--ple`, and refuse such a file with one: a table beside the model's own could be another.
+- The images without an operating system and the engines for NVIDIA and AMD cards take one file.
+
+`make test-parts` cuts small models into files in many ways and compares them with the whole, and gives the engine damaged and mixed-up sets; `make test-parts-metal` is the same for a Mac's GPU.
 
 What a stock file holds, recorded from `Qwen3-0.6B-Q8_0.gguf` (Qwen/Qwen3-0.6B-GGUF, 639,446,688 bytes): 28 metadata keys (`general.architecture`, `type`, `name`, `finetune`, `basename`, `size_label`, `quantization_version`, `file_type`; the ten `qwen3.*` keys above and `attention.value_length`; `tokenizer.ggml.model`, `pre` = `qwen2`, `tokens` (151,936), `token_type`, `merges` (151,387), `eos_token_id`, `padding_token_id`, `bos_token_id`, `add_bos_token`; `tokenizer.chat_template`, 4100 bytes), 310 tensors: 197 Q8_0, 113 F32; tensor data from byte 5,951,136.
 
@@ -406,6 +436,27 @@ Checked with that file:
 
 Not compared: the project's own export of the Hugging Face checkpoint (not at hand: the weights of the two differ in any case, a stock file's `ssm_alpha` / `ssm_beta` are Q8_0 where the export has float32). On Graviton3 the file goes through the comparison with llama.cpp: perplexity within 0.1% of llama.cpp's ([VERIFICATION.md](VERIFICATION.md#quality-against-llamacpp)). Not run: Qwen3.5 sizes other than 2B and 4B as GGUF, the bare-metal image with this file.
 
+### Files with a guessing layer
+
+Which GGUF files have the model's own guessing layer (MTP block), by their headers on December 30, 2026.  What it does: [USAGE.md](USAGE.md#the-models-own-guessing-layer); Qwen4's on NVIDIA cards: [QWEN4.md](QWEN4.md#drafting).
+
+| Model | In the model's file | In a file of its own (`mtp-*.gguf`) | Not there |
+|---|---|---|---|
+| Qwen3.8-27B | Unsloth's, but for UD-IQ1 and UD-IQ2; LM Studio's | ggml-org's | |
+| Qwen3.6-35B-A3B | Unsloth's `Qwen3.6-35B-A3B-MTP-GGUF`; bartowski's | ggml-org's | Unsloth's `Qwen3.6-35B-A3B-GGUF`, LM Studio's |
+| Qwen3.6-27B | Unsloth's `Qwen3.6-27B-MTP-GGUF` | ggml-org's | Unsloth's `Qwen3.6-27B-GGUF` |
+| Qwen3.5-35B-A3B | Unsloth's Q8_0 and UD-Q4_K_M | | Unsloth's Q4_K_M |
+| Qwen3.5-27B | bartowski's | | Unsloth's |
+| Qwen3.5-4B | | ggml-org's | Unsloth's |
+| Qwen3.5-9B | | | Unsloth's, LM Studio's |
+| Ornith 1.5 9B and 35B-A3B | ornith-ai's | | |
+| Qwen4-35B-A3B | Unsloth's | ggml-org's | |
+| Gemma 4 E2B, E4B, 12B, 26B-A4B, 31B | | ggml-org's, Unsloth's | |
+| Nemotron 3.5 Lightning 30B-A3B | bartowski's | ggml-org's | ggml-org's model file |
+| Nemotron 3 Nano 30B-A3B, 4B | | | Unsloth's 30B-A3B, NVIDIA's 4B |
+
+A `qwen35`, `qwen35moe` or `nemotron_h_moe` model takes the layer from a file of its own with [`--mtp`](USAGE.md#the-models-own-guessing-layer), whoever made the model's file: the files of Qwen3.5, 3.6, 3.8 and Nemotron 3.5 in the third column.  So does a `gemma4` model: its files hold a small model (`gemma4-assistant`), and BF16, F16, Q8_0 and Q4_0 ones all run, kept in 8 bits.  Qwen4's file of the third column isn't read yet.
+
 ### Tensor types
 
 What the loader does with each matrix type:
@@ -417,14 +468,24 @@ What the loader does with each matrix type:
 | Q4_K | the engine's Q4_K rows, in Qwen3 and Qwen3.5 files | no: the same 4-bit codes, 6-bit scales and minimums, `d` and `dmin`, in another byte order |
 | Q4_K where the engine has no Q4_K form: the embedding of a Qwen3.5 file, or of a file with an untied `output.weight` (Qwen3 8B and up, llama family); `ffn_gate` or `ffn_up` of a Qwen3.5 layer whose partner has another type | Q8_0 rows | yes: as Q5_K. A Qwen3 file whose Q4_K embedding is also its LM head, or with one of the two Q4_K and the other not, is refused |
 | Q6_K, Q3_K | Q8_0 rows | yes: requantized in integers |
-| Q5_K, Q5_1, Q2_K, IQ4_NL, IQ4_XS, IQ3_S | Q8_0 rows | yes: decoded to float32, then quantized |
+| MXFP4 (outside gpt-oss's experts), Q2_0, Q1_0 | Q8_0 rows | no: the codes' values as int8, the blocks' own scales as fp16. An MXFP4 scale below the smallest fp16 (2^-24) gives zeros |
+| Q5_K, Q4_1, Q5_1, Q2_K, the IQ types, NVFP4 (outside Inkling 2's experts; a file with weight scales of its own, `NAME.scale`, is refused) | Q8_0 rows | yes: decoded to float32, then quantized |
 | F32, F16, BF16 | Q8_0 rows | yes: quantized, by the exporter's rule. An F32 matrix gets the bytes `scripts/export_weights.py` writes for the same weights |
 
-The engine has kernels for Q8_0 and Q4_K only, so a file of another type costs Q8_0's memory and speed whatever its size on disk: 272 bytes per 256 weights, where Q5_K has 176, Q6_K 210, Q3_K 110, Q2_K 84, Q4_0 and IQ4_NL 144, IQ4_XS 136, IQ3_S 110, F16 512.
+With one exception ([compact rows](#compact-rows)) the engine has kernels for Q8_0 and Q4_K only, so a file of another type costs Q8_0's memory and speed whatever its size on disk: 272 bytes per 256 weights, where Q5_K has 176, Q6_K 210, Q3_K 110, Q2_K 84, Q4_0 and IQ4_NL 144, IQ4_XS 136, IQ3_S 110, IQ3_XXS 98, IQ2_S 82, IQ2_XS 74, IQ2_XXS 66, IQ1_M 56, IQ1_S 50, F16 512. A 2-bit file so takes about four times its own size in memory.
+
+#### Compact rows
+
+With `--fast-native` on an x86-64 CPU with AVX-512 VNNI, the engine for Qwen3.5, Qwen3.6, Qwen3.8 and Qwen4 keeps a matrix of Q4_K, Q5_K, Q6_K, IQ4_XS or IQ4_NL in the bits that the file has, and one of Q3_K or IQ3_S in Q6_K's 6.6: the embedding and the LM head too, but not the experts and the shared expert of a mixture. That's what limits writing on a CPU: each token reads every weight once, and Unsloth's Qwen3.8-27B-UD-Q4_K_M, 16.6 GB with 5.3 GB of IQ4_XS and 4.9 GB of Q5_K, became 26 GB of 8-bit rows.
+
+- The layout is in `shared/compact_rows.inc`, one file that both assemblers read: groups of 16 rows in 64-byte lines, 256 weights at a time, the scales in front. `shared/gguf_cr.inc` moves the file's bits there and rounds nothing; `shared/matmul_cr.inc` multiplies, 16 rows with one token, or 16 tokens of a prompt in one pass.
+- A matrix whose rows aren't a multiple of 16, or whose width isn't one of 256, stays as it was. `ffn_gate` and `ffn_up` may have two types.
+- The weights are the file's own, where exact mode rounds them to 8 bits a second time. The results are the same at every thread count, but not exact mode's and not ARM64's.
+- `make test-compact-rows` (`aarch64/tests/compact_rows_test.py`) compares them with exact mode on generated files.
 
 Integer route (Q6_K, Q3_K): a weight is `d * v` with an integer `v` and an fp16 `d` per 256 weights. Q6_K: `v = scale * (q - 32)`, `scale` an int8 per 16 weights, `q` 6 bits. Q3_K: `v = (scale - 32) * q`, `scale` 6 bits per 16 weights, `q` in -4..3. Per 32 weights, with `m` the largest `|v|`: `q8 = sign(v) * floor((2 * |v| * 127 + m) / (2 * m))` and the block's scale is `d * m / 127` computed in float32 and rounded to fp16; a block of zeros stays zeros. Most weights move by a fraction of a step.
 
-Float route (Q5_K, Q2_K, IQ4_NL, IQ4_XS, IQ3_S, and Q4_K where it is converted): a weight is `(d * sc) * q - (dmin * m)`, each product and the subtraction one float32 operation, as llama.cpp dequantizes; IQ4_NL is `d * k[q]` and IQ4_XS `(d * (sc - 32)) * k[q]`, `k` ggml's 16 values; IQ3_S is `(d * (2 sc + 1)) * (2 k + 1)` or minus that, `k` from ggml's 512 rows of four. Then, as for F32, F16 and BF16 weights, per 32 weights: scale = fp16(max |w| / 127), `q8 = round(w * (1 / scale))` to nearest even with the rounded scale, kept in -127..127; a scale that rounds to zero gives zeros. The error is at most half a step of the block.
+Float route (Q5_K, Q4_1, Q5_1, Q2_K, the IQ types, NVFP4, and Q4_K where it is converted): a weight is `(d * sc) * q - (dmin * m)`, each product and the subtraction one float32 operation, as llama.cpp dequantizes; IQ4_NL is `d * k[q]` and IQ4_XS `(d * (sc - 32)) * k[q]`, `k` ggml's 16 values; Q4_1 and Q5_1 are `q * d + m`; NVFP4 is `s * k[q]`, `s` half of the 8-bit scale of 16 weights; IQ3_S is `(d * (2 sc + 1)) * (2 k + 1)` or minus that, `k` from ggml's 512 rows of four; the smaller IQ types are `(d * (2 s + 1) / 8) * v`, `v` from ggml's rows of eight (IQ2: 8, 25 or 43, or minus that; IQ1: 8, 0 or -8, and all eight 1 more or 1 less) or of four (IQ3_XXS: 8, 24, 40, 56, 72, 88, 104 or 124, or minus that), and none of these products is rounded. Then, as for F32, F16 and BF16 weights, per 32 weights: scale = fp16(max |w| / 127), `q8 = round(w * (1 / scale))` to nearest even with the rounded scale, kept in -127..127; a scale that rounds to zero gives zeros. The error is at most half a step of the block.
 
 `ssm_alpha` and `ssm_beta` of a Qwen3.5 file, which the engine keeps in float32, are taken from any of these types as the file's values (not through Q8_0).
 
@@ -551,7 +612,7 @@ GGUF files only (there is no `.asmbin` form), on the ARM64 engine and the x86 en
 | Attention | no QK-norm; GQA; RoPE on adjacent pairs (llama.cpp's row order), inverse frequencies divided by `rope_freqs.weight` when the file has it (Llama 3.1+ frequency scaling) | no QK-norm; q, k, v biases; RoPE as Qwen3 |
 | LM head | tied, or `output.weight` | tied, or `output.weight` (Qwen2.5-0.5B's GGUF stores one, a copy of the embedding) |
 | Pre-tokenizer (`tokenizer.ggml.pre`) | `llama-bpe`: Qwen3's expression with numbers in runs of up to three, and `ignore_merges` | `qwen2` (Qwen2.5, Qwen2.5-Coder) or `deepseek-r1-qwen` (DeepSeek-R1-Distill-Qwen): Qwen3's expression |
-| Chat template | Llama 3.1+ (system header with "Cutting Knowledge Date" and the template's default date), Llama 3.0 | Qwen2.5's ChatML with its default system message; ChatML without one; DeepSeek-R1, with or without `<think>\n` after the assistant tag |
+| Chat template | Llama 3.1+ (system header with "Cutting Knowledge Date" and the template's default date, July 26, 2024), Llama 3.0 | Qwen2.5's ChatML with its default system message; ChatML without one; DeepSeek-R1, with or without `<think>\n` after the assistant tag |
 | End of turn | `<\|eot_id\|>`, `<\|end_of_text\|>` | `<\|im_end\|>`, `<\|endoftext\|>`; DeepSeek-R1: `<｜end▁of▁sentence｜>` |
 
 The template is recognized by the tokens the file's `tokenizer.chat_template` writes, not by its hash, and the special tokens are found by their text in the vocabulary; a file whose template is none of these, or whose pre-tokenizer is another, is refused with one line. Refused too: `rope.scaling.type` other than `none`. The CLI (`-p`, `--chat`), worker mode with chat segments and the Go server serve them; the server learns the template from the worker's READY frame and writes it itself ([server/README.md](../server/README.md#prompt-construction)).
@@ -612,20 +673,20 @@ On the real file (`bartowski/Mistral-7B-Instruct-v0.3-GGUF`, Q8_0), Graviton4:
 - `make test-arch-a64` (r8g.4xlarge, 16 threads): prompt ids and chat ids match `scripts/arch_ref.py`; logits have the same top token, KL 6.5e-6; the greedy answer is "The capital of France is Paris." and stops at the end-of-turn token.
 - Prompt ids match llama.cpp b12855's `llama-tokenize` on 29 raw texts (spaces, tabs, CRLF, CJK, emoji with byte fallback, control-token text) and 6 chat renders. The empty text gives BOS alone here; `llama-tokenize` prints nothing for it.
 - `test-server-arch-a64`: the server, one slot and two slots with streaming, gives the same answer as the CLI.
-- Speed against llama.cpp b12855 on the same file (c8g.4xlarge, median of 3; llama.cpp the faster of flash attention off and on):
+- Speed (c8g.4xlarge, median of 3):
 
-| threads | | TIE, tok/s | llama.cpp, tok/s | ratio |
-|---:|---|---:|---:|---:|
-| 8 | prompt, 596 / 512 tokens | 88.9 | 65.6 | 1.36 |
-| 8 | prompt, 2324 / 2048 tokens | 68.7 | 45.1 | 1.52 |
-| 16 | prompt, 596 / 512 tokens | 155.3 | 119.6 | 1.30 |
-| 16 | prompt, 2324 / 2048 tokens | 121.4 | 82.6 | 1.47 |
-| 8 | decode, empty context | 21.2 | 21.3 | 1.00 |
-| 8 | decode, 512 context | 19.5 | 17.0 | 1.15 |
-| 8 | decode, 2048 context | 16.7 | 13.7 | 1.22 |
-| 16 | decode, empty context | 33.7 | 32.4 | 1.04 |
-| 16 | decode, 512 context | 31.2 | 29.1 | 1.07 |
-| 16 | decode, 2048 context | 27.3 | 23.9 | 1.14 |
+| threads |  | TIE, tok/s |
+|---:|---|---:|
+| 8 | prompt, 596 / 512 tokens | 88.9 |
+| 8 | prompt, 2324 / 2048 tokens | 68.7 |
+| 16 | prompt, 596 / 512 tokens | 155.3 |
+| 16 | prompt, 2324 / 2048 tokens | 121.4 |
+| 8 | decode, empty context | 21.2 |
+| 8 | decode, 512 context | 19.5 |
+| 8 | decode, 2048 context | 16.7 |
+| 16 | decode, empty context | 33.7 |
+| 16 | decode, 512 context | 31.2 |
+| 16 | decode, 2048 context | 27.3 |
 
 Resident memory 7.5 GB for the model. Not run on Graviton2/3/5.
 
@@ -635,20 +696,20 @@ The Q4_K_M file of the same revision (4,372,812,000 bytes) holds `attn_q`, `attn
 - Prompt ids match llama.cpp b12855's `llama-tokenize` on the same 29 raw texts and 6 chat renders (the empty text as above).
 - `test-server-arch-a64`: passes on this file.
 - Perplexity against llama.cpp b12855 on the same files (`scripts/quality/`, wikitext-2 test, 8,192 tokens in chunks of 512, c8g.4xlarge): Q4_K_M 7.6229 against 7.6490 (0.9966), top token the same as llama.cpp's at 97.9% of positions, mean KL 0.0015; Q8_0 7.5906 against 7.5912 (0.9999), 99.2%, 0.0003.
-- Speed against llama.cpp b12855 on the same file (c8g.4xlarge, median of 3; llama.cpp the faster of flash attention off and on). Writing is faster than llama.cpp and than the Q8_0 file; reading a prompt is slower than both: this engine has no batched Q4_K path for these layers yet.
+- Speed (c8g.4xlarge, median of 3):
 
-| threads | | TIE, tok/s | llama.cpp, tok/s | ratio |
-|---:|---|---:|---:|---:|
-| 8 | prompt, 596 / 512 tokens | 27.6 | 48.6 | 0.57 |
-| 8 | prompt, 2324 / 2048 tokens | 25.1 | 36.3 | 0.69 |
-| 16 | prompt, 596 / 512 tokens | 45.0 | 87.1 | 0.52 |
-| 16 | prompt, 2324 / 2048 tokens | 40.4 | 65.4 | 0.62 |
-| 8 | decode, empty context | 29.0 | 22.5 | 1.29 |
-| 8 | decode, 512 context | 25.6 | 19.5 | 1.31 |
-| 8 | decode, 2048 context | 21.6 | 15.3 | 1.41 |
-| 16 | decode, empty context | 46.0 | 38.3 | 1.20 |
-| 16 | decode, 512 context | 41.2 | 33.6 | 1.23 |
-| 16 | decode, 2048 context | 35.3 | 26.6 | 1.32 |
+| threads |  | TIE, tok/s |
+|---:|---|---:|
+| 8 | prompt, 596 / 512 tokens | 27.6 |
+| 8 | prompt, 2324 / 2048 tokens | 25.1 |
+| 16 | prompt, 596 / 512 tokens | 45.0 |
+| 16 | prompt, 2324 / 2048 tokens | 40.4 |
+| 8 | decode, empty context | 29.0 |
+| 8 | decode, 512 context | 25.6 |
+| 8 | decode, 2048 context | 21.6 |
+| 16 | decode, empty context | 46.0 |
+| 16 | decode, 512 context | 41.2 |
+| 16 | decode, 2048 context | 35.3 |
 
 ### Mistral v0.3 on the x86-64 engine
 
@@ -676,7 +737,7 @@ Both engines, GGUF only; how the ARM64 engine reads them: [aarch64/DESIGN.md](..
 | Scales | none | the embedding times `granite.embedding_scale`, each attention and MLP output times `granite.residual_scale` before it is added, logits divided by `granite.logit_scale`; all four keys required |
 | LM head | tied | tied |
 | Pre-tokenizer | `smollm`: every digit alone, then GPT-2's expression | `refact`: the same |
-| Chat template | ChatML with SmolLM's default system message | Granite 3.0 / 3.1: its default system message (no tools, no documents), a space after each `<\|end_of_text\|>` |
+| Chat template | ChatML with SmolLM's default system message | Granite 3.1: its default system message (no tools, no documents), a space after each `<\|end_of_text\|>`; Granite 3.0: no default system message, a newline there |
 | End of turn | `<\|im_end\|>`, `<\|endoftext\|>` | `<\|end_of_text\|>` |
 
 A byte value the vocabulary has no token for (SmolLM2: 21 of them, Granite: 14, mostly bytes UTF-8 never uses) is dropped, as llama.cpp drops it.
@@ -688,16 +749,7 @@ On the real files (Q8_0, bartowski's conversions: `SmolLM2-1.7B-Instruct`, `gran
 - `make test-arch-a64` (r8g.4xlarge, 16 threads), exact and fast build: READY, raw ids and chat ids match `scripts/arch_ref.py`, whose ids equal Hugging Face's on 16 texts; logits have the same top token, KL 6.3e-6 to 4.2e-5; the greedy answer to "What is the capital of France?" starts "The capital of France is Paris." and stops at the end-of-turn token.
 - Prompt ids against llama.cpp b12855's `llama-tokenize`: 98 raw texts and 7 chat renders. Granite 2B and 8B: all match. SmolLM2: 104 of 105; a user message that starts with spaces gets `\n` and the spaces as two tokens where llama.cpp, which tokenizes the whole rendered prompt, merges them into one (`<|im_start|>user\n  spaced out  `).
 - `test-server-arch-a64`: the server, one slot and two slots with streaming, gives the same answer as the CLI for all three.
-- Speed against llama.cpp b12855 on the same file (c8g.4xlarge, fast build, median of 3; llama.cpp the faster of flash attention off and on; prompts of about 512 and 2048 tokens):
-
-| model | threads | prompt, 512 | prompt, 2048 | decode, empty | decode, 512 | decode, 2048 |
-|---|---:|---:|---:|---:|---:|---:|
-| SmolLM2-1.7B | 8 | 1.23 | 1.27 | 0.92 | 1.19 | 1.23 |
-| SmolLM2-1.7B | 16 | 1.17 | 1.14 | 1.02 | 1.16 | 1.16 |
-| Granite 3.1 2B | 8 | 1.44 | 1.71 | 1.12 | 1.29 | 1.24 |
-| Granite 3.1 2B | 16 | 1.42 | 1.63 | 1.12 | 1.16 | 1.21 |
-| Granite 3.1 8B | 8 | 1.35 | 1.51 | 1.10 | 1.18 | 1.27 |
-| Granite 3.1 8B | 16 | 1.31 | 1.47 | 1.05 | 1.08 | 1.15 |
+- Speed: [benchmarks](BENCHMARKS.md#graviton4-smollm2-and-granite-3x).
 
 Ratios are TIE / llama.cpp. At 16 threads TIE decodes SmolLM2-1.7B at 115 tok/s, Granite 2B at 82 and Granite 8B at 27.6 (empty context); prompts of about 2048 tokens run at 284, 254 and 100 tok/s. Resident memory with `-c 4096`: 1.8 GB, 2.6 GB and 8.5 GB.
 
@@ -735,7 +787,7 @@ Speed against llama.cpp b12855 on the same file: tok/s, TIE / llama.cpp, mean of
 
 As ratios: on c7a, prompts 0.76 to 0.99 (SmolLM2 at 2048 tokens the lowest), decode 0.85 to 1.10. On c7i, prompts 0.37 to 0.51 by default and 0.58 to 1.13 with `--fast-prompt` (Granite 8B at 8 threads ahead of llama.cpp), decode 0.86 to 1.11.
 
-Not run: Graviton2/3/5, SmolLM2 135M / 360M files, Granite 3.0, 3.2 and 3.3 files, Granite files with K-type tensors.
+Not run: Graviton2/3/5, SmolLM2 135M / 360M files, Granite 3.2 and 3.3 files, Granite files with K-type tensors.
 
 ## Phi-4-mini (GGUF)
 
@@ -744,8 +796,8 @@ Not run: Graviton2/3/5, SmolLM2 135M / 360M files, Granite 3.0, 3.2 and 3.3 file
 | | Phi-4-mini (`phi3`) |
 |---|---|
 | Projections | `attn_qkv` (q, k, v rows) and `ffn_up` (gate, up rows) are the engine's fused matrices as they are; no biases, no QK-norm |
-| RoPE | NeoX on the first `rope.dimension_count` dims (96 of 128); frequencies divided by `rope_factors_short.weight`; cos and sin times `rope.scaling.attn_factor` (1.190) |
-| Context | at most `rope.scaling.original_context_length` (4096), where llama.cpp also uses the short factors; the long factors are never used |
+| RoPE | NeoX on the first `rope.dimension_count` dims (96 of 128); frequencies divided by `rope_factors_short.weight`, or in long texts by `rope_factors_long.weight` (below); cos and sin times `rope.scaling.attn_factor` (1.190) |
+| Context | the file's (131,072), or what fits in memory, as with other models.  The factors go by the text, not by the context: up to `rope.scaling.original_context_length` tokens (4096) the short ones, longer texts the long ones from the first token on, as Microsoft's own code does (llama.cpp goes by the context). What that costs: a text that grows past 4096 tokens in the middle of an answer is read again once, with the long ones, so the answer stops there for as long as reading a prompt of 4096 tokens takes (with the Q4_K_M file 12 seconds on 16 threads of a busy Zen 4 server, 1.6 on an L4) and then goes on at its usual speed.  A prompt that is kept from a chat's last turn goes on only in a text with the same factors, so the turn that takes a chat past 4096 tokens reads all of it, once; the turns after it go on from there as always.  The same on CPUs, on NVIDIA's cards from the 30 series on and on a Mac; the kernels for AMD's cards and the V100 have no rows for Q5_K, which a Q4_K_M file of this model has in `attn_qkv`, and refuse such a file by that tensor's name (AMD's have no exact mode for this model with other types either) |
 | LM head | tied (or `output.weight`) |
 | Pre-tokenizer | `gpt-4o` (o200k): words split where lower case turns upper, contractions attached, numbers in threes |
 | Chat template | `<\|role\|>` content `<\|end\|>`, no newlines, no default system message; end of turn `<\|end\|>`, `<\|endoftext\|>` |
@@ -762,18 +814,18 @@ On the real file (`bartowski/microsoft_Phi-4-mini-instruct-GGUF`, Q8_0, revision
 - Prompt ids match llama.cpp b12855's `llama-tokenize` on 99 raw texts, 12 texts with cased non-ASCII words and 8 chat renders.
 - `test-server-arch-a64`: the server, one slot and two slots with streaming, gives the same answer as the CLI.
 - Resident size 3.8 GiB at `-c 4096`.
-- Speed against llama.cpp b12855 on the same file (c8g.4xlarge, median of 3; llama.cpp the faster of flash attention off and on):
+- Speed (c8g.4xlarge, median of 3):
 
-| threads | | TIE, tok/s | llama.cpp, tok/s | ratio |
-|---:|---|---:|---:|---:|
-| 8 | prompt, 551 / 512 tokens | 162.6 | 118.5 | 1.37 |
-| 8 | prompt, 2151 / 2048 tokens | 98.9 | 73.2 | 1.35 |
-| 8 | decode, empty | 35.6 | 36.1 | 0.99 |
-| 8 | decode, 2048 in the cache | 24.7 | 22.9 | 1.08 |
-| 16 | prompt, 551 / 512 tokens | 279.2 | 214.8 | 1.30 |
-| 16 | prompt, 2151 / 2048 tokens | 177.5 | 133.3 | 1.33 |
-| 16 | decode, empty | 60.7 | 57.4 | 1.06 |
-| 16 | decode, 2048 in the cache | 39.8 | 39.0 | 1.02 |
+| threads |  | TIE, tok/s |
+|---:|---|---:|
+| 8 | prompt, 551 / 512 tokens | 162.6 |
+| 8 | prompt, 2151 / 2048 tokens | 98.9 |
+| 8 | decode, empty | 35.6 |
+| 8 | decode, 2048 in the cache | 24.7 |
+| 16 | prompt, 551 / 512 tokens | 279.2 |
+| 16 | prompt, 2151 / 2048 tokens | 177.5 |
+| 16 | decode, empty | 60.7 |
+| 16 | decode, 2048 in the cache | 39.8 |
 
 On the x86 engine (default build), the same file on c7i.4xlarge (Xeon Platinum 8488C, Sapphire Rapids) and c7a.4xlarge (EPYC 9R14, Zen 4), 16 vCPU each:
 
@@ -785,7 +837,7 @@ On the x86 engine (default build), the same file on c7i.4xlarge (Xeon Platinum 8
 
 On the development host (AVX2), `make test-phi3-x86` passes and the x86 engine's e2e recordings are unchanged.
 
-Not run: Graviton2/3/5, other x86 CPUs, Phi-4-mini files of other types (Q4_K_M), contexts past 4096 (the long RoPE factors).
+Not run: Graviton2/3/5, other x86 CPUs, Phi-4-mini files of other types.  With the Q4_K_M file, texts of 6,600 to 8,400 tokens ran on an x86-64 and an ARM64 server: the top token was llama.cpp's (b13837) at all four lengths on both.  In exact mode on an L4 (December 30, 2026), prompts of 3,000 to 5,000 tokens, an answer that grew past 4,096 and a chat that did had the CPU engine's tokens and, for each, the bytes of its logits; other cards and fast mode weren't tried with such texts.
 
 ## Gemma 4 (GGUF)
 
@@ -802,12 +854,12 @@ Not run: Graviton2/3/5, other x86 CPUs, Phi-4-mini files of other types (Q4_K_M)
 | Attention | scale 1 |
 | Embedding | times sqrt(dim); tied LM head; logits `30 tanh(z / 30)` |
 | Tokenizer | `gemma4`: BPE by merge rank over characters, spaces as U+2581, runs of newlines as tokens, byte fallback |
-| Chat template | `<bos><\|turn>user\n...<turn\|>\n<\|turn>model\n<\|channel>thought\n<channel\|>` (thinking off); E2B's and E4B's templates write no empty thought channel, and the engine follows the file's (`<\|turn>model\n` only); end of turn `<turn\|>`, `<eos>` |
+| Chat template | `<bos><\|turn>user\n...<turn\|>\n<\|turn>model\n<\|channel>thought\n<channel\|>` (thinking off); E2B's and E4B's templates write no empty thought channel, and the engine follows the file's (`<\|turn>model\n` only).  Thinking on (`--think`, the server's `think`): a system message that starts with `<\|think\|>`, and nothing after `<\|turn>model\n`; end of turn `<turn\|>`, `<eos>` |
 | Weights | Q8_0 as it is; a matrix (q \| k \| v, output, gate \| up, down) whose tensors are all Q4_K as Q4_K, and so the embedding (the LM head); every other matrix as Q8_0 rows (Q4_K, Q5_K, Q6_K and BF16 converted at load). `--fast-native` also keeps a Q6_K ffn_down's rows and, where q and k are Q4_K and v Q6_K, q \| k as Q4_K and v as Q6_K, for generating, and a Q6_K embedding (the LM head) as Q6_K rows only, as on the other families (the 4-bit 12B file's is Q4_K) |
 
 The experts stay Q4_K where the file has Q4_K and become Q8_0 rows otherwise (Q5_K, Q6_K and BF16 converted at load, as the other matrices); the per-layer embedding table and projections are Q8_0 rows. unsloth's 4-bit 26B-A4B files have `ffn_down_exps` in Q5_1, which both engines now read (through float32 to Q8_0 rows); not yet run on those files. Refused with one line: per-layer embeddings of a width not in whole blocks of 32, more than 256 experts or 16 per token or an expert width not in blocks of 32, shared KV layers not preceded by one sliding and one global layer, missing keys, layer shapes other than the two head widths with one KV head count per layer type. One sequence: no `--slots` or `--batch` for these files (the server runs one request at a time). Thinking mode is not offered: the template's thinking switch stays off.
 
-Checked under emulation with generated files (`make test-gemma-a64`, `make test-gemma-cross`, [TESTING.md](TESTING.md)): token ids, chat ids, logits against a NumPy forward pass of llama.cpp's graph (dense, per-layer embeddings with shared KV layers, experts; Q8_0 and K-quant variants of each), the same bytes on the x86 engine, the ARM64 exact and run-time builds (also with `--kernel il8mmla`), at 1 and 3 threads and with prompts read in chunks or one token at a time, refusals.
+Checked under emulation with generated files (`make test-gemma-a64`, [TESTING.md](TESTING.md)): token ids, chat ids, logits against a NumPy forward pass of llama.cpp's graph (dense, per-layer embeddings with shared KV layers, experts; Q8_0 and K-quant variants of each), the same bytes on the x86 engine, the ARM64 exact and run-time builds (also with `--kernel il8mmla`), at 1 and 3 threads and with prompts read in chunks or one token at a time, refusals.
 
 On the real `ggml-org/gemma-4-12B-it-GGUF` Q8_0 file (12,669,641,920 B), ARM64 engine on an Apple M5 Max (Linux arm64 container, 12 threads), against llama.cpp at commit aa16847 on the same machine (CPU, flash attention off; llama.cpp's logits at every position taken through its C API, the engine's along the same tokens with `--dump-all-logits`):
 
@@ -819,7 +871,7 @@ The unsloth `gemma-4-12b-it-Q4_K_M.gguf` file (7,121,861,440 B): its matrices wh
 
 The ggml-org `gemma-4-31B-it-Q8_0.gguf` file (f39d380, 32,635,676,896 B), ARM64 exact build on Graviton4 (m8g.4xlarge, 16 threads) against llama.cpp on the same instance (flash attention off): raw-text ids equal on 12 texts and chat ids on 8 prompts; 8 chat prompts, up to 64 greedy tokens: the text equals llama.cpp's on 7 of 8, mean KL per prompt 5.0e-4 to 3.1e-3; the eighth parts at token 27 of 48 where the two top tokens are close (top-1 agreement 70 of 71 positions).
 
-Speed against llama.cpp on the same machines ([BENCHMARKS.md](BENCHMARKS.md#gemma-4-12b-and-31b)), fast mode against llama.cpp's faster of flash attention off and on. Writing, at the same depth or with the engine at the disadvantage of its prompt: Sapphire Rapids 1.10x and 1.30x (12B, 8- and 4-bit) and 1.10x (31B), Zen 4 1.03x and 1.08x, Graviton4 1.01x, 1.14x and 1.05x (31B), M5 Max 1.16x (8-bit). Reading a prompt: Graviton4 1.22x, 1.64x and 1.23x (31B), Zen 4 1.37x and 1.07x, M5 Max 1.03x (8-bit), Sapphire Rapids 1.03x (8-bit) and 1.06x (31B), and for the 4-bit 12B file level at the same prompt length at 16 threads (1.01x; 0.92x against llama.cpp's shorter 512-token prompt) and 1.31x at 8. llama.cpp's AMX scheme for Q4_K (one tile multiply per 32 raw codes, scaled afterwards) gives the same integers as the engine's `q4kfa` but no fewer tile multiplies, so the engine keeps its own ([BENCHMARKS.md](BENCHMARKS.md#where-llamacpp-wins-or-ties-and-other-caveats)). On GitHub's 4-vCPU runners: Neoverse-N2 prompt 1.17x, writing level at an empty context (0.996x) and 1.07x after the prompt; Intel Xeon 8573C (exact mode only) prompt 1.04x, writing 1.07x; the AVX2-only AMD EPYC 7763, with the AVX2 fast mode the server turns on there (`--fast-native`), prompt 1.20x and writing 1.03x at the same depth; exact mode 0.73x and 0.93x ([BENCHMARKS.md](BENCHMARKS.md#gemma-4-12b-and-31b)).
+Speed against llama.cpp on the same machines ([BENCHMARKS.md](BENCHMARKS.md#gemma-4-12b-and-31b)), fast mode against llama.cpp's faster of flash attention off and on. Writing, at the same depth or with the engine at the disadvantage of its prompt: Sapphire Rapids 1.10x and 1.30x (12B, 8- and 4-bit) and 1.10x (31B), Zen 4 1.03x and 1.08x, M5 Max 1.16x (8-bit). Reading a prompt: Zen 4 1.37x and 1.07x, M5 Max 1.03x (8-bit), Sapphire Rapids 1.03x (8-bit) and 1.06x (31B), and for the 4-bit 12B file level at the same prompt length at 16 threads (1.01x; 0.92x against llama.cpp's shorter 512-token prompt) and 1.31x at 8. llama.cpp's AMX scheme for Q4_K (one tile multiply per 32 raw codes, scaled afterwards) gives the same integers as the engine's `q4kfa` but no fewer tile multiplies, so the engine keeps its own ([BENCHMARKS.md](BENCHMARKS.md#where-llamacpp-wins-or-ties-and-other-caveats)). On GitHub's 4-vCPU runners: Neoverse-N2 prompt 1.17x, writing level at an empty context (0.996x) and 1.07x after the prompt; Intel Xeon 8573C (exact mode only) prompt 1.04x, writing 1.07x; the AVX2-only AMD EPYC 7763, with the AVX2 fast mode the server turns on there (`--fast-native`), prompt 1.20x and writing 1.03x at the same depth; exact mode 0.73x and 0.93x ([BENCHMARKS.md](BENCHMARKS.md#gemma-4-12b-and-31b)).
 
 E2B, E4B and 26B-A4B, ggml-org's Q8_0 files (sizes and hashes in [VERIFICATION.md](VERIFICATION.md#gemma-4-real-files)), against llama.cpp built on the same machine (flash attention off; logits along llama.cpp's own greedy answer):
 
@@ -827,7 +879,7 @@ E2B, E4B and 26B-A4B, ggml-org's Q8_0 files (sizes and hashes in [VERIFICATION.m
 - 26B-A4B, llama.cpp b12855, 16 threads: ids equal (12 and 8); greedy answers equal on 6 of 8 on Graviton4 (ARM64 exact build) and 8 of 8 on Sapphire Rapids (x86); mean KL per prompt 3.2e-2 to 2.7e-1 and 7.5e-2 to 2.1e-1, top-1 agreement 0.89 to 0.97. That is the size of llama.cpp's difference from itself: with flash attention on against off, along the same answers on Sapphire Rapids, mean KL per prompt 1.3e-2 to 4.4e-1 and top-1 agreement 0.90 to 0.99 (E4B the same way: 1.5e-3 to 1.6e-2, the size of the engine's difference from it). A token whose router scores lie close picks other experts at a small change, and the layers after it carry that on.
 - Exact mode gives one md5 per file on the x86 engine and both ARM64 builds, at 2 to 16 threads, chunks or one token at a time (GitHub runners, Graviton4, Sapphire Rapids; [VERIFICATION.md](VERIFICATION.md#gemma-4-real-files)).
 
-Speed against llama.cpp b12855 on the same machines, 16 threads ([BENCHMARKS.md](BENCHMARKS.md#gemma-4-e2b-e4b-and-26b-a4b)), fast mode against llama.cpp's faster of flash attention off and on. Reading a prompt: Graviton4 2.34x (E2B), 1.90x (E4B), 1.09x (26B-A4B); Sapphire Rapids 1.28x, 1.29x and 1.43x (exact mode 1.20x, 1.23x, 1.36x). Writing: Graviton4 1.36x, 1.27x, 1.19x; Sapphire Rapids 1.35x, 1.25x, 1.23x.  The 26B-A4B's 4-bit file, on Graviton2 and Zen 4 too: [benchmarks](BENCHMARKS.md#mixtures-of-experts-on-cpus).
+Speed against llama.cpp b12855 on the same machines, 16 threads ([BENCHMARKS.md](BENCHMARKS.md#gemma-4-e2b-e4b-and-26b-a4b)), fast mode against llama.cpp's faster of flash attention off and on. Reading a prompt: Sapphire Rapids 1.28x, 1.29x and 1.43x (exact mode 1.20x, 1.23x, 1.36x). Writing: Sapphire Rapids 1.35x, 1.25x, 1.23x.  The 26B-A4B's 4-bit file, on Graviton2 and Zen 4 too: [benchmarks](BENCHMARKS.md#mixtures-of-experts-on-cpus).
 
 Through the server, the real 12B Q8_0 file on the M5 Max gives the CLI's answer. Server images of E2B and E4B Q8_0 (`server-gemma-4-e2b-it-q8_0`, `server-gemma-4-e4b-it-q8_0`), built as linux/arm64 and run under Docker on an Apple Mac, answered chat requests, their exact-mode answers the bytes the CLI wrote. Not run: the server on x86 with real weights, the server with 26B-A4B, contexts past 4,096 tokens, `/v1/decide` with real weights, the bare-metal images, 4-bit 31B files, 4-bit E2B, E4B and 26B-A4B files (unsloth's 26B-A4B ones are refused), AMD Zen and GitHub-runner speed for the three new files; Zen 4, Graviton4 and the 31B on Sapphire Rapids were measured on the build before its last two prompt changes (prompt chunks' Q4_K matrices through `q4kf` on x86, rows prepared on the pool), which change only prompt reading.
 
@@ -852,7 +904,7 @@ Through the server, the real 12B Q8_0 file on the M5 Max gives the CLI's answer.
 
 Refused with one line: a file without `logit_scale` or the sliding-window keys, experts, per-layer embeddings, shared KV layers, another template. One sequence: no `--slots` or `--batch` for these files (the server runs one request at a time). Tool calls are not offered.
 
-Checked with generated files (`make test-muse-a64`, `make test-muse-x86`, `make test-muse-cross`, [TESTING.md](TESTING.md)): token and chat ids, also with the real file's vocabulary and template and with special tokens written into the messages; logits against a NumPy forward pass of llama.cpp's graph, past the window; the same bytes from the x86 engine and the ARM64 exact and run-time builds, prompts read in chunks or one token at a time; refusals.
+Checked with generated files (`make test-muse-a64`, `make test-muse-x86`, [TESTING.md](TESTING.md)): token and chat ids, also with the real file's vocabulary and template and with special tokens written into the messages; logits against a NumPy forward pass of llama.cpp's graph, past the window; the same bytes from the x86 engine and the ARM64 exact and run-time builds, prompts read in chunks or one token at a time; refusals.
 
 On the real `meta-models/Muse-Glimmer-1.5-30B-GGUF` file (`Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf`, revision 916bf4e, 15,686,273,440 B, sha256 ded20b3b…), every matrix Q4_K, on Google Cloud (16 cores: Neoverse V2, and an AMD EPYC with AVX2):
 
@@ -886,7 +938,7 @@ Not run: speed on a CPU machine of its own, files with other K-quants (Unsloth's
 
 Refused with one line: a file without the loop, attention-residual or window keys, a loop of varying length, RoPE, sizes past the buffers (512 experts, 32 per token, 128 layer runs), a vocabulary where `<|message_model|>` doesn't follow `<|message_user|>`, another template. One sequence: no `--slots` or `--batch` for these files (the server runs one request at a time). Tool calls are not offered. NVIDIA GPUs refuse it, because its kernels there are under test: with `TIE_EXACT=t` an L4, an A10G and an L40S gave the CPU engine's logits, byte for byte, after chat prompts of 1,536 and 3,000 tokens ([GPU-OPS.md](GPU-OPS.md#inkling-2-on-sm86)). The other GPU engines don't read it.
 
-Checked with generated files (`make test-inkling-a64`, `make test-inkling-x86`, `make test-inkling-cross`, [TESTING.md](TESTING.md)): token and chat ids; logits against a NumPy forward pass of llama.cpp's graph, past the window; the same bytes from the x86 engine and the ARM64 exact and run-time builds, prompts read in chunks or one token at a time; refusals. The exact reference (`tests/exact`, [EXACT.md](EXACT.md)) gives the same bytes for six small models.
+Checked with generated files (`make test-inkling-a64`, `make test-inkling-x86`, [TESTING.md](TESTING.md)): token and chat ids; logits against a NumPy forward pass of llama.cpp's graph, past the window; the same bytes from the x86 engine and the ARM64 exact and run-time builds, prompts read in chunks or one token at a time; refusals. The exact reference (`tests/exact`, [EXACT.md](EXACT.md)) gives the same bytes for six small models.
 
 On the real `unsloth/Inkling-2-Mini-GGUF` file (`Inkling-2-Mini-UD-Q4_K_M.gguf`, 16,610,544,608 B, sha256 78fcedcf…), on Google Cloud (16 cores: Neoverse V2, and an AMD EPYC 7B13 with AVX2):
 
@@ -897,6 +949,192 @@ On the real `unsloth/Inkling-2-Mini-GGUF` file (`Inkling-2-Mini-UD-Q4_K_M.gguf`,
 - The engine used 16.5 GiB at a context of a few hundred tokens.
 
 Not run: AVX-512 and AMX with the real weights, prompts past 8,192 tokens, files with other K-quants, an image with the real weights, tool calls, images.
+
+## DeepSeek V4.1 (GGUF)
+
+`general.architecture` = `deepseek41`: DeepSeek V4.1 Flash (dim 5120, 40 layers, 64 heads of 512, 384 experts of width 2304 with 6 per token and a shared one, 129,280 tokens). Both engines (the x86 engine's default build), GGUF only, text only: no images, and the drafter's layers are not read. MIT licence. How the engines compute it: [EXACT.md](EXACT.md#deepseek-v41).
+
+| | DeepSeek V4.1 (`deepseek41`) |
+|---|---|
+| Residuals | four streams. Before each block, 24 numbers made from all four say what the block reads of each and how they mix after it |
+| Attention | one key / value row for all heads, in small floats. A head reads a window of the last 128 tokens and up to 512 older rows |
+| Older rows | four layers make them, one for every two tokens or for each token. An index chooses among them |
+| n-gram rows | two layers add rows from a table, chosen by the last two to four tokens. The table is a file of its own: `--ple FILE`, or one of the model's [several files](#models-in-several-files). It stays on the disk, and rows are read as they are needed |
+| Table types | every type that a matrix may have, if a row is whole blocks of it, and 8-bit floats (GGUF type 43) |
+| Position | RoPE on the last 64 values of a head; YaRN in the layers that read older rows |
+| Feed-forward | experts, chosen by `sqrt(softplus)` of the router and a bias; gate and up limited to 10 |
+| Weights | the experts as MXFP4 rows, as the file has them; everything else as Q8_0 rows |
+| Pre-tokenizer | `joyai-llm` |
+| Prompts | in chunks of up to 128 tokens, or one token at a time with `--no-batch`: the same bytes |
+
+One sequence: no `--slots` or `--batch`, no speculative steps, no `--kv f16` or `--kv q8`. `--split` ([below](#one-model-on-several-machines)) splits it by rows, the experts too (on x86-64: with AVX-512 VNNI).
+
+**Chat:** the release's own format, text only. Thinking is on unless a request turns it off (`think`, `enable_thinking`, or `reasoning_effort` `none`). `reasoning_effort` writes a number into the prompt: 50 for `minimal` and `low`, 75 for `medium`, `high` and `xhigh`, 100 for `max`; without it 75. The command line and the images without an operating system always write 75. Earlier answers go in without their reasoning, unless the request has functions. [Tools](TOOLS.md) in the release's own form.
+
+**Fast mode** (`--fast`, `--fast-prompt`, `--fast-native`) uses the kernels of exact mode, because this model's matrices are Q8_0 and MXFP4 rows, and gave the same bytes in every run on both engines. Its best times were within 2% of exact mode's (one layer with the real widths, 16 threads, EPYC Zen 4 and Neoverse V2).
+
+Checked: `make test-exact-models` (ten small models, both engines, prompts, generated tokens, embeddings and scores), prompts of every length up to 60 tokens and some up to 640 in chunks and one token at a time, 1 to 31 threads, two to four processes with `--split`, the word split of 351 texts against Hugging Face's tokenizers with the release's `tokenizer.json`, the chat prompts of 4,000 random conversations without tools and 700 with them against the release's template run by jinja2, calls written in the release's form and taken apart again, 1,683 files with one fault each, where both loaders give the same line, files changed at random with guard pages behind the memory (`make fuzz-files`), and files with a weight that isn't a finite number, in every kind of tensor: they end the answer or are refused (`make test-deepseek-finite`).
+
+The x86-64 runs were on AMD EPYC (Zen 4) and on Intel Xeon 6 with AMX, with the kernels that the engine chooses there (AVX-512 VNNI for the experts, AMX for prompts on Intel) and with `--kernel avx2`: the same bytes.
+
+**With the real weights** (December 29, 2026): `Q8_0` of [unsloth/DeepSeek-V4.1-Flash-1214-GGUF](https://huggingface.co/unsloth/DeepSeek-V4.1-Flash-1214-GGUF) at `d84dcdef`, nine files, each checked against its SHA-256, on an r8gd.12xlarge (Graviton4) and an r8id.12xlarge (Xeon 6 with AMX), 48 vCPUs and 384 GiB of memory each.
+
+- **Memory:** 298 GB (278 GiB). From its own disk the Intel machine took 6 minutes to start, and under 4 with a read-ahead of 16 MB (`blockdev --setra 32768`). With that the ARM machine, whose two disks were read as one, took about a minute and a half.
+- **The same bytes in exact mode:** every logit of a prompt of 420 tokens on both machines; 25 tokens against the Python reference on both; a prompt in chunks and one token at a time; fast mode; the nine files as downloaded and joined into one.
+- **Answers:** 16 questions through the server were right and the same text on both machines: English, German, Chinese, Russian and code, with thinking and without, two calls at once and their results, a forced call, a schema.
+- **Beside llama.cpp** b13810 on the ARM machine, 1,020 scored tokens of wikitext-2: perplexity 2.113 and 2.100 (each ± 0.13), the same most likely token in 97.5% of the places, mean KL 0.013. This is a small sample. [Speed](BENCHMARKS.md#deepseek-v41-flash-december-29-2026).
+
+- **On two x86-64 machines** (December 31, 2026): an r8id.12xlarge and an r8id.8xlarge with `tie serve --split`, in exact mode. The 16 questions gave one machine's text and calls, and so did two behind 4,956 and 5,215 tokens. One machine of each kind gave the same again.
+- **On two machines** (December 30, 2026): three engines, two on an r8gd.8xlarge and one on an r8gd.4xlarge, joined by [the server](#one-model-on-several-machines) over TLS 1.3 in exact mode. The same 16 questions gave the same text and the same calls as one machine. When one server was stopped, the others' engines ended with a line in the log and waited for it again. [Speed](BENCHMARKS.md#deepseek-v41-flash-december-29-2026).
+
+**Not compared: DeepSeek's own program with the real weights.** It needs NVIDIA GPUs with more than 510 GB of memory together. `make test-deepseek-reference` holds our formulas against its code on small random models. That the real files are read right rests on the answers above and on llama.cpp: one text of 1,020 tokens, on ARM64. llama.cpp isn't DeepSeek's code either, so a mistake that both make wouldn't show.
+
+Not run: images without an operating system, GPUs.
+
+## One model on several machines
+
+**This is for a model that doesn't fit one machine. One that fits is slower on several.** A model can run on 2 to 8 machines. Each loads its own rows of the large matrices and computes them, and all get the whole result. The bytes are those of one machine. This is for dense models of the Qwen3 and Llama kind, Qwen's mixtures of experts (Qwen3-30B-A3B, Qwen3-Next, Qwen3.6-35B-A3B, Qwen4-35B-A3B), Gemma 4 26B-A4B and 31B, gpt-oss and DeepSeek V4.1, on CPUs. All machines need the same kind of processor (x86-64 or ARM64; for a mixture of experts on x86-64 also all with AVX-512 VNNI, or all without) and the whole model file. It needs programs that were built with the module for it: a release has them for Linux as `tie-splitting-linux-amd64.tar.gz` and `tie-splitting-linux-arm64.tar.gz`, with `tie`, the server and the engine. Unpack the same one on every machine and leave its files together. `tie build --splitting` makes an image with the module, `make SPLITTING=1` the programs. Nothing else that we publish has it.
+
+- **Not split yet:** the dense Qwen3.5 to Qwen3.8, Gemma 4 E2B and E4B, Muse Glimmer, Inkling 2, Granite 4's hybrids and Nemotron. `tie serve` says so before the machines meet.
+- **Several requests run at once** where they do on one machine.
+- **Prompts are kept** as on one machine. All machines keep the same ones, as many as the one with the least memory has room for.
+
+### From two empty machines
+
+For two machines; with more, count on: `1/3`, `2/3`, `3/3`.
+
+**1. Two Linux machines** with the same kind of processor, near each other: in one zone, or on one switch. Each needs free memory for its share of the model file and for the context, and a disk for the whole file. TCP port 7070 has to be open between them, and to nobody else. On AWS that is a rule of their security group that lets in port 7070 from the group itself.
+
+**2. The programs, on both.** Every release from v0.9.4 on has them in one file:
+
+```bash
+V=$(basename "$(curl -sLo /dev/null -w '%{url_effective}' https://github.com/jpr5/llm.asm/releases/latest)")   # newest release
+F=tie-splitting-linux-$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/').tar.gz
+curl -fL -O https://github.com/jpr5/llm.asm/releases/download/$V/$F
+tar xzf $F && cd tie-splitting-*/
+```
+
+It is signed like `tie` itself ([how to check that](START.md#get-tie)). Leave its files together: `tie` starts the server and the engine that lie beside it. From a checkout, `make SPLITTING=1 inference server tie` on x86-64 or `make SPLITTING=1 inference-a64 server tie` on ARM64 puts them into `build/split/`.
+
+**3. The same model file, on both:**
+
+```bash
+curl -fL -o model.gguf https://huggingface.co/unsloth/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf
+```
+
+**4. The same command, on both.** Only the number differs. `--at` is machine 1's address, as machine 2 reaches it:
+
+```bash
+./tie serve model.gguf --split 1/2 --at 10.0.0.1     # on machine 1, which has the address 10.0.0.1
+./tie serve model.gguf --split 2/2 --at 10.0.0.1     # on machine 2
+```
+
+Machine 1 shows a code, and machine 2 asks for it. Either may start first. Then both say how far they are:
+
+```
+machine 1 of 2, model.gguf
+waiting for machine 2
+machine 2 is there, from 10.0.0.2:50200: all are there, loading the model
+ready: http://127.0.0.1:8080/v1/chat/completions
+```
+
+**5. Ask machine 1,** on machine 1 itself:
+
+```bash
+curl -s http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/json' \
+  -d '{"messages": [{"role": "user", "content": "Why is the sky blue?"}]}'
+```
+
+- **For requests from other computers:** `--listen 0.0.0.0:8080` on machine 1, with a token in `TIE_API_KEY`. All settings of [the server](../server/README.md) work here.
+- **Without a terminal,** in a service for example, there is no code. Give every machine the same file: `head -c 32 /dev/urandom > key`, then `--key key` in both commands.
+- **If machine 2 stays at "waiting for machine 1",** port 7070 is closed, or `--at` is an address that it can't reach.
+- **If memory has no room for a context of 8,192 tokens,** the line `ready:` says how long it is. All machines take the one that the machine with the least memory has room for.
+- **On one machine,** `tie serve model.gguf` says so when the model doesn't fit, and how many machines like this one it takes if it can be split.
+- **To end it,** press Ctrl-C on each. If one machine goes, the others wait until it is back.
+
+### The server's settings
+
+`tie serve` sets these for you. In a container, or with a server that you start yourself, set them on every machine, with the same model and otherwise the same settings. `TIE_SPLITTING=0` refuses them all:
+
+| Setting | |
+|---|---|
+| `TIE_SPLIT` | this machine's number, and how many there are: `1/2` and `2/2` |
+| `TIE_SPLIT_AT` | machine 1's address, the same on every machine, with a port if it isn't 7070. It tells the others each other's addresses |
+| `TIE_SPLIT_SECRET_FILE` | a file of 32 to 4,096 random bytes, the same on every machine: `head -c 32 /dev/urandom > FILE`. A sentence is refused: it could be guessed |
+| `TIE_SPLIT_LISTEN` | where this machine waits for the others. Without it: `TIE_SPLIT_AT`'s port, on all interfaces |
+
+```
+TIE_SPLIT=1/2 TIE_SPLIT_AT=10.0.0.1 TIE_SPLIT_SECRET_FILE=/etc/tie/split TIE_MODEL_PATH=... server     # on 10.0.0.1
+TIE_SPLIT=2/2 TIE_SPLIT_AT=10.0.0.1 TIE_SPLIT_SECRET_FILE=/etc/tie/split TIE_MODEL_PATH=... server     # on the other one
+```
+
+- **Ask machine 1.** The others answer `/healthz` and `/readyz` alone.
+- **Everything between the machines is encrypted,** with TLS 1.3. Both ends show a key that is derived from the secret, and take no other. Whoever has the secret can join and read along, so treat it like the token.
+- **The machines compare first:** the model's SHA-256, which each computes at the start, [steering](STEERING.md), the engine's own SHA-256 and its arguments, the context that was asked for and the mode. If one differs, machine 1 refuses it before an engine starts, and both logs say what it was. The context is 8,192 tokens unless `TIE_CTX_LEN` says otherwise.
+- **When a machine, an engine or a connection ends,** the request ends with an error, `/readyz` says 503, and all machines start over by themselves.
+- **No proof:** such a server gives no evidence and signs no receipts, as they would name one machine where several compute. `TIE_ATTEST=1` stops the start.
+- No draft model and no second worker.
+- **Threads:** from 4 CPUs on, the engine leaves one free, because the server passes on what the engines say to each other.  `TIE_THREADS` sets another number.
+
+### With the engine alone
+
+`--split P/N:FD,FD,..` is what the server gives its engine. Whoever starts the engines opens a connection between each two of them and hands it over as a file descriptor. `P` is this machine's number from 1, `N` the machines, then comes one descriptor for each other machine in order.
+
+| Option | |
+|---|---|
+| `--split-model HEX` | the model's SHA-256, 64 digits (of a model in several files: [the one over all](#models-in-several-files)). The machines compare it, and refuse each other if it isn't the same everywhere. Without it they compare the model's shape only |
+| `--split-wait N` | an engine ends when nothing moves on a connection for `N` seconds (120; 0: never). For the start it's an hour, as others may still load |
+| `--split-unencrypted` | allow connections to other addresses than 127.0.0.1, ::1 and UNIX sockets |
+| `--split-secret FILE` | needed with it: 32 to 4,096 random bytes that every machine has. Each proves to each that it has them (HMAC-SHA-256), without sending them |
+
+- **What goes wrong ends with a line, not with an answer:** a connection that closes, a machine that hangs, engines out of step, machines that were given different prompts or [steering](STEERING.md), and numbers that changed on their way. Every exchange carries a checksum (CRC-32C). Another context, mode, model or secret is refused before the engine loads the model. When an engine ends after another machine gave it numbers that aren't finite or are far too large, its line names that machine.
+- **The engine encrypts nothing.** The secret shows who is there when the engines start, and protects nothing after that: the checksum finds accidents, and somebody in the line can read along and make one that fits. Use the server, or put the connections into a tunnel such as WireGuard.
+
+### What to expect
+
+- **A machine that computes wrong numbers itself** isn't noticed, unless they aren't finite or are far too large.
+- **Real files:** the Q4_K_M files of Qwen3.6-35B-A3B, Qwen4-35B-A3B and Gemma 4 26B-A4B gave the bytes of one engine from two on one machine, on x86-64 and on ARM64, in exact mode. Qwen3.6-35B-A3B and Qwen4-35B-A3B also ran on two machines of each kind: the texts of one, in exact and in fast mode (December 31, 2026).
+- **The delay of the line decides the speed,** as every token takes many exchanges. Guess-ahead is off, because each machine's clock would decide otherwise; `--guess N` works.
+
+Measured on December 30, 2026 with `tie serve`, two machines of a kind in one zone of us-west-2 against one of them, 8 vCPUs and 16 GB each, fast mode, one request at a time, 1,318 tokens read. The answers of the first three rows are the bytes of one machine; the last model doesn't fit one:
+
+| Machines | Model (Q4_K_M) | reading, tokens/s | writing, tokens/s | network, MB a token |
+|---|---|---:|---:|---:|
+| c8g.2xlarge (180 µs there and back) | Qwen3-4B | 136 → 93 | 41 → 17 | 4.5 |
+| c8g.2xlarge | Qwen3-14B | 42 → 38 | 12.7 → 7.8 | 8.4 |
+| c7i.2xlarge (336 µs there and back) | Qwen3-4B | 213 → 114 | 18.8 → 14.5 | 4.5 |
+| c7i.2xlarge | Qwen3-32B | 23 on two | 2.9 on two | 18.7 |
+
+The same with mixtures of experts, December 31, 2026, 8 vCPUs and 64 GB each, Unsloth's UD-Q4_K_M files:
+
+| Machines | Model | reading, tokens/s | writing, tokens/s | network, MB a token |
+|---|---|---:|---:|---:|
+| r8g.2xlarge | Qwen3.6-35B-A3B | 156 → 108 | 40.3 → 20.7 | 4.4 |
+| r8g.2xlarge | Qwen4-35B-A3B | 135 → 73 | 33.4 → 15.4 | 7.2 |
+| r7i.2xlarge | Qwen3.6-35B-A3B | 132 → 82 | 16.4 → 17.3 | 4.5 |
+| r7i.2xlarge | Qwen4-35B-A3B | 101 → 56 | 13.5 → 12.6 | 7.1 |
+
+The engine had a thread on every CPU there.  With one CPU left to the server, as it is now, against that, on two c8g.2xlarge in one zone (262 µs there and back), Qwen3-4B Q4_K_M, the same day (tokens/s, `taskset` for fewer CPUs; with 8 and 4 CPUs two runs each, the texts the same in all):
+
+| CPUs | reading 1,318 tokens | writing | four requests at once, seconds |
+|---:|---:|---:|---:|
+| 8 | 112 → 111 | 20.1 → 29.8 | 10.9 → 7.4 |
+| 4 | 82 → 71 | 16.5 → 21.1 | 14.4 → 11.6 |
+
+With 2 CPUs a free one makes reading a third slower and writing 5 to 10% faster, so the engine takes both.
+
+Measured on the same day with the engine alone and Qwen3-0.6B Q8_0 on two c7i.large in one zone, one thread each, 200 tokens read and 32 written (113 exchanges a pass). The answers were the same bytes every time.
+
+| Line | reading, tokens/s | writing, tokens/s |
+|---|---:|---:|
+| one machine alone | 302 | 24.9 |
+| two, plain | 309 to 313 | 23.6 to 23.8 |
+| two, WireGuard | 159 | 17.9 to 18.8 |
+| two, 1 ms more delay | 221 | 9.4 |
+| two, 10 ms more delay | 63 | 1.6 |
+| two, 5% of the packets lost | 38 | 4.7 |
+
+`make test-split`, `make test-split-server`.
 
 ## gpt-oss (GGUF)
 
@@ -915,14 +1153,14 @@ Not run: AVX-512 and AMX with the real weights, prompts past 8,192 tokens, files
 
 Refused with one line: MXFP4 tensors other than the expert stacks, expert counts or widths past the buffers (256 experts, 16 per token, width 4096), value heads unlike key heads, a missing window or YaRN key, another template. One sequence: no `--slots` or `--batch` (the server runs one request at a time), the KV cache f32 or f16. Tool calls are not offered: a reply that calls a tool ends at `<|call|>`.
 
-Checked under emulation with generated files (`make test-gptoss-a64`, `make test-gptoss-x86`, `make test-gptoss-cross`, [TESTING.md](TESTING.md)): token and chat ids, logits at 24 and 700 positions against a NumPy forward pass of llama.cpp's graph, MXFP4 edge cases (subnormal scales, zero blocks, widths with no whole group of four blocks), the same bytes from the x86 engine (AVX-512 VNNI and AVX2 kernels) and the ARM64 exact and run-time builds at 1 and 3 threads, prompts read in chunks or one token at a time, refusals.
+Checked under emulation with generated files (`make test-gptoss-a64`, `make test-gptoss-x86`, [TESTING.md](TESTING.md)): token and chat ids, logits at 24 and 700 positions against a NumPy forward pass of llama.cpp's graph, MXFP4 edge cases (subnormal scales, zero blocks, widths with no whole group of four blocks), the same bytes from the x86 engine (AVX-512 VNNI and AVX2 kernels) and the ARM64 exact and run-time builds at 1 and 3 threads, prompts read in chunks or one token at a time, refusals.
 
 On the real `ggml-org/gpt-oss-20b-GGUF` file (`gpt-oss-20b-MXFP4.gguf`, revision 41e8a94, 12,109,566,624 B, sha256 27cd6c43…), against llama.cpp b12855 (llama.cpp's logits at every position through its C API, the engine's along the same tokens with `--dump-all-logits`; the date in the system message fixed with `TIE_DATE`):
 
 - Chat ids equal llama.cpp's on 8 prompts (the file's template rendered by jinja2, tokenized by llama.cpp), raw-text ids on 3 of 4 texts; the fourth holds the text `<|start|>`, which `--raw` reads as text and `llama-tokenize` as the special token.
 - 8 chat prompts, 64 greedy tokens: the text equals llama.cpp's on 5 of 8; top-1 agreement 592 of 629 positions, KL mean 3.2e-2, median 6.0e-3 (against llama.cpp without flash attention; 3.4e-2 against its default). llama.cpp with flash attention on and off differs from itself by as much: KL mean 4.3e-2, median 5.4e-3, top-1 70 of 74 on one prompt.
 - Exact mode, a 726-token chat prompt and 16 generated tokens: the logits of every step and the tokens are the same bytes on Graviton4 (m8g.4xlarge, exact and run-time builds) and Sapphire Rapids (m7i.4xlarge, AVX-512 VNNI and `--kernel avx2`), at 4 and 16 threads, on GitHub's Neoverse-N2 and AMD EPYC 9V74 runners at 2 and 4 threads, and on an Apple M5 Max (both ARM64 builds, and the x86 engine under Rosetta 2), the prompt read in chunks or one token at a time.
-- Speed against llama.cpp at 16 threads ([benchmarks](BENCHMARKS.md#mixtures-of-experts-on-cpus)), prompts and writing: Graviton4 2.5x to 2.6x and 1.4x to 1.5x, Graviton2 1.5x to 1.7x and 1.3x to 1.6x, Sapphire Rapids 2.7x to 3.2x and 1.2x, Zen 4 2.2x to 2.4x and 1.1x to 1.2x.  The fast modes run the same MXFP4 kernels as exact mode, whose speed is within 6% of theirs.
+- Speed against llama.cpp at 16 threads ([benchmarks](BENCHMARKS.md#mixtures-of-experts-on-cpus)), prompts and writing: Graviton2 1.5x to 1.7x and 1.3x to 1.6x, Sapphire Rapids 2.7x to 3.2x and 1.2x, Zen 4 2.2x to 2.4x and 1.1x to 1.2x.  The fast modes run the same MXFP4 kernels as exact mode, whose speed is within 6% of theirs.
 
 Through the server: the `gpt-oss-20b-mxfp4` server image, built as linux/arm64 and run under Docker on an Apple Mac with a 16 GB limit, downloaded and checked the file and answered a chat request with `reasoning_effort` low (11.4 GB in use at most). Not run: gpt-oss-120b, speed on AMD and other x86 CPUs, Graviton2/3/5, the server on x86 with real weights, contexts past 20,000 tokens on a CPU, tool calls.
 
@@ -1045,7 +1283,7 @@ Checked against Hugging Face `tokenizers` (`make test-pretok-a64`, `make test-pr
 - Qwen3.5's real tokenizer: a small model with the vocabulary and merges of Unsloth's `Qwen3.5-2B-Q8_0.gguf` against the `tokenizer.json` of Qwen/Qwen3.5-0.8B-Base used as it is (its 248,044 tokens have the same ids in the GGUF file). 119 chunks, 1505 tokens, no difference, for the x86 Qwen3.5 build (on the `.asmbin`) and the ARM64 exact and fast builds (on the GGUF file; the exact build also on the `.asmbin`). 11 of the cases are not in NFC; those are compared with the same tokenizer without its normalizer, and their normalized forms with the whole tokenizer. With this vocabulary 9 cases (Devanagari, Thai, Tamil and Bengali, Arabic with points) get other ids from Qwen3's expression; decomposed Latin accents and emoji sequences are cut differently but end in the same tokens, because the vocabulary has no merge across those cuts.
 - Qwen3's real vocabulary (a small model with the vocabulary of the stock `Qwen3-0.6B-Q8_0.gguf`; the reference is built from it with Qwen3's expression, no Qwen3 `tokenizer.json` was at hand): 108 chunks, 1443 tokens, no difference, x86 default build and ARM64 exact and fast builds; here 5 cases would differ under Qwen3.5's expression.
 
-Prompts of more bytes than the token buffer: BPE starts with one token per byte, and the prompt buffer has room for the larger of 8192 tokens (`MAX_PROMPT_TOKENS`) and the context. A piece of text with more bytes than the room left for its tokens (without the pre-tokenizer the whole prompt is one piece; with it, one long word) is merged by the same loop in a work buffer of 131,072 slots, the longest argument Linux passes, and its tokens are copied if they fit, so the ids are those of BPE with room for every byte.  From 64 bytes on, a piece takes its merges from a tree of the pairs that are left, in the same order, so the time grows with its length and not with its square. The same holds for the chat template of a Llama 3.x or Qwen2 GGUF file (both engines). A prompt whose tokens do not fit is refused with `error: prompt too long` and exit status 3, also as the `-p` turn of `--chat`. Earlier builds, like upstream's engine, cut such a piece at the room without a word: without the pre-tokenizer, all text past byte 8192 (8176 with the chat template). The worker refuses a text segment whose tokens do not fit in the slots left and a chat segment with more bytes than them (error 8, prompt too long); one request is at most 1 MiB, which bounds its work (a text piece over 131,072 bytes that does not fit is refused before merging); a chat segment whose text does not fit in what a GGUF file's template leaves it gets the same error. Checked by `make test-long-prompt-x86` and `test-long-prompt-a64` ([TESTING.md](TESTING.md#gguf-targets)). Merging a piece takes time quadratic in its length: about 10 seconds for a 128 KiB prompt without the pre-tokenizer on one x86 core. Apart from this, a prompt of more tokens than the context (`-c`, default 2048) is still cut to the context before it is read, with no message (`run_tokens`, both engines; the e2e cases `*-prompt-exceeds-ctx` record it): raise `-c` for long prompts. `--chat` is the exception: a turn of more tokens than the context is refused with the same message and the conversation kept (its `-p` turn: exit status 3), and so is a line of more than 65,535 bytes or with a NUL byte (`error: chat line too long`); lines are read whole however the reads split them (both engines, checked by the same two targets).
+Prompts of more bytes than the token buffer: BPE starts with one token per byte, and the prompt buffer has room for the larger of 8192 tokens (`MAX_PROMPT_TOKENS`) and the context. A piece of text with more bytes than the room left for its tokens (without the pre-tokenizer the whole prompt is one piece; with it, one long word) is merged by the same loop in a work buffer with room for a whole request (1 MiB, and with a context above 65,536 tokens 16 bytes for each), and its tokens are copied if they fit, so the ids are those of BPE with room for every byte.  From 64 bytes on, a piece takes its merges from a tree of the pairs that are left, in the same order, so the time grows with its length and not with its square. The same holds for the chat template of a Llama 3.x or Qwen2 GGUF file (both engines). A prompt whose tokens do not fit is refused with `error: prompt too long` and exit status 3, also as the `-p` turn of `--chat`. Earlier builds, like upstream's engine, cut such a piece at the room without a word: without the pre-tokenizer, all text past byte 8192 (8176 with the chat template). The worker refuses a text segment whose tokens do not fit in the slots left and a chat segment with more bytes than them (error 8, prompt too long); one request is at most 1 MiB, which bounds its work, and a SentencePiece text of that length has room too (its scratch memory, 67 bytes for each byte of text, is used as far as a text needs it); a chat segment whose text does not fit in what a GGUF file's template leaves it gets the same error. Checked by `make test-long-prompt-x86` and `test-long-prompt-a64` ([TESTING.md](TESTING.md#gguf-targets)). Merging a piece takes time quadratic in its length: about 10 seconds for a 128 KiB prompt without the pre-tokenizer on one x86 core. Apart from this, a prompt of more tokens than the context (`-c`, default 2048) is still cut to the context before it is read, with no message (`run_tokens`, both engines; the e2e cases `*-prompt-exceeds-ctx` record it): raise `-c` for long prompts. `--chat` is the exception: a turn of more tokens than the context is refused with the same message and the conversation kept (its `-p` turn: exit status 3), and so is a line of more than 65,535 bytes or with a NUL byte (`error: chat line too long`); lines are read whole however the reads split them (both engines, checked by the same two targets).
 
 Not covered, for both architectures: NFC normalization of the text (the reference normalizes first, so a decomposed accent that has a composed form reaches its pre-tokenizer composed; the engines take the text as it is) and special tokens written inside the text, which the reference takes out before this step.
 
@@ -1057,7 +1295,7 @@ The loader reads the weights into memory once, in the layout the selected kernel
 |---|---:|---:|---:|
 | KV cache per position | 224 KiB | 224 KiB | 288 KiB |
 | KV cache at the engine's default, `-c 2048` | 448 MiB | 448 MiB | 576 MiB |
-| KV cache at the server's default, `CTX_LEN=8192` | 1.75 GiB | 1.75 GiB | 2.25 GiB |
+| KV cache at the server's default, `TIE_CTX_LEN=8192` | 1.75 GiB | 1.75 GiB | 2.25 GiB |
 | Estimate, full context of 2048 | 1.1 GB | 2.3 GB | 4.9 GB |
 | Measured on Graviton with the file mapped, short prompt, kernel without a copy | 0.63 GB (631 MB) | 1.8 GB | 4.2 GB |
 | The same, kernel that copied the weights | 0.85 GB (849 MB) | 2.2 GB | 4.7 GB |

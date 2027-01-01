@@ -14,7 +14,7 @@ Site: [trustedinference.ai](https://trustedinference.ai)
 - **The smallest surface possible.**  Whatever you run, somebody has to audit, patch and defend.  So TIE leaves out the operating system, the C library, Python, the ML framework and the shell.  The whole system is under 1 MB of code on a CPU server and 9 MB with an NVIDIA GPU.  A typical model server installs 857 MB and 5,700 MB ([how we measured](docs/SIZE.md)).  You patch it by replacing it.
 - **Proven parts where it counts.**  None of the encryption in the bare-metal image is ours.  The TLS protocol is [rustls](https://github.com/rustls/rustls), [audited by Cure53](https://cure53.de/pentest-report_rustls.pdf) and [in use at 1Password, Fly.io and FIS](https://memorysafety.org/blog/rustls-adoption-grows).  The cryptography is [HACL\*](https://github.com/hacl-star/hacl-star), formally verified and [built into Firefox, the Linux kernel and WireGuard](https://cordis.europa.eu/project/id/683032/reporting).
 - **The same answer on every chip.**  Exact mode gives the same bytes on Intel, AMD, ARM and NVIDIA, at any thread count.
-- **Fast.**  Faster than llama.cpp, on CPUs and GPUs.  If you find a case where it isn't, that's a bug, and we'll fix it.  On Graviton4 it read prompts 1.3 to 2.5 times as fast as llama.cpp at its best settings ([benchmarks](docs/BENCHMARKS.md)).
+- **Fast.**  Faster than llama.cpp, on x86-64 CPUs and on GPUs.  If you find a case where it isn't, that's a bug, and we'll fix it.  On ARM servers we're measuring again ([benchmarks](docs/BENCHMARKS.md)).
 - **Stays in your network.**  No outside API, so no third-party outage, rate limit, price change or data-retention terms.  Works air-gapped.
 - **Paid for out of compute you already have.**  An ordinary CPU instance is enough.  No per-token bill.
 
@@ -39,7 +39,8 @@ The same description of Qwen3 runs on NVIDIA, AMD and Apple GPUs.  New hardware 
 - An ARM64 engine, written from scratch in ARM assembly: AWS Graviton, Google Axion, Microsoft Cobalt, Ampere Altra, Apple silicon
 - Exact mode across chips, with the arithmetic [written down](docs/EXACT.md), versioned and tested
 - Bootable cloud images, with TIE's own network drivers, TCP/IP and HTTP server
-- An OpenAI-compatible server, plus decisions, embeddings and reranking ([server/README.md](server/README.md))
+- An OpenAI-compatible server with [functions](docs/TOOLS.md) and [JSON schemas](docs/STRUCTURED.md), plus decisions, embeddings and reranking ([server/README.md](server/README.md))
+- [Steering](docs/steering-your-model.md): a small file changes how a model answers, and its weights stay as they are.  It's off until you switch it on, and receipts and evidence name the file
 - Standard GGUF files, loaded as they are, on CPUs too
 - Apple GPUs, through a native macOS program ([docs/METAL.md](docs/METAL.md))
 - `tie build`, which turns your own fine-tuned model into the same images we ship
@@ -97,7 +98,7 @@ docker run --rm -it ghcr.io/jpr5/tie:eval-qwen3-0.6b
 As an OpenAI-compatible server, then a question from a second window:
 
 ```bash
-docker run --rm -p 127.0.0.1:8080:8080 -e NO_API_KEY=1 ghcr.io/jpr5/tie:server-qwen3-0.6b
+docker run --rm -p 127.0.0.1:8080:8080 -e TIE_NO_API_KEY=1 ghcr.io/jpr5/tie:server-qwen3-0.6b
 ```
 
 ```bash
@@ -105,11 +106,11 @@ curl -s localhost:8080/v1/chat/completions -H 'Content-Type: application/json' \
   -d '{"messages":[{"role":"user","content":"What is 2+2?"}],"max_tokens":32}'
 ```
 
-That's for a try on your own machine: `127.0.0.1` keeps it there, and `NO_API_KEY=1` says that it needs no token.  A server that others reach needs a token and HTTPS, or the token can be read on the way.  With a certificate and its key in `/etc/tie/tls`, readable by user 65532:
+That's for a try on your own machine: `127.0.0.1` keeps it there, and `TIE_NO_API_KEY=1` says that it needs no token.  A server that others reach needs a token and HTTPS, or the token can be read on the way.  With a certificate and its key in `/etc/tie/tls`, readable by user 65532:
 
 ```bash
-export API_KEY=$(openssl rand -hex 32)      # clients send: Authorization: Bearer $API_KEY
-docker run --rm -p 8443:8080 -e API_KEY -v /etc/tie/tls:/tls:ro -e TLS_CERT=/tls/tls.crt -e TLS_KEY=/tls/tls.key \
+export TIE_API_KEY=$(openssl rand -hex 32)      # clients send: Authorization: Bearer $TIE_API_KEY
+docker run --rm -p 8443:8080 -e TIE_API_KEY -v /etc/tie/tls:/tls:ro -e TIE_TLS_CERT=/tls/tls.crt -e TIE_TLS_KEY=/tls/tls.key \
   ghcr.io/jpr5/tie:server-qwen3-0.6b
 ```
 
@@ -121,7 +122,7 @@ On a Linux host with an NVIDIA A10G, L4 or L40S, NVIDIA's driver and its contain
 
 ```bash
 V=$(basename "$(curl -sLo /dev/null -w '%{url_effective}' https://github.com/jpr5/llm.asm/releases/latest)")   # newest release
-docker run --rm --gpus all -p 127.0.0.1:8080:8080 -e NO_API_KEY=1 ghcr.io/jpr5/tie:gpu-qwen3-4b-q4_k_m-$V      # or gpu-qwen3.5-4b-q4_k_m-$V
+docker run --rm --gpus all -p 127.0.0.1:8080:8080 -e TIE_NO_API_KEY=1 ghcr.io/jpr5/tie:gpu-qwen3-4b-q4_k_m-$V      # or gpu-qwen3.5-4b-q4_k_m-$V
 ```
 
 On a Mac with Apple silicon, on its GPU, with macOS 26 or newer (tried on an M5):
@@ -149,7 +150,7 @@ AMI=$(aws ec2 describe-images --region us-west-2 --owners 035136508051 \
   --filters 'Name=name,Values=tie-qwen3-4b-q4_k_m-v*-arm64' \
   --query 'sort_by(Images,&CreationDate)[-1].ImageId' --output text)
 aws ec2 run-instances --region us-west-2 --image-id "$AMI" --instance-type m7g.large \
-  --metadata-options HttpTokens=required --user-data 'TIE_TOKEN=<token>'
+  --metadata-options HttpTokens=required --user-data 'TIE_API_KEY=<token>'
 ```
 
 It answers with HTTPS on port 8443, so open that port to your clients.  The machine makes its key at each start: [how a client knows the right one](docs/build-your-own.md#https-in-a-disk-without-an-operating-system).
@@ -160,10 +161,10 @@ Azure, Google Cloud, other regions, and checking an image's signature: [docs/DIS
 
 | | |
 |---|---|
-| **NVIDIA GPU**, no operating system | Qwen3-4B and Qwen3.5-4B on A10G, L4 and L40S, on AWS and Google Cloud.  On AWS also gpt-oss-20b, Gemma 4 26B-A4B and, on the L40S, Qwen3.8-27B, and from v0.9.0 on Qwen4-35B-A3B and Muse Glimmer 1.5 30B.  from v0.9.1 on also [NVIDIA's Blackwell cards](docs/ATTESTED-GPU.md#1-start-it) on AWS, for three models: [gpu/README.md](gpu/README.md#ready-made-images) |
-| **NVIDIA GPU**, in a container | Ready-made for Qwen3-4B and Qwen3.5-4B ([above](#quick-start)), on Kubernetes too.  From v0.8.7 on those two also run on [NVIDIA's Blackwell cards](gpu/README.md#rtx-pro-6000-blackwell), and there are containers for gpt-oss-20b, Gemma 4 26B-A4B, Qwen3.8-27B, Qwen4-35B-A3B and Nemotron 3.5 Lightning, and from v0.8.9 on for Muse Glimmer and Gemma 4 31B, [which download their model at the first start](gpu/README.md#images-that-download-their-model).  Gemma 4 26B-A4B's and Lightning's also run on an RTX PRO 4500 Blackwell.  Other models with `tie build`: [gpu/README.md](gpu/README.md#the-gpu-container) |
-| **AMD Radeon PRO V710**, on Azure | A container for Qwen3-4B and Qwen3-8B.  Qwen3-4B's is ready-made from v0.8.7 on, Qwen3-8B's you build yourself: [docs/GPU-AMD.md](docs/GPU-AMD.md#the-container) |
-| **Apple GPU** | A program for your Mac ([above](#quick-start)), or `make metal-macos` from source: [docs/METAL.md](docs/METAL.md) |
+| **NVIDIA GPU**, no operating system | Qwen3-4B and Qwen3.5-4B on A10G, L4 and L40S, on AWS and Google Cloud.  On AWS also gpt-oss-20b, Gemma 4 26B-A4B and, on the L40S, Qwen3.8-27B, and from v0.9.0 on Qwen4-35B-A3B and Muse Glimmer 1.5 30B.  From v0.9.1 on also [NVIDIA's Blackwell cards](docs/ATTESTED-GPU.md#1-start-it) on AWS, for three models: [gpu/README.md](gpu/README.md#ready-made-images) |
+| **NVIDIA GPU**, in a container | Ready-made for Qwen3-4B and Qwen3.5-4B ([above](#quick-start)), on Kubernetes too.  From v0.8.7 on those two also run on [NVIDIA's Blackwell cards](gpu/README.md#rtx-pro-6000-blackwell), and there are containers for gpt-oss-20b, Gemma 4 26B-A4B, Qwen3.8-27B, Qwen4-35B-A3B and Nemotron 3.5 Lightning, and from v0.8.9 on for Muse Glimmer and Gemma 4 31B, [which download their model at the first start](gpu/README.md#images-that-download-their-model).  On an RTX PRO 4500 Blackwell gpt-oss-20b, Gemma 4 26B-A4B, Qwen4 and Lightning run too, and with files of your own Qwen3.5-35B-A3B, Qwen3.6-35B-A3B and Nemotron 3 Nano 4B ([what each card runs](gpu/README.md#what-the-images-serve)).  On an L4, A10G or L40S most of them answer several people at once by themselves, up to four.  Each then has a shorter context than one person alone would: on an L4 in fast mode Qwen3.5-9B has 118,784 tokens for each of four in the place of 262,144, and Qwen3.6-35B-A3B 9,216 for each of two in the place of 14,336; `TIE_SLOTS=1` gives all of it to one ([more](docs/GPU-OPS.md#the-container-as-it-comes)).  Other models with `tie build`: [gpu/README.md](gpu/README.md#the-gpu-container) |
+| **AMD Radeon PRO V710**, on Azure | A container for Qwen3-4B and 8B, Qwen3.5-4B, Ornith 1.5 9B and Qwen3.6-35B-A3B.  Qwen3-4B's is ready-made from v0.8.7 on, the others you build yourself: [docs/GPU-AMD.md](docs/GPU-AMD.md#the-container) |
+| **Apple GPU** | A program for your Mac ([above](#quick-start)), or `make metal-macos` from source.  It runs GGUF files of Qwen3 to Qwen4, gpt-oss, Gemma 4, Llama and more: [docs/METAL.md](docs/METAL.md) |
 | **Kubernetes** | `helm install tie oci://ghcr.io/jpr5/charts/tie --set model=qwen3-0.6b-q8_0`: [docs/kubernetes.md](docs/kubernetes.md) |
 | **Your own fine-tuned model** | `tie build` makes the same images we ship: [docs/build-your-own.md](docs/build-your-own.md) |
 
@@ -180,9 +181,9 @@ ARM needs ARMv8.2-A with dotprod and LSE (Graviton2 or newer); x86 needs AVX2, F
 
 ## Models and performance
 
-TIE runs standard GGUF files as they are: Qwen, Llama, Mistral, Gemma, Muse Glimmer, gpt-oss, Granite, Nemotron, Phi, SmolLM2, and embedding, reranking and decision models.  The whole list, and what runs on which GPU: [docs/MODELS.md](docs/MODELS.md).
+TIE runs standard GGUF files as they are: Qwen, Llama, Mistral, Gemma, Muse Glimmer, gpt-oss, Granite, Nemotron, Phi, SmolLM2, and embedding, reranking and decision models.  DeepSeek V4.1 Flash runs on CPU servers with 300 GB of memory, in exact mode.  The whole list, and what runs on which GPU: [docs/MODELS.md](docs/MODELS.md).
 
-It's faster than llama.cpp: 4% to 22% at writing text on Graviton2 to 4 with 8-bit weights.  With no operating system it answers 15.5 to 22.5 s after launch, against 50 s on Linux.  Every table, with machines and commands: [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
+On Intel and AMD servers with 48 and 64 cores it writes 11% to 105% faster than llama.cpp and reads prompts 10% to 119% faster, in fast mode with six models.  With no operating system it answers 15.5 to 22.5 s after launch, against 50 s on Linux.  Every table, with machines and commands: [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 
 ## What's next
 

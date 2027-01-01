@@ -44,11 +44,11 @@ Do the same on another machine, and `--against mine.jsonl` compares the two.  `-
 **TIE:**
 
 ```bash
-docker run --rm -p 127.0.0.1:8080:8080 -v "$PWD/models:/models:ro" -e NO_API_KEY=1 -e TIE_EXACT=1 \
-  -e MODEL_PATH=/models/Qwen3-4B-Q4_K_M.gguf ghcr.io/jpr5/tie:server-qwen3-4b-q4_k_m-v0.9.1
+docker run --rm -p 127.0.0.1:8080:8080 -v "$PWD/models:/models:ro" -e TIE_NO_API_KEY=1 -e TIE_EXACT=1 \
+  -e TIE_MODEL_PATH=/models/Qwen3-4B-Q4_K_M.gguf ghcr.io/jpr5/tie:server-qwen3-4b-q4_k_m-v0.9.4
 ```
 
-On an NVIDIA GPU: `--gpus all`, and `ghcr.io/jpr5/tie:gpu-qwen3-4b-q4_k_m-v0.9.1`.
+On an NVIDIA GPU: `--gpus all`, and `ghcr.io/jpr5/tie:gpu-qwen3-4b-q4_k_m-v0.9.4`.
 
 **llama.cpp:**
 

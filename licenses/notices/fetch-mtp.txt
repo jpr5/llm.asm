@@ -1,0 +1,8 @@
+Guessing layer: not in this image. The model's own layer for guesses, which
+  the server downloads on first start with the model:
+  @MTP_URL@
+  (sha256 @MTP_SHA256@). It is a quantized
+  conversion of the base model's layer, a file of @MTP_UPSTREAM@
+  @MTP_REVISION@, unmodified.
+  License: Apache License 2.0 (APACHE-2.0.TXT): that repository's model card
+  states "license: apache-2.0", the base model's.

@@ -7,14 +7,14 @@ supervised child process and serves an OpenAI-compatible API. Either engine
 works: the AArch64 port or the original x86-64 build; both speak the same
 worker protocol, specified in [aarch64/DESIGN.md](../aarch64/DESIGN.md),
 "Worker mode", and the server passes both the same flags (`-m`, `-c`, `-t`,
-`--worker`, and `--slots` when `SLOTS` is more than 1).
+`--worker`, and `--slots` when `TIE_SLOTS` is more than 1).
 
 ```bash
 make server                     # build/server/server, build/server/server-linux-{arm64,amd64}
 make test-server                # go vet, unit tests, integration test with the A64 engine
 make test-server-x86            # the same with the x86 engine (x86-64 host)
 make test-server-images         # the unit tests, with the build tags of each kind of image
-export NO_API_KEY=1             # for a try on this machine; otherwise API_KEY, see Bearer token
+export TIE_NO_API_KEY=1             # for a try on this machine; otherwise TIE_API_KEY, see Bearer token
 build/server/server -listen 127.0.0.1:8080 -engine build/a64/asm-llm -model models/qwen3-0.6b-q8_0.asmbin -threads 8
 build/server/server -listen 127.0.0.1:8080 -engine build/asm-llm -model models/qwen3-0.6b-q8_0.asmbin -threads 8   # x86-64
 ```
@@ -31,18 +31,18 @@ The engine of the other architecture can run under qemu for testing:
 | `POST /v1/systemone` | typed questions about a state, answered by a Kev decision model (a trained pointer head, no generation), in the request and response shape of Kev's own server: [Kev decision models](#kev-decision-models-v1systemone). Only with `-kev-head` |
 | `POST /v1/embeddings` | OpenAI embeddings (`input` a string, strings, token ids or lists of token ids; `encoding_format` float or base64; `dimensions`), for an embedding model such as Qwen3-Embedding: [Embeddings and reranking](#embeddings-and-reranking-v1embeddings-v1rerank) |
 | `POST /v1/rerank` | relevance of documents to a query (`query`, `documents`, `top_n`, `return_documents`, optional `instruction`), results sorted by `relevance_score`, for Qwen3-Reranker: [Embeddings and reranking](#embeddings-and-reranking-v1embeddings-v1rerank) |
-| `GET /v1/models` | the one model, id `MODEL_NAME` (default `qwen3-0.6b`, for a llama, qwen2, granite, phi3, gemma4 or muse-glimmer GGUF file its file name without `.gguf`), with the context the engine took in tokens (`context_length`, and `max_model_len` as vLLM names it); with `-kev-head` also a `models` list in Kev's shape (`kev-latest`, `jev-latest`) |
+| `GET /v1/models` | the one model, id `TIE_MODEL_NAME` (default: a GGUF file's name without `.gguf`, else `qwen3-0.6b`; without `TIE_MODEL_NAME` a request may also say `qwen3-0.6b`), with the context the engine took in tokens (`context_length`, and `max_model_len` as vLLM names it), once the engine has been ready; with a second file (`-mtp`, `-ple`) also whether the engine uses it, `"mtp":"used"` with `mtp_sha256`, or `"mtp":"not used: REASON"` ([the same words as in a receipt](../docs/RECEIPTS.md)). `ple_sha256` is there once a receipt has made the server read that table; with `-kev-head` also a `models` list in Kev's shape (`kev-latest`, `jev-latest`) |
 | `GET /v1/build` | the image's build manifest (`/licenses/BUILD.JSON`, written by `tie build`): model sha256, sources, licences, recipe, exact-mode reference answer ([docs/build-your-own.md](../docs/build-your-own.md#the-build-manifest)); 404 when the image has none |
 | `GET /v1/attestation?nonce=HEX` | where the machine can prove what runs on it: the engine, server, manifest and model digests, the receipt key's (and with TLS the certificate's key) measured at start, and evidence over the nonce (16 to 64 bytes) rooted in AMD's chain: on an Azure confidential VM a vTPM quote and the SEV-SNP report that ties the vTPM to it, on AWS and Google Cloud an SEV-SNP report carrying the nonce and the measurements, on Google Cloud's Intel TDX VMs a TD quote with the same, rooted in Intel's chain; on AWS Graviton a NitroTPM document rooted in AWS's chain instead ([docs/ATTESTATION.md](../docs/ATTESTATION.md)); elsewhere 404, with the code `no_proof` and the reason |
 | `GET /healthz` | liveness: 200 while the process runs |
 | `GET /readyz` | readiness: 200 when the engine has loaded the model and is not shutting down, else 503 |
 | `GET /metrics` | Prometheus text format |
 
-Request fields used: `model` (empty or `MODEL_NAME`, otherwise 404),
+Request fields used: `model` (empty or `TIE_MODEL_NAME`, otherwise 404),
 `messages` (roles `system`, `developer` = system, `user`, `assistant`, `tool`;
 content as a string or an array of `text` parts; the last message must be
-`user` or `tool`), `max_tokens` / `max_completion_tokens` (1..8192, default
-`DEFAULT_MAX_TOKENS`, 4,096), `temperature` (0..2, default 0 = greedy, as the CLI),
+`user` or `tool`), `max_tokens` / `max_completion_tokens` (1 to the context, or to 8,192 if that is more; default
+`TIE_DEFAULT_MAX_TOKENS`, 4,096), `temperature` (0..2, default 0 = greedy, as the CLI),
 `top_p` ((0, 1], default 0.95, as the CLI), `seed` (default: random),
 `stream`, `stream_options.include_usage`, `logprobs`, `top_logprobs`,
 `logit_bias` ([below](#log-probabilities-and-logit-bias)), `response_format`
@@ -55,24 +55,44 @@ of the schema; a schema outside it is a 400 with code `invalid_schema`),
 [docs/RECEIPTS.md](../docs/RECEIPTS.md)), `prompt_date` (gpt-oss, Muse Glimmer: the date the
 prompt carries, `YYYY-MM-DD`, default today),
 `prompt_cache_key` ([below](#the-next-message-of-a-chat)),
-`stop` (only the
-texts of the model's end-of-turn tokens, where the reply ends anyway, e.g.
-`["<|eot_id|>"]` for Llama 3; any other stop sequence is rejected with 400).
-Rejected with 400: `n` other than 1, other `stop` sequences, `functions`. Other
-fields are ignored. Errors use the
+`stop` ([below](#stop-texts)).
+Rejected with 400: `n` other than 1, `functions`. Other
+fields do nothing, and the answer's header `Tie-Unused` names them, nested ones too:
+`Tie-Unused: top_k, messages[].name`. Every POST route does so. A name counts only as it is
+written here: `Temperature` is no field. A field of this server's that is there twice in one object is
+refused with 400; of another one, and of what is yours (a tool's schema, `logit_bias`, `metadata`), the last
+one counts. `null` is as if the field weren't there. Errors use the
 OpenAI shape `{"error": {"message", "type", "param", "code"}}`.
 
-`finish_reason` is `stop` at an end-of-turn token (the engine stops at the
+`finish_reason` is `stop` at a [stop text](#stop-texts) or an end-of-turn token (the engine stops at the
 two its chat template names: `<|im_end|>` and `<|endoftext|>` for Qwen3,
 Qwen3.5, Qwen2.5, SmolLM2 and ChatML files, `<|eot_id|>` and `<|end_of_text|>` for
 Llama 3, `<｜end▁of▁sentence｜>` for DeepSeek-R1 distills, `<|end_of_text|>`
 for Granite, `<|end|>` and `<|endoftext|>` for Phi-4-mini, `<turn|>` and `<eos>` for Gemma 4, `<|eot|>` and `<|end_of_text|>` for Muse Glimmer; neither is in
 `content`) and `length` at
-`max_tokens` or when the context (`CTX_LEN`) is full. A request without `max_tokens` also gets
-`length`, with the text so far, when `REQUEST_TIMEOUT` is over: its length is the server's choice, so
+`max_tokens` or when the context (`TIE_CTX_LEN`) is full. A request without `max_tokens` also gets
+`length`, with the text so far, when `TIE_REQUEST_TIMEOUT` is over: its length is the server's choice, so
 the time may end it too. One that names a length gets a 504 then. It is `tool_calls` when the answer is
 [calls](../docs/TOOLS.md). `usage` reports the
 engine's prompt and generated token counts.
+
+### Stop texts
+
+`"stop": "\nObservation:"`, or a list of up to four texts, ends the answer in front of the first of them that the model
+has written in full.  The stop text itself isn't in the answer, `finish_reason` is `stop`, and the engine is free for the
+next request at once.
+
+- A text has 1 to 256 bytes and no U+FFFD.  Anything else is a 400 before the engine starts.  `null`, `""` and `[]` mean none.
+- It doesn't matter how the model's tokens divide a stop text.  Of several, the one that is complete first counts, and of two
+  that end at the same letter the longer one.
+- A stream holds back what may still become a stop text, and sends it once it's clear that it doesn't.
+- `usage` counts the tokens that the model wrote, those of the stop text too.  With `logprobs` there are entries only for tokens
+  that have a part in the text.
+- They're looked for in `content`.  A `<think>` block that is in `content` counts.  With [`tools`](../docs/TOOLS.md) thoughts and calls
+  are in fields of their own, and a stop text there ends nothing.  If there are finished calls before it, `finish_reason` is `tool_calls`.
+- With a `response_format` the answer can be JSON that is cut off.
+
+The no-OS images do the same.
 
 ### Log-probabilities and logit bias
 
@@ -103,7 +123,11 @@ true` or `"chat_template_kwargs": {"enable_thinking": true}` leaves it out;
 the model then writes its reasoning as `<think>...</think>` at the start of
 `content` (it is not split into a separate field). In earlier assistant
 messages everything up to the last `</think>` is dropped, as in the Qwen3
-template.
+template. Qwen3.8, Ornith and Qwen4 keep it, as their templates do, and a client can send it in
+`reasoning_content` too. Qwen3.6 keeps it with `"chat_template_kwargs": {"preserve_thinking": true}`:
+its makers trained it for that, for agents above all. A model without that switch does what its template does, and
+`Tie-Unused` names the field if that isn't what was asked. The images without an operating
+system don't have this switch yet and name the field.
 
 For Nemotron 3 and 3.5 and Granite 4.2 it is on by default, as in their
 templates: the prompt ends in `<think>\n`, so `content` starts with the
@@ -112,14 +136,18 @@ or `"enable_thinking": false` turns it off. Reasoning counts towards
 `max_tokens`, so give it room. A request with a `response_format` and no
 switch gets no reasoning.
 
+For Gemma 4 it is off by default too.  With it on the model may write its
+thoughts first, in a channel of its own; `content` has them between `<think>`
+and `</think>`, and earlier answers lose them as above.
+
 DeepSeek-R1 distills always reason first; their `<think>...</think>`
 text is passed through in `content` as Qwen3's is (with the later R1
 template the prompt already ends in `<think>\n`, as above).
 
 The switch is never ignored. Where a model can't do what it asks, the answer
 is a 400 with the code `unsupported_parameter`: turning thinking on for Llama
-3.x, Mistral, SmolLM2, Qwen2.5, Qwen3-Next Instruct, Granite before 4.2,
-Phi-4-mini and Gemma 4 (whose thinking isn't offered), and turning it off for
+3.x, Mistral, SmolLM2, Qwen2.5, Qwen3-Next Instruct, Qwen3's 2507 Instruct files,
+Qwen3-Coder, Granite before 4.2, Phi-4 and Phi-4-mini, and turning it off for
 DeepSeek-R1 distills. Turning it off for a model that never thinks is fine.
 
 `"reasoning_effort": "none"` means thinking off, by the same rule. gpt-oss takes
@@ -141,18 +169,21 @@ special tokens and role names as token ids and message contents as text,
 which the engine encodes with its built-in BPE (the encoder the CLI uses).
 For a single user message this gives exactly the tokens of
 `asm-llm -p TEXT` (tested). The API is stateless: every request carries the
-whole conversation and starts from an empty KV cache; there is no prefix
-reuse between requests.
+whole conversation, and only the time that it takes depends on what an engine kept of
+the last one ([The next message of a chat](#the-next-message-of-a-chat)).
 
 With an `.asmbin` v3 model (Qwen3.5) the same layout is built from the token
 ids the engine reports when it starts (its READY frame), the role name
 "system" is sent as text, and with thinking enabled the prompt ends in
 `<think>\n`. A single user message gives the tokens of `asm-llm -p TEXT`,
 with and without thinking (`make test-q35-server`, on a synthetic model).
-The rendering of system messages and earlier assistant turns for Qwen3.5 was
-not compared with the Hugging Face chat template.
+Messages are trimmed, as the models' own template does it.
 
-A Llama 3.x, SmolLM2, Qwen2 / Qwen2.5, Granite 3.x, Phi-4-mini, Gemma 4 or Muse Glimmer GGUF file brings its own
+At its start the server runs the chat template in a GGUF file on ten conversations and tells the engine
+which of TIE's prompts is the same (`--chat-form`); `TIE_CHAT_FORM` names one by hand
+([USAGE.md](../docs/USAGE.md#chat-templates)).
+
+A Llama 3.x, SmolLM2, Qwen2 / Qwen2.5, Granite 3.x, Phi-4, Phi-4-mini, Gemma 4 or Muse Glimmer GGUF file brings its own
 template, which the engine recognizes when it loads the file
 ([aarch64/DESIGN.md](../aarch64/DESIGN.md#llama-3x-and-qwen2-aarch64archs)).
 Its READY frame then names the template's kind and the ids of its special
@@ -169,7 +200,8 @@ special tokens as ids, role names and the template's other text as text.
 | other ChatML files | ChatML without a default system message |
 | Mistral v0.3 | `<s>`, then `[INST]` `"  " + content + " "` `[/INST]` per user message and `" " + content` `</s>` per answer (no text for an empty one): the space llama.cpp puts in front of each piece of text is written into the text, since the engine encodes a TEXT segment as it is. User and assistant messages only, in turn from a user message, as the template demands (400 otherwise). The leading space of the reply is dropped; `/v1/decide` options get a space in front |
 | SmolLM2 | ChatML with SmolLM's default system message ("You are a helpful AI assistant named SmolLM, trained by Hugging Face") when the first message is not a system message |
-| Granite 3.0 / 3.1 | `<\|start_of_role\|>system<\|end_of_role\|>` with the first system message or Granite's default one ("Knowledge Cutoff Date: April 2024. You are Granite, developed by IBM. You are a helpful AI assistant."), then every other message as `<\|start_of_role\|>role<\|end_of_role\|>` content, each followed by `<\|end_of_text\|>` and a space; no tools or documents. `<\|end_of_text\|>` is token 0 of Granite's vocabulary, so READY's third id is 0 |
+| Granite 3.0 | every message as `<\|start_of_role\|>role<\|end_of_role\|>` content `<\|end_of_text\|>` and a newline, no default system message; functions in a turn `available_tools`, results in a turn `tool_response` |
+| Granite 3.1 | `<\|start_of_role\|>system<\|end_of_role\|>` with the first system message or Granite's default one ("Knowledge Cutoff Date: April 2024. You are Granite, developed by IBM. You are a helpful AI assistant."), then every other message as `<\|start_of_role\|>role<\|end_of_role\|>` content, each followed by `<\|end_of_text\|>` and a space; no tools or documents. `<\|end_of_text\|>` is token 0 of Granite's vocabulary, so READY's third id is 0 |
 | Phi-4-mini (phi3) | every message as `<\|role\|>` content `<\|end\|>` (`<\|system\|>`, `<\|user\|>`, `<\|assistant\|>`), no newlines, contents as they are, no default system message; the prompt ends in `<\|assistant\|>` |
 | Gemma 4 (gemma4) | `<bos>`, then every message as `<\|turn>role\n` content `<turn\|>\n` with the role `model` for an assistant, contents trimmed, an earlier answer without its thought channels (`<\|channel>...<channel\|>`), answers in a row as one turn; the prompt ends in `<\|turn>model\n<\|channel>thought\n<channel\|>` (thinking off; kind 12, a template without that channel, ends in `<\|turn>model\n`). One request at a time: READY grants one slot |
 | Granite 4.2, Nemotron 3 and 3.5 | (Nemotron 3: `<s>`, then) `<\|im_start\|>system\n` the first system message or nothing `<\|im_end\|>\n`, then every message as `<\|im_start\|>role\n` content `<\|im_end\|>\n`; an earlier answer after `<think></think>`, without its reasoning and without white space at its end; the prompt ends in `<\|im_start\|>assistant\n<think>\n`, with thinking off in `<\|im_start\|>assistant\n<think></think>` |
@@ -213,9 +245,9 @@ curl -s localhost:8080/v1/rerank -H 'Content-Type: application/json' \
 # {"object":"list","model":"...","results":[{"index":1,"relevance_score":0.99...}],"usage":{"prompt_tokens":...,"total_tokens":...}}
 ```
 
-- **Embeddings:** every input runs on its own (no shared prefix) as a POINT request: its text or token ids, then `<|endoftext|>`, whose final-norm hidden vector is the embedding (Qwen3-Embedding's last-token pooling). The server normalises it to unit length; `dimensions` cuts it to the first N values and normalises again. Up to 2048 inputs a request; they go to the engine in as few frames as fit the engine's frame limits (1 MiB, 4096 segments, 1024 marks). Qwen recommends `Instruct: {task}\nQuery: {text}` for queries and the plain text for documents; the server sends what it is given.
+- **Embeddings:** every input runs on its own (no shared prefix) as a POINT request: its text or token ids, then `<|endoftext|>`, whose final-norm hidden vector is the embedding (Qwen3-Embedding's last-token pooling). The server normalises it to unit length; `dimensions` cuts it to the first N values and normalises again. Up to 2048 inputs a request; they go to the engine in as few frames as fit the engine's frame limits (a request's bytes, see [Limits](#limits), and 1024 marks). Qwen recommends `Instruct: {task}\nQuery: {text}` for queries and the plain text for documents; the server sends what it is given.
 - **Reranking:** the model card's prompt, with the query part as the shared prefix (read once per frame) and each document a group with the candidates `yes` and `no`; `relevance_score` is P(yes) / (P(yes) + P(no)). `instruction` replaces the card's default task ("Given a web search query, retrieve relevant passages that answer the query"). Up to 1024 documents; `top_n` keeps the best N; `return_documents` echoes each text. A model without Qwen3's vocabulary answers 404 `not_a_reranker`.
-- A batch is split into engine requests by size (the frame limits above), not by tokens. If the inputs or documents of one engine request together exceed the engine's context (`-ctx`), the request fails with 400 `context_length_exceeded`; send fewer or shorter ones per request (seen with 16 inputs of 512 tokens at `-ctx 4096`).
+- A batch is split into engine requests by size (the frame limits above). If the inputs or documents of one engine request together exceed the engine's context (`-ctx`), the engine refuses it before any work and the server sends it as two halves, and so on. Only an input, or a query with one document, that is longer than the context by itself gets 400 `context_length_exceeded`.
 - The same bits on arm64 and amd64: the norm's sum of squares is an explicit fused multiply-add (Go fuses `ss += x*x` on arm64 and not on amd64), and `relevance_score`, `/v1/decide`'s and `/v1/systemone`'s probabilities use `exactExp` (`exp.go`), Go's arm64 `math.Exp` written out with `math.FMA`, since amd64's `math.Exp` differs from it in the last bit on about one input in six. The bare-metal images compute the same (docs/BAREMETAL.md, "Embeddings and reranking").
 - Both run in a slot like `/v1/decide`, behind the same bearer token, body limit and queue. Neither route checks that the model is an embedding or reranker model: on a chat model they answer, but the numbers mean nothing.
 
@@ -267,14 +299,16 @@ Request:
 
 | field | |
 |---|---|
-| `model` | empty or `MODEL_NAME`, otherwise 404 |
+| `model` | empty or `TIE_MODEL_NAME`, otherwise 404 |
 | `input` | the text to decide about, a string; or |
 | `messages` | a conversation as for chat completions (same roles and content forms, the last message `user`): the decision is about its last user message, with the earlier messages as context. Exactly one of `input` and `messages` |
 | `questions` | 1 to 64 questions |
-| `questions[].id` | echoed in the answer; default `q1`, `q2`, ...; must be unique |
+| `questions[].id` | echoed in the answer; default `q1`, `q2`, ...; must be unique, and without U+FFFD |
 | `questions[].prompt` | the question; may be empty when the input is the question |
-| `questions[].options` | 2 to 64 different strings of 1 to 256 bytes: the possible answers, scored exactly as written |
+| `questions[].options` | 2 to 64 different strings of 1 to 256 bytes, without NUL and U+FFFD (what broken text turns into): the possible answers, scored exactly as written |
 | `questions[].type` | `"bool"`: the options are `yes` and `no` (leave `options` out); `"choice"` or absent: `options` is required |
+
+`"receipt": true` adds a [replay receipt](../docs/RECEIPTS.md#decisions), in exact mode only.
 
 At most 1024 questions and options together. `think`, `temperature`,
 `max_tokens` and the other generation fields have no meaning here and are
@@ -360,9 +394,8 @@ macro-F1, the mean `option_mass`, calibration before and after fitting one
 temperature on a held-out split, and decisions per second, for Qwen3-0.6B,
 1.7B and 4B at Q8_0, each with the question wording fixed in advance.
 
-The bare-metal image does not serve `/v1/decide`, `logprobs` or
-`logit_bias`; its engine understands the requests, its HTTP server does not
-([BAREMETAL.md](../docs/BAREMETAL.md)).
+The no-OS images serve `/v1/decide` with the same answers
+([BAREMETAL.md](../docs/BAREMETAL.md#decisions)).
 
 ## Kev decision models (`/v1/systemone`)
 
@@ -383,7 +416,7 @@ formulas are computed in this server.
 # base model files from Hugging Face (Qwen/Qwen3.5-0.8B-Base), Kev checkpoint from the Kev 1.0 release (kev-0.8b.tar.gz)
 python3 scripts/export_weights.py --model-dir models/qwen3.5-0.8b-base --kev models/kev-0.8b \
         --out models/kev-0.8b.asmbin          # also writes models/kev-0.8b.asmbin.kev (the head)
-NO_API_KEY=1 build/server/server -listen 127.0.0.1:8080 -engine build/a64/asm-llm -model models/kev-0.8b.asmbin -kev-head models/kev-0.8b.asmbin.kev \
+TIE_NO_API_KEY=1 build/server/server -listen 127.0.0.1:8080 -engine build/a64/asm-llm -model models/kev-0.8b.asmbin -kev-head models/kev-0.8b.asmbin.kev \
         -model-name kev-0.8b -threads 8
 ```
 
@@ -431,14 +464,14 @@ As Kev's server (`kev/api.py`, `kev/serve.py` at commit 556167b):
 | field | |
 |---|---|
 | `state` | required; a string, object, array, number, boolean or null. Objects and arrays are turned into labelled text exactly as Kev does (`key: value` lines, nested values indented by two blanks, `- ` list items; numbers and booleans as Python prints them: `1.0`, `True`) |
-| `model` | optional string, echoed in the answer (default `kev-latest`). Not checked against `MODEL_NAME`: Kev's clients send `kev-latest` or `jev-latest` |
+| `model` | optional string, echoed in the answer (default `kev-latest`). Not checked against `TIE_MODEL_NAME`: Kev's clients send `kev-latest` or `jev-latest` |
 | `questions` | an object with at least one question; the keys are your ids, the answers come back under them, in the same order |
 | `questions.<id>.type` | `noul`, `choice` or `score` |
 | `questions.<id>.instructions` | optional; rendered like `state` |
 | `questions.<id>.criteria` | `noul`: optional object with descriptions under `"true"` and `"false"` (the options are `no` and `yes`, each followed by `: description` when one is given); `choice`: object of 1 to 255 option names, each with a description or null; `score`: array of 1 to 255 level descriptions, lowest first |
 | `logits` | extension, not in Kev's API: `true` adds the head's raw logits (temperature 1) per question and option under `logits`, and `temperature` |
 
-Other fields are ignored (as Kev's server ignores them). Answers:
+Other fields do nothing (Kev's server ignores them too), and `Tie-Unused` names them. Answers:
 
 | type | answer |
 |---|---|
@@ -499,10 +532,11 @@ asked alone.
 ### Limits of `/v1/systemone`
 
 - Kev-0.8B is validated by its author to 8,192 tokens of context. One
-  request must fit one engine frame (1 MiB) and the engine's prompt buffer
-  (the larger of 8,192 tokens and `CTX_LEN`); every delimiter takes one slot
+  request must fit one engine frame (1 MiB, more with a context above
+  65,536 tokens) and the engine's prompt buffer
+  (the larger of 8,192 tokens and `TIE_CTX_LEN`); every delimiter takes one slot
   and every piece of text as many as it has tokens. The state plus any one
-  question must also fit the context (`CTX_LEN`, by itself as long as the memory allows; the
+  question must also fit the context (`TIE_CTX_LEN`, by itself as long as the memory allows; the
   export's `--max-seq-len`, default 4096, is the ceiling). Longer requests
   get 422.
 - At most 1024 markers per request: one per question, one per option and one
@@ -542,25 +576,24 @@ another company's products; the endpoint path and the model name
 
 ## Concurrency, timeouts, cancellation
 
-Each engine runs `SLOTS` requests at once, 4 by default, where the model allows it. **Many run one at a
-time whatever `SLOTS` says:** on a CPU every file with 4-bit weights (Q4_K_M, Q4_0), Qwen3.5 and Gemma 4, among others
-([Slots](#slots)). An NVIDIA container comes with `SLOTS=auto`: the engine takes four where that has been tested with the model
+Each engine runs `TIE_SLOTS` requests at once, 4 by default, where the model allows it. On a CPU Qwen4 and Inkling 2
+run one at a time whatever `TIE_SLOTS` says, and so does every model on a CPU that lacks what [slots](#slots) need. An NVIDIA container comes with `TIE_SLOTS=auto`: the engine takes four where that has been tested with the model
 on the card, else one ([gpu/README.md](../gpu/README.md#the-gpu-container)). `asmllm_workers_up` in `/metrics` is the number that there is.
-[Workers](#workers) runs several engines. Further requests wait in a line of `QUEUE_SIZE`, 32 by default (8 in a
+[Workers](#workers) runs several engines. Further requests wait in a line of `TIE_QUEUE_SIZE`, 32 by default (8 in a
 container with less than 2 GiB of memory); when it is full the server answers 503 with `Retry-After`.
-A request waits at most `QUEUE_TIMEOUT` (5 minutes) in line, and from the moment that it has a slot it may
-work for `REQUEST_TIMEOUT` (30 minutes): then it's a 504, or an error event in
-a stream; an answer that names no length ends with what it has. Set `REQUEST_TIMEOUT` alone and it covers both
+A request waits at most `TIE_QUEUE_TIMEOUT` (5 minutes) in line, and from the moment that it has a slot it may
+work for `TIE_REQUEST_TIMEOUT` (30 minutes): then it's a 504, or an error event in
+a stream; an answer that names no length ends with what it has. Set `TIE_REQUEST_TIMEOUT` alone and it covers both
 together, waiting and working, as in releases up to v0.9.1. When the client disconnects or the timeout fires, the server sends
 the worker a CANCEL frame for the request's slot; the worker checks for it
 before every piece of the prompt and after every generated token, stops,
-and answers with its final frame. If it does not answer within `ENGINE_CANCEL_TIMEOUT` it is killed and
+and answers with its final frame. If it does not answer within `TIE_ENGINE_CANCEL_TIMEOUT` it is killed and
 restarted, and so is an engine that does not take a request frame from its
 input within that time.
 
 **Whoever has to come back is told when.** `Retry-After` is the wait that there would be now: the requests in front, by
 the time that the last answers took, by the slots; 60 seconds at most. And when that wait would be more than one
-and a half times `QUEUE_TIMEOUT`, a request is answered 503 `wait_too_long` at once instead of a timeout
+and a half times `TIE_QUEUE_TIMEOUT`, a request is answered 503 `wait_too_long` at once instead of a timeout
 minutes later. Before three answers have been timed nobody is sent away for that.
 
 **While a stream waits its client sees that somebody is there:** after 10 seconds in line it gets the
@@ -576,14 +609,14 @@ is released as soon as it finishes generating: a streamed answer goes through
 a buffer that a separate writer drains, and a complete answer is written after
 the engine is free. That buffer holds at most 16 MiB per request; a client that
 falls further behind gets its connection dropped (`client_too_slow`). An answer goes out in pieces of up to
-64 KiB, and each has `WRITE_TIMEOUT` to reach the client's socket. The waits for the client add up:
-an answer may take `WRITE_TIMEOUT` and its time at 16 KiB a second, so that a slow line gets
+64 KiB, and each has `TIE_WRITE_TIMEOUT` to reach the client's socket. The waits for the client add up:
+an answer may take `TIE_WRITE_TIMEOUT` and its time at 16 KiB a second, so that a slow line gets
 even a long answer whole, and a client that reads a little now and then doesn't
 hold it for ever. After that the connection is dropped (over HTTP/2 the stream, and the connection
 when nothing at all goes through it). The time that the model takes doesn't count. Requests are also limited on the way in: 10 s for the headers, 60 s
-for the whole request, 64 kB of headers, `MAX_BODY_BYTES` of body.
+for the whole request, 16 kB of headers, `TIE_MAX_BODY_BYTES` of body.
 
-**The memory of answers** has one budget, `ANSWER_MEMORY`: 256 MiB, or an
+**The memory of answers** has one budget, `TIE_ANSWER_MEMORY`: 256 MiB, or an
 eighth of the container's memory limit if that is less. What an answer keeps is
 reserved there first, and given back when the client has it: a chat's text and
 log-probabilities, the vectors of `/v1/embeddings`, what a stream has ready, the
@@ -598,22 +631,23 @@ a quarter of it, or 64 MiB if that is more, and one client half.
   that starts has 64 KiB for itself. A stream that is read as it comes rarely needs more; an answer in
   one piece reserves 16 bytes for each byte of text, so with the budget used up one of more than about
   4,000 characters can still end with that 503.
-- Behind a load balancer set `TRUSTED_PROXIES`, or all clients share one client's half.
+- Behind a load balancer set `TIE_TRUSTED_PROXIES`, or all clients share one client's half.
 - `/metrics`, `/v1/models`, `/v1/build` and `/v1/attestation` have no queue: at most 256 of their
   answers are written at once, 64 of them for one client. More get 503 `server_busy`. One HTTP/2
   connection carries up to 100 requests at a time.
 
 A body is read and decoded only while the request holds one of
-`MAX_PENDING` places (by default workers × `SLOTS` + 4); the
+`TIE_MAX_PENDING` places (by default workers × `TIE_SLOTS` + 4); the
 place is given back once the request is parsed and reaches the queue.
-Without a place it waits for one, its body unread, for 10 seconds at most. As many as `QUEUE_SIZE` wait
+Without a place it waits for one, its body unread, for 10 seconds at most. As many as `TIE_QUEUE_SIZE` wait
 like that; the next one is answered 503 `server_busy` with
 `Retry-After`. Before decoding, the body's shape is
 checked without building anything: at most 64 levels of nesting,
-`MAX_BODY_BYTES`/64 objects and arrays, `MAX_BODY_BYTES`/4 values and
-`MAX_BODY_BYTES`/256 (at least 4096) elements in one array unless they are
-all numbers; beyond them the answer is 400 `body_too_complex`. With 1 MiB
-bodies no request the API accepts comes near these, and the memory that
+one object or array for every 48 bytes of the largest body (at least 8,192), as
+many elements in one array unless they are all numbers, and one value for
+every 4 bytes; beyond them the answer is 400 `body_too_complex`. A chat of
+as many messages as the context has room for stays below these, unless
+its messages are lists of parts of a few letters each. So the memory that
 requests not yet admitted can take stays bounded however many connections
 send them. When no place is left and one client holds at least two more than
 another, that other one gets its newest whose body is still on its way
@@ -622,43 +656,86 @@ limit (cgroup), the Go heap gets a soft limit of a quarter of it.
 
 ### The next message of a chat
 
-A chat sends its whole history with every message.  The NVIDIA and AMD containers read
+A chat sends its whole history with every message.  The CPU containers, those for NVIDIA and AMD GPUs and the program for Macs read
 only what is new, without anything in the request: they keep what the last
-prompt left in the card's memory, and the next one goes on where the two part.
+prompt left in memory, and the next one goes on where the two part.
 
-- The answer is the same as from a prompt read whole, byte for byte, in fast and in exact
-  mode.  `usage.prompt_tokens_details.cached_tokens` says how many of the
+- In exact mode the answer is the same as from a prompt read whole, byte for byte, and on a CPU in fast mode too, but for one case: a CPU engine with several
+  slots goes on behind its own answer (below), whose tokens it computed one at a time, not in pieces as a prompt's.  On a GPU
+  fast mode rounds differently when it reads a prompt in other pieces.  `usage.prompt_tokens_details.cached_tokens` says how many of the
   prompt's tokens weren't read again; `prompt_tokens` counts them all.
 - Only what is still there can be used.  Each slot holds one prompt, the last
-  one.  With one slot another chat in between takes it away, and the prompt is read whole,
-  as it always was.  With several slots the server sends a chat's next message to the
+  one.  With several slots the server sends a chat's next message to the
   slot that has the whole last one, and a new chat to an empty slot, or else to the one that hasn't been
   used for the longest time.
-- Fast mode goes on from the end of a whole chunk of the prompt (512 tokens or more),
-  exact mode from a multiple of 128 tokens.
-- Qwen3.5, 3.6, 3.8, Qwen4 and Nemotron go on from a copy that the engine keeps
-  on the card (A10G, L4, L40S), with one slot only.  With little memory left beside the context there are
-  fewer copies or none, and the whole prompt is read.
-- The CPU engines, Macs and the no-OS images read every prompt whole.
+- **A CPU engine keeps up to 15 prompts beside those of the requests that run** (not with Qwen4).  So several
+  people can have a chat each, and every next message finds its own.  When there are more, the one that nobody has used for the longest time goes.
+  A second chat with the same instructions gets a copy of what was read of them, and the first one keeps its place (Gemma 4 has no copies: there the second takes the first one's).
+  - They only take memory that is free.  Half of what is free beside a full context at the start stays free, and the context (`TIE_CTX_LEN=auto`) is as long as without them.
+    With little memory the engine keeps the last prompt alone.
+  - `TIE_PROMPT_CACHE_MEMORY=N` allows N MiB at most, and `0` the last prompt alone.  A prompt of Qwen3-4B takes about 144 KiB a token.
+  - **Clients don't push out each other's prompts.**  Each client certificate has a share of the places and of the memory, and on a server without a token each address (with IPv6 each /64).  The
+    shares are the same size and settled at the start, so nobody can tell by his own prompts what others do.  There are five, with three prompts each; `TIE_PROMPT_CACHE_SHARES=N` makes it N, with 15 / N prompts each.
+    A client that comes when all are taken gets the one that has been idle for the longest time, at least ten minutes, emptied.  Until there is one, its last prompt is kept until the next request of anybody,
+    and so is a prompt that is larger than a share.
+  - With a token and without client certificates all requests are one client's, whatever their keys: there is one share with all 15 places, and many chats of one user can push out another's.  That costs time and changes no answer.
+- The next one goes on from a multiple of 128 tokens.  So a short chat gains only from
+  about its fourth message on, unless it has a key:
+- **With a `prompt_cache_key` a chat gains from its second message on.**  Send the same key with every message of a chat, and another one for
+  each chat, a UUID for example:
+
+  ```json
+  {"messages": [...], "prompt_cache_key": "0b2f7c1e-6a55-4a0e-9a54-2f1c7c1d8e30"}
+  ```
+
+  With OpenAI's Python client that is `client.chat.completions.create(..., prompt_cache_key=key)`.  A prompt that has the whole last one of its
+  key in it, up to the end of that one's last message, then goes on from there, or up to three tokens before.  (With the templates of Mistral and DeepSeek R1, which put nothing behind a question, that is the end of the answer before.)  That is so on CPUs and on Macs in every mode, and on NVIDIA and AMD GPUs in exact
+  mode.  In fast mode on an NVIDIA or AMD GPU, with Inkling 2 in fast mode, and for a prompt that parts from the last one earlier, it's the steps above.  Without a key it stays at steps of 128
+  tokens, so that nobody behind the same address can try out somebody else's short question.
+- **Another question about the same document gains with a key too, if the document is a message of its own** (on CPUs in every mode, on NVIDIA and AMD GPUs in exact mode).  A prompt that parts from the last one of its key goes on from the end of
+  the last message that both have, up to three tokens before it, and not from the multiple of 128 before that.  So put a document into the system message, or into a first user message, and the question
+  into the next one.  A message counts from 32 tokens on, together with the shorter ones before it.  With Qwen3.5, 3.6, 3.8, Nemotron, Granite 4.0-H and Inkling 2 that is so from the third question on.
+- **In fast mode a CPU engine with several slots keeps a key's answer too.**  A prompt that has the whole last one of its key in it, and the whole answer, goes on from the answer's end.  That needs a template
+  that writes an answer into the history as the model wrote it.  Qwen's drop the thinking, also an empty one, so there it's the end of the last message as above.
+- Otherwise only the prompt is kept, not the answer: the next message has the answer's tokens read, and what is new.
+- On a CPU with several slots a kept prompt stays in memory until the slot's next request, or until the engine ends.  It takes no more than the slot
+  may take anyway ([how long the context is](#slots)), but for the copies of the next point.
+- Qwen3.5, 3.6, 3.8, Qwen4, Nemotron, Granite 4.0-H and Inkling 2 have a running state that can't go back.  They go on from a copy of it
+  that the engine took while it read the prompt before:
+  - The copies are taken shortly before a prompt's end, at the end of its first message, and where two prompts parted.
+    So a chat's next message, another chat with the same instructions and another question about the same document find one.
+    A prompt that parts from the last one anywhere else goes on from the last copy before that place, or is read whole.
+  - **In fast mode on an NVIDIA card a short prompt has none the first time.**  What the card reads in one piece, up to 512 tokens and with some files up to 2,048, it reads whole: stopping for a copy would
+    make everybody wait who asks only once.  So a chat's second message is read whole, too, also with a `prompt_cache_key`, and from the third one on it goes on from a copy.  In exact mode with a key the second message does already.
+  - On CPUs and Macs there are four at most for each prompt, each as large as the state: 19 MiB with Qwen3.5-2B, 50 MiB with the 4B and 9B, 63 MiB with Qwen3.6-35B-A3B,
+    74 MiB with Granite 4.0-H micro, 81 MiB with Nemotron 3 Nano 4B.  A context that the engine chooses itself leaves room for them.
+  - On NVIDIA cards that is so with the A10G, L4 and L40S, and with one slot only.  With little memory left beside the context there are
+    fewer copies or none, and the whole prompt is read.
+- The no-OS images do the same ([docs](../docs/BAREMETAL.md#kept-prompts)).  Those for GPUs have one slot.
 - `Cache-Control: no-cache` in the request's header has the whole prompt read;
   `tie replay` sends it.
 - Nothing is kept past the engine: after a restart every prompt is read whole.
 
 **Who shares it.**  How long an answer takes can tell how much of its prompt was
-there.  Clients with different certificates (`TLS_CLIENT_CA`) never share anything, nor do two servers with
-different tokens.  But there is one token for everybody, so:
+there.  So what was kept is only for the same client:
 
-- **Everyone who has the token can find out how somebody else's last prompt begins, by guessing it.**  They send a
-  prompt that begins the way they think, and see in `cached_tokens`, or in the time, whether that was right.  A guess has to be right
-  for 128 tokens in exact mode, or a whole chunk in fast mode, before anything shows.  What an answer says never
-  has anything of another request in it.
-- **A `prompt_cache_key` keeps chats apart.**  What was kept with a key is only for requests with the same key:
-  a random text such as a UUID, at most 512 bytes, for each chat or each user.  Don't use one that others can guess, such as a
-  user's name, or one for a whole application.
-- **`PROMPT_CACHE=key`** keeps nothing for requests without a key, and `PROMPT_CACHE=off` nothing at all.  Take one of them
-  when the people who have the token must not learn how each other's prompts begin.
-- Without a token and without client certificates (`NO_API_KEY=1`) only requests from the same address share (the log says so at the start), and a key
-  shorter than 32 characters doesn't take the address's place.  People behind one address, or one load balancer without `TRUSTED_PROXIES`, are one there.
+- **Nobody can try out from another address what somebody has asked**, with the same token either, and not the system prompt
+  alone.  For him the prompt is read whole, and `cached_tokens` is 0.  A client is the address that the request comes from, the whole one with IPv6 too, or
+  its certificate (`TIE_TLS_CLIENT_CA`).  Two servers with different tokens never share anything.
+- **People behind one address are one client:** an office, or the users of an application whose server sends all requests.  They can find out how
+  each other's last prompt begins, by guessing it: they send a prompt that begins the way they think, and see in `cached_tokens`, or in the time, whether that was
+  right.  Steps of 128 tokens don't prevent that where only a few words are unknown, a PIN in a known text.  To keep them apart, send with each request
+  - a `prompt_cache_key`, a random text such as a UUID, at most 512 bytes, for each chat.  With 32 characters or more it stands for itself, from any address: so
+    one conversation can go on from several machines.  A shorter one could be guessed, so the address counts with it.
+  - or the name of its user, in `user` or `safety_identifier`.  That only helps if your application writes it: whoever sends requests himself can write any name.
+- Whoever knows a chat's `prompt_cache_key` can try out its last prompt as a whole, however short it is, and on a CPU message by message, 32 tokens or more at once.
+  Don't use one key for a whole application, nor one for a document that several people ask about.
+- **Behind a load balancer** all are one client until [`TIE_TRUSTED_PROXIES`](#clients-take-turns) names it.
+- **`TIE_PROMPT_CACHE=token` shares everything among all who have the token,** from any address: many clients with the same long instructions then read them once.  It also lets each of
+  them find out, by guessing, how the others' prompts begin and what is in their system prompts.
+- **`TIE_PROMPT_CACHE=key`** keeps nothing for requests without a key, and `TIE_PROMPT_CACHE=off` nothing at all.
+- A client whose address changes, and one conversation on several machines, have the prompt read whole again unless they send a key of 32 characters or more.
+- What an answer says never has anything of another request in it.
 - Somebody else's prompt that isn't used again costs as much as the first one after a start, and that answer says `cached_tokens` 0.
 
 ### Too little memory
@@ -671,12 +748,12 @@ needs and what there is.  Give the container more memory (`--memory`) or take a 
   about half.  With them it counts what the start takes beside them, and a context of 256 tokens for every request that runs at once.
 - What there is counts everything that could be free: the container's limit less what is in use, or the machine's free memory, and swap.  So
   a model that just fits can still be stopped by the kernel if other programs take the memory later.
-- `ENGINE_ARGS=--no-mem-check` starts the engine in any case.
+- `TIE_ENGINE_ARGS=--no-mem-check` starts the engine in any case.
 
 ### Clients take turns
 
 There is one token for everybody, so the server tells clients apart by the
-client certificate, where `TLS_CLIENT_CA` asks for one, or by address (an IPv6
+client certificate, where `TIE_TLS_CLIENT_CA` asks for one, or by address (an IPv6
 address by its /64).  What counts is a client's requests in work: those that
 run and those that wait.
 
@@ -691,18 +768,29 @@ run and those that wait.
 - **One client can't keep the others out with long answers.**  When everything that runs is one client's and somebody else
   waits, the request that has worked the longest makes room once it has had 5 minutes: it ends as when its time is over, so an
   answer that names no length keeps its text.  For each other client that waits one request goes.  Clients who run one request each
-  aren't stopped for a third: that one waits.  With a `REQUEST_TIMEOUT` of your own nothing is stopped before it.
+  aren't stopped for a third: that one waits.  With a `TIE_REQUEST_TIMEOUT` of your own nothing is stopped before it.
 - One client alone sees a plain queue: first come, first served, and 503 when
   it is full.  There is nothing to set, and no fixed number of requests for each
   client: whoever is alone can use all of it.
 
 **Behind a load balancer** all requests come from its address, so all are one
-client, and the queue is a plain one.  Set `TRUSTED_PROXIES` to the
-addresses or ranges of your load balancer, and the server takes the client
-from the `X-Forwarded-For` that it adds: the last address there that is
-not in `TRUSTED_PROXIES`.  On AWS that's the VPC's range, on Google Cloud
-the load balancer's own address too, since it adds that at the end.  Leave
-it unset when clients reach the server directly: the header isn't
+client, and the queue is a plain one.  To tell the clients apart:
+
+1. Let nobody but the load balancer reach the server's port: on AWS the server's security group
+   lets in the load balancer's security group alone, elsewhere a firewall rule does it.
+2. Set `TIE_TRUSTED_PROXIES` to the load balancer's address, or its addresses.  The server then takes the client
+   from the `X-Forwarded-For` that it adds: the last address there that is
+   not in `TIE_TRUSTED_PROXIES`.  On Google Cloud name the load balancer's outer address too, since it adds that at the end.
+3. An AWS load balancer changes its addresses.  Name its subnets' ranges there, and not the whole VPC.
+
+The load balancer has to add the address itself, as those of AWS and Google do: one that passes on what the client wrote can't be used.
+
+Whoever sits in a named range can write another client's address into the header.  He gets nothing of that one's
+[kept prompts](#the-next-message-of-a-chat), and takes none of its turns: the addresses on the way that only a range names count with the client's, and his own is among them.  Clients that he makes
+up count as his: the addresses that connect take turns first, and then the clients of each.  A client that comes through another address of the load balancer the next time has its prompt read whole again, unless it sends a `prompt_cache_key` of 32
+characters or more; that isn't so where each address is named by itself.
+
+Leave `TIE_TRUSTED_PROXIES` unset when clients reach the server directly: the header isn't
 looked at then, because anybody can write one.
 
 Somebody with many addresses is many clients, and people behind one address
@@ -725,40 +813,39 @@ CPU engines for a model that this machine or its container has too little memory
 ([Too little memory](#too-little-memory)).  When a model does not load for another reason, the
 CPU engines exit with 2 and are restarted.  On SIGTERM or
 SIGINT the server fails readiness, stops accepting connections, lets running
-requests finish for `SHUTDOWN_TIMEOUT`, then cancels them, then stops the
+requests finish for `TIE_SHUTDOWN_TIMEOUT`, then cancels them, then stops the
 worker (EOF on its stdin, then SIGTERM, then SIGKILL). As PID 1 it also reaps
 orphaned processes.
 
 ### Queue size: behind a load balancer, or on its own
 
-`QUEUE_SIZE` decides what happens when requests arrive faster than the
+`TIE_QUEUE_SIZE` decides what happens when requests arrive faster than the
 engine answers them. A longer queue does not make the engine faster: on a
 c7g.2xlarge the server answered about 77 tok/s with a queue of 4 and with
 one of 64, but with 64 clients and a queue of 64 a request waited up to
 38 s before it started ([Under load](#under-load)). So the choice is
 between a quick 503 and a long wait.
 
-- **Several instances behind a load balancer: make it short** (`QUEUE_SIZE=4`). A full instance answers 503 `queue_full` with `Retry-After` at once,
+- **Several instances behind a load balancer: make it short** (`TIE_QUEUE_SIZE=4`). A full instance answers 503 `queue_full` with `Retry-After` at once,
   the client or balancer tries another instance, and nothing piles up
   behind a busy one. Scale on queue depth ([deploy/aws/README.md](../deploy/aws/README.md#scaling)).
 - **One instance, nothing in front of it: leave it long** (the default,
-  32). Clients wait instead of failing and retrying. A request that has waited `QUEUE_TIMEOUT` gets a 504. The
+  32). Clients wait instead of failing and retrying. A request that has waited `TIE_QUEUE_TIMEOUT` gets a 504. The
   clients' own timeouts should be above the longest wait you expect: about the queue length times one request's
   time, divided by the slots.
 
 A waiting request keeps its prompt in memory, at most about three times
-`MAX_BODY_BYTES` (1 MiB): 32 of the largest take less than 100 MiB, ordinary chats next to nothing.
+the largest body (1 MiB up to a context of 65,536 tokens): 32 of the largest take less than 100 MiB, ordinary chats next to nothing.
 
 ## Slots
 
-`SLOTS=N` (1..16, default 4) starts the engine with `--slots N`: it runs up
+`TIE_SLOTS=N` (1..16, default 4) starts the engine with `--slots N`: it runs up
 to N requests side by side and decodes them together, one batched step per
 token in which each weight matrix is read once for all of them. A request
 joins at the next step and leaves when it ends, so short and long answers
-mix. Its answer is byte for byte what it would be alone. It needs batched
-decode, Qwen3 with Q8_0 weights: the ARM engine on a CPU with i8mm
-(Graviton3 and later), or the x86 engine's default build (AVX2). Elsewhere
-(Qwen3.5, Granite 4.0-H, Nemotron 3, 4-bit weights, Graviton2, the x86 AVX1 build) the engine says it
+mix. In exact mode its answer is byte for byte what it would be alone. On a CPU that goes for 4-bit and
+8-bit files and for every family but Qwen4 and Inkling 2, on the x86 engine's default build (AVX2) and on the ARM engine
+on a CPU with i8mm (Graviton3 and later). Elsewhere (Graviton2, the x86 AVX1 build) the engine says it
 has one slot and the server runs one request at a time, admitting no more
 than the slots the engine reports.
 
@@ -771,23 +858,23 @@ worker is busy, then runs alone, and new requests for that worker wait
 behind it, so a long chat request delays both. The wait ends with the
 request's timeout or when its client goes away.
 
-Each busy slot holds a KV cache of up to `CTX_LEN` tokens, in 16-bit
+Each busy slot holds a KV cache of up to `TIE_CTX_LEN` tokens, in 16-bit
 floats where the server starts the engine with `--fast`, `--fast-prompt` or
 `--fast-native` (Qwen3-0.6B 112 KiB per token, 896 MiB at 8,192 tokens; Qwen3-4B 144 KiB)
 and in 32-bit floats in exact mode, twice that; `--kv f16`, `--kv f32` or
-`--kv q8` (8-bit blocks, 17/64 of the 32-bit size) in `ENGINE_ARGS` chooses. The pages are given back when its request ends, so memory
-follows the requests that are running.
+`--kv q8` (8-bit blocks, 17/64 of the 32-bit size) in `TIE_ENGINE_ARGS` chooses. When its request ends, the pages of the prompt stay for
+[the next message](#the-next-message-of-a-chat) and the others are given back; with `TIE_PROMPT_CACHE=off` all of them are.
 
-**How long the context is.** Without `CTX_LEN` the engine takes as many tokens
+**How long the context is.** Without `TIE_CTX_LEN` the engine takes as many tokens
 as the memory allows, up to the model's own maximum, and says how many
 (`GET /v1/models`, `context_length`). Every slot can have a whole one at the
-same time: memory goes to all `SLOTS` first, and the context is what each of
+same time: memory goes to all `TIE_SLOTS` first, and the context is what each of
 them gets. So nobody's long prompt can make another one's request fail. With
-`SLOTS=1` one request can be up to four times as long. A model that runs one
+`TIE_SLOTS=1` one request can be up to four times as long. A model that runs one
 request at a time anyway gets all of it. The engine leaves a quarter of the
 free memory and 256 MiB for everything else ([the rule](../docs/USAGE.md#context-length)),
 and a request that would not fit is refused with 400 `context_length_exceeded`.
-`CTX_LEN=N` asks for N tokens. With `WORKERS` above 1 or a draft model the
+`TIE_CTX_LEN=N` asks for N tokens; an NVIDIA container with `TIE_SLOTS=auto` then takes fewer requests at a time if four don't have room for N each. With `TIE_WORKERS` above 1 or a draft model the
 default is 8,192: several engines load at once, and none can see what the
 others will take.
 
@@ -844,12 +931,13 @@ copies that are not per slot.
 
 ## Speculative decoding
 
-`DRAFT_MODEL_PATH` (`-draft-model`) names a small model of the same
+`TIE_DRAFT_MODEL_PATH` (`-draft-model`) names a small model of the same
 tokenizer, for example Qwen3-0.6B Q8_0 for Qwen3-8B or Qwen3-14B, that runs
-as a second engine beside each worker. For greedy requests (temperature 0,
+as a second engine beside each worker. (The CPU engines take one. With a GPU engine, the Mac's too,
+the server says so and stops.) For greedy requests (temperature 0,
 no `logprobs`, no `logit_bias`, no `response_format`) the draft proposes up
-to `DRAFT_K` tokens (1..15, default 6), stopping early at a token it gives a
-probability below `DRAFT_P_MIN` (0..1, default 0.6); the model checks them
+to `TIE_DRAFT_K` tokens (1..15, default 6), stopping early at a token it gives a
+probability below `TIE_DRAFT_P_MIN` (0..1, default 0.6); the model checks them
 in one pass and keeps those that are its own next tokens, and every pass
 writes one more token of its own. The answer is the model's own, byte for
 byte, with the same usage and finish reason; only the time changes. In
@@ -867,9 +955,9 @@ weights a pass over 5 tokens costs about 2 single steps on x86 with
 AVX-512 and about 4 on ARM, so drafts pay less there. On small machines (4
 vCPUs) drafting can be slower than the model alone.
 
-`DRAFT_ADAPT=1` lets the server measure instead: it times each pass and
+`TIE_DRAFT_ADAPT=1` lets the server measure instead: it times each pass and
 keeps, per worker, the time per written token of each count from 0 (the
-model alone) to `DRAFT_K`, takes the cheapest, and now and then tries one of
+model alone) to `TIE_DRAFT_K`, takes the cheapest, and now and then tries one of
 the others for a few passes, less often while the same count stays the
 cheapest. It keeps a machine where drafting does not pay near the model's
 own speed (0.85 to 0.98x on 4-vCPU runners where 4 drafts every pass ran
@@ -878,7 +966,7 @@ Qwen3-8B Q8_0: 1.43x against 1.57x).
 Sampling, `logprobs`, `logit_bias`, `/v1/decide` and `/v1/embeddings` go
 to the model as before.
 
-- One request per worker: `SLOTS` is set to 1.
+- One request per worker: `TIE_SLOTS` is set to 1.
 - The draft engine gets the worker's CPUs and thread count; the two run in
   turn, not at once. Memory: the draft model and its KV cache on top.
 - Models with DeltaNet layers (Qwen3.5, Qwen3.6) need a draft of their own
@@ -904,9 +992,9 @@ the same bytes on every machine. On Intel CPUs with AMX-INT8 the server
 starts the engine with `--fast-prompt`, on AMD CPUs with AVX-512 VNNI and on
 x86-64 CPUs without AVX-512 VNNI (AVX2, FMA and F16C: the AVX2 fast kernels)
 with `--fast-native`, on arm64 with `--fast`; on Intel CPUs with AVX-512 VNNI
-but no AMX (not measured) and any engine run through `ENGINE_RUN` the
+but no AMX (not measured) and any engine run through `TIE_ENGINE_RUN` the
 engine keeps its exact default. For the released images, which hold Q8_0
-weights, the modes differ only in the KV cache (`--kv f32` in `ENGINE_ARGS`
+weights, the modes differ only in the KV cache (`--kv f32` in `TIE_ENGINE_ARGS`
 gives exact mode's bytes in fast mode). Qwen3.5 models (Kev included) keep
 exact mode on x86-64. Both engines take the same flags with the same
 meaning (`--exact`, the default; `--fast`; `--fast-prompt`; `--fast-native`), with
@@ -920,24 +1008,25 @@ more memory (prompts still read the 8-bit rows, at `--fast-prompt`'s speed); see
 [USAGE.md](../docs/USAGE.md#exact-and-fast-mode).
 
 - `TIE_EXACT=1` (or `-exact`) keeps exact mode on those CPUs too (it matters for Q4_K weights).
-- An image whose engine does not run on the CPU sets `ENGINE_DEFAULT_MODE`, and the CPU's flags do not matter: the GPU container's is `fast`. `TIE_EXACT=1` works there as everywhere.
-- A mode flag in `ENGINE_ARGS` (`--exact`, `--fast`, `--fast-prompt`,
+- An image whose engine does not run on the CPU sets `TIE_ENGINE_DEFAULT_MODE`, and the CPU's flags do not matter: the GPU container's is `fast`. `TIE_EXACT=1` works there as everywhere.
+- A mode flag in `TIE_ENGINE_ARGS` (`--exact`, `--fast`, `--fast-prompt`,
   `--fast-native`, or `--kernel avx2`) wins over all of these: the server passes it as given. (The GPU engine does not start with `TIE_EXACT=1` beside a fast flag.)
+- In exact mode the engine always gets `--exact`, also where that is its default. An engine built for fast mode alone then ends at the start, and no receipt says exact for its answers.
 - The server reads the CPU flags from `/proc/cpuinfo` at start and logs one
   line, `prompt mode mode=fast-prompt why=AMX-INT8` (`mode=fast-native
   why="AMD AVX-512 VNNI"` on AMD, or `mode=exact` with the reason). `/metrics` carries it as `asmllm_prompt_mode{mode="..."} 1`, and in exact mode the version of its arithmetic
   ([EXACT.md](../docs/EXACT.md#version)) as `asmllm_exact_arithmetic{version="tie-exact/0.2"} 1`,
   and the `listening` line shows the engine's full command.
 - The engine's own default (`asm-llm` on the command line) stays exact.
-- The KV cache follows the mode: 16-bit floats with `--fast`, `--fast-prompt` and `--fast-native`, 32-bit in exact mode (so with `TIE_EXACT=1`); `--kv f16`, `--kv f32` or `--kv q8` in `ENGINE_ARGS` is passed as given.
+- The KV cache follows the mode: 16-bit floats with `--fast`, `--fast-prompt` and `--fast-native`, 32-bit in exact mode (so with `TIE_EXACT=1`); `--kv f16`, `--kv f32` or `--kv q8` in `TIE_ENGINE_ARGS` is passed as given.
 
 ## Workers
 
-`WORKERS=N` runs N engine processes behind the one queue, each pinned to
-its own contiguous share of the usable CPUs (the affinity mask, cut to the
-cgroup quota), and up to N requests run at once. Each engine loads its own
+`TIE_WORKERS=N` runs N engine processes behind the one queue, each pinned to
+its own contiguous share of the CPUs in the affinity mask (under a cgroup quota
+below that, `docker run --cpus`, to none: other containers would choose the same ones), and up to N requests run at once. Each engine loads its own
 copy of the model, so N is lowered, with a warning, to as many copies as fit
-in 85% of the available memory. With `THREADS=0` each engine runs one thread
+in 85% of the available memory. With `TIE_THREADS=0` each engine runs one thread
 per CPU of its share (at most 64); with one worker nothing is pinned and the
 thread rule is the usual one ([Thread count](#thread-count)). A worker that
 dies is restarted on its own; requests go to the others meanwhile, and
@@ -963,81 +1052,102 @@ total. Where the engine has slots, [Slots](#slots) give more of both.
 
 ## Configuration
 
+Every setting in the environment begins with `TIE_`.  A name that begins so and is none of TIE's, a misspelled one, is said once at the start, without its value.  The settings of all of TIE's programs, with who reads them, are in [settings.tsv](internal/settings/settings.tsv).
+
 Every flag has an environment variable; the flag wins.
 
 | flag | env | default | |
 |---|---|---|---|
-| `-listen` | `LISTEN` | `:8080` | listen address |
-| `-engine` | `ENGINE_PATH` | `/asm-llm` | engine binary |
-| `-engine-run` | `ENGINE_RUN` | empty | runner prefix (e.g. qemu) |
-| `-engine-args` | `ENGINE_ARGS` | empty | extra engine flags, split on blanks. A mode flag here (`--exact`, `--fast`, `--fast-prompt`, `--fast-native`, or `--kernel avx2`) is used as given, see [Engine mode](#engine-mode) |
+| `-listen` | `TIE_LISTEN` | `:8080` | listen address |
+| `-engine` | `TIE_ENGINE_PATH` | `/asm-llm` | engine binary |
+| `-engine-run` | `TIE_ENGINE_RUN` | empty | runner prefix (e.g. qemu) |
+| `-engine-args` | `TIE_ENGINE_ARGS` | empty | extra engine flags, split on blanks. A mode flag here (`--exact`, `--fast`, `--fast-prompt`, `--fast-native`, or `--kernel avx2`) is used as given, see [Engine mode](#engine-mode) |
 | `-exact` | `TIE_EXACT` | off | keep the engine's exact mode where the server otherwise adds `--fast` (arm64), `--fast-prompt` (Intel CPUs with AMX) or `--fast-native` (AMD CPUs with AVX-512 VNNI, x86 CPUs without AVX-512 VNNI) |
-| `-default-mode` | `ENGINE_DEFAULT_MODE` | empty | set by an image, not by its user: the engine's mode (`exact`, `fast`, `fast-prompt`, `fast-native`) when neither `TIE_EXACT` nor `ENGINE_ARGS` names one; empty: by the CPU |
-| `-model` | `MODEL_PATH` | `/model/model.asmbin` | model file |
+| `-default-mode` | `TIE_ENGINE_DEFAULT_MODE` | empty | set by an image, not by its user: the engine's mode (`exact`, `fast`, `fast-prompt`, `fast-native`) when neither `TIE_EXACT` nor `TIE_ENGINE_ARGS` names one; empty: by the CPU |
+| `-model` | `TIE_MODEL_PATH` | `/model/model.asmbin` | model file; for a GGUF model [in several files](../docs/MODELS.md#models-in-several-files) the first one |
 | `-verify` | `TIE_VERIFY` | `1` | the [model check](#model-check-at-start): `0` starts without comparing the model file with its check file |
-| `-build-manifest` | `BUILD_MANIFEST` | `/licenses/BUILD.JSON` | build manifest served at `GET /v1/build`; a missing file: 404, a file that is not a JSON object under 1 MiB: the server does not start |
+| `-build-manifest` | `TIE_BUILD_MANIFEST` | `/licenses/BUILD.JSON` | build manifest served at `GET /v1/build`; a missing file: 404, a file that is not a JSON object under 1 MiB: the server does not start |
 | `-attest` | `TIE_ATTEST` | where it can | not set: do the following if the machine can prove it, and start in any case. `0`: don't. `1`: measure the engine, this binary, the build manifest, the model and, with TLS, the certificate's key before the engine starts (on Azure into a vTPM PCR; a reloaded certificate must keep that key), serve `GET /v1/attestation`, and sign replay receipts with a key made and measured at start; the server does not start if the TPM or SEV-SNP guest device refuses, or if it was built without `-tags attest` ([docs/ATTESTATION.md](../docs/ATTESTATION.md)) |
-| `-attest-platform` | `ATTEST_PLATFORM` | `auto` | `azure` (the vTPM, on AMD SEV-SNP and Intel TDX), `sev-snp` (`/dev/sev-guest`, AWS and Google Cloud; in a container: `--device /dev/sev-guest` and a group that may open it), `tdx` (Intel TDX on Google Cloud), `nitrotpm` (an AWS instance's NitroTPM: signed by AWS, not a confidential VM), `google-vtpm` (a Google Cloud VM with an NVIDIA GPU in confidential mode: Google says that this VM booted this, and NVIDIA says that this GPU is genuine; never chosen by `auto`. **Its evidence names your Google Cloud project and the VM in clear text**: [docs/ATTESTATION.md](../docs/ATTESTATION.md#google-cloud-with-an-nvidia-gpu)), `auto`: on arm64 `nitrotpm`; on x86-64 `tdx` or `sev-snp` when the guest gives such reports, else `azure` |
-| `-attest-tsm` | `ATTEST_TSM` | none | `tdx` in a container: the configfs-tsm report entry mounted into it ([docs/ATTESTATION.md](../docs/ATTESTATION.md#running-it-on-google-cloud)) |
-| `-attest-tpm` | `ATTEST_TPM` | `/dev/tpmrm0` | TPM device (in a container: `--device /dev/tpmrm0 --group-add <tss gid>`) |
-| `-attest-pcr` | `ATTEST_PCR` | 15 | PCR for the measurements, 8..15 |
-| `-attest-event-log` | `ATTEST_EVENT_LOG` | `/sys/kernel/security/tpm0/binary_bios_measurements` | `google-vtpm`: the firmware's boot log (in a container: `-v /sys/kernel/security/tpm0:/sys/kernel/security/tpm0:ro --group-add 0`) |
-| `-model-name` | `MODEL_NAME` | `qwen3-0.6b`; a llama, qwen2, granite or phi3 GGUF file: its file name without `.gguf` | model id in the API (`/v1/models`, the `model` field); set it when serving another model, e.g. `MODEL_NAME=qwen3-4b` |
-| `-threads` | `THREADS` | 0 | engine `-t` per worker, 0..64; 0 = automatic (one per usable CPU, at most 64; with several workers one per CPU of each worker's share), see below (always passed to the engine as `-t`) |
-| `-workers` | `WORKERS` | 1 | engine processes, 1..64, each pinned to its own share of the CPUs, see [Workers](#workers) |
-| `-slots` | `SLOTS` | 4 | requests each engine runs side by side (`--slots`), 1..16, or `auto`: the GPU engine's own choice by model and card, 4 for the other engines; one where the engine has no slots, as with a Q4_K_M file on a CPU, see [Slots](#slots) |
-| `-ctx` | `CTX_LEN` | `auto` | the context in tokens, engine `-c`. `auto`, `0` or empty: as many as the memory allows for every slot at once, up to the model's own maximum ([how](#slots)); 8192 with `WORKERS` above 1 or a draft model. A number is lowered to the model's maximum and to what the memory holds of the KV cache ([USAGE.md](../docs/USAGE.md#context-length)). `GET /v1/models` reports the context the engine took (`context_length`, `max_model_len`) |
-| `-ple` | `PLE_PATH` | empty | the PLE table of a Qwen4 model, its second GGUF file ([docs/QWEN4.md](../docs/QWEN4.md)), passed to the engine as `--ple`. A Qwen4 model does not start without it, and any other model does not start with it; such a model runs one request at a time (`SLOTS` is set to 1) and takes no draft model |
-| `-draft-model` | `DRAFT_MODEL_PATH` | empty | draft model for [speculative decoding](#speculative-decoding) of greedy requests; off when empty |
-| `-draft-k` | `DRAFT_K` | 6 | tokens the draft proposes per pass at most, 1..15 |
-| `-draft-p-min` | `DRAFT_P_MIN` | 0.6 | the draft stops at a token it gives a probability below this, 0..1 (0: always `DRAFT_K`) |
-| `-draft-adapt` | `DRAFT_ADAPT` | off | per pass, the number of draft tokens (0..`DRAFT_K`) with the least measured time per written token, `1` to turn on; off: up to `DRAFT_K` every pass |
-| | `TIE_DRAFT` | off | Qwen4 in the NVIDIA GPU container: tokens drafted with the model's own layer, the same answers sooner ([docs](../docs/QWEN4.md#drafting)); `1` to turn on |
+| `-attest-platform` | `TIE_ATTEST_PLATFORM` | `auto` | `azure` (the vTPM, on AMD SEV-SNP and Intel TDX), `sev-snp` (`/dev/sev-guest`, AWS and Google Cloud; in a container: `--device /dev/sev-guest` and a group that may open it), `tdx` (Intel TDX on Google Cloud), `nitrotpm` (an AWS instance's NitroTPM: signed by AWS, not a confidential VM), `google-vtpm` (a Google Cloud VM with an NVIDIA GPU in confidential mode: Google says that this VM booted this, and NVIDIA says that this GPU is genuine; never chosen by `auto`. **Its evidence names your Google Cloud project and the VM in clear text**: [docs/ATTESTATION.md](../docs/ATTESTATION.md#google-cloud-with-an-nvidia-gpu)), `auto`: on arm64 `nitrotpm`; on x86-64 `tdx` or `sev-snp` when the guest gives such reports, else `azure` |
+| `-attest-tsm` | `TIE_ATTEST_TSM` | none | `tdx` in a container: the configfs-tsm report entry mounted into it ([docs/ATTESTATION.md](../docs/ATTESTATION.md#running-it-on-google-cloud)) |
+| `-attest-tpm` | `TIE_ATTEST_TPM` | `/dev/tpmrm0` | TPM device (in a container: `--device /dev/tpmrm0 --group-add <tss gid>`) |
+| `-attest-pcr` | `TIE_ATTEST_PCR` | 15 | PCR for the measurements, 8..15 |
+| `-attest-event-log` | `TIE_ATTEST_EVENT_LOG` | `/sys/kernel/security/tpm0/binary_bios_measurements` | `google-vtpm`: the firmware's boot log (in a container: `-v /sys/kernel/security/tpm0:/sys/kernel/security/tpm0:ro --group-add 0`) |
+| `-model-name` | `TIE_MODEL_NAME` | `qwen3-0.6b`; a llama, qwen2, granite or phi3 GGUF file: its file name without `.gguf` | model id in the API (`/v1/models`, the `model` field); set it when serving another model, e.g. `TIE_MODEL_NAME=qwen3-4b` |
+| `-chat-form` | `TIE_CHAT_FORM` | the one whose text the file's chat template writes | the form of the prompt by name or number, for a GGUF file whose template writes something else although the model was made for one of TIE's forms, e.g. `"Llama 3.1"` ([docs/USAGE.md](../docs/USAGE.md#chat-templates)) |
+| `-threads` | `TIE_THREADS` | 0 | engine `-t` per worker, 0..64; 0 = automatic (one per usable CPU, at most 64, or one per core with more CPUs than 64 on fewer cores; with several workers one per CPU of each worker's share), see below (always passed to the engine as `-t`) |
+| `-workers` | `TIE_WORKERS` | 1 | engine processes, 1..64, each pinned to its own share of the CPUs, see [Workers](#workers) |
+| `-slots` | `TIE_SLOTS` | 4 | requests each engine runs side by side (`--slots`), 1..16, or `auto`: the GPU engine's own choice by model and card, 4 for the other engines; one where the engine has no slots, as with a Q4_K_M file on a CPU, see [Slots](#slots) |
+| `-ctx` | `TIE_CTX_LEN` | `auto` | the context in tokens, engine `-c`. `auto`, `0` or empty: as many as the memory allows for every slot at once, up to the model's own maximum ([how](#slots)); 8192 with `TIE_WORKERS` above 1 or a draft model. A number is lowered to the model's maximum and to what the memory holds of the KV cache ([USAGE.md](../docs/USAGE.md#context-length)). `GET /v1/models` reports the context the engine took (`context_length`, `max_model_len`) |
+| `-ple` | `TIE_PLE_PATH` | empty | the PLE table of a [Qwen4](../docs/QWEN4.md) or [DeepSeek V4.1](../docs/MODELS.md#deepseek-v41-gguf) model, its second GGUF file, passed to the engine as `--ple`. Such a model does not start without it, unless the table is one of the model's [several files](../docs/MODELS.md#models-in-several-files), and any other model does not start with it; it runs one request at a time (`TIE_SLOTS` is set to 1) and takes no draft model |
+| `-mtp` | `TIE_MTP_PATH` | empty | the file with the model's own [guessing layer](../docs/USAGE.md#the-models-own-guessing-layer), `mtp-*.gguf`, for a Gemma 4 model, or a Qwen3.5, 3.6, 3.8 or Nemotron 3.5 model whose file doesn't have it inside; passed to the engine as `--mtp`. It makes the model write faster and changes no answer. A file that isn't this model's stops the start. It is compared with its check file, measured and named in receipts as the model is |
+| `-draft-model` | `TIE_DRAFT_MODEL_PATH` | empty | draft model for [speculative decoding](#speculative-decoding) of greedy requests; off when empty |
+| `-draft-k` | `TIE_DRAFT_K` | 6 | tokens the draft proposes per pass at most, 1..15 |
+| `-draft-p-min` | `TIE_DRAFT_P_MIN` | 0.6 | the draft stops at a token it gives a probability below this, 0..1 (0: always `TIE_DRAFT_K`) |
+| `-draft-adapt` | `TIE_DRAFT_ADAPT` | off | per pass, the number of draft tokens (0..`TIE_DRAFT_K`) with the least measured time per written token, `1` to turn on; off: up to `TIE_DRAFT_K` every pass |
+| | `TIE_DRAFT` | on | the NVIDIA GPU container: tokens drafted with the model's own [guessing layer](../docs/QWEN4.md#drafting) where that pays, the same answers sooner. `0`: off |
 | | `TIE_KEEP_MB` | what's free | the NVIDIA GPU container in exact mode: how many MiB of converted weights it may keep on the card to read prompts faster ([docs](../docs/GPU-OPS.md#mixture-of-experts-ops-14-16)). Set it, or `0` for none, when several containers share a card |
-| `-queue` | `QUEUE_SIZE` | 32 | waiting requests; 8 in a container with less than 2 GiB of memory |
-| `-queue-timeout` | `QUEUE_TIMEOUT` | 5m | how long a request may wait in line |
-| `-request-timeout` | `REQUEST_TIMEOUT` | 30m | how long a request may work, from the moment that it has a slot; set without `QUEUE_TIMEOUT`, it counts the wait too |
-| `-write-timeout` | `WRITE_TIMEOUT` | 30s | how long a piece of an answer (up to 64 KiB) may wait for the client to read, and what a whole one may take beyond its time at 16 KiB a second |
-| `-shutdown-timeout` | `SHUTDOWN_TIMEOUT` | 25s | drain time on SIGTERM |
-| `-startup-timeout` | `ENGINE_STARTUP_TIMEOUT` | 2m and the model's bytes at 50 MB/s | time for an engine to load its model (with a Qwen4 model, the PLE table counts too; a draft model's engine has its own); one that takes longer is killed and started again. 22 GB: 9m20s. A value given here is used as it is |
-| `-cancel-timeout` | `ENGINE_CANCEL_TIMEOUT` | 10s | cancel acknowledgement |
-| `-max-body` | `MAX_BODY_BYTES` | 1048576 | request body limit (413) |
-| `-max-connections` | `MAX_CONNECTIONS` | 2048 | open connections; one more takes the place of the one that has waited longest without a request in work, or else of one whose client has taken nothing of its answer for 2 seconds |
-| `-max-pending` | `MAX_PENDING` | 0 | requests whose bodies are read and parsed at once, before the queue; more wait, then get 503 (0: workers × `SLOTS` + 4) |
-| `-answer-memory` | `ANSWER_MEMORY` | 0 | bytes that all answers together may keep until their clients have them, at least 1048576 (0: 256 MiB, or an eighth of the container's memory limit if that is less) |
-| `-max-messages` | `MAX_MESSAGES` | 256 | messages per request |
-| `-default-max-tokens` | `DEFAULT_MAX_TOKENS` | 4096 | the most tokens of an answer whose request names no `max_tokens`, 1..8192; the context's end cuts it too, and so does `REQUEST_TIMEOUT` |
-| `-default-temperature` | `DEFAULT_TEMPERATURE` | 0 | |
-| `-default-top-p` | `DEFAULT_TOP_P` | 0.95 | |
-| `-retry-after` | `RETRY_AFTER` | 1 | the least `Retry-After` on 503 and 429, in seconds; it is the wait that there would be, 60 at most |
-| `-trusted-proxies` | `TRUSTED_PROXIES` | empty | load balancers in front, as addresses or ranges with commas between them: their `X-Forwarded-For` says which client a request is from ([Clients take turns](#clients-take-turns)) |
-| `-prompt-cache` | `PROMPT_CACHE` | `token` | for whom the start of a prompt is kept: `token` (everybody with the same token and client certificate), `key` (only requests with a `prompt_cache_key`) or `off` ([The next message of a chat](#the-next-message-of-a-chat)) |
-| `-log-format` | `LOG_FORMAT` | `text` | `text` or `json` (stderr) |
-| `-tls-cert` | `TLS_CERT` | empty | certificate file (PEM, leaf first, then intermediates); with `-tls-key` the server serves HTTPS, see [TLS](#tls) |
-| `-tls-key` | `TLS_KEY` | empty | private key file (PEM) |
-| `-tls-client-ca` | `TLS_CLIENT_CA` | empty | CA file (PEM); clients must present a certificate signed by it |
-| `-tls-reload` | `TLS_RELOAD` | 30s | how often the certificate and key files are checked for a change |
-| `-kev-head` | `KEV_HEAD` | empty | head file of a Kev decision model (`MODEL.asmbin.kev`, written by the exporter's `--kev`); enables `POST /v1/systemone` |
-| `-api-key` | `API_KEY` | empty | bearer token, see [Bearer token](#bearer-token) |
-| `-api-key-file` | `API_KEY_FILE` | empty | file with the token; not together with `-api-key` / `API_KEY` |
-| `-no-api-key` | `NO_API_KEY` | off | run without a token on purpose (`1`). Without this, a token or a client CA the server does not start |
+| `-queue` | `TIE_QUEUE_SIZE` | 32 | waiting requests; 8 in a container with less than 2 GiB of memory |
+| `-queue-timeout` | `TIE_QUEUE_TIMEOUT` | 5m | how long a request may wait in line |
+| `-request-timeout` | `TIE_REQUEST_TIMEOUT` | 30m | how long a request may work, from the moment that it has a slot; set without `TIE_QUEUE_TIMEOUT`, it counts the wait too |
+| `-write-timeout` | `TIE_WRITE_TIMEOUT` | 30s | how long a piece of an answer (up to 64 KiB) may wait for the client to read, and what a whole one may take beyond its time at 16 KiB a second |
+| `-shutdown-timeout` | `TIE_SHUTDOWN_TIMEOUT` | 25s | drain time on SIGTERM |
+| `-startup-timeout` | `TIE_ENGINE_STARTUP_TIMEOUT` | 2m and the model's bytes at 50 MB/s | time for an engine to load its model (with a Qwen4 model, the PLE table counts too; a draft model's engine has its own); one that takes longer is killed and started again. 22 GB: 9m20s. A value given here is used as it is |
+| `-cancel-timeout` | `TIE_ENGINE_CANCEL_TIMEOUT` | 10s | cancel acknowledgement |
+| `-max-body` | `TIE_MAX_BODY_BYTES` | 0 | the largest request body in bytes (413 beyond); 0: 16 bytes for each token of the context, 1 MiB at least and 16 MiB at most ([Limits](#limits)) |
+| `-max-connections` | `TIE_MAX_CONNECTIONS` | 2048 | open connections; one more takes the place of the one that has waited longest without a request in work, or else of one whose client has taken nothing of its answer for 2 seconds. With HTTPS, 16 of them speak HTTP/2 at a time and the others HTTP/1.1; 512 may be in the middle of a handshake or of a request's head |
+| `-max-pending` | `TIE_MAX_PENDING` | 0 | requests whose bodies are read and parsed at once, before the queue; more wait, then get 503 (0: workers × `TIE_SLOTS` + 4) |
+| `-answer-memory` | `TIE_ANSWER_MEMORY` | 0 | bytes that all answers together may keep until their clients have them, at least 1048576 (0: 256 MiB, or an eighth of the container's memory limit if that is less) |
+| `-max-messages` | `TIE_MAX_MESSAGES` | 0 | messages per request at most; 0: as many as the body and the context have room for |
+| `-default-max-tokens` | `TIE_DEFAULT_MAX_TOKENS` | 4096 | the most tokens of an answer whose request names no `max_tokens`; the context's end cuts it too, and so does `TIE_REQUEST_TIMEOUT` |
+| `-default-temperature` | `TIE_DEFAULT_TEMPERATURE` | 0 | |
+| `-default-top-p` | `TIE_DEFAULT_TOP_P` | 0.95 | |
+| `-retry-after` | `TIE_RETRY_AFTER` | 1 | the least `Retry-After` on 503 and 429, in seconds; it is the wait that there would be, 60 at most |
+| `-trusted-proxies` | `TIE_TRUSTED_PROXIES` | empty | load balancers in front, as addresses or ranges with commas between them: their `X-Forwarded-For` says which client a request is from ([Clients take turns](#clients-take-turns)) |
+| `-prompt-cache` | `TIE_PROMPT_CACHE` | `client` | for whom the start of a prompt is kept: `client` (requests from one address, or with one client certificate, that name the same user), `token` (everybody with the same token, from any address: they can find out how each other's prompts and system prompts begin), `key` (as `client`, and only requests with a `prompt_cache_key`) or `off` ([The next message of a chat](#the-next-message-of-a-chat)) |
+| `-prompt-cache-shares` | `TIE_PROMPT_CACHE_SHARES` | `0` | how many clients have a share of these prompts, each the same: client certificates, or addresses on a server without a token; `1` to `15`. `0`: one where all have the same token, else five |
+| `-prompt-cache-memory` | `TIE_PROMPT_CACHE_MEMORY` | `auto` | MiB that the kept prompts of a CPU engine may take; `0`: only the last prompt is kept; `auto`: up to 15 prompts, and half of the memory that is free beside a full context stays free ([The next message of a chat](#the-next-message-of-a-chat)) |
+| `-steering` | `TIE_STEERING` | empty | `1`: steering is on, with the file or the folder of the next two lines; one without the other stops the start. `0`: nothing is steered, whatever they say ([STEERING.md](../docs/STEERING.md)) |
+| `-steer`, `-steer-alpha` | `TIE_STEER`, `TIE_STEER_ALPHA` | empty | a steering file for every request, and its strength in place of the file's own ([STEERING.md](../docs/STEERING.md)) |
+| `-steer-dir`, `-steer-default`, `-steer-max` | `TIE_STEER_DIR`, `TIE_STEER_DEFAULT`, `TIE_STEER_MAX` | empty | a folder of steering files that requests choose from, what one gets that doesn't choose, and the largest strength that one may ask for ([STEERING.md](../docs/STEERING.md#a-choice-for-each-request)) |
+| `-log-format` | `TIE_LOG_FORMAT` | `text` | `text` or `json` (stderr) |
+| `-tls-cert` | `TIE_TLS_CERT` | empty | certificate file (PEM, leaf first, then intermediates); with `-tls-key` the server serves HTTPS, see [TLS](#tls) |
+| `-tls-key` | `TIE_TLS_KEY` | empty | private key file (PEM) |
+| `-tls-client-ca` | `TIE_TLS_CLIENT_CA` | empty | CA file (PEM); clients must present a certificate signed by it |
+| `-tls-reload` | `TIE_TLS_RELOAD` | 30s | how often the certificate and key files are checked for a change |
+| `-kev-head` | `TIE_KEV_HEAD` | empty | head file of a Kev decision model (`MODEL.asmbin.kev`, written by the exporter's `--kev`); enables `POST /v1/systemone` |
+| `-api-key` | `TIE_API_KEY` | empty | bearer token, see [Bearer token](#bearer-token) |
+| `-api-key-file` | `TIE_API_KEY_FILE` | empty | file with the token; not together with `-api-key` / `TIE_API_KEY` |
+| `-no-api-key` | `TIE_NO_API_KEY` | off | run without a token on purpose (`1`). Without this, a token or a client CA the server does not start |
 | `-healthcheck` | | | probe `/readyz` on the listen port (over HTTPS when TLS is on), exit 0 or 1 |
-| | `MODEL_URL` | empty | download the model file to `MODEL_PATH` on first start, see [Model file downloaded at start](#model-file-downloaded-at-start) |
-| | `MODEL_SHA256` | empty | the sha256 the downloaded (or present) file must have; needed with `MODEL_URL` |
-| | `MODEL_SIZE` | empty | its size in bytes, checked too |
-| | `PLE_URL`, `PLE_SHA256`, `PLE_SIZE` | empty | the same three for the file at `PLE_PATH`, fetched after the model |
+| | `TIE_MODEL_URL` | empty | download the model file to `TIE_MODEL_PATH` on first start, see [Model file downloaded at start](#model-file-downloaded-at-start) |
+| | `TIE_MODEL_SHA256` | empty | the sha256 the downloaded (or present) file must have; needed with `TIE_MODEL_URL` |
+| | `TIE_MODEL_SIZE` | empty | its size in bytes, checked too; needed when the file's host doesn't say it |
+| `-splitting` | `TIE_SPLITTING` | empty | `0`: this server never runs a part of a model, and `TIE_SPLIT` stops the start. Empty or `1`: it does where `TIE_SPLIT` says so; `1` stops a server that was built without the module |
+| `-split` | `TIE_SPLIT` | empty | [one model on several machines](../docs/MODELS.md#one-model-on-several-machines), in a server that was built with that module (`tie build --splitting`, `make SPLITTING=1`; the published images are without it): this one's number and how many there are, such as `1/2`. Machine 1 answers the requests. `tie serve MODEL --split 1/2 --at ADDRESS` sets this and the next ones |
+| `-split-at` | `TIE_SPLIT_AT` | empty | machine 1's address, the same on every machine, with a port if it isn't 7070. The others connect to it, and it tells them each other's addresses |
+| `-split-listen` | `TIE_SPLIT_LISTEN` | `TIE_SPLIT_AT`'s port, on all interfaces | where this machine waits for the others |
+| `-split-secret-file` | `TIE_SPLIT_SECRET_FILE` | empty | a file with the secret, the same on every machine; needed with `TIE_SPLIT`. 32 to 4,096 random bytes (`head -c 32 /dev/urandom > FILE`), at least 64 hexadecimal digits, or a code of `tie serve`. A sentence is refused: it could be guessed |
+| | `TIE_PLE_URL`, `TIE_PLE_SHA256`, `TIE_PLE_SIZE` | empty | the same three for the file at `TIE_PLE_PATH`, fetched after the model |
+| | `TIE_MTP_URL`, `TIE_MTP_SHA256`, `TIE_MTP_SIZE` | empty | the same three for the file at `TIE_MTP_PATH`, fetched last |
 
 ### What an image's server leaves out
 
 The server in an image has no code for what that image can never do. The image's build sets
 that by itself, with Go build tags; there is nothing to choose. `make server` and a plain
-`go build` leave nothing out.
+`go build` leave none of this out.
 
 | tag | in | what isn't in it | what a setting for it does |
 |---|---|---|---|
-| `nofetch` | every image that carries its model | the download of a model file (`fetch.go`) | `MODEL_URL` or `PLE_URL` stops the server with a line that says so. These images have no certificates to check a download with |
-| `gpu` | the GPU containers | Kev models and draft models, which only the CPU engines run (`systemone.go`, `spec.go`) | `KEV_HEAD` or `DRAFT_MODEL_PATH` stops the server with a line that says so. `/v1/systemone` answers 404, as on every server without a Kev model |
-| `nocvm` | every ARM64 image | evidence of x86-64 machines: SEV-SNP, TDX, Azure's and Google's virtual TPM | any `ATTEST_PLATFORM` but `auto` and `nitrotpm` stops the server with a line that says so |
+| `nofetch` | every image that carries its model | the download of a model file (`fetch.go`) | `TIE_MODEL_URL`, `TIE_PLE_URL` or `TIE_MTP_URL` stops the server with a line that says so. These images have no certificates to check a download with |
+| `gpu` | the GPU containers | Kev models and draft models, which only the CPU engines run (`systemone.go`, `spec.go`) | `TIE_KEV_HEAD` or `TIE_DRAFT_MODEL_PATH` stops the server with a line that says so. `/v1/systemone` answers 404, as on every server without a Kev model |
+| `nocvm` | every ARM64 image | evidence of x86-64 machines: SEV-SNP, TDX, Azure's and Google's virtual TPM | any `TIE_ATTEST_PLATFORM` but `auto` and `nitrotpm` stops the server with a line that says so |
+
+One module is the other way round: the server runs a part of a model, over a connection to
+other machines (`split.go`, `internal/splitnet`), only when it was built with the tag
+`splitting`, by `make SPLITTING=1` or `tie build --splitting`. Without the tag, and in every
+GPU container, `TIE_SPLIT` stops it with a line that says so. With it, nothing is opened or
+started until `TIE_SPLIT` is set, and `TIE_SPLITTING=0` refuses even that.
 
 `go version -m /server` shows the tags. `testdata/linked/` lists the packages of each kind of
 server, and `TestLinked` fails when one comes in that isn't listed. After a look at it,
@@ -1047,20 +1157,23 @@ and `scripts/gpu/check_container.py` (GPU) hold a finished image to its list of 
 ### Model file downloaded at start
 
 An image too large to carry its model (the `server-fetch` target of the
-Dockerfile, or a GPU container of `scripts/gpu/container.sh`; a `fetch` row of `scripts/dist/models.tsv`) has `MODEL_URL`,
-`MODEL_SHA256` and `MODEL_SIZE` set. Before the engine starts, the server
-makes `MODEL_PATH` hold exactly that file (`fetch.go`):
+Dockerfile, or a GPU container of `scripts/gpu/container.sh`; a `fetch` row of `scripts/dist/models.tsv`) has `TIE_MODEL_URL`,
+`TIE_MODEL_SHA256` and `TIE_MODEL_SIZE` set. Before the engine starts, the server
+makes `TIE_MODEL_PATH` hold exactly that file (`fetch.go`):
 
-- A file already at `MODEL_PATH` must have that sha256, or the server exits
+- A file already at `TIE_MODEL_PATH` must have that sha256, or the server exits
   with an error and leaves the file alone. After one check it writes
-  `MODEL_PATH.sha256` (hash, size, modification time) and skips the check
+  `TIE_MODEL_PATH.sha256` (hash, size, modification time) and skips the check
   while they match. So whoever can write to the volume can put another model
   there: give it to TIE's servers alone ([SECURITY.md](../docs/SECURITY.md#what-is-not-defended)).
 - Before a download, the disk must have room for all that is still missing, a PLE
   table included.  If not, the server says how much is needed and how much is free,
   and exits.
+- A model in [several files](../docs/MODELS.md#models-in-several-files) has one URL, sha256 and size
+  for each, in their order, with blanks between them. `TIE_MODEL_PATH` is the first one's name,
+  `NAME-00001-of-00009.gguf`, and the others go beside it.
 - Then it downloads over HTTPS (`https://` only, where the address leads on to
-  too; `HTTPS_PROXY` is honoured) into `MODEL_PATH.part`, continues a cut transfer with a Range
+  too; `HTTPS_PROXY` is honoured) into `TIE_MODEL_PATH.part`, continues a cut transfer with a Range
   request (up to 8 tries in a row, and again on the next start), checks the
   size and sha256 of what is on the disk and only then renames the file. A file that does not
   check out is deleted; one that was continued from an earlier start's part is
@@ -1071,7 +1184,7 @@ makes `MODEL_PATH` hold exactly that file (`fetch.go`):
   says when one has none.  Then let one server at a time download.
 - A link or anything else that isn't a file in the part's place stops the start;
   nothing is written through links.
-- Once the file is the pinned one, its check file `MODEL_PATH.crc` is
+- Once the file is the pinned one, its check file `TIE_MODEL_PATH.crc` is
   written beside it, from the same read as the sha256, so every later start runs the [model check](#model-check-at-start)
   instead of trusting the marker alone.
 - Until the server starts, the listen address answers `/healthz` with 200 and every other
@@ -1080,8 +1193,11 @@ makes `MODEL_PATH` hold exactly that file (`fetch.go`):
   loaded the model. SIGTERM stops the download and keeps the part.
 
 - A Qwen4 model's PLE table is fetched the same way, after the model, with
-  `PLE_URL`, `PLE_SHA256` and `PLE_SIZE` into `PLE_PATH`.
-- When `MODEL_SIZE` is more than the machine's or container's memory, the
+  `TIE_PLE_URL`, `TIE_PLE_SHA256` and `TIE_PLE_SIZE` into `TIE_PLE_PATH`; and the file with a model's
+  guessing layer with `TIE_MTP_URL`, `TIE_MTP_SHA256` and `TIE_MTP_SIZE` into `TIE_MTP_PATH`.
+  When the layer can't be downloaded, or there is no room for it, the server starts without
+  it and the log says so; the next start tries again.
+- When `TIE_MODEL_SIZE` is more than the machine's or container's memory, the
   log says so before the download starts. The PLE table is not counted: it
   stays a mapping of its file.
 
@@ -1095,7 +1211,7 @@ A damaged model file (a copy cut short, a block of zeros, a flipped bit) can
 pass the engine's format checks and then answer with confident garbage. The
 image's build pins the model by sha256, but nothing checks it again when the
 container starts. Before the engine starts, the server compares the model
-file with its check file, `MODEL_PATH.crc`: one CRC32C (Castagnoli,
+file with its check file, `TIE_MODEL_PATH.crc`: one CRC32C (Castagnoli,
 `hash/crc32`) for every 64 KiB of the file, in the format of
 [internal/modelcrc](internal/modelcrc/modelcrc.go), the same one the
 bare-metal images read as `MODEL.CRC` ([BAREMETAL.md](../docs/BAREMETAL.md#the-model-check)).
@@ -1111,9 +1227,9 @@ compares).
   model is not verified`.
 - `TIE_VERIFY=0` (`-verify=0`): no check.
 - `/metrics` carries the result as `asmllm_model_check{state="verified"}`
-  (or `unverified`, `off`). A Qwen4 model's PLE table (`PLE_PATH`) is part of
+  (or `unverified`, `off`). A Qwen4 model's PLE table (`TIE_PLE_PATH`) is part of
   the model: it is checked with it, and `verified` means both files. A draft
-  model (`DRAFT_MODEL_PATH`) is checked the same way.
+  model (`TIE_DRAFT_MODEL_PATH`) is checked the same way.
 
 The blocks are checked by up to 8 goroutines at once. On an Apple M5 Max
 (Linux container, 4 CPUs) Qwen3-1.7B Q8_0 (1.84 GB) in the page cache takes
@@ -1126,27 +1242,27 @@ and the model's sha256 pin are what stand against that
 
 ## TLS
 
-Without `TLS_CERT` and `TLS_KEY` the server speaks plain HTTP. With both it
+Without `TIE_TLS_CERT` and `TIE_TLS_KEY` the server speaks plain HTTP. With both it
 speaks HTTPS on the listen address, and a plain HTTP request gets 400;
 with only one of them it does not start. Only Go's `crypto/tls` is used.
 
 ```bash
-export API_KEY=$(openssl rand -hex 32)
+export TIE_API_KEY=$(openssl rand -hex 32)
 build/server/server -engine build/a64/asm-llm -model models/qwen3-0.6b-q8_0.asmbin \
     -listen :8443 -tls-cert /etc/asm-llm/tls.crt -tls-key /etc/asm-llm/tls.key
-curl --cacert ca.pem -H "Authorization: Bearer $API_KEY" https://HOST:8443/v1/models
+curl --cacert ca.pem -H "Authorization: Bearer $TIE_API_KEY" https://HOST:8443/v1/models
 ```
 
 - Protocol: TLS 1.2 or later (1.3 when the client has it), Go's default
   cipher suites, HTTP/1.1 and HTTP/2. Streaming works over both.
-- Reload: every `TLS_RELOAD` the server reads both files; when their
+- Reload: every `TIE_TLS_RELOAD` the server reads both files; when their
   contents changed and they form a valid pair, new connections get the new
   certificate. No restart and no signal is needed, and open connections are
   not cut. If the new files do not load (unreadable, not a certificate, key
   of another certificate) the server keeps the certificate it has and logs
   one line, `tls certificate reload failed; keeping the current one`, per
   change. So a renewal may replace the two files one after the other.
-- Client certificates: with `TLS_CLIENT_CA` every request needs a client
+- Client certificates: with `TIE_TLS_CLIENT_CA` every request needs a client
   certificate signed by a CA in that file, except `GET /healthz` and
   `GET /readyz`, which stay open so that load balancer and container health
   checks work without one. Without a certificate the answer is 401
@@ -1161,7 +1277,7 @@ curl --cacert ca.pem -H "Authorization: Bearer $API_KEY" https://HOST:8443/v1/mo
 
 ### Thread count
 
-With `THREADS=0` the server passes `-t min(64, U)`, U = min(CPUs in its
+With `TIE_THREADS=0` the server passes `-t min(64, U)`, U = min(CPUs in its
 affinity mask (`runtime.NumCPU`), cgroup CPU quota): the rule both engines
 apply themselves without `-t`. The quota is read
 from the process's own cgroup as listed in `/proc/self/cgroup`, and from its
@@ -1174,20 +1290,25 @@ Measured on 16-vCPU hosts, `--cpus=4` and
 `--cpus=8`: N threads beat N - 1 by 10 to 35% (the engine alone) and 1 to
 24% (with another process busy in the same container).
 
+One machine of several that share a model (`TIE_SPLIT`) runs one thread fewer than
+it has CPUs, from 4 CPUs on and up to 64 threads: its server passes on every
+exchange between the engines.
+
 Why it matters: both engines' thread pools spin before sleeping, and threads
 beyond the usable CPUs compete with each other. Measured on Graviton with
 the engine confined to 8 cores (decode tok/s, Graviton2 / 3 / 4 / 5): 16
 threads 123.2 / 129.2 / 153.0 / 178.7, 32 threads 74.7 / 77.6 / 101.2 /
 117.1.
 
-Logs: one line per request on stderr (method, path, status, duration, token
-counts, stop reason, queue wait); prompt and output text are never logged.
+Logs: one line per request on stderr (method, path, status, duration, and for the routes that have the
+engine work the prompt's tokens and the queue wait, for a chat also the tokens written and the stop reason; `error` with the code of
+an answer that is an error, on every route); prompt and output text are never logged.
 Engine stderr lines are logged as warnings.
 
 ## Bearer token
 
-The server starts only with a token, with `TLS_CLIENT_CA`, or with
-`NO_API_KEY=1`. With `API_KEY` (or `-api-key`) set, every request needs
+The server starts only with a token, with `TIE_TLS_CLIENT_CA`, or with
+`TIE_NO_API_KEY=1`. With `TIE_API_KEY` (or `-api-key`) set, every request needs
 `Authorization: Bearer <token>`, except `GET /healthz` and `GET /readyz`;
 `/metrics` and unknown paths need it too. Otherwise the answer is 401 with
 `WWW-Authenticate: Bearer` and the error code `invalid_api_key`, as in the
@@ -1195,18 +1316,18 @@ bare-metal image (whose `token=` covers `/v1/` only, the image having
 nothing else to protect).
 
 ```bash
-API_KEY_FILE=/run/secrets/asm-llm-key build/server/server -engine build/a64/asm-llm -model models/qwen3-0.6b-q8_0.asmbin
+TIE_API_KEY_FILE=/run/secrets/asm-llm-key build/server/server -engine build/a64/asm-llm -model models/qwen3-0.6b-q8_0.asmbin
 curl -H "Authorization: Bearer $(cat /run/secrets/asm-llm-key)" localhost:8080/v1/models
 ```
 
-- `API_KEY_FILE` (or `-api-key-file`) names a file whose first line is the
+- `TIE_API_KEY_FILE` (or `-api-key-file`) names a file whose first line is the
   token. Giving a token and a file is an error at start, as is an empty or
   unreadable file or a token with blanks. The file is read once, at start.
-- `NO_API_KEY=1` (or `-no-api-key`) runs without a token on purpose: everyone
+- `TIE_NO_API_KEY=1` (or `-no-api-key`) runs without a token on purpose: everyone
   who reaches the port can use the server. For a try on your own machine,
   listen on `127.0.0.1` with it. With a token beside it the server does not
   start.
-- `API_KEY` or `API_KEY_FILE` given but empty is an error at start: a secret
+- `TIE_API_KEY` or `TIE_API_KEY_FILE` given but empty is an error at start: a secret
   that did not arrive must not open the server.
 - A flag is visible in the process list; prefer the variable or the file.
 - The token is compared in constant time and is never logged.
@@ -1217,14 +1338,20 @@ curl -H "Authorization: Bearer $(cat /run/secrets/asm-llm-key)" localhost:8080/v
 
 ## Limits
 
-- Prompt length: the context (`CTX_LEN` tokens; the engine's prompt buffer
-  holds the larger of that and 8,192), and one engine frame of 1 MiB for the
-  whole prompt (`MAX_BODY_BYTES`, 1 MiB by default, bounds the request body).
-  Over-long prompts get 400 `context_length_exceeded`.
-- Generated tokens: at most 8192 per request, and generation stops when the
-  context is full.
-- Up to `SLOTS` requests at a time per engine where it has slots, otherwise
-  one, as with every Q4_K_M file on a CPU ([Slots](#slots)); `WORKERS` runs several engines in one container
+- Prompt length: the context (`TIE_CTX_LEN` tokens; the engine's prompt buffer
+  holds the larger of that and 8,192).  Over-long prompts get 400
+  `context_length_exceeded`.
+- A request's bytes: 16 bytes for each token of the context, 1 MiB at least and 16 MiB at most; a
+  token is four or five bytes of text on average.  `TIE_MAX_BODY_BYTES` sets another
+  number: with more than 1 MiB the engine is started with room for it
+  (`--max-request`, 16 MiB at most).  A larger body gets 413.
+- Messages: as many as fit, unless `TIE_MAX_MESSAGES` says otherwise.
+- JSON values in functions, their calls and results, and as many in the
+  messages' contents: the context's tokens, 32,768 at least.  A `json_schema` or a
+  function's `parameters`: 131,072 bytes.
+- Generated tokens: as many as the context has room for behind the prompt.
+- Up to `TIE_SLOTS` requests at a time per engine where it has slots, otherwise
+  one, as with every Q4_K_M file on a CPU ([Slots](#slots)); `TIE_WORKERS` runs several engines in one container
   ([Workers](#workers)), or run more containers.
 - `/v1/systemone`: see its own [limits](#limits-of-v1systemone).
 
@@ -1240,8 +1367,9 @@ curl -H "Authorization: Bearer $(cat /run/secrets/asm-llm-key)" localhost:8080/v
 start: `verified`, `unverified` or `off`),
 `asmllm_decisions_total` (questions answered by `/v1/decide` and
 `/v1/systemone`), histogram `asmllm_decide_seconds` (engine time per such
-request). Their forward passes count as prompt tokens. Code 499 counts
-requests whose client went away.
+request). Their forward passes count as prompt tokens. `asmllm_requests_total` counts the requests of the routes that have the
+engine work, and every answer that is an error, a wrong token or method and an unknown path too. Code 499 counts
+requests whose client went away. An error in a stream that has begun counts with its own status, though the client saw 200.
 
 Slots: `asmllm_slots_busy` (requests running in the engines now; with one
 slot per engine the requests running), `asmllm_slot_joins_total`

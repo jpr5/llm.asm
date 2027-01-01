@@ -97,14 +97,16 @@ GCP G2; `nvidia-gb20x`: RTX PRO 4500 and 6000 Blackwell, AWS g7 and g7e, GCP G4,
 `null` for testing without a GPU).
 `tie build MODEL.gguf ... --gpu FAMILY[,FAMILY]` (or `--row ROW
 --form gpu --gpu FAMILY`) makes the product image: `scripts/gpu/image.sh`
-puts that EFI, `LLM.CFG` (no token: `TIE_TOKEN` comes from the instance's
+puts that EFI, `LLM.CFG` (no token: `TIE_API_KEY` comes from the instance's
 user data), the model with its `MODEL.CRC`, the licences with `BUILD.JSON`
 (its `gpu` object: family, EFI sha256, firmware pin) and NVIDIA's firmware
 on one GPT disk. It takes the GGUFs of the families with a graph program
 ("What the images serve", below); the manifest's `gpu` object names the
 program. They run on TIE's op runtime; a Qwen3.5 file its program does not
 serve (projections of types the sm86 pack has no layout for) runs on
-upstream's Qwen3.5 engine, which the image carries too. Nothing GPU is built without `--gpu`. `bm.sh image FAMILY
+upstream's Qwen3.5 engine, which only an image for such a file carries. An image has
+the code that its own model can reach, and no other model's
+([docs/GPU-OPS.md](../docs/GPU-OPS.md#an-image-for-one-model)). Nothing GPU is built without `--gpu`. `bm.sh image FAMILY
 GGUF OUT [LLM.CFG]` puts it on a GPT disk with `LLM.CFG`, the model as
 `MODEL.GGUF` and, for NVIDIA families, the firmware and licence
 (`firmware.sh install`). On a USB stick: `buildusb-writeusb.sh MODEL.gguf
@@ -114,7 +116,7 @@ family's stick (`gpu.yml`, `usb`). The layers, each behind one interface:
 
 | layer | what | interface |
 |---|---|---|
-| HTTPS | in the images for A10G, L4 and L40S: [shared/tls](../shared/tls/README.md).  `image.sh` and `tie build --row` build it in unless `NOOS_HTTPS=0`; `bm.sh` alone does with `NOOS_HTTPS=1` |
+| HTTPS | in the images for A10G, L4 and L40S: [shared/tls](../shared/tls/README.md).  `image.sh` and `tie build --row` build it in unless `NOOS_HTTPS=0` (for `tie`: `TIE_NOOS_HTTPS=0`); `bm.sh` alone does with `NOOS_HTTPS=1` |
 | platform | TIE's `x86/baremetal/platform`, as in `make baremetal-x86`, and what [attests on AWS](../docs/ATTESTATION.md#on-awss-gpu-instances) (`nitro.asm`, `make baremetal-gpu-objs`): UEFI entry, memory, page tables, PCI (ECAM or ports, and `pci_assign.asm`: memory BARs the firmware left unassigned, placed in the parent bridge's windows, as on EC2 g6 / g6e), console, clock, cores | `plat_*`, `pci_*`, `kputs`, ... (docs/BAREMETAL.md) |
 | NIC | TIE's x86 drivers (ENA, netvsc, virtio-net, and gVNIC, ported from ARM: all four queue formats; run on Google Cloud's G2) | `nic.asm` records |
 | HTTP API | TIE's `http.asm` / `api.asm`: auth, limits, hardening | the engine interface |
@@ -138,7 +140,7 @@ is upstream's but for a separate cloud patch: every PCI configuration access
 through one accessor pair (`pci_cfg.inc`, ECAM or type-1 ports: EC2 x86 has
 no MCFG), and `kernels/sm86/tools/barscan.py`.
 
-The adapter passes the whole prompt in one prefill call (`engine=chunk=N`
+The adapter passes the whole prompt in one prefill call (`engine_args=chunk=N`
 caps a call at N tokens). Long prompts were nondeterministic on the A10G and the L4 (Qwen3.5-4B
 Q4_K_M): a register race in upstream's sm86 `k_rmsnorm_256` generic loop,
 fixed by an edit inside `00-engine` (a general engine fix
@@ -151,7 +153,8 @@ it is the whole prompt.
 NVIDIA Blackwell (`nvidia-gb20x`): Q4_K_M files of Qwen3, Qwen3.5 and
 Qwen3.5-35B-A3B; exact mode for the first two, and for the third on an RTX PRO 4500 alone: elsewhere `TIE_EXACT=1`
 stops the image with the reason.  On an RTX PRO 4500 also Gemma 4 26B-A4B's UD-Q4_K_M file
-from Unsloth, in both modes. Releases have it from v0.9.1 on. Upstream's
+from Unsloth, in both modes. Releases have it from v0.9.1 on. `tie build` makes images for that card from the files of
+gpt-oss-20b, Qwen4-35B-A3B, Nemotron 3.5 Lightning, Nemotron 3 Nano 4B and Gemma 4 12B, too: the container has run them there. Upstream's
 Blackwell driver (`00-engine/baremetal/drivers/nvidia_gb20x`) is a UEFI program
 that needs the firmware's services, and TIE's platform has left them when the
 GPU starts. So `gpu/bm/gb20x/family.asm` plays that firmware for it: the few
@@ -178,10 +181,10 @@ a USB stick, long use.  The kernels under NVIDIA's driver:
 docs/GPU-OPS.md, "The SM120 build (Blackwell)".
 
 Exact mode ([docs/EXACT.md](../docs/EXACT.md)): the image starts in fast
-mode. `TIE_EXACT=1` in the instance's user data, or `engine=--exact` in
+mode. `TIE_EXACT=1` in the instance's user data, or `engine_args=--exact` in
 `LLM.CFG`, starts it in exact mode: the CPU engines' bytes, with a 32-bit KV
-cache (so a shorter context where memory is what limits it; `ctx=N` in
-`LLM.CFG` asks for another one, as `CTX_LEN` does in the container). The user data
+cache (so a shorter context where memory is what limits it; `ctx_len=N` in
+`LLM.CFG` asks for another one, as `TIE_CTX_LEN` does in the container). The user data
 wins over `LLM.CFG`; another value there asks for fast mode. A model with an
 op the pack has no exact row for does not start in exact mode, and the
 console says why: an exact request never gets fast bytes. The op runtime
@@ -221,7 +224,7 @@ small ones on the L40S).  The no-OS images of Qwen3-4B and Qwen3.5-4B, booted
 once on each card, gave the reference answers, 5 of 5 each, and a receipt that
 replays on the image.
 
-Requests run one at a time; the platform's API queues the rest (`queue=`).
+Requests run one at a time; the platform's API queues the rest (`queue_size=`).
 `/v1/rerank` runs on every model with Qwen3's vocabulary (it is made for
 Qwen3-Reranker), `/v1/embeddings` on Qwen3-Embedding alone, which answers
 nothing else: the GPU's programs end in logits or in a vector, not both.
@@ -252,7 +255,7 @@ ARM64 and x86-64 CPUs gave.
 | Qwen4-35B-A3B (Unsloth's UD-IQ4_XS and its table), in the container | the same answers, 5 of 5, also on an L4, an L40S and an RTX PRO 4500 | sensible answers, 4 of 8 different; the same choice in 40 of 40 `/v1/decide` questions ([more](../docs/QWEN4.md#on-an-nvidia-gpu)) |
 | Gemma 4 26B-A4B (Unsloth's UD-Q4_K_M) | the same answers, 5 of 5, also on an L4, an L40S and an RTX PRO 4500 | sensible answers, 1 of 5 different |
 | Gemma 4 31B (Unsloth's Q4_K_M), on an L40S | the same answers, 5 of 5 | the same answers here, 5 of 5 |
-| gpt-oss-20b (ggml-org's MXFP4 file), in the container | the same answers, 5 of 5, also on an L4, an L40S and, the engine by itself, on an RTX PRO 4500 | sensible answers |
+| gpt-oss-20b (ggml-org's MXFP4 file), in the container | the same answers, 5 of 5, also on an L4, an L40S and an RTX PRO 4500 | sensible answers |
 | Muse Glimmer 1.5 30B (Meta's Q4_K file), in the container | the same answers, 5 of 5, also on an L4 and an L40S | sensible answers, 3 of 3, also on an L4 and an L40S ([more](../docs/GPU-OPS.md#muse-glimmer)) |
 | Nemotron 3 Nano 4B (NVIDIA's Q4_K_M), also on an L4 and an L40S | the same answers, 5 of 5 | sensible answers |
 | Nemotron 3.5 Lightning 30B-A3B (ggml-org's Q4_0), also on an L4, an L40S and, exact mode, on an RTX PRO 4500 | the same answers, 5 of 5 | sensible answers |
@@ -304,19 +307,22 @@ on the A10G and the L40S too, and Muse Glimmer in fast mode on the L4, without t
   SmolLM2 files, 64, with up to eight query heads a key and value head.  Other
   widths do not start, and `tie build --gpu` refuses them.
 - Qwen3.5 files have 1, 2, 4 or 8 query heads a key and value head.
-- Qwen3.8-27B runs in fast mode on the A10G, L4 and L40S, and in exact mode on the
+- Qwen3.8-27B runs in fast mode on the A10G, L4, L40S and RTX PRO 4500, and in exact mode on the
   L40S: LM Studio's Q4_K_M file, 16.8 GB ([results](../docs/GPU-OPS.md#qwen38-27b)).
   Exact mode makes its own rows of the weights beside the file's, 35 GB together,
-  more than the A10G and L4 have.  Files of the same shape start on the same cards;
+  more than the other three have.  Files of the same shape start on the same cards;
   Unsloth's Q4_K_M file of Qwen3.5-27B and LM Studio's of Qwen3.6-27B ran on the L4.
-  Files whose `ssm_alpha` is F32,
-  and other files with an MTP block, such as Ornith 1.5's, have not run, so the
-  engine does not start.  For a test on a card, `TIE_FAST=t` starts it in fast mode.
+  Other files with an MTP block, such as Ornith 1.5's and Unsloth's MTP files of
+  Qwen3.6-35B-A3B, start in fast mode on the L40S and the RTX PRO 4500, the mixtures on the A10G too, and in exact mode on the RTX PRO 4500,
+  which gave the CPU's recorded answers.  Files whose `ssm_alpha` is F32
+  have not run, so the engine does not start.  For a test on a card, `TIE_FAST=t` starts it in fast mode.
   With that switch, fast mode reads Unsloth's UD-Q4_K_M and UD-Q4_K_XL files of
   Qwen3.8-27B, whose matrices are of many types; exact mode refuses them.
 - Of Gemma 4, the engine starts with the 12B, 26B-A4B and the 31B.  Unsloth's UD-Q4_K_M file of
   26B-A4B fits a 24 GB card with a context of 32,768 tokens.  Its files with Q5_K, Q6_K or
   Q8_0 experts are refused.  Use an L40S for the 31B.
+  On an RTX PRO 4500 the 12B runs in both modes, and the 31B in fast mode: exact mode needs more than its 32 GB.
+  There fast mode takes files whose `ffn_gate` and `ffn_up` are in Q4_K and `ffn_down` in Q4_K or Q6_K, as Q4_K_M has them; it refuses the others.
   Of the 12B and the 31B, Q4_K_M files have run ([more](../docs/GPU-OPS.md#gemma-4-12b-31b-26b-a4b)).
 - gpt-oss-20b runs on the A10G, the L4 and the L40S, from ggml-org's MXFP4 file, in both
   modes.  Any other GPU refuses it.  `tie build` also makes a no-OS image of it ([more](../docs/GPU-OPS.md#gpt-oss-on-sm86)).
@@ -338,7 +344,7 @@ on the A10G and the L40S too, and Muse Glimmer in fast mode on the L4, without t
 - The model's rows must be a multiple of 128 values: SmolLM2-135M (576) and
   360M (960) are refused.  Nemotron 3 Nano 4B (3,136) has kernels of its own.
 - Nemotron 3 Nano 4B and Nemotron 3.5 Lightning (ggml-org's Q4_0 file) run in exact mode on
-  the A10G, the L4 and the L40S alone, Lightning on an RTX PRO 4500 too.  Nemotron 3 Nano 30B-A3B, other files of 3.5 Lightning and
+  the A10G, the L4, the L40S and an RTX PRO 4500 alone.  Nemotron 3 Nano 30B-A3B, other files of 3.5 Lightning and
   Granite 4.0-H are switched off until a card has run them.  `tie build --gpu` takes
   no file of yours of these ([more](../docs/GPU-OPS.md#mamba-2-on-sm86-nemotron-3-nemotron-35-granite-40-h)).
 - Qwen2.5-0.5B runs from its Q8_0 file.  Its 4-bit files have Q5_0 tensors,
@@ -392,7 +398,7 @@ refusal: the engine says how much was missing, and the server tries again.
 
 Exact mode: the dense families, the embedding model, the reranker, and on the
 A10G, the L4 and the L40S the mixtures of experts (`qwen3moe`, `qwen35moe`, `qwen4exp`,
-Gemma 4 26B-A4B, gpt-oss, Nemotron 3.5 Lightning), Muse Glimmer and Nemotron 3 Nano 4B; on an RTX PRO 4500 Gemma 4 26B-A4B, gpt-oss, Nemotron 3.5 Lightning, and the 35B-A3Bs of Qwen3.5, 3.6 and Qwen4.  Asked for exact mode where it has none, the engine does not
+Gemma 4 26B-A4B, gpt-oss, Nemotron 3.5 Lightning), Muse Glimmer and Nemotron 3 Nano 4B; on an RTX PRO 4500 Gemma 4 26B-A4B and 12B, gpt-oss, both Nemotrons, and the 35B-A3Bs of Qwen3.5, 3.6 and Qwen4.  Asked for exact mode where it has none, the engine does not
 start and the console says so.
 
 The model engines prefill it in chunks of up to 512 tokens themselves.
@@ -488,21 +494,23 @@ build the image from this repository (below).  Releases from v0.8.7 on also have
 [docs/DISTRIBUTION.md](../docs/DISTRIBUTION.md#gpu-containers).
 
 An NVIDIA card, on a Linux host with NVIDIA's kernel driver and NVIDIA's container
-toolkit, one GPU:
+toolkit, one GPU.  Keep the driver up to date: it's the wall between the container and
+the host.  580.196.11, 595.112.13 and 620.73.04 have the repairs of NVIDIA's bulletin of
+December 7, 2026, and the container's log says so when the host's is older.
 
 ```sh
 V=$(basename "$(curl -sLo /dev/null -w '%{url_effective}' https://github.com/jpr5/llm.asm/releases/latest)")   # newest release
-export API_KEY=$(openssl rand -hex 32)                         # the bearer token; Docker passes nothing if it isn't set
-docker run -d --name tie --gpus all -p 127.0.0.1:8080:8080 -e API_KEY ghcr.io/jpr5/tie:gpu-qwen3-4b-q4_k_m-$V
+export TIE_API_KEY=$(openssl rand -hex 32)                         # the bearer token; Docker passes nothing if it isn't set
+docker run -d --name tie --gpus all -p 127.0.0.1:8080:8080 -e TIE_API_KEY ghcr.io/jpr5/tie:gpu-qwen3-4b-q4_k_m-$V
 ```
 
 The same command runs on each NVIDIA card of the table, but for the seven larger models,
-which need a volume (below).  `API_KEY` is the bearer
+which need a volume (below).  `TIE_API_KEY` is the bearer
 token, which every request needs.  It answers on this machine only (`127.0.0.1`).  For others to reach
 it, give it a certificate ([server/README.md](../server/README.md#tls)) and use `-p 8443:8080`: over
 plain HTTP the token can be read on the way.  For another model, build the image:
 
-`WEIGHTS=MODEL.gguf MODEL_NAME=NAME sh scripts/gpu/container.sh nvidia-linux
+`WEIGHTS=MODEL.gguf TIE_MODEL_NAME=NAME sh scripts/gpu/container.sh nvidia-linux
 IMAGE` makes it, on x86-64 Linux with nasm, binutils, make, python3 and Docker;
 `tie build ... --form container --gpu nvidia-linux` adds the licences and
 the build manifest. One image serves an A10G, an L4, an L40S and, for some
@@ -521,7 +529,7 @@ Docker refuses `--gpus`; the nodes by name do the same:
 
 ```sh
 docker run -d --name tie --device /dev/nvidiactl --device /dev/nvidia-uvm \
-  --device /dev/nvidia0 -p 127.0.0.1:8080:8080 -e API_KEY IMAGE
+  --device /dev/nvidia0 -p 127.0.0.1:8080:8080 -e TIE_API_KEY IMAGE
 ```
 
 The image runs as user 65532 and needs no capability and no writable
@@ -532,8 +540,9 @@ It takes the first GPU, by PCI address, that the container may open, one
 per container, and sizes the context by the memory the driver reports free.
 Four requests at a time, each with a context of its own, where that has been tested with the model on the card
 ([which](../docs/GPU-OPS.md#several-requests-in-one-pass-tieops-slots)); else one.  The log says at the start how many, and why.  On an A10G, an L4
-and an L40S `-e SLOTS=8` asks for more and `-e SLOTS=1` leaves the whole context to one; the engines for Blackwell and
-Volta cards take one at a time whatever `SLOTS` says.  Up to 32 more requests [wait in line](../server/README.md#concurrency-timeouts-cancellation). On Kubernetes:
+and an L40S `-e TIE_SLOTS=8` asks for more and `-e TIE_SLOTS=1` leaves the whole context to one.  A number that you set wins: each request
+then has a shorter context if it has to be, down to 4,096 tokens; without one each has 8,192 at least.  On a Blackwell
+card it's one unless you set a number; a Volta card takes one at a time whatever `TIE_SLOTS` says.  Up to 32 more requests [wait in line](../server/README.md#concurrency-timeouts-cancellation). On Kubernetes:
 [docs/kubernetes.md](../docs/kubernetes.md), "NVIDIA GPUs".
 
 Run on December 22, 2026 on an A10G (AWS g5.xlarge), NVIDIA's driver
@@ -550,7 +559,7 @@ with more than one GPU, another driver version (`nvrm.o` has the
 structures of the 580, 595 and 610 series; with 620.70.10 Qwen3-4B gave the
 CPU server's answers too, 8 of 8), MIG.  An A100 or T4
 is not supported: the engine says so and does not start.  An H100 or H200 is
-refused too: no card has run TIE's kernels for it yet, so the container has none.
+refused too: TIE's kernels for it are still under test, so the container has none.
 You can build one that has them, for a test ([docs](../docs/GPU-OPS.md#the-sm90-build-hopper)).
 
 ### Images that download their model
@@ -569,7 +578,7 @@ engine and the server, a few MB, and downloads the model at the first start:
 | `gpu-gemma-4-31b-it-q4_k_m-vVERSION`, from v0.8.9 on | Unsloth's Q4_K_M | 18.3 GB | L40S, the only card that runs it |
 
 ```sh
-docker run -d --name tie --gpus all -p 127.0.0.1:8080:8080 -e API_KEY -v tie-models:/models \
+docker run -d --name tie --gpus all -p 127.0.0.1:8080:8080 -e TIE_API_KEY -v tie-models:/models \
   ghcr.io/jpr5/tie:gpu-gpt-oss-20b-mxfp4-$V
 docker logs -f tie                                             # how far the download is
 ```
@@ -658,7 +667,7 @@ CPU engine.  `make test-gpu-sm70` checks the exact kernels' values.
 ### AMD Radeon PRO V710
 
 It has a container of its own, `scripts/gpu/container.sh amd-v710`, on TIE's own
-driver: Qwen3-4B and Qwen3-8B, in fast and exact mode
+driver: Qwen3-4B and 8B, Qwen3.5-4B, Ornith 1.5 9B and Qwen3.6-35B-A3B, in fast and exact mode
 ([docs/GPU-AMD.md](../docs/GPU-AMD.md#the-container)).
 
 ## The GPU container without NVIDIA's driver (platform linux-vfio)
@@ -680,11 +689,12 @@ drives the GPU itself through Linux VFIO and serves the Go server as its
 engine worker, exactly as `asm-llm --worker` does: the worker protocol
 ([aarch64/DESIGN.md](../aarch64/DESIGN.md), "Worker mode") on stdin and
 stdout, started as `tie-gpu -m MODEL.gguf -c CTX -t N --fast --worker`.
-The image sets `ENGINE_PATH=/tie-gpu`, `ENGINE_DEFAULT_MODE=fast` (the mode
-when the user names none; `TIE_EXACT=1` or a mode flag in `ENGINE_ARGS` wins,
-and `TIE_EXACT=1` beside `ENGINE_ARGS=--fast` stops the container with a line
-that says so), `CTX_LEN=auto` (as long a context as fits, [how](../docs/GPU-OPS.md#the-context-by-itself);
-a number asks for that many tokens), `SLOTS=auto` (above; one here), `WORKERS=1`.
+The image sets `TIE_ENGINE_PATH=/tie-gpu`, `TIE_ENGINE_DEFAULT_MODE=fast` (the mode
+when the user names none; `TIE_EXACT=1` or a mode flag in `TIE_ENGINE_ARGS` wins,
+and `TIE_EXACT=1` beside `TIE_ENGINE_ARGS=--fast` stops the container with a line
+that says so; where the engine has no fast mode for the model on this GPU and nobody
+named a mode, the server starts it in exact mode and logs that, but not with `TIE_ATTEST=1`), `TIE_CTX_LEN=auto` (as long a context as fits, [how](../docs/GPU-OPS.md#the-context-by-itself);
+a number asks for that many tokens), `TIE_SLOTS=auto` (above; one here), `TIE_WORKERS=1`.
 Neither NVIDIA's kernel driver nor its libraries are on the host or in the
 image.
 
@@ -703,7 +713,7 @@ way). The model is one file in the image, mapped whole: no parts and no FAT32
 limit, and its check file covers all of it. A file larger than half the
 host's memory is read as it is uploaded instead of ahead. A Qwen4 model's
 second file (its PLE table) goes in with `tie build ... --ple FILE`:
-`/model/ple.gguf`, `PLE_PATH`, the worker's `--ple`.
+`/model/ple.gguf`, `TIE_PLE_PATH`, the worker's `--ple`.
 
 **The worker** (`gpu/vfio/worker.asm`) sits on the engine interface
 (`engine_load` .. `engine_step`), as the platform's HTTP API does on the
@@ -796,15 +806,15 @@ echo 0000:00:1e.0 > /sys/bus/pci/drivers_probe   # -> /dev/vfio/noiommu-0 (with 
 and then:
 
 ```sh
-docker run -d --name tie -p 127.0.0.1:8080:8080 -e API_KEY -e TIE_GPU_FULL_HOST_ACCESS=1 \
+docker run -d --name tie -p 127.0.0.1:8080:8080 -e TIE_API_KEY -e TIE_GPU_FULL_HOST_ACCESS=1 \
   --device /dev/vfio/vfio --device /dev/vfio/noiommu-0 \
   --cap-add SYS_RAWIO --cap-add SYS_ADMIN \
-  -v /path/to/build/gpu/firmware/610.43.02:/firmware:ro IMAGE
+  -v /path/to/build/gpu/firmware/VERSION:/firmware:ro IMAGE
 ```
 
-The server's settings are the CPU images' (`server/README.md`): `API_KEY`
-or `API_KEY_FILE` for the bearer token, `TLS_CERT` and `TLS_KEY` (files
-mounted into the container) for HTTPS, `LISTEN`, `QUEUE_SIZE` and the
+The server's settings are the CPU images' (`server/README.md`): `TIE_API_KEY`
+or `TIE_API_KEY_FILE` for the bearer token, `TIE_TLS_CERT` and `TIE_TLS_KEY` (files
+mounted into the container) for HTTPS, `TIE_LISTEN`, `TIE_QUEUE_SIZE` and the
 rest. The image runs as root: without an IOMMU the VFIO group is root's
 only.
 

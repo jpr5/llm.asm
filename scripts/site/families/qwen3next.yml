@@ -82,10 +82,10 @@ recipes:
     title: Your own server
     status: untested
     text: >-
-      On the machine you built on, start the server on the model file; `API_KEY` turns on the bearer token.
+      On the machine you built on, start the server on the model file; `TIE_API_KEY` turns on the bearer token.
     code: |-
       TOKEN=$(openssl rand -hex 24)
-      API_KEY=$TOKEN build/server/server -listen 127.0.0.1:8080 -engine build/a64/asm-llm \
+      TIE_API_KEY=$TOKEN build/server/server -listen 127.0.0.1:8080 -engine build/a64/asm-llm \
         -model models/Qwen3-Next-80B-A3B-Instruct-Q4_K_M.gguf -model-name qwen3-next-80b-a3b
     gotchas:
       - "One request at a time per engine."
@@ -126,7 +126,7 @@ numbers:
   - what: ARM64 vs x86-64, exact mode
     value: the same bytes, at 1, 5, 7 and 16 threads
     where: "AWS: Graviton3, AMD Zen 4, Sapphire Rapids; GitHub runners (synthetic files)"
-how: [terms, threads, tiers]
+how: [terms, threads, tools, tiers]
 licence:
   - Qwen3-Next-80B-A3B-Instruct is Apache-2.0 (Qwen team, Alibaba Cloud). The GGUF file is Unsloth's conversion, under the same licence.
   - TIE itself is MIT, and ships none of the weights.

@@ -41,21 +41,21 @@ Left as a parameter. Measured decode throughput per generation (1 thread,
 (Graviton2-4) and at 16 threads (Graviton5), not at 64. Running more than
 one task per instance was not measured.
 
-Set `<TASK_CPU_UNITS>` and `THREADS` together: with `THREADS=0` the server
+Set `<TASK_CPU_UNITS>` and `TIE_THREADS` together: with `TIE_THREADS=0` the server
 passes its usable CPUs as `-t` (at most 64; affinity mask capped by a cgroup CPU quota,
 if the container has one), and CPU units that are only shares do not
-restrict either, so set `THREADS` explicitly to the vCPUs the task is meant
+restrict either, so set `TIE_THREADS` explicitly to the vCPUs the task is meant
 to use (and reserve that many: 1024 units per vCPU).
 
 Memory: the engine's peak RSS with a short prompt was 631 MB without a
 weight copy and 849 MB with one (which machines and thread counts make a
 copy: [docker/README.md](../../docker/README.md#memory)), plus up to about
-470 MB of KV cache as the context fills at `CTX_LEN=2048`. The template's
+470 MB of KV cache as the context fills at `TIE_CTX_LEN=2048`. The template's
 2048 MiB covers both.
 
 ## Bearer token
 
-The server doesn't start without a token.  The task takes it as `API_KEY` from
+The server doesn't start without a token.  The task takes it as `TIE_API_KEY` from
 AWS Secrets Manager.  Make one, and put the ARN it prints in
 `<API_KEY_SECRET_ARN>`:
 
@@ -68,28 +68,28 @@ aws secretsmanager create-secret --name asm-llm-api-key --secret-string file://a
 The task execution role needs `secretsmanager:GetSecretValue` on that ARN.
 Clients send `Authorization: Bearer` and the token; the health checks need none.
 For a server that's open to everyone who reaches the load balancer, take
-`secrets` out and set `NO_API_KEY` to `1` in `environment`.
+`secrets` out and set `TIE_NO_API_KEY` to `1` in `environment`.
 
 ## Load balancer
 
 - Target group: target type `ip`, protocol HTTP, port 8080, health check path
-  `/readyz`, matcher 200, deregistration delay at least `SHUTDOWN_TIMEOUT`
+  `/readyz`, matcher 200, deregistration delay at least `TIE_SHUTDOWN_TIMEOUT`
   (e.g. 30 s), so draining tasks finish their requests.
 - The templates use plain HTTP between the ALB and the task, with TLS ending
-  at the ALB. For TLS up to the task, give the container `TLS_CERT` and
-  `TLS_KEY` with the files mounted
+  at the ALB. For TLS up to the task, give the container `TIE_TLS_CERT` and
+  `TIE_TLS_KEY` with the files mounted
   ([server/README.md](../../server/README.md#tls)) and set the target group
   and its health check to HTTPS; the container health check needs no change.
 - ALB idle timeout above the longest gap a client sees: a non-streaming
-  request returns only when generation ends, so set it to `REQUEST_TIMEOUT`
+  request returns only when generation ends, so set it to `TIE_REQUEST_TIMEOUT`
   (e.g. 300 s) or use `"stream": true`.
-- `stopTimeout` (30 s) is above `SHUTDOWN_TIMEOUT` (25 s): ECS sends SIGTERM,
+- `stopTimeout` (30 s) is above `TIE_SHUTDOWN_TIMEOUT` (25 s): ECS sends SIGTERM,
   the server drains, and only then SIGKILL.
 
 ## Scaling
 
 Each engine serves one request at a time (one engine per task unless
-`WORKERS` is set), so the useful signal is per-task load:
+`TIE_WORKERS` is set), so the useful signal is per-task load:
 `asmllm_requests_in_flight + asmllm_queue_depth` from `/metrics`, divided by
 `asmllm_workers` when it is above 1.
 Publish both to CloudWatch (CloudWatch agent with Prometheus scraping, or an
@@ -97,10 +97,10 @@ ADOT collector sidecar) and use Application Auto Scaling target tracking on
 their sum averaged over tasks, with a target below 1 (for example 0.7), plus
 a step policy on 503 `queue_full` responses (`asmllm_requests_total{code="503"}`).
 `ALBRequestCountPerTarget` is a weaker fallback because request durations vary
-with `max_tokens`. Behind the ALB keep `QUEUE_SIZE` at the template's 4, so a
+with `max_tokens`. Behind the ALB keep `TIE_QUEUE_SIZE` at the template's 4, so a
 busy task answers 503 at once instead of holding requests
 ([server/README.md](../../server/README.md#queue-size-behind-a-load-balancer-or-on-its-own)).
-Set `TRUSTED_PROXIES` to the VPC's address range, so that clients behind the
+Set `TIE_TRUSTED_PROXIES` to the VPC's address range, so that clients behind the
 ALB take turns when the queue is full
 ([server/README.md](../../server/README.md#clients-take-turns)).
 

@@ -60,7 +60,7 @@ container:
   docker_text: >-
     Any x86-64 (AVX2) or ARM64 host with Docker and 16 GB of memory. The image holds no model: on first start it
     downloads the pinned 12.1 GB MXFP4 file into the `tie-models` volume, continues a cut transfer, checks the
-    size and sha256, and only then serves. `API_KEY` turns on the bearer token.
+    size and sha256, and only then serves. `TIE_API_KEY` turns on the bearer token.
   docker_status: untested
   docker_gotchas:
     - "The first start takes as long as the 12.1 GB download. Later starts, and later releases that pin the same file, reuse the volume."

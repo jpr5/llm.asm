@@ -139,7 +139,8 @@ On an ARMv8.2-A + dotprod + LSE host (e.g. AWS Graviton2 or newer) `make inferen
   -p "Объясни в двух предложениях, как работает стек вызовов в процессоре." -n 128 -t 16
 ```
 
-Chat accepts up to 65,535 bytes per input line. It rejects a line containing
+Chat accepts as many bytes per input line as a request may have: 1 MiB, or 16 for
+each token of the context if that is more (at most 16 MiB). It rejects a line containing
 a NUL byte, a longer line, or a turn whose tokens exceed the context, and
 keeps the previous conversation. A terminal may impose a smaller line limit.
 

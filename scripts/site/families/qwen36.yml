@@ -87,7 +87,7 @@ container:
   docker_text: >-
     Any x86-64 (AVX2) or ARM64 host with Docker and about 25 GiB of memory. The image holds no model: on
     first start it downloads the pinned 22.1 GB UD-Q4_K_M file into the `tie-models` volume, continues a cut
-    transfer, checks the size and sha256, and only then serves. `API_KEY` turns on the bearer token.
+    transfer, checks the size and sha256, and only then serves. `TIE_API_KEY` turns on the bearer token.
   docker_gotchas:
     - "The first start takes as long as the 22.1 GB download. Later starts, and later releases that pin the same file, reuse the volume."
     - "Give it about 25 GiB of memory (24.5 GiB peak on Graviton3) and 16 vCPU for the speeds under [Sizing and speed](#sizing)."
@@ -119,11 +119,11 @@ recipes:
     title: Your own server
     status: untested
     text: >-
-      On the machine you built on, start the server on the model file; `API_KEY` turns on the bearer token.
+      On the machine you built on, start the server on the model file; `TIE_API_KEY` turns on the bearer token.
       This also runs the 8-bit file, which no image carries.
     code: |-
       TOKEN=$(openssl rand -hex 24)
-      API_KEY=$TOKEN build/server/server -listen 127.0.0.1:8080 -engine build/a64/asm-llm \
+      TIE_API_KEY=$TOKEN build/server/server -listen 127.0.0.1:8080 -engine build/a64/asm-llm \
         -model models/Qwen3.6-35B-A3B-UD-Q4_K_M.gguf -model-name qwen3.6-35b-a3b
     gotchas:
       - "One request at a time per engine: a mixture of experts doesn't decode several requests together yet."
@@ -173,7 +173,7 @@ drafting:
       It doesn't help this model yet, most likely because Qwen3.6-35B-A3B already reads only about 3B weights
       per token, so the 0.8B helper's own steps are large next to it, and checking several tokens at once wakes
       up more experts than one token does. With Qwen3.5-0.8B as the helper it was a little slower than the model alone, even
-      when the big model kept 90% of the guesses. Leave `DRAFT_MODEL_PATH` unset.
+      when the big model kept 90% of the guesses. Leave `TIE_DRAFT_MODEL_PATH` unset.
   table:
     - model: Qwen3.6-35B-A3B, UD-Q4_K_M
       tok_s: 61.1 → 56.5

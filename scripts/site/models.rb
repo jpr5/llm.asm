@@ -140,8 +140,8 @@ class Page
   # A model file that is not baked into an image: the server image runs it from a mounted directory.
   # Returns the docker flags and the line that fetches the file.
   def mount_flags(m)
-    flags = "-v $PWD/models:/models:ro -e MODEL_PATH=/models/#{m['file']} "
-    flags += "-e MODEL_NAME=#{m['model_name']} " if m['model_name']
+    flags = "-v $PWD/models:/models:ro -e TIE_MODEL_PATH=/models/#{m['file']} "
+    flags += "-e TIE_MODEL_NAME=#{m['model_name']} " if m['model_name']
     fetch = m['url'] ? "mkdir -p models && curl -L -o models/#{m['file']} #{m['url']}\n" : "# models/#{m['file']}: see Build it yourself above\n"
     [flags, fetch]
   end
@@ -218,14 +218,14 @@ class Page
     out = []
     out << {
       'id' => 'docker', 'title' => 'Docker', 'status' => c['docker_status'] || 'untested',
-      'text' => c['docker_text'] || "Any x86-64 (AVX2) or ARM64 host with Docker. The image picks the engine for the CPU. `API_KEY` is the bearer token.",
+      'text' => c['docker_text'] || "Any x86-64 (AVX2) or ARM64 host with Docker. The image picks the engine for the CPU. `TIE_API_KEY` is the bearer token.",
       'code' => fetch + "TOKEN=$(openssl rand -hex 24)\n" \
-                "docker run -d --name tie -p 127.0.0.1:8080:8080 -e API_KEY=$TOKEN #{env}#{img['ref']}\n" \
+                "docker run -d --name tie -p 127.0.0.1:8080:8080 -e TIE_API_KEY=$TOKEN #{env}#{img['ref']}\n" \
                 "# the model loads first\nuntil curl -fs localhost:8080/readyz >/dev/null; do sleep 2; done",
       'gotchas' => [
         "The tag follows the latest release. To pin one, add its number: `#{img['tag']}-v<release>`. `docker buildx imagetools inspect #{img['ref']}` shows the digest.",
         "`--cpus N` limits the engine too: it runs N threads.",
-        "It answers on this machine only (`127.0.0.1`), over plain HTTP. For others to reach it, put a TLS-terminating load balancer in front, or give it `TLS_CERT` and `TLS_KEY` and publish the port with `-p 8443:8080`: without TLS the token can be read on the way."
+        "It answers on this machine only (`127.0.0.1`), over plain HTTP. For others to reach it, put a TLS-terminating load balancer in front, or give it `TIE_TLS_CERT` and `TIE_TLS_KEY` and publish the port with `-p 8443:8080`: without TLS the token can be read on the way."
       ] + (c['docker_gotchas'] || []),
       'teardown' => 'docker rm -f tie'
     }
@@ -237,7 +237,7 @@ class Page
         'id' => 'docker-file', 'title' => 'Docker, your own model file', 'status' => y['status'] || 'untested',
         'text' => y['text'],
         'code' => bfetch + "TOKEN=$(openssl rand -hex 24)\n" \
-                  "docker run -d --name tie -p 127.0.0.1:8080:8080 -e API_KEY=$TOKEN #{flags}#{bimg['ref']}\n" \
+                  "docker run -d --name tie -p 127.0.0.1:8080:8080 -e TIE_API_KEY=$TOKEN #{flags}#{bimg['ref']}\n" \
                   "until curl -fs localhost:8080/readyz >/dev/null; do sleep 2; done",
         'gotchas' => y['gotchas'] || [],
         'teardown' => 'docker rm -f tie'
@@ -256,8 +256,8 @@ class Page
                   "  --image #{img['ref']} --os-type Linux \\\n" \
                   "  --cpu #{c['aci']['cpu']} --memory #{c['aci']['memory']} --ports 8443 --ip-address Public \\\n" \
                   "  --secrets crt=\"$(cat tie.crt)\" key=\"$(cat tie.key)\" --secrets-mount-path /tls \\\n" \
-                  "  --environment-variables LISTEN=:8443 TLS_CERT=/tls/crt TLS_KEY=/tls/key \\\n" \
-                  "  --secure-environment-variables API_KEY=$TOKEN\n" \
+                  "  --environment-variables TIE_LISTEN=:8443 TIE_TLS_CERT=/tls/crt TIE_TLS_KEY=/tls/key \\\n" \
+                  "  --secure-environment-variables TIE_API_KEY=$TOKEN\n" \
                   "HOST=$(az container show --resource-group tie-rg --name tie --query ipAddress.ip -o tsv)\n" \
                   "rm tie.key\n" \
                   "# the image comes first\nuntil curl -fs #{TLS_CURL}/readyz >/dev/null; do sleep 5; done\n" +
@@ -290,7 +290,7 @@ class Page
       '  - systemctl enable --now docker',
       '  - chown 65532 /etc/tie/tls.key   # the user of the server in the container',
       (c['mount'] && c['mount']['url'] ? "  - mkdir -p /models && curl -L -o /models/#{c['mount']['file']} #{c['mount']['url']}" : nil),
-      "  - docker run -d --restart unless-stopped -p 8443:8080 -v /etc/tie:/tls:ro -e TLS_CERT=/tls/tls.crt -e TLS_KEY=/tls/tls.key -e API_KEY=$TOKEN #{env.gsub('$PWD/models', '/models')}#{img['ref']}",
+      "  - docker run -d --restart unless-stopped -p 8443:8080 -v /etc/tie:/tls:ro -e TIE_TLS_CERT=/tls/tls.crt -e TIE_TLS_KEY=/tls/tls.key -e TIE_API_KEY=$TOKEN #{env.gsub('$PWD/models', '/models')}#{img['ref']}",
       'EOF'
     ].compact
     ready = "# Docker, the image and the model come first\nuntil curl -fs #{TLS_CURL}/readyz >/dev/null; do sleep 5; done\n" + TLS_CALL
@@ -494,7 +494,7 @@ class Page
   def azure_public_recipe(row, b)
     gallery = r['azure_gallery'] or abort 'release.yml: public_cloud_images on needs azure_gallery'
     code = lambda do |arch, size, nvme|
-      "TOKEN=$(openssl rand -hex 24)\n# ud.txt has the token in it, for you alone\ninstall -m 600 /dev/null ud.txt && echo \"TIE_TOKEN=$TOKEN\" > ud.txt\n" \
+      "TOKEN=$(openssl rand -hex 24)\n# ud.txt has the token in it, for you alone\ninstall -m 600 /dev/null ud.txt && echo \"TIE_API_KEY=$TOKEN\" > ud.txt\n" \
       "az group create -n tie -l westus2\n" \
       "az network nsg create -g tie -n tie-nsg\n" \
       "az network nsg rule create -g tie --nsg-name tie-nsg -n http --priority 1000 --protocol Tcp \\\n" \
@@ -511,7 +511,7 @@ class Page
     nvme = ->(sz) { sz.end_with?('_v6', '_v7') }
     {
       'id' => 'azure-public', 'title' => 'Azure, public bare-metal image',
-      'text' => "Our image, no operating system, in Azure's community gallery `#{gallery}`: one image per model and architecture, `tie-<model>-arm64` or `-amd64`, one version per release (`Versions/latest`, or a release number such as `0.7.0`). The ten newest releases stay. Nothing to build or upload: `az vm create` boots it by name. The token goes in the VM's `userData` as `TIE_TOKEN=...`; launched without one, the image refuses every `/v1/` request.",
+      'text' => "Our image, no operating system, in Azure's community gallery `#{gallery}`: one image per model and architecture, `tie-<model>-arm64` or `-amd64`, one version per release (`Versions/latest`, or a release number such as `0.7.0`). The ten newest releases stay. Nothing to build or upload: `az vm create` boots it by name. The token goes in the VM's `userData` as `TIE_API_KEY=...`; launched without one, the image refuses every `/v1/` request.",
       'arch' => [
         { 'id' => 'arm64', 'tab' => 'arm64', 'status' => b.fetch('azure_public_status', r['azure_public_status']) || 'untested',
           'label' => "Arm64, on a #{az['arm64']} (#{az['arm64'].end_with?('_v7') ? 'Cobalt 200' : 'Ampere Altra'}):", 'code' => code.call('arm64', az['arm64'], nvme.(az['arm64'])) },
@@ -535,7 +535,7 @@ class Page
     proj = r['gcp_image_project'] or abort 'release.yml: public_cloud_images on needs gcp_image_project'
     fam = lambda { |arch| "tie-#{row}-#{arch}".tr('._', '--') }
     code = lambda do |arch, type, extra|
-      "TOKEN=$(openssl rand -hex 24)\n# ud.txt has the token in it, for you alone\ninstall -m 600 /dev/null ud.txt && echo \"TIE_TOKEN=$TOKEN\" > ud.txt\n" \
+      "TOKEN=$(openssl rand -hex 24)\n# ud.txt has the token in it, for you alone\ninstall -m 600 /dev/null ud.txt && echo \"TIE_API_KEY=$TOKEN\" > ud.txt\n" \
       "gcloud compute firewall-rules create tie-http --allow tcp:8443 --target-tags tie \\\n" \
       "  --source-ranges \"$(curl -fsS https://checkip.amazonaws.com)/32\"\n" \
       "gcloud compute instances create tie --zone us-central1-a --machine-type #{type} \\\n" \
@@ -549,7 +549,7 @@ class Page
     gt = { 'arm64' => raw_size(row, 'gcp', 'arm64'), 'amd64' => raw_size(row, 'gcp', 'amd64') }
     {
       'id' => 'gcp-public', 'title' => 'Google Cloud, public bare-metal image',
-      'text' => "Our image, no operating system, in the project `#{proj}`, open to every Google Cloud user: one image family per model and architecture (`#{fam.call('arm64')}`, `#{fam.call('amd64')}`), one image per release; the family gives the newest. The ten newest releases stay. Nothing to build or upload. The token goes in the `user-data` metadata key as `TIE_TOKEN=...`; launched without one, the image refuses every `/v1/` request.",
+      'text' => "Our image, no operating system, in the project `#{proj}`, open to every Google Cloud user: one image family per model and architecture (`#{fam.call('arm64')}`, `#{fam.call('amd64')}`), one image per release; the family gives the newest. The ten newest releases stay. Nothing to build or upload. The token goes in the `user-data` metadata key as `TIE_API_KEY=...`; launched without one, the image refuses every `/v1/` request.",
       'arch' => [
         { 'id' => 'arm64', 'tab' => 'arm64', 'status' => b.fetch('gcp_public_status', r['gcp_public_status']) || 'untested',
           'label' => "Arm64, on a #{gt['arm64']} (Axion):", 'code' => code.call('arm64', gt['arm64'], '--boot-disk-size 10GB --boot-disk-type hyperdisk-balanced --network-interface nic-type=GVNIC') },
@@ -615,15 +615,15 @@ class Page
     out = []
     limited = public_amis_limited?
     ami_text = if limited
-      "Public AMIs, no operating system, for arm64 (Graviton) and x86-64 (Intel), of recent releases, in us-west-2. The image reads its token from `TIE_TOKEN` in the user data; launched without one it refuses every `/v1/` request. Owner account #{r['ami_owner']}, IMDSv2 only. The command looks up the newest one of #{b['labels'][row]} by name, among AMIs owned by our release account only. For another region, copy it into your own account there (`aws ec2 copy-image --source-region us-west-2 --source-image-id $AMI --region REGION --name NAME`); for an older release, make the AMI in your own account (next)."
+      "Public AMIs, no operating system, for arm64 (Graviton) and x86-64 (Intel), of recent releases, in us-west-2. The image reads its token from `TIE_API_KEY` in the user data; launched without one it refuses every `/v1/` request. Owner account #{r['ami_owner']}, IMDSv2 only. The command looks up the newest one of #{b['labels'][row]} by name, among AMIs owned by our release account only. For another region, copy it into your own account there (`aws ec2 copy-image --source-region us-west-2 --source-image-id $AMI --region REGION --name NAME`); for an older release, make the AMI in your own account (next)."
     else
-      "Public AMIs, no operating system, for arm64 (Graviton) and x86-64 (Intel), of the ten newest releases (from v0.6.2 on), in us-west-2. The image reads its token from `TIE_TOKEN` in the user data; launched without one it refuses every `/v1/` request. Owner account #{r['ami_owner']}, IMDSv2 only. The command looks up the newest release of #{b['labels'][row]} by name, among AMIs owned by our release account only, so it keeps working as releases ship. To pin a release, put its tag in place of `v*`. For another region, copy it into your own account there (`aws ec2 copy-image --source-region us-west-2 --source-image-id $AMI --region REGION --name NAME`); for an older release, make the AMI in your own account (next)."
+      "Public AMIs, no operating system, for arm64 (Graviton) and x86-64 (Intel), of the ten newest releases (from v0.6.2 on), in us-west-2. The image reads its token from `TIE_API_KEY` in the user data; launched without one it refuses every `/v1/` request. Owner account #{r['ami_owner']}, IMDSv2 only. The command looks up the newest release of #{b['labels'][row]} by name, among AMIs owned by our release account only, so it keeps working as releases ship. To pin a release, put its tag in place of `v*`. For another region, copy it into your own account there (`aws ec2 copy-image --source-region us-west-2 --source-image-id $AMI --region REGION --name NAME`); for an older release, make the AMI in your own account (next)."
     end
     ami_code = lambda do |arch, instance|
       "AMI=$(aws ec2 describe-images --region us-west-2 --owners #{r['ami_owner']} \\\n" \
       "  --filters 'Name=name,Values=tie-#{row}-v*-#{arch}' \\\n" \
       "  --query 'sort_by(Images,&CreationDate)[-1].ImageId' --output text)\n" \
-      "TOKEN=$(openssl rand -hex 24)\n# ud.txt has the token in it, for you alone\ninstall -m 600 /dev/null ud.txt && echo \"TIE_TOKEN=$TOKEN\" > ud.txt\n" \
+      "TOKEN=$(openssl rand -hex 24)\n# ud.txt has the token in it, for you alone\ninstall -m 600 /dev/null ud.txt && echo \"TIE_API_KEY=$TOKEN\" > ud.txt\n" \
       "aws ec2 run-instances --region us-west-2 --image-id $AMI \\\n" \
       "  --instance-type #{instance} --user-data file://ud.txt \\\n" \
       "  --metadata-options HttpTokens=required,HttpEndpoint=enabled \\\n" \
@@ -651,10 +651,10 @@ class Page
     azure_code = lambda do |arch, env|
       fetch.call(arch) + \
         "git clone https://github.com/jpr5/llm.asm.git && cd llm.asm/scripts/baremetal/azure\n" \
-        "# az account show --query id -o tsv\nexport SUBSCRIPTION=your-subscription-id\nexport HTTPS=1\n#{env}" \
-        "export TOKEN=$(openssl rand -hex 24)\n# ud.txt has the token in it, for you alone\ninstall -m 600 /dev/null ud.txt && echo \"TIE_TOKEN=$TOKEN\" > ud.txt\n" \
+        "# az account show --query id -o tsv\nexport TIE_SUBSCRIPTION=your-subscription-id\nexport TIE_HTTPS=1\n#{env}" \
+        "export TIE_API_KEY=$(openssl rand -hex 24)\n# ud.txt has the token in it, for you alone\ninstall -m 600 /dev/null ud.txt && echo \"TIE_API_KEY=$TIE_API_KEY\" > ud.txt\n" \
         "./0-check.sh && ./1-make-vhd.sh ../../../../${F%.gz}\n" \
-        "./2-upload.sh && USERDATA=$PWD/ud.txt ./3-launch.sh && rm ud.txt\n" \
+        "./2-upload.sh && TIE_USERDATA=$PWD/ud.txt ./3-launch.sh && rm ud.txt\n" \
         "# the model loads first\nuntil curl -fsk -m 5 https://$(cat .state/ip):8443/healthz >/dev/null; do sleep 5; done\n" \
         "# asks for /healthz, /v1/models and a chat\n./5-http-test.sh"
     end
@@ -662,43 +662,43 @@ class Page
     # the Azure scripts pick a 4 GiB Arm64 size and an 8 GiB x86-64 one: a row that
     # needs more on Arm64 names its size
     az_arm = raw_size(row, 'azure', 'arm64')
-    az_env = INSTANCE_GIB[az_arm].to_i > 4 ? "export VM_SIZE=#{az_arm}\n" : ''
+    az_env = INSTANCE_GIB[az_arm].to_i > 4 ? "export TIE_VM_SIZE=#{az_arm}\n" : ''
     out << azure_public_recipe(row, b) if pub
     out << {
       'id' => 'azure-bm', 'title' => pub ? 'Azure, bare-metal image built yourself' : 'Azure, bare-metal image',
-      'text' => (pub ? "For another region, an older release, or an image made in your own subscription from the signed raw file: " : "There is no Azure Marketplace image. ") + "The repo's Azure scripts turn the released raw image into a VHD, upload it, and boot a generation-2 VM from it: Arm64, or x86-64 with `ARCH=x64`. The token goes in the VM's `userData` as `TIE_TOKEN=...`.",
+      'text' => (pub ? "For another region, an older release, or an image made in your own subscription from the signed raw file: " : "There is no Azure Marketplace image. ") + "The repo's Azure scripts turn the released raw image into a VHD, upload it, and boot a generation-2 VM from it: Arm64, or x86-64 with `ARCH=x64`. The token goes in the VM's `userData` as `TIE_API_KEY=...`.",
       'arch' => [
         { 'id' => 'arm64', 'tab' => 'arm64', 'status' => b['azure_status'] || 'untested',
           'label' => (az_env.empty? ? 'Arm64, on a Standard_D2pls_v7 (Cobalt 200), or v6 or v5 where your subscription has them:' : "Arm64, on a #{az_arm} (Cobalt 200):"), 'code' => azure_code.call('arm64', az_env) },
         { 'id' => 'amd64', 'tab' => 'x86-64', 'status' => b['azure_x86_status'] || 'untested',
-          'label' => 'x86-64, on a Standard_D2s_v7 (Intel) or D2as_v7 (AMD):', 'code' => azure_code.call('amd64', "export ARCH=x64\n") }
+          'label' => 'x86-64, on a Standard_D2s_v7 (Intel) or D2as_v7 (AMD):', 'code' => azure_code.call('amd64', "export TIE_ARCH=x64\n") }
       ],
       'gotchas' => [
         "Arm64: we booted the released Qwen3-0.6B file this way on Standard_D2pls_v5 (Ampere Altra, 2 vCPU), before the v5 sizes stopped getting quota; the scripts now try v7 first, the size the released image boots on from the gallery. It served `/healthz` and refused requests without the token. The chat check through `5-http-test.sh` has not run with these exact commands yet.",
         "x86-64: #{b['azure_x86_note'] || "these commands haven't been run on Azure yet."}",
         "Secure Boot must be off (security type Standard): the image is not signed. Accelerated networking is not used.",
-        "`LOCATION` (default westus2), `RG` and `VM_SIZE` can be set the same way as `SUBSCRIPTION`, or in `config.local.sh` next to the scripts. Everything goes into one resource group. A size counts against the region's vCPU quota and its family's (4 each on a new subscription)."
+        "`TIE_LOCATION` (default westus2), `TIE_RG` and `TIE_VM_SIZE` can be set the same way as `TIE_SUBSCRIPTION`, or in `config.local.sh` next to the scripts. Everything goes into one resource group. A size counts against the region's vCPU quota and its family's (4 each on a new subscription)."
       ],
       'teardown' => "# deletes the resource group\n./6-cleanup.sh"
     }
     gcp_code = lambda do |arch, env, type|
       fetch.call(arch) + \
         "git clone https://github.com/jpr5/llm.asm.git && cd llm.asm/scripts/baremetal/gcp\n" \
-        "export PROJECT=your-project HTTPS=1\n#{env}" \
-        "export TOKEN=$(openssl rand -hex 24)\n# ud.txt has the token in it, for you alone\ninstall -m 600 /dev/null ud.txt && echo \"TIE_TOKEN=$TOKEN\" > ud.txt\n" \
+        "export TIE_GCP_PROJECT=your-project TIE_HTTPS=1\n#{env}" \
+        "export TIE_API_KEY=$(openssl rand -hex 24)\n# ud.txt has the token in it, for you alone\ninstall -m 600 /dev/null ud.txt && echo \"TIE_API_KEY=$TIE_API_KEY\" > ud.txt\n" \
         "./0-check.sh #{type} && ./1-prebuilt.sh ../../../../${F%.gz}\n" \
-        "USERDATA=$PWD/ud.txt ./3-launch.sh #{type} && rm ud.txt\n" \
+        "TIE_USERDATA=$PWD/ud.txt ./3-launch.sh #{type} && rm ud.txt\n" \
         "# through an IAP tunnel\n./5-http-test.sh"
     end
     out << gcp_public_recipe(row, b) if pub
     out << {
       'id' => 'gcp-bm', 'title' => pub ? 'Google Cloud, bare-metal image built yourself' : 'Google Cloud, bare-metal image',
-      'text' => (pub ? "For an older release, or an image made in your own project from the signed raw file: " : '') + "The repo's Google Cloud scripts pack the raw image for Compute Engine and boot it: Arm64 on an Axion (C4A) instance, or x86-64 with `ARCH=x86_64` on an N2, C3, C4, N4 or C4D instance. The token goes in the `user-data` metadata key as `TIE_TOKEN=...`.",
+      'text' => (pub ? "For an older release, or an image made in your own project from the signed raw file: " : '') + "The repo's Google Cloud scripts pack the raw image for Compute Engine and boot it: Arm64 on an Axion (C4A) instance, or x86-64 with `ARCH=x86_64` on an N2, C3, C4, N4 or C4D instance. The token goes in the `user-data` metadata key as `TIE_API_KEY=...`.",
       'arch' => [
         { 'id' => 'arm64', 'tab' => 'arm64', 'status' => 'untested',
           'label' => 'Arm64, on a c4a-standard-4 (Axion):', 'code' => gcp_code.call('arm64', '', 'c4a-standard-4') },
         { 'id' => 'amd64', 'tab' => 'x86-64', 'status' => b['gcp_x86_status'] || 'untested',
-          'label' => 'x86-64, on an n2-standard-2 (Intel):', 'code' => gcp_code.call('amd64', "export ARCH=x86_64\n", 'n2-standard-2') }
+          'label' => 'x86-64, on an n2-standard-2 (Intel):', 'code' => gcp_code.call('amd64', "export TIE_ARCH=x86_64\n", 'n2-standard-2') }
       ],
       'gotchas' => [
         "The Arm64 image has booted on a C4A instance from our own build, with the token read from the metadata in 1 ms. This released file has not been run there.",
@@ -720,10 +720,10 @@ class Page
       id = g['model'].tr('.', '-')
       docker = {
         'id' => "docker-gpu-#{id}", 'platform' => 'docker', 'title' => "#{g['label']}: Docker, NVIDIA GPU", 'status' => g['docker_status'] || 'untested',
-        'text' => "#{g['label']} in a container, on a Linux host with #{g['cards']}, NVIDIA's driver and its container toolkit. The first start downloads the model, #{g['download']}, into the volume `tie-models` and checks its sha256. `API_KEY` turns on the bearer token.",
+        'text' => "#{g['label']} in a container, on a Linux host with #{g['cards']}, NVIDIA's driver and its container toolkit. The first start downloads the model, #{g['download']}, into the volume `tie-models` and checks its sha256. `TIE_API_KEY` turns on the bearer token.",
         'code' => "# the newest release\nV=$(basename \"$(curl -sLo /dev/null -w '%{url_effective}' #{r['release_url']}/latest)\")\n" \
                   "TOKEN=$(openssl rand -hex 24)\n" \
-                  "docker run -d --name tie --gpus all -p 127.0.0.1:8080:8080 -e API_KEY=$TOKEN -v tie-models:/models \\\n" \
+                  "docker run -d --name tie --gpus all -p 127.0.0.1:8080:8080 -e TIE_API_KEY=$TOKEN -v tie-models:/models \\\n" \
                   "  #{r['registry']}:gpu-#{g['row']}-$V\n" \
                   "# the download comes first\nuntil curl -fs localhost:8080/readyz >/dev/null; do sleep 5; done",
         'gotchas' => [
@@ -731,7 +731,7 @@ class Page
           *g['notes'],
           "By itself it answers one request at a time; the rest wait in a queue. `response_format`, `logprobs`, `logit_bias` and `tools` work as on a CPU.",
           "Keep the volume: the next start, and the next release, find the model there.",
-          "It answers on this machine only (`127.0.0.1`), over plain HTTP. For others to reach it, put a TLS-terminating load balancer in front, or give it `TLS_CERT` and `TLS_KEY` and publish the port with `-p 8443:8080`: without TLS the token can be read on the way."
+          "It answers on this machine only (`127.0.0.1`), over plain HTTP. For others to reach it, put a TLS-terminating load balancer in front, or give it `TIE_TLS_CERT` and `TIE_TLS_KEY` and publish the port with `-p 8443:8080`: without TLS the token can be read on the way."
         ],
         'teardown' => "docker rm -f tie\n# this deletes the downloaded model too\ndocker volume rm tie-models"
       }
@@ -759,7 +759,7 @@ class Page
       "AMI=$(aws ec2 describe-images --region us-west-2 --owners #{r['ami_owner']} \\\n" \
       "  --filters 'Name=name,Values=tie-#{row}-v*-amd64-#{family}' \\\n" \
       "  --query 'sort_by(Images,&CreationDate)[-1].ImageId' --output text)\n" \
-      "TOKEN=$(openssl rand -hex 24)\n# ud.txt has the token in it, for you alone\ninstall -m 600 /dev/null ud.txt && echo \"TIE_TOKEN=$TOKEN\" > ud.txt\n" \
+      "TOKEN=$(openssl rand -hex 24)\n# ud.txt has the token in it, for you alone\ninstall -m 600 /dev/null ud.txt && echo \"TIE_API_KEY=$TOKEN\" > ud.txt\n" \
       "ID=$(aws ec2 run-instances --region us-west-2 --image-id $AMI \\\n" \
       "  --instance-type #{type} --user-data file://ud.txt \\\n" \
       "  --metadata-options HttpTokens=required,HttpEndpoint=enabled \\\n" \
@@ -781,23 +781,23 @@ class Page
     [
       {
         'id' => 'docker-gpu', 'title' => 'Docker, NVIDIA GPU', 'status' => g['docker_status'] || 'untested',
-        'text' => "#{label} in a container, on a Linux host with an A10G, L4 or L40S, NVIDIA's driver and its container toolkit. `API_KEY` turns on the bearer token.",
+        'text' => "#{label} in a container, on a Linux host with an A10G, L4 or L40S, NVIDIA's driver and its container toolkit. `TIE_API_KEY` turns on the bearer token.",
         'code' => "# the newest release\nV=$(basename \"$(curl -sLo /dev/null -w '%{url_effective}' #{r['release_url']}/latest)\")\n" \
                   "TOKEN=$(openssl rand -hex 24)\n" \
-                  "docker run -d --name tie --gpus all -p 127.0.0.1:8080:8080 -e API_KEY=$TOKEN #{r['registry']}:gpu-#{row}-$V\n" \
+                  "docker run -d --name tie --gpus all -p 127.0.0.1:8080:8080 -e TIE_API_KEY=$TOKEN #{r['registry']}:gpu-#{row}-$V\n" \
                   "# the model loads first\nuntil curl -fs localhost:8080/readyz >/dev/null; do sleep 2; done",
         'gotchas' => [
           "It starts in fast mode. Add `-e TIE_EXACT=1` for exact mode: the answers are then the CPU images', byte for byte.  Add `\"receipt\": true` to a chat request and the answer comes with [a receipt](/developers/#receipts), which replays on a CPU server too.",
           "By itself it answers one request at a time; the rest wait in a queue. `response_format`, `logprobs` and `logit_bias` work from v0.8.9 on, `tools` from v0.9.0 on.",
           "It runs as an ordinary user and has no CUDA in it. The host's driver runs the card.",
           *g['container_notes'],
-          "It answers on this machine only (`127.0.0.1`), over plain HTTP. For others to reach it, put a TLS-terminating load balancer in front, or give it `TLS_CERT` and `TLS_KEY` and publish the port with `-p 8443:8080`: without TLS the token can be read on the way."
+          "It answers on this machine only (`127.0.0.1`), over plain HTTP. For others to reach it, put a TLS-terminating load balancer in front, or give it `TIE_TLS_CERT` and `TIE_TLS_KEY` and publish the port with `-p 8443:8080`: without TLS the token can be read on the way."
         ],
         'teardown' => 'docker rm -f tie'
       },
       {
         'id' => 'aws-gpu', 'title' => 'AWS, NVIDIA GPU',
-        'text' => "#{label} on an NVIDIA GPU, as a public AMI with no operating system, in us-west-2. There are three: one for the A10G (g5), one for the L4 and L40S (g6 and g6e), one for the Blackwell cards (g7 and g7e). The command finds the newest release by name, among AMIs owned by our release account only. The token goes in the user data as `TIE_TOKEN`; launched without one, the image refuses every `/v1/` request.",
+        'text' => "#{label} on an NVIDIA GPU, as a public AMI with no operating system, in us-west-2. There are three: one for the A10G (g5), one for the L4 and L40S (g6 and g6e), one for the Blackwell cards (g7 and g7e). The command finds the newest release by name, among AMIs owned by our release account only. The token goes in the user data as `TIE_API_KEY`; launched without one, the image refuses every `/v1/` request.",
         'arch' => [
           { 'id' => 'g5', 'tab' => 'g5 (A10G)', 'status' => g['g5_status'] || 'untested', 'label' => 'On a g5.xlarge (A10G, 24 GB):', 'code' => aws.call('nvidia-ga10x', 'g5.xlarge') },
           { 'id' => 'g6', 'tab' => 'g6 (L4)', 'status' => g['g6_status'] || 'untested', 'label' => 'On a g6.xlarge (L4, 24 GB), or g6e.xlarge (L40S, 48 GB):', 'code' => aws.call('nvidia-ad10x', 'g6.xlarge') },
@@ -814,7 +814,7 @@ class Page
       {
         'id' => 'gcp-gpu', 'title' => 'Google Cloud, NVIDIA L4', 'status' => g['gcp_status'] || 'untested',
         'text' => "#{label} on an L4, on a G2 machine, as a public image with no operating system in the project `#{proj}`. The family `#{fam}` gives the newest release.",
-        'code' => "TOKEN=$(openssl rand -hex 24)\n# ud.txt has the token in it, for you alone\ninstall -m 600 /dev/null ud.txt && echo \"TIE_TOKEN=$TOKEN\" > ud.txt\n" \
+        'code' => "TOKEN=$(openssl rand -hex 24)\n# ud.txt has the token in it, for you alone\ninstall -m 600 /dev/null ud.txt && echo \"TIE_API_KEY=$TOKEN\" > ud.txt\n" \
           "gcloud compute firewall-rules create tie-8443 --allow tcp:8443 --target-tags tie \\\n" \
           "  --source-ranges \"$(curl -fsS https://checkip.amazonaws.com)/32\"\n" \
           "gcloud compute instances create tie --zone us-central1-a --machine-type g2-standard-4 \\\n" \

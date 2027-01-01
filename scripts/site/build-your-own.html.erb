@@ -195,7 +195,7 @@
   <%= cmd(<<~SH)
     IMAGE=$(docker load -i build/tie/my-model/my-model-server.oci.tar | sed -n 's/^Loaded image: //p')
     TOKEN=$(openssl rand -hex 24)
-    docker run -d --name my-model -p 127.0.0.1:8080:8080 -e API_KEY=$TOKEN -e TIE_EXACT=1 $IMAGE
+    docker run -d --name my-model -p 127.0.0.1:8080:8080 -e TIE_API_KEY=$TOKEN -e TIE_EXACT=1 $IMAGE
     # the model loads first
     until curl -fs localhost:8080/readyz >/dev/null; do sleep 2; done
     curl -s localhost:8080/v1/chat/completions -H "Authorization: Bearer $TOKEN" \\

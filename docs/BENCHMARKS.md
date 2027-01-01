@@ -4,6 +4,8 @@ The CPU engines. NVIDIA and AMD GPUs against llama.cpp: [GPU-OPS.md](GPU-OPS.md)
 
 **Fast mode is the one to compare with llama.cpp.**  llama.cpp rounds in whatever way suits each chip, and so does TIE's fast mode.  Exact mode gives the same bytes on every chip, which costs speed, and its price is measured against fast mode.  Tables that show all three name the mode of each column.
 
+**On ARM servers with SVE the tables have TIE's numbers alone:** Graviton3, 4 and 5, and Neoverse N2.  Our llama.cpp was built with SVE there, as it is by default, and that makes it read prompts slowly.  Built without it, it reads much faster, and with 8-bit weights it was ahead of TIE in some of the first runs.  We're measuring all of it again.  What this page says of llama.cpp being ahead on these machines still stands.
+
 Decode throughput in tok/s, this engine / llama.cpp, Q8_0 unless a section says otherwise ([Q4 weights](#graviton-qwen3-with-q4-weights)). Median of 3 interleaved rounds. How the numbers were taken: [Method](#method). What limits them: [Where llama.cpp wins or ties, and other caveats](#where-llamacpp-wins-or-ties-and-other-caveats).
 
 This engine alone: [Time to first response (TTFR)](#time-to-first-response-ttfr) per Graviton generation, and [Thread count and instance size](#thread-count-and-instance-size) on Graviton4 and Graviton5.
@@ -15,45 +17,323 @@ Lead over llama.cpp at writing text, 8-bit weights, each engine at its best thre
 | | Qwen3-0.6B | Qwen3-1.7B | Qwen3-4B | Qwen3.5-2B |
 |---|---:|---:|---:|---:|
 | Graviton2 | 11% | 6% | 4% | 9% |
-| Graviton3 | 15% | 10% | 6% | 20% |
-| Graviton4 | 22% | 11% | 6% | 21% |
-| Graviton5 | 14% | 7% | -7% | - |
 
-Median of 3 interleaved rounds on `.16xlarge` instances.  Graviton5 is a separate run against llama.cpp with its memory interleaved.  At one thread the two are level.
+Median of 3 interleaved rounds on `.16xlarge` instances.  At one thread the two are level.  These are from November.  Newer ones, after prompts of 512 and 2,048 tokens, with 4-bit files and on x86-64 too: [48 and 64 cores](#48-and-64-cores-december-29-2026).
 
-- **4-bit weights:** 2% to 29% ahead on Graviton2 to 5, at the best thread count.
+- **4-bit weights:** 2% to 23% ahead on Graviton2, at the best thread count.
 - **Boot to first answer:** 15.5 to 22.5 s with no operating system on a c7g.xlarge, against 50.0 s for the same engine on Linux.
 - **Quality:** perplexity within 0.5% of llama.cpp on the same file, across nine Qwen3 and Qwen3.5 files.
 
+## By task, with guess-ahead, December 29, 2026
+Much of what a model writes for code, tools and JSON stood in the prompt before, and both programs can guess such tokens and check several at once ([Guess-ahead](USAGE.md#guess-ahead)).  How fast they write then depends on the task, so here is a comparison by task.  **For plain writing the other tables of this page are the ones to look at:** guessing gives nothing there.
+- **TIE** as it comes: guesses on, the mode that its container takes on the CPU (`--fast` on Graviton, `--fast-native` on AMD, `--fast-prompt` on Intel with AMX).
+- **llama.cpp** v1.2.0 as it comes: `llama-server -m FILE`, no guesses.
+- **llama.cpp at its best:** one slot, the thread count that is best on the machine, and guesses (`--spec-type`).  On each machine nine ways to guess were tried on seven of the tasks.  The two best together ran in the rounds, and each task shows the faster of them, or llama.cpp without guesses where that is faster.  Some of its ways to guess keep a state from one request to the next and are slower for it, so there it was started anew for each task.
+- Qwen3-4B Q4_K_M, the same file and the same prompt for both, token for token, with the first words of the answer in it.  Both write the same text, up to 250 tokens.  Where the texts part, a task is measured up to there, and **a task whose text wasn't the same in every run isn't in the table.**
+- Tokens a second while writing, from the second token on, by each program's own clock.  Median of three rounds in turns, every program started anew in each, and in brackets the lowest and highest ratio of a round.  One request at a time, 16 vCPUs, nothing else running, AWS us-west-2, Ubuntu 24.04, llama.cpp built on the machine (`-DGGML_NATIVE=ON`).
+**Graviton4** (c8g.4xlarge), TIE alone
+
+| Task | tokens | TIE | TIE, `--guess off` | gain |
+|---|---:|---:|---:|---:|
+| Several tool calls | 228 | 78.6 | 69.0 | 1.14 (1.12 to 1.19) |
+| A tool call that edits a file | 151 | 78.3 | 67.8 | 1.15 (1.11 to 1.18) |
+| Rewriting a file | 250 | 122.4 | 71.0 | 1.73 (1.71 to 1.76) |
+| A list as JSON | 250 | 71.0 | 70.8 | 1.04 (1.00 to 1.07) |
+| New code | 133 | 72.3 | 73.4 | 0.98 (0.98 to 1.00) |
+| A story | 192 | 72.8 | 73.4 | 0.99 (0.95 to 1.00) |
+| A summary of a long text | 179 | 49.0 | 49.2 | 1.00 (0.99 to 1.00) |
+
+**AMD EPYC 9R45, Zen 5** (c8a.4xlarge):
+| Task | tokens | TIE | llama.cpp | ratio | llama.cpp at its best | ratio | TIE, `--guess off` | gain |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Several tool calls | 228 | 83.0 | 35.4 | 2.34 (2.30 to 2.34) | 67.4 | 1.23 (1.21 to 1.23) | 40.2 | 2.07 (2.02 to 2.07) |
+| A tool call that edits a file | 91 | 53.6 | 35.1 | 1.53 (1.53 to 1.57) | 42.6 | 1.26 (1.26 to 1.30) | 40.3 | 1.33 (1.33 to 1.37) |
+| Rewriting a file | 250 | 127.0 | 36.6 | 3.47 (3.47 to 3.48) | 107.1 | 1.19 (1.18 to 1.19) | 40.9 | 3.10 (3.10 to 3.12) |
+| A list as JSON | 250 | 66.7 | 36.8 | 1.81 (1.81 to 1.83) | 59.6 | 1.12 (1.11 to 1.13) | 41.0 | 1.63 (1.62 to 1.64) |
+| New code | 133 | 54.4 | 38.4 | 1.42 (1.41 to 1.42) | 47.3 | 1.15 (1.15 to 1.15) | 41.7 | 1.30 (1.30 to 1.31) |
+| A story | 163 | 41.7 | 38.5 | 1.08 (1.08 to 1.09) | 38.5 (without) | 1.08 (1.08 to 1.09) | 41.8 | 1.00 (1.00 to 1.00) |
+| A chat, third answer | 208 | 59.6 | 34.9 | 1.71 (1.70 to 1.71) | 43.3 | 1.38 (1.38 to 1.39) | 40.1 | 1.49 (1.48 to 1.54) |
+**Intel Granite Rapids** (c8i.4xlarge):
+| Task | tokens | TIE | llama.cpp | ratio | llama.cpp at its best | ratio | TIE, `--guess off` | gain |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Several tool calls | 228 | 48.5 | 17.7 | 2.72 (2.71 to 2.83) | 40.6 | 1.19 (1.17 to 1.23) | 29.5 | 1.66 (1.63 to 1.68) |
+| Rewriting a file | 230 | 80.9 | 19.0 | 4.28 (3.95 to 4.28) | 65.6 | 1.22 (1.17 to 1.24) | 28.8 | 2.67 (2.66 to 2.90) |
+| A list as JSON | 250 | 45.6 | 19.0 | 2.41 (2.35 to 2.44) | 37.6 | 1.23 (1.18 to 1.24) | 29.9 | 1.53 (1.52 to 1.53) |
+| A story | 86 | 30.3 | 21.1 | 1.43 (1.43 to 1.48) | 22.0 | 1.38 (1.34 to 1.44) | 31.0 | 0.97 (0.97 to 1.02) |
+**The same model with 8-bit weights,** Qwen3-4B Q8_0, on the AMD machine, up to 200 tokens (of llama.cpp's ways to guess the two that were best with the 4-bit file):
+| Task | tokens | TIE | llama.cpp | ratio | llama.cpp at its best | ratio | TIE, `--guess off` | gain |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Several tool calls | 200 | 47.4 | 23.3 | 2.04 (1.99 to 2.06) | 47.8 | 0.99 (0.95 to 1.05) | 24.6 | 1.93 (1.89 to 1.93) |
+| A tool call that edits a file | 91 | 32.0 | 23.0 | 1.40 (1.21 to 1.46) | 30.5 | 1.06 (0.91 to 1.07) | 24.4 | 1.31 (1.14 to 1.35) |
+| Rewriting a file | 200 | 70.1 | 23.7 | 2.96 (2.95 to 2.96) | 71.2 | 0.98 (0.98 to 1.00) | 24.8 | 2.83 (2.83 to 2.83) |
+| A list as JSON | 200 | 42.8 | 23.8 | 1.79 (1.74 to 1.83) | 40.7 | 1.05 (1.02 to 1.07) | 24.8 | 1.72 (1.65 to 1.75) |
+| New code | 200 | 26.6 | 24.0 | 1.11 (1.09 to 1.11) | 27.3 | 0.98 (0.96 to 1.01) | 24.9 | 1.07 (1.05 to 1.07) |
+| A story | 95 | 25.0 | 24.1 | 1.04 (1.03 to 1.05) | 24.4 | 1.02 (1.02 to 1.03) | 25.0 | 1.00 (1.00 to 1.00) |
+| A summary of a long text | 98 | 22.2 | 16.9 | 1.32 (1.31 to 1.38) | 19.7 | 1.13 (1.11 to 1.16) | 22.2 | 1.00 (1.00 to 1.00) |
+**Mixtures of experts, December 30, 2026,** measured the same way, with two of llama.cpp's ways to guess (`ngram-cache` and `ngram-mod`), whichever is faster.  The last line of a table is the geometric mean of its tasks.
+
+gpt-oss-20b MXFP4 on Graviton4 (c8g.4xlarge).  llama.cpp is built without SVE and without OpenMP here (`-DGGML_NATIVE=OFF -DGGML_CPU_ARM_ARCH=armv8.6-a+fp16 -DGGML_OPENMP=OFF`), which reads prompts faster on this CPU than its default build:
+
+| Task | tokens | TIE | llama.cpp | ratio | llama.cpp at its best | ratio | TIE, `--guess off` | gain |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| A tool call that edits a file | 158 | 80.8 | 59.5 | 1.36 (1.35 to 1.37) | 62.8 | 1.29 (1.28 to 1.41) | 72.4 | 1.12 (1.12 to 1.15) |
+| Rewriting a file | 172 | 117.3 | 60.0 | 1.96 (1.93 to 2.18) | 72.2 | 1.62 (1.62 to 1.68) | 73.7 | 1.59 (1.59 to 1.64) |
+| A list as JSON | 250 | 73.1 | 60.1 | 1.21 (1.21 to 1.32) | 60.1 (without) | 1.21 (1.21 to 1.32) | 73.8 | 1.00 (0.99 to 1.07) |
+| New code | 194 | 77.3 | 61.0 | 1.28 (1.27 to 1.28) | 61.0 (without) | 1.28 (1.27 to 1.28) | 74.5 | 1.04 (1.04 to 1.05) |
+| A story | 110 | 75.2 | 61.7 | 1.22 (1.22 to 1.23) | 61.7 | 1.22 (1.22 to 1.24) | 75.3 | 1.00 (1.00 to 1.00) |
+| A chat, third answer | 102 | 72.4 | 59.2 | 1.25 (1.22 to 1.36) | 59.2 (without) | 1.25 (1.22 to 1.36) | 72.7 | 1.00 (0.97 to 1.02) |
+| **All of these** (geometric mean) | | | | **1.36** | | **1.30** | | **1.11** |
+
+gpt-oss-20b MXFP4 on AMD EPYC 9R45 (r8a.4xlarge):
+
+| Task | tokens | TIE | llama.cpp | ratio | llama.cpp at its best | ratio | TIE, `--guess off` | gain |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| A tool call that edits a file | 158 | 49.0 | 36.5 | 1.35 (1.34 to 1.35) | 48.5 | 1.01 (1.00 to 1.08) | 40.1 | 1.22 (1.22 to 1.22) |
+| Rewriting a file | 172 | 87.2 | 37.0 | 2.36 (2.28 to 2.37) | 71.8 | 1.21 (1.17 to 1.25) | 40.6 | 2.15 (2.08 to 2.15) |
+| A list as JSON | 250 | 48.8 | 37.1 | 1.33 (1.32 to 1.38) | 44.6 | 1.10 (1.08 to 1.10) | 40.6 | 1.20 (1.20 to 1.25) |
+| New code | 177 | 43.9 | 37.5 | 1.17 (1.13 to 1.18) | 37.6 | 1.16 (1.13 to 1.22) | 40.3 | 1.10 (1.04 to 1.10) |
+| A story | 110 | 40.8 | 38.0 | 1.07 (1.06 to 1.08) | 38.1 | 1.07 (1.05 to 1.08) | 40.9 | 1.00 (0.98 to 1.00) |
+| A summary of a long text | 80 | 38.5 | 28.2 | 1.36 (1.35 to 1.37) | 33.6 | 1.15 (1.14 to 1.16) | 38.5 | 1.00 (1.00 to 1.00) |
+| A chat, third answer | 101 | 40.5 | 36.8 | 1.10 (1.10 to 1.10) | 37.1 | 1.09 (1.09 to 1.12) | 40.5 | 1.00 (1.00 to 1.00) |
+| **All of these** (geometric mean) | | | | **1.34** | | **1.11** | | **1.19** |
+
+Gemma 4 26B-A4B UD-Q4_K_M on the same AMD machine:
+
+| Task | tokens | TIE | llama.cpp | ratio | llama.cpp at its best | ratio | TIE, `--guess off` | gain |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Several tool calls | 200 | 42.5 | 25.1 | 1.69 (1.68 to 1.70) | 42.6 | 1.00 (1.00 to 1.00) | 27.3 | 1.56 (1.56 to 1.60) |
+| A tool call that edits a file | 200 | 35.6 | 24.6 | 1.45 (1.44 to 1.48) | 34.5 | 1.05 (1.02 to 1.06) | 26.8 | 1.35 (1.32 to 1.36) |
+| Rewriting a file | 157 | 102.4 | 25.3 | 4.05 (3.54 to 4.28) | 87.9 | 1.17 (1.02 to 1.22) | 27.5 | 3.73 (3.24 to 3.95) |
+| A list as JSON | 200 | 34.4 | 25.6 | 1.34 (1.33 to 1.49) | 38.0 | 0.90 (0.89 to 1.01) | 27.6 | 1.28 (1.23 to 1.38) |
+| New code | 135 | 32.1 | 26.2 | 1.22 (1.21 to 1.32) | 32.4 | 1.00 (0.99 to 1.00) | 27.8 | 1.15 (1.14 to 1.16) |
+| A summary of a long text | 186 | 73.8 | 21.8 | 3.41 (3.34 to 3.48) | 56.6 | 1.30 (1.29 to 1.34) | 25.3 | 2.92 (2.89 to 2.94) |
+| A chat, third answer | 89 | 62.9 | 25.2 | 2.49 (2.35 to 2.50) | 60.9 | 1.03 (0.98 to 1.03) | 27.1 | 2.32 (2.20 to 2.32) |
+| **All of these** (geometric mean) | | | | **2.02** | | **1.06** | | **1.87** |
+
+- **llama.cpp at its best is faster at a list as JSON with Gemma 4** (TIE has 0.90 of its speed), and as fast at tool calls and new code.
+- Left out because the texts part or are too short: several tool calls with gpt-oss (8 tokens), its summary on Graviton4, and Gemma's story.
+
+**With the model's own guessing layer, December 31, 2026:** Ornith 1.5 9B Q4_K_M, a file that has one ([which files](MODELS.md#files-with-a-guessing-layer)), on AMD EPYC 9R45 (m8a.4xlarge, 16 threads) with `--fast`: up to 200 tokens, the settings in turns, two rounds, no more than 2.4% apart.  Tokens per second, the same tokens in all three:
+
+| Task | `--guess off` | the text's guesses alone | TIE as it comes | gain |
+|---|---|---|---|---|
+| a story | 18.84 | 18.85 | 24.18 | 1.28x |
+| new code | 18.83 | 18.77 | 28.88 | 1.53x |
+| a summary | 17.98 | 23.57 | 26.34 | 1.47x |
+| JSON | 18.79 | 29.68 | 42.17 | 2.24x |
+| tool calls | 18.80 | 39.03 | 42.80 | 2.28x |
+| an edit | 18.77 | 71.14 | 89.72 | 4.78x |
+
+**On CPUs TIE guesses with most models, not with all** ([which](USAGE.md#guess-ahead)).  With the others it writes as fast as without guesses, and there llama.cpp at its best can be faster at tasks that repeat much.
+
+**Nemotron 3.5 Lightning 30B-A3B with its own guessing layer, December 31, 2026:** bartowski's Q4_0 file, `--fast`, 16 threads, one request at a time, up to 200 tokens, the settings in turns, two rounds.  Tokens per second, the same tokens in all settings and on both CPUs:
+
+| Task | EPYC 9R45, `--guess off` | the text's guesses alone | TIE as it comes | gain | Graviton4, `--guess off` | the text's guesses alone | TIE as it comes | gain |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| a story | 36.4 | 36.3 | 39.8 | 1.09x | 80.1 | 80.2 | 85.7 | 1.07x |
+| new code | 36.4 | 36.3 | 51.6 | 1.42x | 80.0 | 80.2 | 103.7 | 1.30x |
+| a summary | 35.7 | 35.7 | 43.2 | 1.21x | 75.0 | 72.1 | 85.5 | 1.14x |
+| JSON | 36.3 | 45.4 | 64.6 | 1.78x | 79.7 | 92.6 | 124.7 | 1.56x |
+| tool calls | 36.3 | 53.9 | 60.7 | 1.67x | 79.9 | 109.2 | 119.1 | 1.49x |
+| an edit | 36.3 | 94.7 | 102.5 | 2.82x | 79.7 | 150.0 | 155.2 | 1.95x |
+
+The machines: r8a.4xlarge and r8g.4xlarge.  In exact mode the gains are 1.10x to 2.82x on the EPYC and 1.07x to 1.94x on the Graviton4.
+
+**Gemma 4 with Google's MTP files, December 31, 2026:** Unsloth's Q4_K_M files (26B-A4B: UD-Q4_K_M) with ggml-org's `mtp-*.gguf` in Q8_0, `--fast`, 16 threads, one request at a time, up to 200 tokens, the settings in turns, two rounds (E4B: three).  Tokens per second with `--guess off`, and as TIE comes, with the same tokens:
+
+| EPYC 9R45 | E4B, off | with guesses | 12B, off | with guesses | 26B-A4B, off | with guesses |
+|---|---:|---:|---:|---:|---:|---:|
+| a story | 34.4 | 43.3, 1.26x | 13.7 | 20.3, 1.48x | 28.1 | 33.5, 1.19x |
+| new code | 34.4 | 75.0, 2.18x | 13.7 | 29.4, 2.15x | 28.0 | 50.3, 1.80x |
+| a summary | 32.2 | 48.0, 1.49x | 12.7 | 18.4, 1.45x | 25.4 | 34.5, 1.36x |
+| JSON | 33.9 | 99.5, 2.93x | 13.6 | 35.9, 2.65x | 27.6 | 58.2, 2.11x |
+| tool calls | 34.0 | 102.1, 3.01x | 13.6 | 42.0, 3.09x | 27.6 | 55.9, 2.03x |
+| an edit | 33.7 | 146.8, 4.35x | 13.5 | 58.5, 4.34x | 27.4 | 84.4, 3.08x |
+
+| Graviton4 | E4B, off | with guesses | 12B, off | with guesses | 26B-A4B, off | with guesses |
+|---|---:|---:|---:|---:|---:|---:|
+| a story | 66.6 | no gain | 28.9 | no gain | 61.5 | no gain |
+| new code | 66.6 | 74.7, 1.12x | 29.0 | 30.4, 1.05x | 61.5 | 88.2, 1.43x |
+| a summary | 57.0 | no gain | 24.1 | no gain | 48.3 | 54.2, 1.12x |
+| JSON | 64.2 | 80.8, 1.26x | 28.4 | 34.5, 1.22x | 59.8 | 96.8, 1.62x |
+| tool calls | 64.6 | 81.2, 1.26x | 28.5 | 35.7, 1.25x | 59.6 | 83.8, 1.41x |
+| an edit | 62.8 | 95.1, 1.51x | 28.0 | 44.2, 1.58x | 58.7 | 111.5, 1.90x |
+
+The machines: r8a.4xlarge and r8g.4xlarge.  In exact mode the gains are 1.16x to 4.28x on the EPYC, and up to 1.98x on the Graviton4, where stories gain nothing there either.
+
+**On NVIDIA GPUs, December 30, 2026:** Qwen3-4B Q4_K_M in fast mode, one request at a time, llama.cpp v1.2.0's CUDA container, all layers on the GPU.
+
+L4 (g6.xlarge):
+
+| Task | tokens | TIE | llama.cpp | ratio | llama.cpp at its best | ratio | TIE, `--guess off` | gain |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Several tool calls | 228 | 168.4 | 81.0 | 2.08 (2.08 to 2.10) | 190.2 | 0.89 (0.88 to 0.89) | 88.3 | 1.91 (1.91 to 1.92) |
+| A tool call that edits a file | 91 | 102.2 | 80.5 | 1.27 (1.26 to 1.28) | 111.2 | 0.93 (0.92 to 0.93) | 88.2 | 1.15 (1.15 to 1.17) |
+| Rewriting a file | 250 | 262.2 | 81.4 | 3.24 (3.21 to 3.26) | 249.4 | 1.06 (1.05 to 1.07) | 88.7 | 2.95 (2.94 to 2.97) |
+| A list as JSON | 250 | 141.4 | 81.6 | 1.75 (1.73 to 1.75) | 149.6 | 0.95 (0.94 to 0.96) | 88.8 | 1.59 (1.58 to 1.60) |
+| A story | 86 | 91.2 | 82.8 | 1.12 (1.10 to 1.12) | 82.9 | 1.11 (1.10 to 1.13) | 91.4 | 1.00 (0.99 to 1.01) |
+| A summary of a long text | 132 | 78.6 | 72.7 | 1.09 (1.08 to 1.10) | 77.9 | 1.02 (1.01 to 1.02) | 78.8 | 1.00 (1.00 to 1.01) |
+| **All of these** (geometric mean) | | | | **1.62** | | **0.99** | | **1.48** |
+
+A10G (g5.xlarge):
+
+| Task | tokens | TIE | llama.cpp | ratio | llama.cpp at its best | ratio | TIE, `--guess off` | gain |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Several tool calls | 228 | 256.1 | 138.7 | 1.85 (1.84 to 1.85) | 271.5 | 0.94 (0.94 to 0.94) | 154.2 | 1.66 (1.66 to 1.66) |
+| A tool call that edits a file | 91 | 162.1 | 137.7 | 1.18 (1.17 to 1.18) | 164.0 | 0.99 (0.99 to 0.99) | 156.4 | 1.04 (1.04 to 1.04) |
+| A list as JSON | 250 | 203.4 | 139.4 | 1.46 (1.45 to 1.46) | 216.4 | 0.94 (0.94 to 0.95) | 156.8 | 1.30 (1.30 to 1.30) |
+| A story | 86 | 165.1 | 140.5 | 1.18 (1.17 to 1.18) | 140.5 (without) | 1.18 (1.17 to 1.18) | 165.1 | 1.00 (1.00 to 1.00) |
+| **All of these** (geometric mean) | | | | **1.39** | | **1.01** | | **1.22** |
+
+L40S (g6e.xlarge):
+
+| Task | tokens | TIE | llama.cpp | ratio | llama.cpp at its best | ratio | TIE, `--guess off` | gain |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Several tool calls | 228 | 378.4 | 209.5 | 1.81 (1.80 to 1.81) | 404.2 | 0.94 (0.93 to 0.94) | 233.0 | 1.62 (1.62 to 1.62) |
+| A tool call that edits a file | 91 | 245.0 | 207.7 | 1.18 (1.18 to 1.18) | 240.4 | 1.02 (1.01 to 1.02) | 236.7 | 1.04 (1.03 to 1.04) |
+| A list as JSON | 250 | 300.9 | 210.5 | 1.43 (1.43 to 1.43) | 318.6 | 0.94 (0.94 to 0.95) | 237.3 | 1.27 (1.27 to 1.27) |
+| A story | 86 | 250.8 | 211.6 | 1.19 (1.18 to 1.19) | 211.6 (without) | 1.19 (1.18 to 1.19) | 250.8 | 1.00 (1.00 to 1.00) |
+| A summary of a long text | 132 | 214.3 | 187.6 | 1.14 (1.14 to 1.14) | 187.8 | 1.14 (1.14 to 1.15) | 214.4 | 1.00 (1.00 to 1.00) |
+| **All of these** (geometric mean) | | | | **1.33** | | **1.04** | | **1.16** |
+
+- **llama.cpp at its best is faster at several tool calls (TIE has 0.89 to 0.94 of its speed) and at a list as JSON (0.94 to 0.95) on all three cards,** and at the tool call that edits a file on the L4 and, by 1%, the A10G.
+- In fast mode the texts of two programs part more often than on a CPU.  Those tasks aren't in the tables.
+- The same setting of TIE run twice in each round (`--guess off`) differed by at most 4.9% on Graviton4, 4.1% on AMD and 5.9% on Intel, in the median by 0.5%, 0.1% and 1.6%.  Differences of that size say nothing.
+- Left out of the tables because the texts part in some run: the chat (Graviton4, Intel, 8-bit weights), the summary (AMD, Intel), on Intel also the tool call that edits a file and new code.
+- Where the texts part early, the words up to there were given to both and the rest was measured.
+- One machine of each kind, on one day.
+To repeat it on your machine, with a llama.cpp of your own (the program finds the settings by itself; about an hour):
+```bash
+make inference                      # on ARM64: make build/a64/dual/asm-llm
+git clone --depth 1 --branch v1.2.0 https://github.com/ggml-org/llama.cpp
+cmake -S llama.cpp -B llama.cpp/build -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=ON && cmake --build llama.cpp/build -j --target llama-server
+curl -LO https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/bc640142c66e1fdd12af0bd68f40445458f3869b/Qwen3-4B-Q4_K_M.gguf
+python3 scripts/bench/by_task.py --tie build/asm-llm --llama llama.cpp/build/bin/llama-server --model Qwen3-4B-Q4_K_M.gguf --out by-task
+python3 scripts/bench/by_task.py table by-task/runs.jsonl
+```
+The table that it prints has every task, and says which texts part.
+## Short tool calls, December 30, 2026
+
+What a program with tools does all day: a question, and nine functions to choose from.  The answer is one call, 20 to 60 tokens.  The table has the seconds for 16 to 18 such questions together, from the request to the whole answer, through each program's own server.
+
+| | Model | TIE | TIE, no key | llama.cpp | llama.cpp guessing | llama.cpp's best / TIE |
+|---|---|---:|---:|---:|---:|---:|
+| L4 | Qwen3-4B | 3.62 |  | 7.28 | 4.80 | **1.33** |
+| L4 | Gemma 4 12B | 11.30 |  | 25.57 | 20.08 | **1.78** |
+| A10G | Qwen3-4B | 2.81 |  | 4.82 | 3.66 | **1.30** |
+| A10G | Gemma 4 12B | 6.98 |  | 20.32 | 17.80 | **2.55** |
+| L40S | Qwen3-4B | 1.98 |  | 3.21 | 2.44 | **1.23** |
+| L40S | Gemma 4 12B | 4.80 |  | 15.08 | 13.24 | **2.76** |
+| L40S | Gemma 4 26B-A4B | 3.11 |  | 8.78 | 8.56 | **2.75** |
+| Graviton4, 16 vCPUs | Qwen3-4B | 9.40 | 15.05 | 15.16 | 21.55 | **1.61** |
+| Graviton4, 16 vCPUs | Gemma 4 26B-A4B | 11.57 | 14.17 | 21.13 | 24.15 | **1.83** |
+| EPYC (Zen 5), 16 vCPUs | Qwen3-4B | 8.78 | 11.02 | 18.21 | 16.31 | **1.86** |
+| EPYC (Zen 5), 16 vCPUs | Gemma 4 26B-A4B | 16.95 | 18.90 | 26.28 | 23.96 | **1.41** |
+| EPYC (Zen 5), 16 vCPUs | gpt-oss-20b | 25.81 | 28.73 | 29.50 | 29.99 | **1.14** |
+
+- **TIE** as it comes, on GPUs in fast mode.  Every request has the same [`prompt_cache_key`](../server/README.md#the-next-message-of-a-chat).  **On a CPU that key matters:** without it the functions' last tokens are read again with every question.  On a GPU in fast mode it changes nothing.
+- **llama.cpp** v1.2.0, `llama-server` with one slot, as it comes and with guesses (`--spec-type ngram-cache`), its CUDA container on GPUs.  On Graviton4 it's built without SVE, which is faster there for these files.
+- 4-bit files (Q4_K_M; gpt-oss as MXFP4), the same for both.  Greedy, thoughts off, one request at a time.  Both have read the functions before the first question that counts.
+- Median of two rounds (three for Qwen3-4B on GPUs), every program started anew in each.  A question counts where all programs make the same call.
+- **Exact mode is slower on two of the cards:** with Qwen3-4B TIE takes 5.43 s on the A10G and 3.63 s on the L40S, and llama.cpp guessing 3.66 and 2.44 s.  Guess-ahead was off on these two in exact mode then.  It's on now ([docs](USAGE.md#guess-ahead)); on the L40S an earlier build took 2.55 s with it.  On the L4, where it's on, it's 4.98 against 5.25 s.
+- One machine of each kind, on one day.
+
+**Seven more models, one round each,** the same questions, seconds for 15 to 18 of them together:
+
+| | Model | TIE | TIE, no key | llama.cpp | llama.cpp guessing | llama.cpp's best / TIE |
+|---|---|---:|---:|---:|---:|---:|
+| A10G | Llama 3.1 8B | 2.51 |  | 4.84 | 3.24 | **1.29** |
+| A10G | Qwen3.5-4B | 6.08 |  | 7.96 | 10.31 | **1.31** |
+| A10G | Qwen3.5-9B | 10.49 |  | 12.35 | 13.30 | **1.18** |
+| Graviton4 | Llama 3.1 8B | 16.03 | 15.74 | 17.18 | 21.62 | **1.07** |
+| Graviton4 | Qwen3.5-4B | 13.12 | 17.86 | 18.45 | 25.96 | **1.41** |
+| Graviton4 | Qwen3.5-9B | 27.14 | 35.91 | 35.81 | 50.39 | **1.32** |
+| Graviton4 | Qwen3.6-35B-A3B | 15.26 | 19.90 | 21.98 | 29.95 | **1.44** |
+| Graviton4 | gpt-oss-20b | 13.79 | 20.10 | 19.43 | 28.99 | **1.41** |
+| Graviton4 | Qwen4-35B-A3B (IQ4_XS) | 20.17 | 24.34 | 25.37 | 33.34 | **1.26** |
+| Graviton4 | Qwen3.8-27B | 79.02 | 107.32 | 114.53 | not run | **1.45** |
+
+- Graviton4 is an r8g.4xlarge here, 16 vCPUs.  With one round a difference of 2% says nothing.
+- On the card TIE guesses with Llama, and not with Qwen3.5, whose state every token changes.
+- Llama 3.1's template puts the functions into the question's own message, so a key gains nothing there.
+
+`scripts/bench/calls.py` repeats it; its first lines say how.
+
+## 48 and 64 cores, December 29, 2026
+Fast mode against llama.cpp v1.2.0, tok/s, TIE / llama.cpp and TIE's lead.  Both ran on the same machine in turns, and each number is the median of three rounds (two for Qwen3.6-35B-A3B on Intel).  TIE had no settings but the mode.  llama.cpp had its best ones on each machine, for each model, for reading and for writing: the thread count, OpenMP or its own threads, memory interleaved with `numactl` or not, and `-ub 2048`.  128 tokens were written.  Guess-ahead was off on both sides.
+**Graviton5, c9g.16xlarge, 64 cores, two nodes**, TIE alone
+| Model | read 512 | read 2,048 | write after 512 | write after 2,048 |
+|---|---:|---:|---:|---:|
+| Qwen3-4B Q8_0 | 1305 | 1078 | 68.2 | 64.5 |
+| Qwen3-4B Q4_K_M | 1183 | 1039 | 94.2 | 85.9 |
+| Qwen3.5-4B Q4_K_M | 1311 | 1323 | 81.2 | 79.1 |
+| Qwen3.6-35B-A3B UD-Q4_K_M | 1013 | 1005 | 84.9 | 82.2 |
+| gpt-oss-20b MXFP4 | 1185 | 1009 | 109.6 | 101.3 |
+| Gemma 4 26B-A4B UD-Q4_K_M | 690 | 592 | 69.8 | 65.0 |
+**Graviton4, c8g.16xlarge, 64 cores**, TIE alone
+| Model | read 512 | read 2,048 | write after 512 | write after 2,048 |
+|---|---:|---:|---:|---:|
+| Qwen3-4B Q8_0 | 958 | 763 | 73.0 | 72.7 |
+| Qwen3-4B Q4_K_M | 922 | 734 | 102.8 | 98.6 |
+| Qwen3.5-4B Q4_K_M | 968 | 936 | 92.8 | 89.7 |
+| Qwen3.6-35B-A3B UD-Q4_K_M | 858 | 815 | 94.6 | 92.3 |
+| gpt-oss-20b MXFP4 | 894 | 757 | 125.6 | 116.0 |
+| Gemma 4 26B-A4B UD-Q4_K_M | 573 | 452 | 75.8 | 71.2 |
+**Intel Xeon 6975P-C, c8i.24xlarge, 48 cores, two nodes**
+| Model | read 512 | read 2,048 | write after 512 | write after 2,048 |
+|---|---:|---:|---:|---:|
+| Qwen3-4B Q8_0 | 1697 / 1112, +53% | 1426 / 1221, +17% | 70.7 / 53.7, +32% | 61.2 / 48.7, +26% |
+| Qwen3-4B Q4_K_M | 1822 / 1420, +28% | 1490 / 1356, +10% | 94.5 / 60.1, +57% | 83.1 / 54.2, +53% |
+| Qwen3.5-4B Q4_K_M | 1257 / 1067, +18% | 1136 / 1016, +12% | 86.3 / 53.2, +62% | 79.8 / 51.7, +54% |
+| Qwen3.6-35B-A3B UD-Q4_K_M | 782 / 437, +79% | 734 / 444, +65% | 82.5 / 45.3, +82% | 81.7 / 44.0, +86% |
+| gpt-oss-20b MXFP4 | 1133 / 526, +115% | 980 / 515, +90% | 93.5 / 49.7, +88% | 97.6 / 47.6, +105% |
+| Gemma 4 26B-A4B UD-Q4_K_M | 1106 / 506, +119% | 714 / 496, +44% | 71.4 / 43.0, +66% | 65.6 / 40.1, +64% |
+**AMD EPYC 9R45, c8a.16xlarge, 64 cores**
+| Model | read 512 | read 2,048 | write after 512 | write after 2,048 |
+|---|---:|---:|---:|---:|
+| Qwen3-4B Q8_0 | 1641 / 862, +90% | 1525 / 774, +97% | 79.3 / 69.4, +14% | 73.4 / 63.5, +16% |
+| Qwen3-4B Q4_K_M | 1722 / 1056, +63% | 1602 / 922, +74% | 124.3 / 90.0, +38% | 113.0 / 80.6, +40% |
+| Qwen3.5-4B Q4_K_M | 1322 / 963, +37% | 1301 / 932, +40% | 89.3 / 80.6, +11% | 87.1 / 77.4, +13% |
+| Qwen3.6-35B-A3B UD-Q4_K_M | 1064 / 628, +69% | 1051 / 632, +66% | 90.6 / 63.6, +43% | 84.8 / 61.3, +38% |
+| gpt-oss-20b MXFP4 | 1383 / 641, +116% | 1201 / 628, +91% | 123.3 / 90.0, +37% | 117.6 / 86.6, +36% |
+| Gemma 4 26B-A4B UD-Q4_K_M | 1201 / 595, +102% | 827 / 558, +48% | 79.2 / 53.6, +48% | 75.0 / 52.2, +44% |
+gpt-oss-20b and Qwen3.6-35B-A3B ran on an m8a.16xlarge with the same AMD processor.  The Graviton4 numbers are from before the finer claims below, which made writing 3 to 6% faster there.
+What was wrong before, and what it cost:
+- **Qwen3.5 files of 4B and more read prompts one token at a time on x86-64.** The 2B file and the mixtures of experts went in chunks, but the dense files with fewer key heads than value heads did not.  On the c8i.24xlarge Qwen3.5-4B read 50 tok/s, against llama.cpp's 1,028.  This held on every x86-64 machine, not only on large ones.
+- **On x86-64 the whole model lay on one memory node.** It is now interleaved over the nodes, as on ARM64 ([USAGE.md](USAGE.md#numa)).  On the c8i.24xlarge Qwen3-4B Q8_0 went from 38.5 to 67.5 tok/s.
+- **On Intel with 48 cores, 40 of them waited while a prompt's tokens were quantized.** 128 tokens were handed out in eight pieces, because the tables hold 16 tokens per cache line.  The pieces are now a group of tokens and a range of values.  Smaller pieces of whole tokens were slower than before, as the lines went from core to core.
+- **64 threads ran on 48 cores.** With more CPUs than 64 on fewer cores there is now one thread per core.
+- **A quarter of a token's time was waiting for the last thread on the Gravitons.** With more than 32 threads, each now takes its part of a matrix in 16 pieces instead of 4, and leftovers from 15 threads instead of 7.  Writing with 64 threads became 3 to 7% faster.  With 16 threads on the c9g.16xlarge it made no difference, so up to 32 threads nothing changes.  On x86-64 the same change made reading slower, by up to half on the c8a.16xlarge, so it stays as it was there.
+On smaller machines the Qwen3.5 repair counts too: on a c7i.4xlarge with 16 threads Qwen3.5-4B read 417 tok/s instead of 18.
+Exact mode gives the same bytes as before.
 ## Neoverse N2 (Azure Cobalt 100), December 24, 2026
 
-GitHub's hosted ARM runner (`ubuntu-24.04-arm`, 4 vCPUs, 16 GB), those that are a Neoverse N2 (`0x410fd490`; others in the same pool are a Neoverse V3).  Every kernel was forced with `--kernel` and `--q4-kernel`, beside llama.cpp b13691 (`-DGGML_NATIVE=ON`, no OpenMP).  The prompt is `scripts/bench/prompt.txt` (484 tokens; llama.cpp the same number) and 64 tokens are written after it, at that depth in llama.cpp too.  Median tok/s of 5 interleaved rounds (4 for Qwen3-4B), one machine per file.  The same setting run twice in each round differed by at most 3.1% in the medians.
+GitHub's hosted ARM runner (`ubuntu-24.04-arm`, 4 vCPUs, 16 GB), those that are a Neoverse N2 (`0x410fd490`; others in the same pool are a Neoverse V3).  Every kernel was forced with `--kernel` and `--q4-kernel`.  The prompt is `scripts/bench/prompt.txt` (484 tokens) and 64 tokens are written after it.  Median tok/s of 5 interleaved rounds (4 for Qwen3-4B), one machine per file.  The same setting run twice in each round differed by at most 3.1% in the medians.
 
-Each cell: `il8mmla` + `q4il`, the kernels of the chip's row / `r2pf512` + `q4r1`, those of a chip without a row / llama.cpp.
+Each cell: `il8mmla` + `q4il`, the kernels of the chip's row / `r2pf512` + `q4r1`, those of a chip without a row.
 
 | model, threads | exact prompt | `--fast` prompt | exact decode | `--fast` decode |
 |---|---:|---:|---:|---:|
-| Qwen3-0.6B Q8_0, 1 | 122.9 / 71.4 / 42.0 | 113.5 / 68.2 / 42.0 | 24.1 / 17.9 / 19.9 | 25.9 / 18.7 / 19.9 |
-| Qwen3-0.6B Q8_0, 2 | 244.4 / 142.2 / 84.1 | 226.5 / 135.7 / 84.1 | 47.0 / 34.5 / 34.6 | 51.1 / 35.5 / 34.6 |
-| Qwen3-0.6B Q8_0, 3 | 363.0 / 211.2 / 111.7 | 336.5 / 201.8 / 111.7 | 67.1 / 49.2 / 46.8 | 73.3 / 50.9 / 46.8 |
-| Qwen3-0.6B Q8_0, 4 | 481.0 / 280.0 / 164.6 | 446.0 / 267.1 / 164.6 | 87.8 / 63.9 / 59.3 | 96.7 / 65.7 / 59.3 |
-| Qwen3-1.7B Q8_0, 1 | 47.3 / 24.9 / 26.0 | 45.9 / 24.6 / 26.0 | 9.1 / 6.3 / 8.2 | 9.4 / 6.3 / 8.2 |
-| Qwen3-1.7B Q8_0, 2 | 92.8 / 49.6 / 51.9 | 90.2 / 48.8 / 51.9 | 17.8 / 12.6 / 15.0 | 18.5 / 12.3 / 15.0 |
-| Qwen3-1.7B Q8_0, 3 | 138.9 / 74.2 / 71.9 | 134.8 / 72.8 / 71.9 | 25.9 / 18.4 / 21.2 | 26.7 / 18.0 / 21.2 |
-| Qwen3-1.7B Q8_0, 4 | 184.7 / 97.8 / 100.4 | 179.1 / 96.5 / 100.4 | 33.8 / 23.9 / 26.6 | 34.9 / 23.5 / 26.6 |
-| Qwen3-0.6B Q4_K_M, 1 | 109.2 / 42.7 / 36.3 | 103.2 / 79.7 / 36.3 | 24.5 / 19.7 / 19.0 | 26.9 / 21.1 / 19.0 |
-| Qwen3-0.6B Q4_K_M, 2 | 216.3 / 84.9 / 72.5 | 205.2 / 158.3 / 72.5 | 46.5 / 37.3 / 31.8 | 51.4 / 40.1 / 31.8 |
-| Qwen3-0.6B Q4_K_M, 3 | 321.3 / 126.7 / 97.8 | 304.7 / 235.8 / 97.8 | 66.2 / 53.5 / 44.6 | 74.5 / 58.0 / 44.6 |
-| Qwen3-0.6B Q4_K_M, 4 | 427.1 / 168.0 / 142.6 | 404.7 / 313.1 / 142.6 | 88.0 / 69.5 / 56.7 | 98.6 / 76.2 / 56.7 |
-| Qwen3-1.7B Q4_K_M, 1 | 40.8 / 14.1 / 20.2 | 41.6 / 29.6 / 20.2 | 10.4 / 8.3 / 8.9 | 10.8 / 8.3 / 8.9 |
-| Qwen3-1.7B Q4_K_M, 2 | 81.8 / 28.2 / 40.1 | 82.7 / 59.3 / 40.1 | 19.6 / 15.9 / 15.9 | 21.0 / 16.3 / 15.9 |
-| Qwen3-1.7B Q4_K_M, 3 | 121.9 / 42.1 / 56.6 | 123.7 / 88.5 / 56.6 | 28.3 / 23.2 / 22.8 | 30.4 / 23.9 / 22.8 |
-| Qwen3-1.7B Q4_K_M, 4 | 161.6 / 55.5 / 78.5 | 163.8 / 117.0 / 78.5 | 36.9 / 30.1 / 28.8 | 39.9 / 30.9 / 28.8 |
-| Qwen3-4B Q4_K_M, 1 | 16.1 / 5.5 / 7.9 | 16.4 / 11.7 / 7.9 | 4.4 / 3.6 / 4.0 | 4.5 / 3.8 / 4.0 |
-| Qwen3-4B Q4_K_M, 2 | 31.0 / 10.8 / 15.7 | 30.7 / 22.9 / 15.7 | 8.1 / 6.9 / 7.2 | 8.7 / 7.3 / 7.2 |
-| Qwen3-4B Q4_K_M, 4 | 61.3 / 21.1 / 30.1 | 60.1 / 45.0 / 30.1 | 14.9 / 12.7 / 12.5 | 16.1 / 13.8 / 12.5 |
+| Qwen3-0.6B Q8_0, 1 | 122.9 / 71.4 | 113.5 / 68.2 | 24.1 / 17.9 | 25.9 / 18.7 |
+| Qwen3-0.6B Q8_0, 2 | 244.4 / 142.2 | 226.5 / 135.7 | 47.0 / 34.5 | 51.1 / 35.5 |
+| Qwen3-0.6B Q8_0, 3 | 363.0 / 211.2 | 336.5 / 201.8 | 67.1 / 49.2 | 73.3 / 50.9 |
+| Qwen3-0.6B Q8_0, 4 | 481.0 / 280.0 | 446.0 / 267.1 | 87.8 / 63.9 | 96.7 / 65.7 |
+| Qwen3-1.7B Q8_0, 1 | 47.3 / 24.9 | 45.9 / 24.6 | 9.1 / 6.3 | 9.4 / 6.3 |
+| Qwen3-1.7B Q8_0, 2 | 92.8 / 49.6 | 90.2 / 48.8 | 17.8 / 12.6 | 18.5 / 12.3 |
+| Qwen3-1.7B Q8_0, 3 | 138.9 / 74.2 | 134.8 / 72.8 | 25.9 / 18.4 | 26.7 / 18.0 |
+| Qwen3-1.7B Q8_0, 4 | 184.7 / 97.8 | 179.1 / 96.5 | 33.8 / 23.9 | 34.9 / 23.5 |
+| Qwen3-0.6B Q4_K_M, 1 | 109.2 / 42.7 | 103.2 / 79.7 | 24.5 / 19.7 | 26.9 / 21.1 |
+| Qwen3-0.6B Q4_K_M, 2 | 216.3 / 84.9 | 205.2 / 158.3 | 46.5 / 37.3 | 51.4 / 40.1 |
+| Qwen3-0.6B Q4_K_M, 3 | 321.3 / 126.7 | 304.7 / 235.8 | 66.2 / 53.5 | 74.5 / 58.0 |
+| Qwen3-0.6B Q4_K_M, 4 | 427.1 / 168.0 | 404.7 / 313.1 | 88.0 / 69.5 | 98.6 / 76.2 |
+| Qwen3-1.7B Q4_K_M, 1 | 40.8 / 14.1 | 41.6 / 29.6 | 10.4 / 8.3 | 10.8 / 8.3 |
+| Qwen3-1.7B Q4_K_M, 2 | 81.8 / 28.2 | 82.7 / 59.3 | 19.6 / 15.9 | 21.0 / 16.3 |
+| Qwen3-1.7B Q4_K_M, 3 | 121.9 / 42.1 | 123.7 / 88.5 | 28.3 / 23.2 | 30.4 / 23.9 |
+| Qwen3-1.7B Q4_K_M, 4 | 161.6 / 55.5 | 163.8 / 117.0 | 36.9 / 30.1 | 39.9 / 30.9 |
+| Qwen3-4B Q4_K_M, 1 | 16.1 / 5.5 | 16.4 / 11.7 | 4.4 / 3.6 | 4.5 / 3.8 |
+| Qwen3-4B Q4_K_M, 2 | 31.0 / 10.8 | 30.7 / 22.9 | 8.1 / 6.9 | 8.7 / 7.3 |
+| Qwen3-4B Q4_K_M, 4 | 61.3 / 21.1 | 60.1 / 45.0 | 14.9 / 12.7 | 16.1 / 13.8 |
 
-- With the row's kernels this engine leads llama.cpp at every point of the table.  With `r2pf512` + `q4r1` it is behind at every thread count in exact mode on prompts of Qwen3-1.7B and 4B Q4_K_M, and in writing with Qwen3-1.7B Q8_0.
 - In exact mode every kernel gave the same logits at 4 threads, and the two choices of the table at 1 thread too, for each of the five files.
 - `q4il`'s copy of the Q6_K matrices takes memory in exact mode: a peak of 3,566 MB against 3,306 MB for Qwen3-4B Q4_K_M.  It pays there: with the file's rows, writing is 7 to 12% slower at 2 to 4 threads, on all three Q4_K_M files.
 - Not measured: more than 4 threads, and any of Azure's own Cobalt 100 sizes.  Their memory bandwidth per core can differ.
@@ -72,51 +352,53 @@ Tokens a second, one request, Q4_K_M files.  TIE is in fast mode, and llama.cpp 
 | | llama.cpp | 6,211 | 5,777 | 76.2 | 64.9 |
 | Qwen3.5-4B | TIE fast | 5,902 | 6,063 | 71.4 | 70.5 |
 | | llama.cpp | 5,277 | 5,264 | 70.1 | 67.6 |
-| gpt-oss-20b, MXFP4 | TIE fast | 4,931 | 5,394 | 83.7 | 81.0 |
-| | llama.cpp | 5,063 | 5,291 | 84.2 | 81.2 |
+| gpt-oss-20b, MXFP4 | TIE fast | 4,892 | 6,112 | 83.0 | 80.5 |
+| | llama.cpp | 4,847 | 5,210 | 83.7 | 80.8 |
+| Gemma 4 26B-A4B, UD-Q4_K_M | TIE fast | 3,103 | 4,332 | 56.0 | 52.9 |
+| | llama.cpp | 3,027 | 3,253 | 55.1 | 52.8 |
+| Qwen3.6-35B-A3B, UD-Q4_K_M | TIE fast | 2,448 | 3,853 | 70.5 | 70.4 |
+| | llama.cpp | 2,946 | 3,694 | 72.5 | 70.6 |
+| Qwen4-35B-A3B, UD-IQ4_XS | TIE fast | 1,997 | 2,547 (1,792) | 61.3 | 62.7 (1,792) |
+| | llama.cpp | 2,477 | 2,759 (1,792) | 64.2 | 63.3 (1,792) |
 
-What exactness costs there: exact mode read 3,798 and 2,359 with Qwen3-4B and wrote 73.4 and 50.1.  With Qwen3.5-4B it read 3,380 and 2,630 and wrote 58.2 and 53.8.  With gpt-oss-20b it read 3,757 and 2,733 and wrote 80.9 and 74.8.  The engine for the Spark isn't released ([more](../gpu/arm64/README.md)).
+gpt-oss-20b's and Gemma's are from December 29, 2026 ([what a Spark takes by itself](../gpu/arm64/README.md)), gpt-oss-20b's with programs for short prompts that were under test that day.  Qwen3.6's and Qwen4's are from December 30, with what was under test for a written token and what the engine takes by itself since; llama.cpp's there are the fastest of four settings for each number, with and without flash attention and with `-ub` 512 and 2,048.  Qwen4 reads slower than llama.cpp there and Qwen3.6 reads short prompts slower.  In writing they reach 95 to 100% of its speed.  What exactness costs there: exact mode read 3,798 and 2,359 with Qwen3-4B and wrote 73.4 and 50.1.  With Qwen3.5-4B it read 3,380 and 2,630 and wrote 58.2 and 53.8.  With gpt-oss-20b it read 3,757 and 2,733 and wrote 80.9 and 74.8.  The engine for the Spark isn't released ([more](../gpu/arm64/README.md)).
 
-**RTX PRO 4500 Blackwell** (AWS g7.2xlarge, driver 595.112.13; TIE's engine without the container, medians, llama.cpp's the mean of 5 and the faster of its default and `-ub 2048`):
-
-| model | | read 512 | read 4,096 | read 8,000 | write |
-|---|---|---:|---:|---:|---:|
-| Qwen3-4B | TIE fast | 12,241 | 10,851 | 9,378 | 208 |
-| | llama.cpp | 11,077 | 9,995 | 8,939 | 210 |
-| Qwen3.5-4B | TIE fast | 10,768 | 10,558 | 10,179 | 189 |
-| | llama.cpp | 9,463 | 9,770 | 9,523 | 191 |
-| gpt-oss-20b, MXFP4 | TIE fast | 10,842 | 12,762 | 11,966 | 232 |
-| | llama.cpp | 10,728 | 12,094 | 11,661 | 213 |
-| Gemma 4 26B-A4B, UD-Q4_K_M | TIE fast | 8,453 | 8,710 | 7,579 | 161 |
-| | llama.cpp | 6,539 | 7,421 | 7,200 | 151 |
-| Qwen3.6-35B-A3B, UD-Q4_K_M | TIE fast | 7,651 | 9,752 | 9,308 | 188 |
-| | llama.cpp | 6,893 | 8,683 | 8,449 | 182 |
-| Qwen3.5-35B-A3B, Q4_K_M | TIE fast | 8,268 | 10,304 | 9,823 | 195 |
-| | llama.cpp | 6,806 | 8,640 | 8,381 | 181 |
-| Qwen4-35B-A3B, UD-IQ4_XS | TIE fast | 6,135 | 7,049 (4,000) | 6,760 | 149 |
-| | llama.cpp | 5,447 | 6,026 (4,000) | 6,131 | 147 |
-
-Exact mode read 6,898 tokens a second of 512 and 3,805 of 4,096 with Qwen3-4B and wrote 180, 5,521, 4,245 and 121 with Qwen3.5-4B, 7,403, 5,324 and 215 with gpt-oss-20b, 7,614, 6,879 and 147 with Gemma, 6,314, 7,327 and 157 with Qwen3.6-35B-A3B, 6,408, 7,153 and 158 with Qwen3.5-35B-A3B, and 2,579, 3,149 of 4,000 and 115 with Qwen4-35B-A3B.  Of 8,000 tokens Gemma, Qwen3.6, Qwen3.5 and Qwen4 read 5,865, 6,062, 5,935 and 3,044 a second in exact mode ([more](GPU-OPS.md#exact-prompts-of-experts-on-blackwell)).
-gpt-oss-20b's lines are from another machine of the same kind later that day: means of four medians (one with 8,000 tokens), and of two of llama.cpp's runs.  llama.cpp's
-readings of 512 tokens spread by 3%, so the two are level there.  Gemma's lines and those of Qwen's two 35Bs are from a third machine, that evening: means of two medians (one with 8,000 tokens)
-([more](GPU-OPS.md#experts-in-4-bits-on-blackwell)).  Qwen4's are from a sixth, December 29, in a context of 32,768 tokens; llama.cpp's reading of 512 and its writing are from a fourth, the evening before.  Of 32,000 tokens it read 6,411 a second there, and llama.cpp 6,001 ([more](GPU-OPS.md#qwen4-on-blackwell)).
-The tokens that Gemma and Qwen's two 35Bs wrote in exact mode, and Gemma's 161 in fast mode, are from a fifth machine, December 29: medians of three runs ([more](GPU-OPS.md#exact-writing-of-experts-on-blackwell)).
-
-**RTX PRO 6000 Blackwell Server Edition** (AWS g7e.2xlarge, driver 595.112.13; measured the same way):
+**RTX PRO 4500 Blackwell** (AWS g7.2xlarge, driver 595.112.13; TIE's engine without the container, started as anybody starts it; medians):
 
 | model | | read 512 | read 4,096 | read 8,000 | write |
 |---|---|---:|---:|---:|---:|
-| Qwen3-4B | TIE fast | 25,745 | 23,483 | 20,592 | 359 |
-| | llama.cpp | 20,687 | 25,525 | 23,662 | 359 |
-| Qwen3.5-4B | TIE fast | 24,709 | 23,447 | 22,021 | 334 |
-| | llama.cpp | 18,510 | 22,735 | 22,687 | 325 |
-| gpt-oss-20b, MXFP4, not on by default there | TIE fast | 16,310 | 21,332 | 20,351 | 378 |
-| | llama.cpp | 20,171 | 26,269 | 26,725 | 367 |
+| Qwen3-4B | TIE fast | 11,951 | 11,430 | 10,097 | 235 |
+| | llama.cpp | 10,958 | 9,943 | 8,857 | 209 |
+| Qwen3.5-4B | TIE fast | 11,401 | 11,444 | 11,067 | 202 |
+| | llama.cpp | 9,802 | 10,031 | 9,751 | 197 |
+| Qwen3-8B | TIE fast | 6,498 | | 5,595 | 137 |
+| | llama.cpp | 6,244 | | 5,543 | 133 |
+| Llama 3.1 8B | TIE fast | 6,729 | | 5,859 | 143 |
+| | llama.cpp | 6,486 | | 5,721 | 139 |
+| Qwen2.5-7B | TIE fast | 7,194 | | 6,349 | 149 |
+| | llama.cpp | 6,802 | | 6,160 | 145 |
+| Phi-4-mini | TIE fast | 13,508 | | 12,109 (3,500) | 244 |
+| | llama.cpp | 12,913 | | 10,983 (3,500) | 240 |
 
-llama.cpp reads the longer prompts faster there with `-ub 2048`: both long ones with Qwen3-4B, and 8,000 tokens with Qwen3.5-4B.  Exact mode read 9,107 and 5,340 with
-Qwen3-4B and wrote 228, and 6,893, 6,046 and 146 with Qwen3.5-4B.
+The lines of Qwen3-4B and Qwen3.5-4B are from December 29, one machine, medians of 6 to 10 runs, llama.cpp's too, of its default and `-ub 2048` the faster ([more](GPU-OPS.md#one-token-on-blackwell)).  The other four are from December 30, llama.cpp's with the faster of the same two settings at 512 tokens and in writing, and with `-ub 2048` for the long prompt.
+Exact mode read 6,898 tokens a second of 512 and 3,805 of 4,096 with Qwen3-4B and wrote 180, and 5,521, 4,245 and 121 with Qwen3.5-4B, on December 28.
 
 How it was measured, and how far fast mode is from exact mode: [GPU-OPS.md](GPU-OPS.md#prompts-in-8-bits-on-blackwell).
+
+## DeepSeek V4.1 Flash, December 29, 2026
+
+Unsloth's Q8_0 set, whose experts are MXFP4: 306 GB of weights in memory, and a table of 209 GB that stays on the disk.  Exact mode against llama.cpp b13810 (its own builds, default settings), both through their servers, 48 threads, one request at a time, prompts from wikitext-2 that weren't seen before.  Tokens a second; reading counts the time to the first word.  One run each, llama.cpp after TIE.
+
+| | read 369 | read 1,738 | read 3,846 | write |
+|---|---:|---:|---:|---:|
+| r8gd.12xlarge (Graviton4), TIE | 87 | 65 | 63 | 19 to 22 |
+| llama.cpp | 9.4 | 9.8 | 9.0 | 4.9 to 5.8 |
+| r8id.12xlarge (Xeon 6, AMX), TIE | 67 | 58 | 57 | 11 to 12 |
+| llama.cpp | 59 | 67 | 59 | 4.8 to 7.3 |
+
+Reading on Intel is level: llama.cpp was ahead at 1,738 tokens.  Fast mode is the same as exact mode for this model.  The table's rows come from the disk, so a slower disk makes all of this slower.
+
+Split over three engines on two machines (December 30, 2026: r8gd.8xlarge with two engines, r8gd.4xlarge with one, 14 threads each, one zone, the server's TLS 1.3 between them, exact mode, one run): 20.5 tokens a second reading 369, 17.9 reading 1,738, and 5.0 to 5.5 writing. That is about a quarter of the single r8gd.12xlarge above, with 42 threads against 48: splitting is for a model that doesn't fit one machine.
 
 ## NVIDIA GB10 and Graviton5: the kernels of Cortex-X925 and Cortex-A725, December 16, 2026
 
@@ -132,11 +414,11 @@ The engine had no row for either core (its cpu line: `Arm (0x41/0xd87) ... kerne
 
 No GB10 could be reached for the change. The nearest core to rent is Graviton5's Neoverse V3 (a Cortex-X4-class core, one generation before the X925): a c9g.4xlarge (16 cores, one memory node), the GB10's MIDRs given with `--midr`, everything pinned with `taskset` to cores 0-9 (10 threads) or 0 (1 thread), fork main 4f647ca5 ("before", `--midr 0x410fd871`: the GB10's fallback) against this change, llama.cpp b13304 built as on the GB10, the same prompts, prompt tok/s, median of 3 interleaved rounds (rounds within 1% of each other):
 
-| model, threads | exact before / after | `--fast` before / after | exact / `--fast`, before / after | llama.cpp |
-|---|---:|---:|---:|---:|
-| Qwen3-4B Q4_K_M, 10 | 93.0 / 253.8 | 185.9 / 271.8 | 0.50 / 0.93 | 93.1 |
-| Qwen3-8B Q4_K_M, 10 | 49.6 / 143.7 | 100.5 / 153.0 | 0.49 / 0.94 | 64.6 |
-| Qwen3-4B Q4_K_M, 1 | 9.5 / 26.4 | 19.0 / 28.9 | 0.50 / 0.91 | 10.9 |
+| model, threads | exact before / after | `--fast` before / after | exact / `--fast`, before / after |
+|---|---:|---:|---:|
+| Qwen3-4B Q4_K_M, 10 | 93.0 / 253.8 | 185.9 / 271.8 | 0.50 / 0.93 |
+| Qwen3-8B Q4_K_M, 10 | 49.6 / 143.7 | 100.5 / 153.0 | 0.49 / 0.94 |
+| Qwen3-4B Q4_K_M, 1 | 9.5 / 26.4 | 19.0 / 28.9 | 0.50 / 0.91 |
 
 With the A725's MIDR (`0x410fd871`) the rows are the X925's: 254.2 / 273.5 at 10 threads. Exact-mode logits md5 of Qwen3-4B and 8B Q4_K_M (`6e143fd2`, `6cb8bbda`) are the published ones at 1, 3, 10 and 16 threads with either MIDR, before and after.
 
@@ -144,24 +426,24 @@ Decode needed one more change. `q4il` reads Q6_K matrices as a 4-row int8 copy (
 
 The c9g.4xlarge's memory bandwidth changed from round to round (llama.cpp's own decode spread 25 to 53 tok/s on one setting), so decode is given as the median of per-round ratios over 9 interleaved rounds, exact mode, 128 tokens written, with how many rounds were above 1. "Copy" is the same kernels with the Q6_K copy (`--midr 0x410fd841 --q4-kernel q4il`), what the GB10 rows would do without T6:
 
-| model, threads | GB10 rows, file rows / copy | GB10 rows / llama.cpp | copy / llama.cpp | GB10 fallback before / llama.cpp |
-|---|---:|---:|---:|---:|
-| Qwen3-4B Q4_K_M, 10 | 1.14 (9 of 9) | 1.05 (8 of 9) | 0.91 (2 of 9) | 0.95 (3 of 9) |
-| Qwen3-4B Q4_K_M, 16 | 1.08 (7 of 9) | 1.08 (7 of 9) | 0.95 (3 of 9) | 0.98 (3 of 9) |
-| Qwen3-8B Q4_K_M, 10 | 1.04 (5 of 9) | 1.01 (5 of 9) | 0.96 (4 of 9) | 0.99 (3 of 9) |
+| model, threads | GB10 rows, file rows / copy |
+|---|---:|
+| Qwen3-4B Q4_K_M, 10 | 1.14 (9 of 9) |
+| Qwen3-4B Q4_K_M, 16 | 1.08 (7 of 9) |
+| Qwen3-8B Q4_K_M, 10 | 1.04 (5 of 9) |
 
-Medians of the raw tok/s in the same rounds, Qwen3-4B at 10 threads: 48.2 (GB10 rows), 36.8 (copy), 42.4 (before), 44.9 (llama.cpp). At one thread, where decode is bound by arithmetic, the GB10 rows (still on the copy there) decoded at 8.5 against 6.6 before and 7.2 for llama.cpp (medians of 3). Whether the GB10 itself now leads llama.cpp at 10 cores is not measured: on the X925s decode is closer to the memory's limit than on this machine, which favours the file's rows further; a second run on the tester's GB10 is pending.
+Medians of the raw tok/s in the same rounds, Qwen3-4B at 10 threads: 48.2 (GB10 rows), 36.8 (copy), 42.4 (before). At one thread, where decode is bound by arithmetic, the GB10 rows (still on the copy there) decoded at 8.5 against 6.6 before (medians of 3). Whether the GB10 itself now leads llama.cpp at 10 cores is not measured: on the X925s decode is closer to the memory's limit than on this machine, which favours the file's rows further; a second run on the tester's GB10 is pending.
 
-The same runs showed Graviton5's own row behind: it took `q4r1` above 8 threads, which costs exact prompts the same way (on the c9g.4xlarge at 16 threads, Qwen3-4B: exact prompt 157.6 against 385.7 with `q4il` and llama.cpp's 158.7). Its decode lead at 32 threads on two NUMA nodes ([below](#graviton5-with-llamacpp-interleaved)) came from the Q6_K matrices read as the file has them. The row is now `q4il` at every thread count with T6 = 8. One c9g.16xlarge (64 cores, two NUMA nodes), the engine's own NUMA placement, llama.cpp b13304 under `numactl --interleave=all`, 3 interleaved rounds, median tok/s (rounds within 3%, up to 8% at 64 threads); "q4r1" is the old row, "q4il" the new one without T6 (`--q4-kernel q4il`, the Q6_K copy), "q4il, T6" the new one (measured through the GB10 row, `--midr 0x410fd851`, the same kernels above 8 threads); exact mode unless marked:
+The same runs showed Graviton5's own row behind: it took `q4r1` above 8 threads, which costs exact prompts the same way (on the c9g.4xlarge at 16 threads, Qwen3-4B: exact prompt 157.6 against 385.7 with `q4il`). Its decode lead at 32 threads on two NUMA nodes ([below](#graviton5-with-llamacpp-interleaved)) came from the Q6_K matrices read as the file has them. The row is now `q4il` at every thread count with T6 = 8. One c9g.16xlarge (64 cores, two NUMA nodes), the engine's own NUMA placement, llama.cpp b13304 under `numactl --interleave=all`, 3 interleaved rounds, median tok/s (rounds within 3%, up to 8% at 64 threads); "q4r1" is the old row, "q4il" the new one without T6 (`--q4-kernel q4il`, the Q6_K copy), "q4il, T6" the new one (measured through the GB10 row, `--midr 0x410fd851`, the same kernels above 8 threads); exact mode unless marked:
 
-| model, threads | prompt: q4r1 / q4il / llama.cpp | `--fast` prompt: q4r1 / q4il | decode: q4r1 / q4il / q4il, T6 / llama.cpp |
+| model, threads | prompt: q4r1 / q4il | `--fast` prompt: q4r1 / q4il | decode: q4r1 / q4il / q4il, T6 |
 |---|---:|---:|---:|
-| Qwen3-4B Q4_K_M, 16 | 160.7 / 415.8 / 164.3 | 345.4 / 446.8 | 77.6 / 96.3 / 97.2 / 81.0 |
-| Qwen3-4B Q4_K_M, 32 | 312.8 / 760.5 / 308.4 | 654.4 / 821.1 | 104.7 / 98.9 / 106.2 / 96.1 |
-| Qwen3-4B Q4_K_M, 64 | 573.6 / 1236.1 / 581.0 | 1118.2 / 1295.5 | 103.9 / 97.9 / 105.4 / 87.1 |
-| Qwen3-1.7B Q4_K_M, 16 | 407.9 / 1035.8 / 413.5 | 859.2 / 1116.1 | 179.4 / 206.4 / 209.1 / 163.8 |
-| Qwen3-1.7B Q4_K_M, 32 | 787.0 / 1876.7 / 808.2 | 1596.3 / 2014.6 | 233.9 / 208.8 / 241.1 / 186.5 |
-| Qwen3-1.7B Q4_K_M, 64 | 1385.2 / 2810.0 / 1059.2 | 2396.5 / 2818.3 | 224.0 / 208.3 / 228.9 / 156.0 |
+| Qwen3-4B Q4_K_M, 16 | 160.7 / 415.8 | 345.4 / 446.8 | 77.6 / 96.3 / 97.2 |
+| Qwen3-4B Q4_K_M, 32 | 312.8 / 760.5 | 654.4 / 821.1 | 104.7 / 98.9 / 106.2 |
+| Qwen3-4B Q4_K_M, 64 | 573.6 / 1236.1 | 1118.2 / 1295.5 | 103.9 / 97.9 / 105.4 |
+| Qwen3-1.7B Q4_K_M, 16 | 407.9 / 1035.8 | 859.2 / 1116.1 | 179.4 / 206.4 / 209.1 |
+| Qwen3-1.7B Q4_K_M, 32 | 787.0 / 1876.7 | 1596.3 / 2014.6 | 233.9 / 208.8 / 241.1 |
+| Qwen3-1.7B Q4_K_M, 64 | 1385.2 / 2810.0 | 2396.5 / 2818.3 | 224.0 / 208.3 / 228.9 |
 
 So with the old row exact prompts at 16 to 64 threads were 0.97 to 1.31x llama.cpp (behind at four of the six points) and 0.39 to 0.49 of `q4il`'s, exact mode cost 42 to 54% against `--fast`, and at 16 threads Qwen3-4B decoded behind llama.cpp too (77.6 against 81.0). With the new row exact prompts are 2.1 to 2.7x llama.cpp, exact mode costs 0 to 7% against `--fast`, and decode is the fastest of the three at every point. The new row itself (MIDR from sysfs, 2 more rounds): Qwen3-4B exact prompts 413 to 415, 763 to 766 and 1,170 to 1,239 tok/s and decode 96.4 to 98.0, 105.6 to 106.2 and 105.1 at 16, 32 and 64 threads, as in the table's last decode column. Exact logits md5 of Qwen3-4B Q4_K_M with the new row from sysfs at 1, 8, 9, 16, 32 and 64 threads on this machine: `6e143fd2`, the published one. Unsloth's `Qwen3-1.7B-Q4_K_M.gguf` (main branch on December 16, 2026, sha256 `b139949c5bd74937ad8ed8c8cf3d9ffb1e99c866c823204dc42c0d91fa181897`).
 
@@ -185,8 +467,8 @@ Unsloth's Q4_K_M file (48.5 GB), 16 threads, a 492-token prompt (`scripts/bench/
 
 | Machine | TIE mode | Prompt | Writing |
 |---|---|---:|---:|
-| r7g.4xlarge (Graviton3) | `--fast` | 105.2 / 92.3 (1.14x) | 43.8 / 34.4 (1.27x) |
-| r7g.4xlarge (Graviton3) | `--exact` | 99.9 / 92.3 (1.08x) | 43.7 / 34.4 (1.27x) |
+| r7g.4xlarge (Graviton3) | `--fast` | 105.2 | 43.8 |
+| r7g.4xlarge (Graviton3) | `--exact` | 99.9 | 43.7 |
 | r7i.4xlarge (Sapphire Rapids) | `--fast-prompt` | 169.6 / 131.6 (1.29x) | 29.1 / 22.2 (1.31x) |
 | r7i.4xlarge (Sapphire Rapids) | `--fast-native` | 169.3 / 131.6 (1.29x) | 29.2 / 22.2 (1.32x) |
 | r7i.4xlarge (Sapphire Rapids) | `--exact` | 164.8 / 131.6 (1.25x) | 29.2 / 22.2 (1.32x) |
@@ -196,6 +478,68 @@ Unsloth's Q4_K_M file (48.5 GB), 16 threads, a 492-token prompt (`scripts/bench/
 - x86 fast mode's Q4_K expert rows in a prompt chunk went expert by expert (`q4kf`, one expert's tokens at a time): `--fast-prompt` read 111.0 tok/s (0.84x llama.cpp). llama.cpp's `mul_mat_id` runs each expert's rows once over every token routed to it, with the inputs rounded to 8 bits per 256 values (q8_K). Fast mode now does the same through the pool-job path exact mode already used (`moe_pj`), with fast mode's Q4_K kernel: 169.6 tok/s (1.29x). On AMD Zen 4 (r7a.4xlarge, VNNI without AMX) `--fast-prompt` went from 111.9 (0.72x) to 193.3 (1.24x). Exact mode's bytes are unchanged.
 - Qwen3.6-35B-A3B UD-Q4_K_M on the same instance, `--fast-prompt` before / after: prompt 146.4 / 202.8 tok/s (0.90x / 1.24x llama.cpp's 163.2), writing 29.4 / 29.5; `--exact` 203.5 / 203.0, unchanged.
 - Spot instances, us-west-2c (the r7a.4xlarge us-west-2a), one run of each binary per round.
+
+## Kept prompts, December 29, 2026
+
+What [keeping a prompt's start](../server/README.md#the-next-message-of-a-chat) saves, on by default: this engine beside itself with `TIE_PROMPT_CACHE=off`, not against llama.cpp, whose server keeps prompts, too ([below](#kept-prompts-beside-llamacpps-server-december-29-2026)).
+An r8g.4xlarge (Graviton4, 16 vCPU, on demand, nothing else on it), 16 threads, fast mode, requests to `/v1/chat/completions` with temperature 0, streamed.  Seconds to the first word, median of 3 rounds:
+
+| request | prompt, tokens | of these kept | read whole | kept |
+|---|---:|---:|---:|---:|
+| Qwen3.6-35B-A3B: the first question about a document | 8,197 | 0 | 38.06 | 37.70 |
+| the next question about it | 8,196 | 8,064 | 37.97 | 0.81 |
+| the first chat with long instructions | 1,339 | 0 | 4.64 | 4.68 |
+| another chat with the same instructions | 1,342 | 1,280 | 4.66 | 0.27 |
+| the tenth message of a chat | 685 | 512 | 2.30 | 0.64 |
+| Qwen3-4B: the tenth message of a chat | 553 | 384 | 1.92 | 0.65 |
+
+The two chats, message by message, read whole / kept:
+
+| message | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Qwen3.6-35B-A3B | 0.22 / 0.23 | 0.40 / 0.41 | 0.64 / 0.65 | 0.85 / 0.42 | 1.10 / 0.61 | 1.34 / 0.54 | 1.58 / 0.37 | 1.81 / 0.58 | 2.01 / 0.42 | 2.30 / 0.64 |
+| Qwen3-4B | 0.19 / 0.20 | 0.31 / 0.31 | 0.48 / 0.49 | 0.59 / 0.21 | 0.76 / 0.36 | 0.92 / 0.53 | 1.08 / 0.24 | 1.30 / 0.47 | 1.56 / 0.73 | 1.92 / 0.65 |
+
+- Without a `prompt_cache_key` a chat gains from about its fourth message on: what is kept ends at a multiple of 128 tokens.  Where nothing is kept, the two differ by 0.04 s at most in these medians, but for the document's first question, whose rounds differ by up to 0.4 s.
+- Every answer was the same text with and without: 81 requests to each server.  The writing after the first word is as fast as before.
+- Each request went to both servers, one after the other, and the order changed with every round.  Both were up, and the one that wasn't asked did nothing.  Each round began with words of its own, so it found nothing of the round before.
+- Files: Unsloth's Qwen3.6-35B-A3B-UD-Q4_K_M (revision `a483e9e6`) and Qwen3-4B-Q4_K_M (`22c9fc8a`).  Up to 40 tokens were written about the document, 20 after the instructions and 120 in a chat.
+- Not measured: x86-64, exact mode, several users at a time.
+
+## Kept prompts beside llama.cpp's server, December 29, 2026
+
+Both servers as they come, each with its own prompt cache on: a chat of ten messages, and five questions about a document of 8,200 tokens, from one user and from four at the same time.  Every user has a chat or a document
+of their own, and sends the next message when the last answer is there.  Seconds for all ten or five answers of a user, added up, this engine / llama.cpp (median over users and rounds):
+
+| | Graviton4: first words | whole answers | EPYC 9R45: first words | whole answers |
+|---|---:|---:|---:|---:|
+| Qwen3-4B: chat, 1 user | 4.7 / 5.1 | 12.0 / 14.6 | 1.9 / **1.8** | 15.2 / 16.2 |
+| chat, 4 users | 65.7 / **17.9** | 74.0 / 80.8 | 54.3 / **3.4** | 67.9 / **31.6** |
+| document, 1 user | 79.1 / 377 | 88.3 / 395 | 22.6 / 34.6 | 32.6 / 54.3 |
+| document, 4 users | 1340 / **997** | 1350 / 1734 | 409 / **91.6** | 419 / **208** |
+| Qwen3.6-35B-A3B: chat, 1 user | 5.0 / **2.4** | 12.5 / **11.6** | 4.1 / **2.6** | 18.8 / 19.5 |
+| chat, 4 users | 70.7 / **5.5** | 78.4 / **38.1** | 85.7 / **5.4** | 102 / **44.2** |
+| document, 1 user | 40.7 / 188 | 46.8 / 197 | 32.1 / 37.5 | 41.8 / 48.3 |
+| document, 4 users | not measured | not measured | 572 / **108** | 582 / **182** |
+
+Bold: llama.cpp is ahead.
+
+- **With four users llama.cpp's server is far ahead** in all but two of these numbers.  This engine runs 4-bit files on a CPU with one slot, so there are two reasons: one kept prompt that four users overwrite in turns
+  (0 tokens were kept in every one of these runs, against about 2,700 to 3,900 of a chat's and 31,100 to 32,500 of a document's with llama.cpp), and answers that are written one after the other, not together.
+- **With one user** this engine is ahead with a document, whose first reading takes most of the time.  From the second question on Qwen3-4B's first word comes later than llama.cpp's (EPYC: 0.54 and 0.29 s, Graviton4: 2.0 and 0.74 s):
+  it goes on from a multiple of 128 tokens, llama.cpp from any token.
+- In a chat with one user the steps of 128 tokens cost the second and third message most.  **With a `prompt_cache_key`** ([how](../server/README.md#the-next-message-of-a-chat)) the same chat on the EPYC takes 1.4 / 1.8 s to its
+  first words and 15.0 / 16.2 s in all with Qwen3-4B, and 3.6 / **2.6** and 18.5 / 19.4 s with Qwen3.6-35B-A3B.  There llama.cpp stays ahead to the first word: it keeps its answer's tokens too, and this engine reads the answer
+  again, so that the next one is that of a prompt read whole.  A key changes nothing for the questions about a document.
+- r8g.4xlarge and r8a.4xlarge (16 vCPUs each, on demand, nothing else on them), 16 threads, one server up at a time, `/v1/chat/completions`, temperature 0, thinking off, streamed, at most 120 tokens an answer in the chat and 60 about the document.
+  This engine: `next` 54f6df86, fast mode, a context of 12,000 tokens; with the key: the branch that brought it, whose last repairs since then keep up to about ten tokens fewer.  llama.cpp: v1.2.0 (7b923e6), built on the machine
+  for its own CPU, defaults but for the threads and `-c 48000` (four slots).  The files are those of the section above.
+- **How sure this is:** on the EPYC three rounds, but one for the document with four users; on the Graviton4 one round of everything.  The servers' answers differ, and so do their lengths and the histories that follow (the tokens written
+  by up to 15%).
+- **llama.cpp's documents on the Graviton4 are too slow here, and don't say what it can do.**  Built for this CPU, as we did (`GGML_NATIVE`), v1.2.0 uses SVE, and then its attention's matrix product is a plain C loop
+  (`ggml-cpu/simd-gemm.h` leaves SVE out; four fifths of the time in a profile).  Built without SVE it read a prompt of 4,096 tokens at 134 tokens/s instead of 39 (`llama-bench`, one run each).  The size of its
+  chunks doesn't matter (36 to 40 tokens/s with `-ub` 128, 512 and 2,048).  These rows are to be measured again with that build.
+- Not measured: Qwen3.6-35B-A3B with four users' documents on the Graviton4 (the machine's time was up), the key on the Graviton4, exact mode, GPUs, Macs.  `scripts/bench/chats.py` runs all of it.
 
 ## Speculative decoding, December 2026
 
@@ -225,7 +569,7 @@ What a verify pass costs decides it: the time of a pass over g and k drafts, as 
 - On x86 with AVX-512 a pass costs about two steps from 2 tokens on, whatever k, so k of 4 to 7 pays when the draft's tokens are often right; without AVX-512 (Zen 3) it did not pay at k = 4.
 - With measured k the server never falls far below the target alone: where drafts do not pay it settles on 0 (the target alone) and tries a neighbour now and then.
 
-16 vCPUs, us-west-2 Spot, December 7: Graviton4 m8g.4xlarge and Xeon Platinum 8488C c7i.4xlarge, target and draft workers at 16 threads each. 6 chat, extraction and code prompts, up to 128 tokens; per prompt the median of 3 interleaved runs (target alone, then with draft); the table gives all tokens over all median times, target alone / with draft. Every row gave the target's own tokens. Draft Qwen3-0.6B Q8_0 unless noted; p = `--pmin` (the server's `DRAFT_P_MIN`).
+16 vCPUs, us-west-2 Spot, December 7: Graviton4 m8g.4xlarge and Xeon Platinum 8488C c7i.4xlarge, target and draft workers at 16 threads each. 6 chat, extraction and code prompts, up to 128 tokens; per prompt the median of 3 interleaved runs (target alone, then with draft); the table gives all tokens over all median times, target alone / with draft. Every row gave the target's own tokens. Draft Qwen3-0.6B Q8_0 unless noted; p = `--pmin` (the server's `TIE_DRAFT_P_MIN`).
 
 | target | k | Graviton4 | Xeon 8488C | acceptance |
 |---|---|---:|---:|---:|
@@ -253,8 +597,8 @@ What a verify pass costs decides it: the time of a pass over g and k drafts, as 
 | Qwen3.6-35B-A3B UD-Q4_K_M, draft Qwen3.5-0.8B Q8_0 | 3 | 61.09 / 56.45 (0.92×) | | 64% |
 | Qwen3.6-35B-A3B UD-Q4_K_M, draft Qwen3.5-0.8B Q8_0 | 4, p 0.6 | 61.26 / 58.70 (0.96×) | | 90% |
 
-- k = 6 with p 0.6 was the best or near-best fixed setting on both instances: drafting stops at the first token the draft gives less than 0.6, so long runs are tried where the draft is sure and wasted passes are few. These are the server's defaults (`DRAFT_K=6`, `DRAFT_P_MIN=0.6`).
-- Measured k stayed at or above the target alone but well under the best fixed k, so it stays opt-in (`DRAFT_ADAPT=1`).
+- k = 6 with p 0.6 was the best or near-best fixed setting on both instances: drafting stops at the first token the draft gives less than 0.6, so long runs are tried where the draft is sure and wasted passes are few. These are the server's defaults (`TIE_DRAFT_K=6`, `TIE_DRAFT_P_MIN=0.6`).
+- Measured k stayed at or above the target alone but well under the best fixed k, so it stays opt-in (`TIE_DRAFT_ADAPT=1`).
 - Qwen3.6-35B-A3B decodes at about 61 tok/s alone; slower with a draft at both settings tried, even at 90% acceptance. Not broken down further; the likely causes are that a 0.8B draft step is large next to a 3B-active target step, and that a pass over several tokens reads more experts than one step.
 - The x86 build does not draft for Qwen3.5 / Qwen3.6 targets (no DeltaNet rollback there; the target reports k = 0), so that row has no x86 number.
 - Not measured: an EPYC instance at 16 threads (no c7a Spot capacity that day; EPYC only on the 4-vCPU runners above), against llama.cpp's speculative decoding.
@@ -409,7 +753,6 @@ Exact mode now reads a GGUF file's Q6_K matrices as the file has them while gene
 | r8g.2xlarge (Graviton4), ARM64 default build | 7.80 / 7.61 | 42.63 / 42.44 | 3.99 / 3.98 | 23.83 / 23.83 |
 | r8g.2xlarge, ARM64 one-mode exact build (`A64_EXACT=1`) | 5.51 / 5.52 | 34.48 / 34.94 | 2.90 / 2.90 | 18.06 / 18.53 |
 | r8g.2xlarge, ARMv8.0 build (`A64_PORTABLE=1`) | 3.54 / 3.47 | 24.28 / 23.08 | 1.92 / 1.85 | 13.05 / 12.56 |
-| r8g.2xlarge, llama.cpp | 6.08 | 33.95 | 3.31 | 19.15 |
 
 - x86: faster in every cell, by 7% to 22%. On c7a at 8 threads, where both engines are at the memory's limit, 5 further interleaved rounds gave 15.65 against llama.cpp's 15.44 (4B) and 8.41 against 8.33 (8B); the table's 8B cell (8.26 against 8.34) is within that spread.
 - The ARM64 default build reads the Q6_K rows as the 4-row int8 copy of the q4il family where the CPU table picks it (Graviton4): level (the 4B 1-thread rounds spread by up to 8%).
@@ -453,117 +796,87 @@ Qwen3-0.6B:
 
 | Threads | Graviton2 (N1) | Graviton3 (V1) | Graviton4 (V2) | Graviton5 (V3, 2 NUMA nodes) |
 |---:|---:|---:|---:|---:|
-| 1 | 28.0 / 27.9 | 41.5 / 40.5 | 39.3 / 38.0 | 55.8 / 53.9 |
-| 2 | 52.4 / 49.6 | 75.8 / 70.2 | 73.0 / 69.5 | 100.3 / 97.5 |
-| 4 | 94.8 / 85.1 | 133.5 / 122.1 | 125.8 / 119.5 | 168.0 / 142.6 |
-| 8 | 150.1 / 131.0 | 199.1 / 186.3 | 205.7 / 187.7 | 264.5 / 209.4 |
-| 16 | 194.7 / 171.5 | 242.1 / 214.1 | 284.8 / 257.2 | 345.5 / 215.6 |
-| 32 | 195.4 / 175.8 | 261.3 / 227.5 | 338.4 / 277.2 | 327.9 / 199.7 |
-| 64 | 182.9 / 141.2 | 240.6 / 188.7 | 264.9 / 200.4 | 232.6 / 161.7 |
+| 1 | 28.0 / 27.9 | 41.5 | 39.3 | 55.8 |
+| 2 | 52.4 / 49.6 | 75.8 | 73.0 | 100.3 |
+| 4 | 94.8 / 85.1 | 133.5 | 125.8 | 168.0 |
+| 8 | 150.1 / 131.0 | 199.1 | 205.7 | 264.5 |
+| 16 | 194.7 / 171.5 | 242.1 | 284.8 | 345.5 |
+| 32 | 195.4 / 175.8 | 261.3 | 338.4 | 327.9 |
+| 64 | 182.9 / 141.2 | 240.6 | 264.9 | 232.6 |
 
 Qwen3-1.7B:
 
 | Threads | Graviton2 | Graviton3 | Graviton4 | Graviton5 |
 |---:|---:|---:|---:|---:|
-| 1 | 10.3 / 10.1 | 15.0 / 14.8 | 14.2 / 13.9 | 19.6 / 19.9 |
-| 2 | 19.3 / 18.6 | 28.1 / 28.1 | 25.8 / 25.4 | 36.7 / 32.8 |
-| 4 | 36.3 / 33.4 | 51.3 / 47.6 | 49.0 / 45.9 | 58.9 / 52.4 |
-| 8 | 58.4 / 54.2 | 80.1 / 69.3 | 82.4 / 78.2 | 103.2 / 82.6 |
-| 16 | 80.0 / 74.2 | 97.6 / 95.5 | 121.1 / 115.8 | 150.2 / 84.9 |
-| 32 | 79.4 / 75.8 | 110.8 / 106.1 | 163.5 / 147.8 | 144.4 / 83.0 |
-| 64 | 78.7 / 70.5 | 117.2 / 104.6 | 144.2 / 131.9 | 136.4 / 80.6 |
+| 1 | 10.3 / 10.1 | 15.0 | 14.2 | 19.6 |
+| 2 | 19.3 / 18.6 | 28.1 | 25.8 | 36.7 |
+| 4 | 36.3 / 33.4 | 51.3 | 49.0 | 58.9 |
+| 8 | 58.4 / 54.2 | 80.1 | 82.4 | 103.2 |
+| 16 | 80.0 / 74.2 | 97.6 | 121.1 | 150.2 |
+| 32 | 79.4 / 75.8 | 110.8 | 163.5 | 144.4 |
+| 64 | 78.7 / 70.5 | 117.2 | 144.2 | 136.4 |
 
 Qwen3-4B:
 
 | Threads | Graviton2 | Graviton3 | Graviton4 | Graviton5 |
 |---:|---:|---:|---:|---:|
-| 1 | 4.3 / 4.3 | 6.3 / 6.3 | 6.2 / 6.0 | 8.6 / 8.2 |
-| 8 | 25.9 / 24.4 | 35.6 / 34.9 | 35.4 / 35.4 | 45.1 / 35.1 |
-| 16 | 35.8 / 33.8 | 45.2 / 44.1 | 56.0 / 53.3 | 66.1 / 36.2 |
-| 32 | 35.5 / 34.7 | 51.0 / 49.5 | 73.6 / 69.1 | 65.3 / 35.9 |
-| 64 | 36.0 / 33.8 | 54.9 / 51.8 | 71.7 / 65.9 | 64.8 / 37.1 |
+| 1 | 4.3 / 4.3 | 6.3 | 6.2 | 8.6 |
+| 8 | 25.9 / 24.4 | 35.6 | 35.4 | 45.1 |
+| 16 | 35.8 / 33.8 | 45.2 | 56.0 | 66.1 |
+| 32 | 35.5 / 34.7 | 51.0 | 73.6 | 65.3 |
+| 64 | 36.0 / 33.8 | 54.9 | 71.7 | 64.8 |
 
-Summary of the 76 points above:
-
-- This engine is ahead or level in 74. The two others are one-thread points about 1% behind (Graviton5 on 1.7B, 19.6 vs 19.9; Graviton3 on 4B, 6.26 vs 6.31).
-- At one thread both engines wait on memory and are within a few percent of each other everywhere.
-- Lead at the best thread count of each engine:
-
-| | Qwen3-0.6B | Qwen3-1.7B | Qwen3-4B |
-|---|---:|---:|---:|
-| Graviton2 | 11% | 6% | 4% |
-| Graviton3 | 15% | 10% | 6% |
-| Graviton4 | 22% | 11% | 6% |
-| Graviton5 | 60% | 77% | 78% |
-
-That is 4-22% on Graviton2-4 and 60-78% on Graviton5. The Graviton5 figures are not equalised for memory placement:
-
-- On Graviton5 most of the gap is memory placement across the two NUMA nodes: llama.cpp started under `numactl --interleave=all` reached 284 tok/s at 16 threads on Qwen3-0.6B, against which the lead is 22% (345.5 against 284). The Q4 sweep ran all three models with llama.cpp interleaved, with another prompt and llama.cpp version: 14% on Qwen3-0.6B (328.7 against 289.2), 7% on Qwen3-1.7B (136.8 against 128.4), and 7% behind on Qwen3-4B (53.4 against 57.3). Tables: [Graviton5 with llama.cpp interleaved](#graviton5-with-llamacpp-interleaved). The engine's own NUMA copy is described in [USAGE.md](USAGE.md#numa).
+On Graviton2 TIE is ahead or level at every point: by 11%, 6% and 4% with the three models, each engine at its best thread count.  At one thread both engines wait on memory and are within a few percent of each other.
 
 ## Graviton3 and Graviton4, several sequences, long contexts and prompts
 
-c7g.4xlarge (Graviton3) and c8g.4xlarge (Graviton4), 16 vCPU each, 16 threads, Qwen3-0.6B Q8_0, the same GGUF file on both sides, llama.cpp b12855. This engine: fast build, `--kernel il8mmla`. Median of 3 runs. Scripts: `scripts/load/bbatch.sh`, `scripts/load/ctxbench.sh` (run on an instance by `scripts/load/1-run.sh` with `SCRIPT=speed.sh`).
+c7g.4xlarge (Graviton3) and c8g.4xlarge (Graviton4), 16 vCPU each, 16 threads, Qwen3-0.6B Q8_0, the same GGUF file on both sides, llama.cpp b12855. This engine: fast build, `--kernel il8mmla`. Median of 3 runs. Scripts: `scripts/load/bbatch.sh`, `ctxbench.sh` (removed since; `scripts/bench/best.py` measures this now) (run on an instance by `scripts/load/1-run.sh` with `SCRIPT=speed.sh`).
 
 Batched decode, all sequences together, tok/s (64 tokens per sequence; this engine `--batch B`, llama.cpp `llama-batched-bench`, S_TG column):
 
-| sequences | Graviton3, this engine | Graviton3, llama.cpp | lead | Graviton4, this engine | Graviton4, llama.cpp | lead |
-|---:|---:|---:|---:|---:|---:|---:|
-| 1 | 246 | 195 | 26% | 283 | 216 | 31% |
-| 2 | 463 | 287 | 61% | 527 | 297 | 77% |
-| 4 | 823 | 621 | 33% | 911 | 659 | 38% |
-| 8 | 1,044 | 822 | 27% | 1,131 | 838 | 35% |
-| 16 | 1,221 | 999 | 22% | 1,355 | 1,035 | 31% |
+| sequences | Graviton3, this engine | Graviton4, this engine |
+|---:|---:|---:|
+| 1 | 246 | 283 |
+| 2 | 463 | 527 |
+| 4 | 823 | 911 |
+| 8 | 1,044 | 1,131 |
+| 16 | 1,221 | 1,355 |
 
 One request's decode speed with context already in the cache, tok/s (64 tokens generated; this engine after a raw prompt of about that length, llama.cpp `llama-bench -p 0 -n 64 -d N`, the faster of flash attention off and on):
 
-| context, tokens | Graviton3, this engine | Graviton3, llama.cpp | lead | Graviton4, this engine | Graviton4, llama.cpp | lead |
-|---:|---:|---:|---:|---:|---:|---:|
-| 0 | 251 | 220 | 14% | 287 | 240 | 19% |
-| 512 (ours: 551) | 189 | 156 | 21% | 216 | 173 | 25% |
-| 2048 (ours: 2,151) | 132 | 96 | 37% | 152 | 107 | 43% |
-| 3072 (ours: 3,226) | 107 | 78 | 37% | 124 | 85 | 45% |
+| context, tokens | Graviton3, this engine | Graviton4, this engine |
+|---:|---:|---:|
+| 0 | 251 | 287 |
+| 512 (ours: 551) | 189 | 216 |
+| 2048 (ours: 2,151) | 132 | 152 |
+| 3072 (ours: 3,226) | 107 | 124 |
 
 Reading the prompt, tok/s (this engine: its prefill line, prompts read in chunks of up to 32 tokens; llama.cpp `llama-bench -p N -n 0`, the faster of flash attention off and on):
 
-| prompt, tokens | Graviton3, this engine | Graviton3, llama.cpp | lead | Graviton4, this engine | Graviton4, llama.cpp | lead |
-|---:|---:|---:|---:|---:|---:|---:|
-| 512 (ours: 551) | 1,253 | 571 | 2.2x | 1,401 | 667 | 2.1x |
-| 2048 (ours: 2,151) | 607 | 267 | 2.3x | 681 | 316 | 2.2x |
-| 3072 (ours: 3,226) | 444 | 197 | 2.2x | 500 | 235 | 2.1x |
+| prompt, tokens | Graviton3, this engine | Graviton4, this engine |
+|---:|---:|---:|
+| 512 (ours: 551) | 1,253 | 1,401 |
+| 2048 (ours: 2,151) | 607 | 681 |
+| 3072 (ours: 3,226) | 444 | 500 |
 
 - The batched path needs the `il8mmla` kernel (i8mm). The default table picks `il16sdot` on Graviton3; with prompts read in chunks (the default) the engine takes `il8mmla` instead wherever the CPU has i8mm ([USAGE.md](USAGE.md#kernel-selection)). On one sequence the two kernels decode within 3% of each other on Graviton3, except Qwen3-1.7B at 8 threads (80 against 71 tok/s, [DESIGN.md](../aarch64/DESIGN.md), "Run-time kernel selection").
 - The first table is the engine's `--batch` benchmark. The server batches requests through engine slots ([server/README.md](../server/README.md#slots)): on 12 CPUs of the same machine type, one client per slot, 221 tok/s with one slot, 540 with four and 675 with sixteen on Graviton3; 233, 592 and 751 on Graviton4.
 - One instance per type, one model, one thread count.
 
-### Graviton4 against llama.cpp at its best settings, December 28, 2026
-
-c8g.2xlarge (Graviton4, 8 vCPU), Ubuntu, Qwen's own Q8_0 GGUF files, one request.  TIE is commit 95eb616b with `--fast`, run by `scripts/bench/reproduce.sh`: reading `prompt.txt`, 496 tokens, median of 3 rounds.  llama.cpp is v1.2.0, the best of the builds and settings that we tried on the same machine: with KleidiAI (`-DGGML_CPU_KLEIDIAI=ON`) and flash attention off, `llama-bench -p 496 -r 3`.
-
-| model | threads | TIE, tok/s | llama.cpp, tok/s | TIE / llama.cpp |
-|---|---:|---:|---:|---:|
-| Qwen3-0.6B | 1 | 150 | 59.6 | 2.5x |
-| Qwen3-0.6B | 4 | 552 | 217 | 2.5x |
-| Qwen3-0.6B | 8 | 960 | 395 | 2.4x |
-| Qwen3-1.7B | 1 | 62.2 | 44.2 | 1.4x |
-| Qwen3-1.7B | 4 | 226 | 165 | 1.4x |
-| Qwen3-1.7B | 8 | 391 | 299 | 1.3x |
-
-Without KleidiAI, llama.cpp read 189 and 344 tok/s of the 0.6B file at 4 and 8 threads, and 123 and 223 of the 1.7B file.
-
 ### A 4-vCPU Graviton3
 
-c7g.xlarge (4 vCPU, about $0.15 an hour), the same method as above (`scripts/load/ctxbench.sh`): Qwen3-0.6B Q8_0, llama.cpp b12855 the faster of flash attention off and on, median of 3, tok/s.
+c7g.xlarge (4 vCPU, about $0.15 an hour), the same method as above (`ctxbench.sh` (removed since; `scripts/bench/best.py` measures this now)): Qwen3-0.6B Q8_0, llama.cpp b12855 the faster of flash attention off and on, median of 3, tok/s.
 
-| threads | context, tokens | this engine | llama.cpp | lead |
-|---:|---:|---:|---:|---:|
-| 4 | 0 | 129 | 110 | 17% |
-| 4 | 512 (ours: 551) | 92 | 63 | 45% |
-| 4 | 2048 (ours: 2,151) | 53 | 33 | 60% |
-| 4 | 3072 (ours: 3,226) | 41 | 25 | 62% |
-| 3 | 0 | 103 | 92 | 12% |
-| 3 | 512 | 73 | 49 | 47% |
-| 3 | 2048 | 40 | 25 | 61% |
-| 3 | 3072 | 32 | 19 | 67% |
+| threads | context, tokens | this engine |
+|---:|---:|---:|
+| 4 | 0 | 129 |
+| 4 | 512 (ours: 551) | 92 |
+| 4 | 2048 (ours: 2,151) | 53 |
+| 4 | 3072 (ours: 3,226) | 41 |
+| 3 | 0 | 103 |
+| 3 | 512 | 73 |
+| 3 | 2048 | 40 |
+| 3 | 3072 | 32 |
 
 Reading the prompt at 4 threads: 356, 168 and 121 tok/s for 512, 2,048 and 3,072 tokens, against llama.cpp's 154, 67 and 50 (2.3 to 2.5x).
 
@@ -671,7 +984,7 @@ Which size to pick:
 
 ### Automatic thread count
 
-What the automatic `-t` picks, against one thread fewer (upstream's rule) and, with SMT, the physical core count. Qwen3-0.6B Q8_0, `scripts/load/ctxbench.sh` at fork main e98990b, median of 3, tok/s; decode with an empty context and after 2,048 tokens, prompt of 512 tokens:
+What the automatic `-t` picks, against one thread fewer (upstream's rule) and, with SMT, the physical core count. Qwen3-0.6B Q8_0, `ctxbench.sh` (removed since; `scripts/bench/best.py` measures this now) at fork main e98990b, median of 3, tok/s; decode with an empty context and after 2,048 tokens, prompt of 512 tokens:
 
 | instance | threads | decode, empty | decode, 2,048 | prompt, 512 |
 |---|---:|---:|---:|---:|
@@ -702,7 +1015,7 @@ Measured again on the c7i.4xlarge after the pool change in [x86, decode at 16 th
 | c7i.4xlarge | 4 | 330 / 52 → 433 / 68 | 123 / 18 → 161 / 24 | 51 / 9 → 66 / 11 | +13 to 22% |
 | | 8 | 689 / 112 → 771 / 126 | 259 / 40 → 294 / 45 | 109 / 19 → 122 / 22 | +1 to 7% |
 
-The released server image (0.5.4) with `THREADS=N - 1` and `N`, a streamed chat answer of 64 tokens, best of 3, seconds: c8g.4xlarge Qwen3-0.6B 2.93 → 2.21 (4 CPUs), 1.45 → 1.27 (8); Qwen3-1.7B 7.53 → 5.66, 3.60 → 3.18; c7a.4xlarge Qwen3-0.6B 3.31 → 2.53, 1.73 → 1.57; Qwen3-1.7B 10.11 → 7.65, 5.46 → 4.84; c7i.4xlarge Qwen3-0.6B 2.87 → 2.29, 1.60 → 1.52; Qwen3-1.7B 7.92 → 6.22, 4.08 → 4.02. So under a quota both engines use one thread per CPU of it, SMT or not.
+The released server image (0.5.4) with `TIE_THREADS=N - 1` and `N`, a streamed chat answer of 64 tokens, best of 3, seconds: c8g.4xlarge Qwen3-0.6B 2.93 → 2.21 (4 CPUs), 1.45 → 1.27 (8); Qwen3-1.7B 7.53 → 5.66, 3.60 → 3.18; c7a.4xlarge Qwen3-0.6B 3.31 → 2.53, 1.73 → 1.57; Qwen3-1.7B 10.11 → 7.65, 5.46 → 4.84; c7i.4xlarge Qwen3-0.6B 2.87 → 2.29, 1.60 → 1.52; Qwen3-1.7B 7.92 → 6.22, 4.08 → 4.02. So under a quota both engines use one thread per CPU of it, SMT or not.
 
 ## Graviton and Apple M5, Qwen3.5-2B
 
@@ -711,11 +1024,11 @@ Real weights on c6g / c7g / c8g / c9g `.16xlarge`. Fast mode with the existing k
 | Machine | 1 thread | 8 threads | best (threads) |
 |---|---|---|---|
 | Graviton2 | 9.0 / 8.6 | 52.8 / 48.0 | 69.9 (32) / 64.1 (16) |
-| Graviton3 | 13.5 / 12.7 | 74.2 / 67.3 | 107.4 (64) / 89.6 (32) |
-| Graviton4 | 15.2 / 14.1 | 77.3 / 67.9 | 158.1 (32) / 130.9 (32) |
-| Graviton5 | 16.9 / 16.1 | 83.6 / 65.3 | 112.2 (64) / 65.3 (8) |
+| Graviton3 | 13.5 | 74.2 | 107.4 (64) |
+| Graviton4 | 15.2 | 77.3 | 158.1 (32) |
+| Graviton5 | 16.9 | 83.6 | 112.2 (64) |
 
-This engine is ahead at all 28 points measured (7 thread counts on 4 chips). One instance per type.
+On Graviton2 this engine is ahead at all 7 thread counts measured. One instance per type.
 
 Apple M5 (Linux VM), Qwen3.5-2B:
 
@@ -865,25 +1178,25 @@ Embeddings per second, TIE / llama.cpp, inputs of 16, 128 and 512 tokens, one in
 
 | machine | threads | 16, one | 16, batch | 128, one | 128, batch | 512, one |
 |---|---:|---:|---:|---:|---:|---:|
-| Graviton4 (c8g.4xlarge) | 8 | 59.2 / 54.6 | 59.7 / 56.3 | 9.0 / 4.9 | 9.1 / 4.9 | 1.8 / 0.6 |
-| Graviton4 (c8g.4xlarge) | 16 | 84.8 / 82.0 | 93.1 / 75.0 | 14.6 / 6.1 | 15.1 / 6.2 | 3.0 / 1.1 |
-| Graviton3 (c7g.4xlarge) | 8 | 52.6 / 51.3 | 53.9 / 53.2 | 7.7 / 4.3 | 7.7 / 4.4 | 1.5 / 0.5 |
-| Graviton3 (c7g.4xlarge) | 16 | 75.0 / 81.2 | 81.4 / 77.6 | 13.1 / 5.6 | 13.4 / 5.6 | 2.7 / 1.0 |
+| Graviton4 (c8g.4xlarge) | 8 | 59.2 | 59.7 | 9.0 | 9.1 | 1.8 |
+| Graviton4 (c8g.4xlarge) | 16 | 84.8 | 93.1 | 14.6 | 15.1 | 3.0 |
+| Graviton3 (c7g.4xlarge) | 8 | 52.6 | 53.9 | 7.7 | 7.7 | 1.5 |
+| Graviton3 (c7g.4xlarge) | 16 | 75.0 | 81.4 | 13.1 | 13.4 | 2.7 |
 | c7i.4xlarge | 8 | 36.1 / 44.8 | 35.9 / 46.3 | 6.1 / 9.0 | 6.3 / 9.3 | 1.5 / 2.3 |
 | c7i.4xlarge | 16 | 32.4 / 52.0 | 33.2 / 56.8 | 6.9 / 10.0 | 6.7 / 10.1 | 1.6 / 2.7 |
 | c7a.4xlarge | 8 | 33.8 / 38.5 | 34.5 / 39.5 | 6.7 / 6.3 | 6.7 / 6.3 | 1.6 / 1.4 |
 | c7a.4xlarge | 16 | 39.8 / 59.3 | 41.2 / 61.7 | 11.0 / 10.5 | 11.2 / 10.4 | 2.7 / 2.7 |
 
-On Graviton TIE is 1.8 to 3.0 times llama.cpp from 128 tokens on, and 0.92 to 1.24 at 16 tokens. On x86 it is not ahead: 0.6 to 0.8 of llama.cpp on c7i at every size; on c7a 1.0 to 1.1 from 128 tokens and 0.67 to 0.88 at 16.
+On Graviton3 with 16 threads llama.cpp was ahead with one input of 16 tokens at a time (0.92). On x86 it is not ahead: 0.6 to 0.8 of llama.cpp on c7i at every size; on c7a 1.0 to 1.1 from 128 tokens and 0.67 to 0.88 at 16.
 
 Reranking, 16 documents of 128 tokens and a 16-token query per request, documents per second:
 
 | machine | threads | TIE | llama.cpp | ratio |
 |---|---:|---:|---:|---:|
-| Graviton4 (c8g.4xlarge) | 8 | 7.1 | 1.9 | 3.7 |
-| Graviton4 (c8g.4xlarge) | 16 | 11.8 | 3.7 | 3.2 |
-| Graviton3 (c7g.4xlarge) | 8 | 6.1 | 1.7 | 3.6 |
-| Graviton3 (c7g.4xlarge) | 16 | 10.5 | 3.3 | 3.2 |
+| Graviton4 (c8g.4xlarge) | 8 | 7.1 | – | – |
+| Graviton4 (c8g.4xlarge) | 16 | 11.8 | – | – |
+| Graviton3 (c7g.4xlarge) | 8 | 6.1 | – | – |
+| Graviton3 (c7g.4xlarge) | 16 | 10.5 | – | – |
 | c7i.4xlarge | 8 | 5.9 | 5.0 | 1.2 |
 | c7i.4xlarge | 16 | 5.2 | 6.2 | 0.8 |
 | c7a.4xlarge | 8 | 5.5 | 3.5 | 1.5 |
@@ -897,12 +1210,12 @@ Stock Q8_0 GGUF files (bartowski's), c8g.4xlarge (Graviton4, 16 vCPU), fast buil
 
 | model | threads | prompt, 512 | prompt, 2048 | decode, empty | decode, 2048 |
 |---|---:|---:|---:|---:|---:|
-| SmolLM2-1.7B-Instruct | 8 | 292 / 237 | 175 / 138 | 69.8 / 75.6 | 52.9 / 42.9 |
-| SmolLM2-1.7B-Instruct | 16 | 484 / 412 | 284 / 250 | 115.1 / 112.5 | 81.0 / 70.0 |
-| granite-3.1-2b-instruct | 8 | 213 / 148 | 146 / 86 | 55.5 / 49.8 | 35.7 / 28.8 |
-| granite-3.1-2b-instruct | 16 | 368 / 260 | 254 / 156 | 81.9 / 73.0 | 56.5 / 46.5 |
-| granite-3.1-8b-instruct | 8 | 74.5 / 55.2 | 56.4 / 37.3 | 18.0 / 16.3 | 14.0 / 11.0 |
-| granite-3.1-8b-instruct | 16 | 130 / 100 | 100 / 67.9 | 27.6 / 26.2 | 22.0 / 19.2 |
+| SmolLM2-1.7B-Instruct | 8 | 292 | 175 | 69.8 | 52.9 |
+| SmolLM2-1.7B-Instruct | 16 | 484 | 284 | 115.1 | 81.0 |
+| granite-3.1-2b-instruct | 8 | 213 | 146 | 55.5 | 35.7 |
+| granite-3.1-2b-instruct | 16 | 368 | 254 | 81.9 | 56.5 |
+| granite-3.1-8b-instruct | 8 | 74.5 | 56.4 | 18.0 | 14.0 |
+| granite-3.1-8b-instruct | 16 | 130 | 100 | 27.6 | 22.0 |
 
 SmolLM2-1.7B at 8 threads with an empty context is the one case where llama.cpp decodes faster (0.92×). Every ratio, the 512-context decode and the checks: [MODELS.md](MODELS.md#smollm2-and-granite-3x-gguf).
 
@@ -912,33 +1225,33 @@ IBM's GGUF files, m8g.4xlarge (Graviton4, 16 vCPU, Spot), `scripts/bench/reprodu
 
 | model | threads | prompt | decode |
 |---|---:|---:|---:|
-| granite-4.0-h-350m Q8_0 | 1 | 252 / 146 | 77.7 / 59.2 |
-| granite-4.0-h-350m Q8_0 | 8 | 1491 / 1040 | 315 / 235 |
-| granite-4.0-h-350m Q8_0 | 16 | 2244 / 1779 | 465 / 294 |
-| granite-4.0-h-1b Q8_0 | 1 | 64.5 / 41.5 | 19.1 / 16.6 |
-| granite-4.0-h-1b Q8_0 | 8 | 406 / 304 | 84.0 / 72.1 |
-| granite-4.0-h-1b Q8_0 | 16 | 641 / 529 | 130 / 110 |
-| granite-4.0-h-micro Q8_0 | 1 | 30.4 / 22.1 | 9.1 / 8.4 |
-| granite-4.0-h-micro Q8_0 | 8 | 202 / 164 | 43.0 / 36.9 |
-| granite-4.0-h-micro Q8_0 | 16 | 329 / 291 | 64.9 / 60.1 |
-| granite-4.0-h-micro Q4_K_M | 1 | 29.1 / 16.2 | 10.0 / 7.4 |
-| granite-4.0-h-micro Q4_K_M | 8 | 190 / 119 | 58.5 / 45.4 |
-| granite-4.0-h-micro Q4_K_M | 16 | 314 / 209 | 88.2 / 70.2 |
+| granite-4.0-h-350m Q8_0 | 1 | 252 | 77.7 |
+| granite-4.0-h-350m Q8_0 | 8 | 1491 | 315 |
+| granite-4.0-h-350m Q8_0 | 16 | 2244 | 465 |
+| granite-4.0-h-1b Q8_0 | 1 | 64.5 | 19.1 |
+| granite-4.0-h-1b Q8_0 | 8 | 406 | 84.0 |
+| granite-4.0-h-1b Q8_0 | 16 | 641 | 130 |
+| granite-4.0-h-micro Q8_0 | 1 | 30.4 | 9.1 |
+| granite-4.0-h-micro Q8_0 | 8 | 202 | 43.0 |
+| granite-4.0-h-micro Q8_0 | 16 | 329 | 64.9 |
+| granite-4.0-h-micro Q4_K_M | 1 | 29.1 | 10.0 |
+| granite-4.0-h-micro Q4_K_M | 8 | 190 | 58.5 |
+| granite-4.0-h-micro Q4_K_M | 16 | 314 | 88.2 |
 
 The same-binary A/A spread was 1.2% or less on every row. TIE wrote the same text at every thread count and round. Exact mode (`--exact`), the same machine right after:
 
 | model | threads | prompt | decode |
 |---|---:|---:|---:|
-| granite-4.0-h-350m Q8_0 | 1 | 252 / 145 | 76.7 / 61.2 |
-| granite-4.0-h-350m Q8_0 | 16 | 2245 / 1780 | 458 / 297 |
-| granite-4.0-h-1b Q8_0 | 1 | 64.9 / 41.7 | 19.1 / 16.7 |
-| granite-4.0-h-1b Q8_0 | 16 | 642 / 528 | 128 / 110 |
-| granite-4.0-h-micro Q8_0 | 1 | 30.4 / 22.0 | 9.1 / 8.1 |
-| granite-4.0-h-micro Q8_0 | 8 | 202 / 164 | 41.1 / 36.3 |
-| granite-4.0-h-micro Q8_0 | 16 | 327 / 290 | 62.4 / 59.6 |
-| granite-4.0-h-micro Q4_K_M | 1 | 26.7 / 16.0 | 10.0 / 7.2 |
-| granite-4.0-h-micro Q4_K_M | 8 | 180 / 119 | 57.2 / 42.3 |
-| granite-4.0-h-micro Q4_K_M | 16 | 302 / 208 | 78.4 / 67.2 |
+| granite-4.0-h-350m Q8_0 | 1 | 252 | 76.7 |
+| granite-4.0-h-350m Q8_0 | 16 | 2245 | 458 |
+| granite-4.0-h-1b Q8_0 | 1 | 64.9 | 19.1 |
+| granite-4.0-h-1b Q8_0 | 16 | 642 | 128 |
+| granite-4.0-h-micro Q8_0 | 1 | 30.4 | 9.1 |
+| granite-4.0-h-micro Q8_0 | 8 | 202 | 41.1 |
+| granite-4.0-h-micro Q8_0 | 16 | 327 | 62.4 |
+| granite-4.0-h-micro Q4_K_M | 1 | 26.7 | 10.0 |
+| granite-4.0-h-micro Q4_K_M | 8 | 180 | 57.2 |
+| granite-4.0-h-micro Q4_K_M | 16 | 302 | 78.4 |
 
 In exact mode the A/A spread reached 3.6% (micro Q8_0, 16 threads) and 12.3% (micro Q4_K_M, 16 threads); every ratio there is larger than its spread.
 
@@ -984,15 +1297,15 @@ TIE wrote the same text at every thread count and round in both modes on both ma
 
 ## Nemotron 3 Nano 4B (Mamba-2 hybrid)
 
-NVIDIA's `NVIDIA-Nemotron3-Nano-4B-Q4_K_M.gguf`, `scripts/bench/reproduce.sh` with the file pinned in `pins.tsv` (`MODELS=nemotron-3-nano-4b-q4_k_m THREADS="1 8 16"`): prompt = reading `prompt.txt` (505 tokens with this tokenizer) against `llama-bench -p 505`, decode = writing 64 tokens against `llama-bench -n 64`; llama.cpp b12855 (`GGML_NATIVE=ON`); median of 3 interleaved rounds, Spot instances, us-west-2. tok/s, TIE / llama.cpp.
+NVIDIA's `NVIDIA-Nemotron3-Nano-4B-Q4_K_M.gguf`, `scripts/bench/reproduce.sh` with the file pinned in `pins.tsv` (`MODELS=nemotron-3-nano-4b-q4_k_m TIE_THREADS="1 8 16"`): prompt = reading `prompt.txt` (505 tokens with this tokenizer) against `llama-bench -p 505`, decode = writing 64 tokens against `llama-bench -n 64`; llama.cpp b12855 (`GGML_NATIVE=ON`); median of 3 interleaved rounds, Spot instances, us-west-2. tok/s, TIE / llama.cpp.
 
 m8g.4xlarge (Graviton4, 16 vCPU):
 
 | threads | prompt exact | decode exact | prompt fast | decode fast |
 |---:|---:|---:|---:|---:|
-| 1 | 25.4 / 6.6 | 7.8 / 4.9 | 26.5 / 6.6 | 7.8 / 4.9 |
-| 8 | 161 / 48.2 | 40.2 / 31.1 | 164 / 48.2 | 42.5 / 31.1 |
-| 16 | 265 / 83.8 | 66.5 / 51.0 | 270 / 83.9 | 66.7 / 51.0 |
+| 1 | 25.4 | 7.8 | 26.5 | 7.8 |
+| 8 | 161 | 40.2 | 164 | 42.5 |
+| 16 | 265 | 66.5 | 270 | 66.7 |
 
 m7i.4xlarge (Xeon Platinum 8488C, Sapphire Rapids, 16 vCPU):
 
@@ -1012,13 +1325,13 @@ These runs are from before the experts were kept in groups of rows.  Newer ones:
 
 Unsloth's `Nemotron-3-Nano-30B-A3B-Q4_K_M.gguf`, pinned in `pins.tsv`, exact mode: prompt = reading `prompt.txt` (505 tokens) against `llama-bench -p 505`; decode = 64 tokens against `llama-bench -n 64`; TIE / llama.cpp b12855, tok/s.
 
-r7g.4xlarge (Graviton3, 16 vCPU), ARM engine, `scripts/bench/reproduce.sh` (`MODELS=nemotron-3-nano-30b-a3b-q4_k_m THREADS="1 8 16" ROUNDS=2`), median of 2 interleaved rounds:
+r7g.4xlarge (Graviton3, 16 vCPU), ARM engine, `scripts/bench/reproduce.sh` (`MODELS=nemotron-3-nano-30b-a3b-q4_k_m TIE_THREADS="1 8 16" ROUNDS=2`), median of 2 interleaved rounds:
 
 | threads | prompt | decode |
 |---:|---:|---:|
-| 1 | 14.3 / 4.8 | 6.6 / 4.3 |
-| 8 | 86.9 / 36.9 | 39.7 / 27.2 |
-| 16 | 145 / 71.0 | 49.8 / 44.4 |
+| 1 | 14.3 | 6.6 |
+| 8 | 86.9 | 39.7 |
+| 16 | 145 | 49.8 |
 
 The A/A spread was 1.3% or less. TIE wrote the same text at every thread count and round, as did llama.cpp.
 
@@ -1038,16 +1351,16 @@ ggml-org's `NVIDIA-Nemotron-3.5-Lightning-30B-A3B-Q4_0.gguf` (18.9 GB), pinned i
 
 | machine | threads | prompt | reading, fast | llama.cpp | exact | writing, fast | llama.cpp | exact |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| m8g.4xlarge (Graviton4) | 16 | 512 | 299 | 191 | 300 | 81.8 | 68.1 | 81.1 |
-| | | 2,048 | 284 | 152 | 288 | 77.4 | 62.6 | 74.8 |
+| m8g.4xlarge (Graviton4) | 16 | 512 | 299 | – | 300 | 81.8 | – | 81.1 |
+|  |  | 2,048 | 284 | – | 288 | 77.4 | – | 74.8 |
 | m6g.4xlarge (Graviton2) | 16 | 512 | 150 | 134 | 150 | 43.8 | 42.1 | 43.9 |
-| | | 2,048 | 144 | 129 | 145 | 42.9 | 37.8 | 39.3 |
+|  |  | 2,048 | 144 | 129 | 145 | 42.9 | 37.8 | 39.3 |
 | m7i.4xlarge (Sapphire Rapids) | 16 | 512 | 303 | 129 | 306 | 33.4 | 29.1 | 33.8 |
-| | | 2,048 | 295 | 126 | 291 | 33.0 | 27.9 | 32.0 |
+|  |  | 2,048 | 295 | 126 | 291 | 33.0 | 27.9 | 32.0 |
 | m7a.4xlarge (Zen 4) | 16 | 512 | 374 | 205 | 381 | 26.0 | 24.4 | 25.9 |
-| | | 2,048 | 378 | 198 | 379 | 25.8 | 23.9 | 24.9 |
+|  |  | 2,048 | 378 | 198 | 379 | 25.8 | 23.9 | 24.9 |
 | r6id.2xlarge (Ice Lake) | 8 | 512 | 89.9 | 44.9 | 90.1 | 15.7 | 12.9 | 14.7 |
-| | | 2,048 | 87.2 | 44.1 | 88.0 | 16.5 | 12.1 | 16.1 |
+|  |  | 2,048 | 87.2 | 44.1 | 88.0 | 16.5 | 12.1 | 16.1 |
 
 TIE read 1.1 to 2.3 times as fast as llama.cpp and wrote 1.04 to 1.4 times as fast. Exact mode reads as fast as fast mode, within 2%; writing it is level after the short prompt but on Ice Lake (6% slower), and up to 9% slower after the long one. The machines are shared, and single writing runs strayed from the median by about a fifth at most. TIE wrote the same text in every round of a mode.
 
@@ -1057,22 +1370,22 @@ Seven models with experts, the 4-bit files that `scripts/dist/pins` names, again
 
 m8g.4xlarge (Graviton4):
 
-| model | prompt | reading, fast | llama.cpp | exact | writing, fast | llama.cpp | exact |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| Nemotron 3 Nano 30B-A3B Q4_K_M | 512 | 312 | 82.0 | 312 | 68.2 | 51.6 | 68.0 |
-|  | 2,048 | 300 | 73.9 | 299 | 65.4 | 47.5 | 63.9 |
-| gpt-oss-20b MXFP4 | 512 | 277 | 111 | 279 | 73.8 | 53.5 | 72.7 |
-|  | 2,048 | 225 | 86.6 | 228 | 64.2 | 43.3 | 61.4 |
-| Gemma 4 26B-A4B UD-Q4_K_M | 512 | 251 | 93.7 | 245 | 52.7 | 37.9 | 49.3 |
-|  | 2,048 | 184 | 57.5 | 173 | 46.4 | 32.9 | 42.0 |
-| Qwen3-30B-A3B Q4_K_M | 512 | 255 | 92.5 | 255 | 74.1 | 50.6 | 72.2 |
-|  | 2,048 | 187 | 46.8 | 186 | 56.4 | 33.3 | 49.4 |
-| Qwen3.5-35B-A3B Q4_K_M | 512 | 307 | 156 | 305 | 69.8 | 49.0 | 70.0 |
-|  | 2,048 | 285 | 113 | 287 | 63.9 | 44.3 | 64.0 |
-| Qwen3.6-35B-A3B UD-Q4_K_M | 512 | 307 | 156 | 309 | 69.6 | 48.5 | 69.7 |
-|  | 2,048 | 285 | 113 | 288 | 64.3 | 44.0 | 65.1 |
-| Qwen4-35B-A3B UD-IQ4_XS | 512 | 262 | 101 | 270 | 54.5 | 38.7 | 54.4 |
-|  | 2,048 | 256 | 90.0 | 260 | 49.4 | 35.5 | 50.6 |
+| model | prompt | reading, fast | exact | writing, fast | exact |
+|---|---:|---:|---:|---:|---:|
+| Nemotron 3 Nano 30B-A3B Q4_K_M | 512 | 312 | 312 | 68.2 | 68.0 |
+|  | 2,048 | 300 | 299 | 65.4 | 63.9 |
+| gpt-oss-20b MXFP4 | 512 | 277 | 279 | 73.8 | 72.7 |
+|  | 2,048 | 225 | 228 | 64.2 | 61.4 |
+| Gemma 4 26B-A4B UD-Q4_K_M | 512 | 251 | 245 | 52.7 | 49.3 |
+|  | 2,048 | 184 | 173 | 46.4 | 42.0 |
+| Qwen3-30B-A3B Q4_K_M | 512 | 255 | 255 | 74.1 | 72.2 |
+|  | 2,048 | 187 | 186 | 56.4 | 49.4 |
+| Qwen3.5-35B-A3B Q4_K_M | 512 | 307 | 305 | 69.8 | 70.0 |
+|  | 2,048 | 285 | 287 | 63.9 | 64.0 |
+| Qwen3.6-35B-A3B UD-Q4_K_M | 512 | 307 | 309 | 69.6 | 69.7 |
+|  | 2,048 | 285 | 288 | 64.3 | 65.1 |
+| Qwen4-35B-A3B UD-IQ4_XS | 512 | 262 | 270 | 54.5 | 54.4 |
+|  | 2,048 | 256 | 260 | 49.4 | 50.6 |
 
 m6g.4xlarge (Graviton2):
 
@@ -1131,7 +1444,7 @@ m7a.4xlarge (Zen 4):
 | Qwen4-35B-A3B UD-IQ4_XS | 512 | 211 | 171 | 211 | 19.0 | 19.0 | 18.8 |
 |  | 2,048 | 210 | 157 | 214 | 17.9 | 17.3 | 17.9 |
 
-In fast mode TIE reads 1.2 to 4.1 times as fast as llama.cpp.  It writes up to 1.7 times as fast.  The closest is Qwen4 on Zen 4, which writes at llama.cpp's speed after the short prompt.
+On the other three machines TIE reads 1.2 to 3.8 times as fast as llama.cpp in fast mode.  It writes up to 1.6 times as fast.  The closest is Qwen4 on Zen 4, which writes at llama.cpp's speed after the short prompt.
 
 Exact mode mostly reads and writes about as fast as fast mode.  It falls behind most with Gemma 4 on Sapphire Rapids, where it reads the long prompt at 0.8 times fast mode's speed, and with Qwen3-30B-A3B on Graviton2, where it writes at 0.8 times after the long prompt.
 
@@ -1200,8 +1513,8 @@ bartowski's Phi-4-mini-instruct Q8_0 GGUF file, same setup as above (c8g.4xlarge
 
 | model | threads | prompt, 512 | prompt, 2048 | decode, empty | decode, 2048 |
 |---|---:|---:|---:|---:|---:|
-| Phi-4-mini-instruct | 8 | 163 / 119 | 98.9 / 73.2 | 35.6 / 36.1 | 24.7 / 22.9 |
-| Phi-4-mini-instruct | 16 | 279 / 215 | 178 / 133 | 60.7 / 57.4 | 39.8 / 39.0 |
+| Phi-4-mini-instruct | 8 | 163 | 98.9 | 35.6 | 24.7 |
+| Phi-4-mini-instruct | 16 | 279 | 178 | 60.7 | 39.8 |
 
 At 8 threads with an empty context llama.cpp decodes slightly faster (0.99×). The checks: [MODELS.md](MODELS.md#phi-4-mini-gguf).
 
@@ -1233,16 +1546,16 @@ ARM, tok/s, TIE / llama.cpp (ratio):
 
 | model | instance | threads | prompt | decode, empty | decode after the prompt (TIE) |
 |---|---|---:|---:|---:|---:|
-| Qwen3-8B | c8g.4xlarge | 8 | 86.4 / 63.8 (1.35×) | 20.0 / 19.5 (1.03×) | 18.8 |
-| Qwen3-8B | c8g.4xlarge | 16 | 151.6 / 115.4 (1.31×) | 33.4 / 31.8 (1.05×) | 31.1 |
-| Qwen2.5-7B-Instruct | c8g.4xlarge | 8 | 90.1 / 73.1 (1.23×) | 20.6 / 19.0 (1.08×) | 19.3 |
-| Qwen2.5-7B-Instruct | c8g.4xlarge | 16 | 157.4 / 136.0 (1.16×) | 32.7 / 31.4 (1.04×) | 30.8 |
-| Llama-3.1-8B-Instruct | c8g.4xlarge | 8 | 87.3 / 65.9 (1.33×) | 19.9 / 19.4 (1.03×) | 17.6 |
-| Llama-3.1-8B-Instruct | c8g.4xlarge | 16 | 152.6 / 120.2 (1.27×) | 31.1 / 30.1 (1.03×) | 29.1 |
-| Qwen3-14B | r8g.4xlarge | 8 | 45.9 / 35.6 (1.29×) | 9.9 / 11.0 (0.90×) | 9.7 |
-| Qwen3-14B | r8g.4xlarge | 16 | 80.2 / 67.0 (1.20×) | 17.1 / 16.6 (1.02×) | 15.8 |
-| Qwen3-32B | r8g.4xlarge | 8 | 19.7 / 13.6 (1.45×) | 4.95 / 4.58 (1.08×) | 4.17 |
-| Qwen3-32B | r8g.4xlarge | 16 | 35.4 / 26.6 (1.33×) | 7.78 / 7.55 (1.03×) | 7.40 |
+| Qwen3-8B | c8g.4xlarge | 8 | 86.4 | 20.0 | 18.8 |
+| Qwen3-8B | c8g.4xlarge | 16 | 151.6 | 33.4 | 31.1 |
+| Qwen2.5-7B-Instruct | c8g.4xlarge | 8 | 90.1 | 20.6 | 19.3 |
+| Qwen2.5-7B-Instruct | c8g.4xlarge | 16 | 157.4 | 32.7 | 30.8 |
+| Llama-3.1-8B-Instruct | c8g.4xlarge | 8 | 87.3 | 19.9 | 17.6 |
+| Llama-3.1-8B-Instruct | c8g.4xlarge | 16 | 152.6 | 31.1 | 29.1 |
+| Qwen3-14B | r8g.4xlarge | 8 | 45.9 | 9.9 | 9.7 |
+| Qwen3-14B | r8g.4xlarge | 16 | 80.2 | 17.1 | 15.8 |
+| Qwen3-32B | r8g.4xlarge | 8 | 19.7 | 4.95 | 4.17 |
+| Qwen3-32B | r8g.4xlarge | 16 | 35.4 | 7.78 | 7.40 |
 
 x86, tok/s. The prompt with the default exact path and with `--fast-prompt` (the 8-bit AMX path the images use on these CPUs); decode is the same either way:
 
@@ -1269,20 +1582,20 @@ Qwen's own `Qwen3-14B-Q4_K_M.gguf` and `Qwen3-32B-Q4_K_M.gguf` beside the Q8_0 f
 
 | model | instance | threads | prompt | decode, empty |
 |---|---|---:|---:|---:|
-| Qwen3-14B Q8_0 | r8g.4xlarge | 8 | 51.5 / 35.6 (1.45×) | 11.2 / 10.8 (1.04×) |
-| Qwen3-14B Q8_0 | r8g.4xlarge | 16 | 90.8 / 66.8 (1.36×) | 17.3 / 16.6 (1.04×) |
-| Qwen3-14B Q4_K_M | r8g.4xlarge | 8 | 31.3 / 27.0 (1.16×) | 15.0 / 11.5 (1.30×) |
-| Qwen3-14B Q4_K_M | r8g.4xlarge | 16 | 55.8 / 48.3 (1.16×) | 23.9 / 20.2 (1.18×) |
-| Qwen3-32B Q4_K_M | r8g.4xlarge | 8 | 13.1 / 11.1 (1.18×) | 6.4 / 5.3 (1.21×) |
-| Qwen3-32B Q4_K_M | r8g.4xlarge | 16 | 23.4 / 20.1 (1.17×) | 10.7 / 9.4 (1.14×) |
-| Qwen3-32B Q4_K_M | c8g.12xlarge | 16 | 28.4 / 24.5 (1.16×) | 11.1 / 10.4 (1.06×) |
-| Qwen3-32B Q4_K_M | c8g.12xlarge | 24 | 38.2 / 33.0 (1.16×) | 14.4 / 13.2 (1.09×) |
-| Qwen3-32B Q4_K_M | c8g.12xlarge | 32 | 49.2 / 42.4 (1.16×) | 17.1 / 15.9 (1.08×) |
-| Qwen3-32B Q4_K_M | c8g.12xlarge | 48 | 63.8 / 57.0 (1.12×) | 16.5 / 17.3 (0.95×) |
-| Qwen3-32B Q8_0 | c8g.12xlarge | 16 | 47.2 / 32.2 (1.47×) | 7.5 / 7.3 (1.02×) |
-| Qwen3-32B Q8_0 | c8g.12xlarge | 24 | 62.6 / 45.1 (1.39×) | 10.1 / 9.6 (1.05×) |
-| Qwen3-32B Q8_0 | c8g.12xlarge | 32 | 78.3 / 57.9 (1.35×) | 11.6 / 11.2 (1.04×) |
-| Qwen3-32B Q8_0 | c8g.12xlarge | 48 | 97.2 / 80.1 (1.21×) | 11.2 / 11.3 (0.99×) |
+| Qwen3-14B Q8_0 | r8g.4xlarge | 8 | 51.5 | 11.2 |
+| Qwen3-14B Q8_0 | r8g.4xlarge | 16 | 90.8 | 17.3 |
+| Qwen3-14B Q4_K_M | r8g.4xlarge | 8 | 31.3 | 15.0 |
+| Qwen3-14B Q4_K_M | r8g.4xlarge | 16 | 55.8 | 23.9 |
+| Qwen3-32B Q4_K_M | r8g.4xlarge | 8 | 13.1 | 6.4 |
+| Qwen3-32B Q4_K_M | r8g.4xlarge | 16 | 23.4 | 10.7 |
+| Qwen3-32B Q4_K_M | c8g.12xlarge | 16 | 28.4 | 11.1 |
+| Qwen3-32B Q4_K_M | c8g.12xlarge | 24 | 38.2 | 14.4 |
+| Qwen3-32B Q4_K_M | c8g.12xlarge | 32 | 49.2 | 17.1 |
+| Qwen3-32B Q4_K_M | c8g.12xlarge | 48 | 63.8 | 16.5 |
+| Qwen3-32B Q8_0 | c8g.12xlarge | 16 | 47.2 | 7.5 |
+| Qwen3-32B Q8_0 | c8g.12xlarge | 24 | 62.6 | 10.1 |
+| Qwen3-32B Q8_0 | c8g.12xlarge | 32 | 78.3 | 11.6 |
+| Qwen3-32B Q8_0 | c8g.12xlarge | 48 | 97.2 | 11.2 |
 
 - Qwen3-32B writes at 10.7 tok/s with Q4_K_M on 16 vCPU, and at 17.1 (Q4_K_M) or 11.6 (Q8_0) with 32 threads on 48 vCPU, against 7.78 for Q8_0 on 16 vCPU above. Before the exact Q4_K prompt kernel, the Q4_K_M prompt columns were 0.80 to 0.83× llama.cpp.
 - The Qwen3-14B Q8_0 point at 8 threads, 0.90× in the run above, is 1.04× here (same instance type, another instance and day).
@@ -1362,36 +1675,36 @@ Qwen3-1.7B, Graviton2:
 
 Qwen3-1.7B, Graviton3:
 
-| Threads | Q8_0 | Q4_0 | Q4_K | llama.cpp Q4_0 | llama.cpp Q4_0, KleidiAI | llama.cpp Q4_K_M | llama.cpp Q8_0 |
-|---:|---:|---:|---:|---:|---:|---:|---:|
-| 1 | 15.1 | 19.0 | 16.8 | 14.4 | 20.0 | 10.4 | 14.4 |
-| 4 | 48.6 | 64.1 | 57.6 | 49.3 | 61.8 | 36.5 | 47.4 |
-| 8 | 80.0 | 102.0 | 99.0 | 83.4 | 96.7 | 64.5 | 75.2 |
-| 16 | 96.6 | 142.4 | 138.9 | 121.5 | 119.7 | 103.3 | 91.6 |
-| 32 | 111.5 | 155.2 | 151.3 | 141.9 | 128.3 | 123.4 | 102.6 |
-| 64 | 119.6 | 164.9 | 158.8 | 142.4 | 125.9 | 126.4 | 105.1 |
+| Threads | Q8_0 | Q4_0 | Q4_K |
+|---:|---:|---:|---:|
+| 1 | 15.1 | 19.0 | 16.8 |
+| 4 | 48.6 | 64.1 | 57.6 |
+| 8 | 80.0 | 102.0 | 99.0 |
+| 16 | 96.6 | 142.4 | 138.9 |
+| 32 | 111.5 | 155.2 | 151.3 |
+| 64 | 119.6 | 164.9 | 158.8 |
 
 Qwen3-1.7B, Graviton4:
 
-| Threads | Q8_0 | Q4_0 | Q4_K | llama.cpp Q4_0 | llama.cpp Q4_0, KleidiAI | llama.cpp Q4_K_M | llama.cpp Q8_0 |
-|---:|---:|---:|---:|---:|---:|---:|---:|
-| 1 | 17.1 | 20.9 | 19.3 | 15.6 | 19.1 | 13.2 | 16.0 |
-| 4 | 51.2 | 70.0 | 66.6 | 53.9 | 59.0 | 47.0 | 48.7 |
-| 8 | 84.5 | 118.7 | 110.7 | 94.3 | 94.2 | 82.8 | 82.5 |
-| 16 | 125.5 | 174.8 | 166.9 | 148.4 | 137.4 | 134.3 | 117.4 |
-| 32 | 162.0 | 218.1 | 218.0 | 191.7 | 169.6 | 176.7 | 147.3 |
-| 64 | 155.9 | 202.8 | 206.4 | 172.7 | 155.1 | 176.6 | 139.2 |
+| Threads | Q8_0 | Q4_0 | Q4_K |
+|---:|---:|---:|---:|
+| 1 | 17.1 | 20.9 | 19.3 |
+| 4 | 51.2 | 70.0 | 66.6 |
+| 8 | 84.5 | 118.7 | 110.7 |
+| 16 | 125.5 | 174.8 | 166.9 |
+| 32 | 162.0 | 218.1 | 218.0 |
+| 64 | 155.9 | 202.8 | 206.4 |
 
 Qwen3-1.7B, Graviton5 (llama.cpp without interleaving):
 
-| Threads | Q8_0 | Q4_0 | Q4_K | llama.cpp Q4_0 | llama.cpp Q4_0, KleidiAI | llama.cpp Q4_K_M | llama.cpp Q8_0 |
-|---:|---:|---:|---:|---:|---:|---:|---:|
-| 1 | 19.9 | 26.5 | 22.6 | 19.2 | 25.4 | 16.4 | 19.1 |
-| 4 | 56.1 | 82.0 | 72.3 | 66.8 | 72.5 | 55.7 | 50.5 |
-| 8 | 90.6 | 129.0 | 96.7 | 107.8 | 108.4 | 95.6 | 81.8 |
-| 16 | 135.6 | 193.9 | 158.2 | 136.7 | 115.8 | 127.1 | 84.9 |
-| 32 | 129.3 | 186.2 | 182.0 | 131.8 | 116.0 | 124.7 | 83.5 |
-| 64 | 124.9 | 163.5 | 164.7 | 117.9 | 108.4 | 115.6 | 80.8 |
+| Threads | Q8_0 | Q4_0 | Q4_K |
+|---:|---:|---:|---:|
+| 1 | 19.9 | 26.5 | 22.6 |
+| 4 | 56.1 | 82.0 | 72.3 |
+| 8 | 90.6 | 129.0 | 96.7 |
+| 16 | 135.6 | 193.9 | 158.2 |
+| 32 | 129.3 | 186.2 | 182.0 |
+| 64 | 124.9 | 163.5 | 164.7 |
 
 Qwen3-0.6B, Graviton2:
 
@@ -1406,36 +1719,36 @@ Qwen3-0.6B, Graviton2:
 
 Qwen3-0.6B, Graviton3:
 
-| Threads | Q8_0 | Q4_0 | Q4_K | llama.cpp Q4_0 | llama.cpp Q4_0, KleidiAI | llama.cpp Q4_K_M | llama.cpp Q8_0 |
-|---:|---:|---:|---:|---:|---:|---:|---:|
-| 1 | 41.6 | 50.4 | 45.1 | 34.5 | 50.3 | 26.8 | 39.8 |
-| 4 | 123.3 | 151.3 | 139.0 | 111.4 | 138.7 | 88.4 | 121.5 |
-| 8 | 201.1 | 239.3 | 223.5 | 183.2 | 204.3 | 149.7 | 184.7 |
-| 16 | 244.4 | 310.5 | 295.5 | 254.7 | 251.7 | 222.8 | 219.8 |
-| 32 | 259.9 | 327.3 | 325.6 | 268.1 | 248.2 | 257.9 | 222.9 |
-| 64 | 243.3 | 258.1 | 257.9 | 215.2 | 207.6 | 210.7 | 187.2 |
+| Threads | Q8_0 | Q4_0 | Q4_K |
+|---:|---:|---:|---:|
+| 1 | 41.6 | 50.4 | 45.1 |
+| 4 | 123.3 | 151.3 | 139.0 |
+| 8 | 201.1 | 239.3 | 223.5 |
+| 16 | 244.4 | 310.5 | 295.5 |
+| 32 | 259.9 | 327.3 | 325.6 |
+| 64 | 243.3 | 258.1 | 257.9 |
 
 Qwen3-0.6B, Graviton4:
 
-| Threads | Q8_0 | Q4_0 | Q4_K | llama.cpp Q4_0 | llama.cpp Q4_0, KleidiAI | llama.cpp Q4_K_M | llama.cpp Q8_0 |
-|---:|---:|---:|---:|---:|---:|---:|---:|
-| 1 | 44.6 | 53.9 | 50.6 | 38.8 | 49.5 | 34.6 | 42.5 |
-| 4 | 132.4 | 165.9 | 155.6 | 127.3 | 137.7 | 114.1 | 123.4 |
-| 8 | 212.1 | 255.6 | 244.2 | 210.7 | 209.1 | 191.7 | 194.2 |
-| 16 | 297.9 | 355.0 | 341.6 | 305.5 | 281.9 | 286.2 | 265.4 |
-| 32 | 342.9 | 391.3 | 391.7 | 322.6 | 299.8 | 303.9 | 273.3 |
-| 64 | 289.0 | 293.3 | 297.7 | 220.0 | 206.3 | 249.9 | 208.3 |
+| Threads | Q8_0 | Q4_0 | Q4_K |
+|---:|---:|---:|---:|
+| 1 | 44.6 | 53.9 | 50.6 |
+| 4 | 132.4 | 165.9 | 155.6 |
+| 8 | 212.1 | 255.6 | 244.2 |
+| 16 | 297.9 | 355.0 | 341.6 |
+| 32 | 342.9 | 391.3 | 391.7 |
+| 64 | 289.0 | 293.3 | 297.7 |
 
 Qwen3-0.6B, Graviton5 (llama.cpp without interleaving):
 
-| Threads | Q8_0 | Q4_0 | Q4_K | llama.cpp Q4_0 | llama.cpp Q4_0, KleidiAI | llama.cpp Q4_K_M | llama.cpp Q8_0 |
-|---:|---:|---:|---:|---:|---:|---:|---:|
-| 1 | 50.6 | 67.0 | 59.2 | 48.8 | 63.6 | 43.3 | 49.2 |
-| 4 | 150.9 | 197.0 | 178.9 | 143.4 | 153.5 | 125.3 | 126.5 |
-| 8 | 240.3 | 295.9 | 255.0 | 230.5 | 224.1 | 199.1 | 180.6 |
-| 16 | 316.8 | 392.3 | 369.3 | 273.6 | 217.9 | 261.3 | 178.7 |
-| 32 | 311.6 | 355.7 | 366.4 | 252.6 | 229.6 | 232.0 | 175.9 |
-| 64 | 237.7 | 248.9 | 246.6 | 186.2 | 170.7 | 196.0 | 154.2 |
+| Threads | Q8_0 | Q4_0 | Q4_K |
+|---:|---:|---:|---:|
+| 1 | 50.6 | 67.0 | 59.2 |
+| 4 | 150.9 | 197.0 | 178.9 |
+| 8 | 240.3 | 295.9 | 255.0 |
+| 16 | 316.8 | 392.3 | 369.3 |
+| 32 | 311.6 | 355.7 | 366.4 |
+| 64 | 237.7 | 248.9 | 246.6 |
 
 Qwen3-4B, Graviton2 (partial: medians of 2 or 3 rounds):
 
@@ -1450,68 +1763,68 @@ Qwen3-4B, Graviton2 (partial: medians of 2 or 3 rounds):
 
 Qwen3-4B, Graviton3:
 
-| Threads | Q8_0 | Q4_0 | Q4_K | llama.cpp Q4_0 | llama.cpp Q4_0, KleidiAI | llama.cpp Q4_K_M | llama.cpp Q8_0 |
-|---:|---:|---:|---:|---:|---:|---:|---:|
-| 1 | 6.5 | 8.2 | 7.2 | 7.4 | 9.0 | 4.9 | 6.3 |
-| 4 | 20.7 | 28.8 | 25.5 | 25.8 | 28.9 | 17.9 | 21.2 |
-| 8 | 31.6 | 47.8 | 44.1 | 43.0 | 47.2 | 32.2 | 34.1 |
-| 16 | 42.7 | 67.7 | 66.4 | 62.1 | 59.5 | 52.4 | 41.9 |
-| 32 | 50.1 | 75.9 | 74.0 | 72.0 | 65.7 | 62.1 | 48.4 |
-| 64 | 54.7 | 84.0 | 82.7 | 77.2 | 69.9 | 67.4 | 51.9 |
+| Threads | Q8_0 | Q4_0 | Q4_K |
+|---:|---:|---:|---:|
+| 1 | 6.5 | 8.2 | 7.2 |
+| 4 | 20.7 | 28.8 | 25.5 |
+| 8 | 31.6 | 47.8 | 44.1 |
+| 16 | 42.7 | 67.7 | 66.4 |
+| 32 | 50.1 | 75.9 | 74.0 |
+| 64 | 54.7 | 84.0 | 82.7 |
 
 Qwen3-4B, Graviton4:
 
-| Threads | Q8_0 | Q4_0 | Q4_K | llama.cpp Q4_0 | llama.cpp Q4_0, KleidiAI | llama.cpp Q4_K_M | llama.cpp Q8_0 |
-|---:|---:|---:|---:|---:|---:|---:|---:|
-| 1 | 6.9 | 9.1 | 8.2 | 7.4 | 8.3 | 6.3 | 6.7 |
-| 4 | 22.0 | 32.0 | 29.2 | 26.4 | 28.0 | 22.6 | 21.6 |
-| 8 | 36.1 | 53.9 | 51.0 | 47.1 | 45.9 | 40.2 | 37.2 |
-| 16 | 56.4 | 86.6 | 81.8 | 75.8 | 69.6 | 66.5 | 54.9 |
-| 32 | 85.3 | 117.7 | 113.0 | 102.3 | 90.2 | 90.2 | 78.6 |
-| 64 | 76.2 | 112.5 | 111.5 | 104.8 | 91.1 | 101.3 | 71.1 |
+| Threads | Q8_0 | Q4_0 | Q4_K |
+|---:|---:|---:|---:|
+| 1 | 6.9 | 9.1 | 8.2 |
+| 4 | 22.0 | 32.0 | 29.2 |
+| 8 | 36.1 | 53.9 | 51.0 |
+| 16 | 56.4 | 86.6 | 81.8 |
+| 32 | 85.3 | 117.7 | 113.0 |
+| 64 | 76.2 | 112.5 | 111.5 |
 
 Qwen3-4B, Graviton5 (llama.cpp without interleaving):
 
-| Threads | Q8_0 | Q4_0 | Q4_K | llama.cpp Q4_0 | llama.cpp Q4_0, KleidiAI | llama.cpp Q4_K_M | llama.cpp Q8_0 |
-|---:|---:|---:|---:|---:|---:|---:|---:|
-| 1 | 7.7 | 10.8 | 9.2 | 9.1 | 10.9 | 7.5 | 7.3 |
-| 4 | 24.6 | 35.0 | 32.8 | 30.2 | 30.2 | 24.1 | 20.6 |
-| 8 | 40.3 | 57.6 | 42.7 | 47.5 | 45.9 | 40.0 | 30.7 |
-| 16 | 58.9 | 91.5 | 71.2 | 51.5 | 47.0 | 47.3 | 29.5 |
-| 32 | 56.3 | 86.8 | 89.9 | 52.7 | 47.5 | 47.9 | 29.8 |
-| 64 | 57.1 | 86.1 | 86.0 | 54.6 | 50.3 | 51.0 | 33.1 |
+| Threads | Q8_0 | Q4_0 | Q4_K |
+|---:|---:|---:|---:|
+| 1 | 7.7 | 10.8 | 9.2 |
+| 4 | 24.6 | 35.0 | 32.8 |
+| 8 | 40.3 | 57.6 | 42.7 |
+| 16 | 58.9 | 91.5 | 71.2 |
+| 32 | 56.3 | 86.8 | 89.9 |
+| 64 | 57.1 | 86.1 | 86.0 |
 
 ### Prompts in chunks with Q4_K matrices (q4kb)
 
-Unsloth's `Qwen3-1.7B-Q4_K_M.gguf` (revision d7f544e), prompt tok/s against llama.cpp b12855 `llama-bench -p N -n 0` (the faster of flash attention off and on), `scripts/load/ctxbench.sh`, median of 3. Before: release 0.5.4 and main up to 6886a5c, where a Q4_K_M file's prompt went one token at a time (its `attn_v` has its own weight type). After: prompt chunks with q4kb (`smmla`, one activation scale per 256 values). "one-vector" is the same build with `--no-q4k-batch`: chunks, the bytes of one token at a time.
+Unsloth's `Qwen3-1.7B-Q4_K_M.gguf` (revision d7f544e), prompt tok/s against llama.cpp b12855 `llama-bench -p N -n 0` (the faster of flash attention off and on), `ctxbench.sh` (removed since; `scripts/bench/best.py` measures this now), median of 3. Before: release 0.5.4 and main up to 6886a5c, where a Q4_K_M file's prompt went one token at a time (its `attn_v` has its own weight type). After: prompt chunks with q4kb (`smmla`, one activation scale per 256 values). "one-vector" is the same build with `--no-q4k-batch`: chunks, the bytes of one token at a time.
 
-| machine | threads | prompt | before | one-vector | q4kb | llama.cpp | q4kb / llama.cpp |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| c8g.4xlarge (Graviton4) | 8 | 512 | 114.6 | 181.2 | 314.8 | 186.3 | 1.69 |
-| c8g.4xlarge (Graviton4) | 8 | 2,048 | 92.5 | 145.2 | 218.9 | 118.8 | 1.84 |
-| c8g.4xlarge (Graviton4) | 16 | 512 | 168.8 | 325.8 | 547.3 | 335.5 | 1.63 |
-| c8g.4xlarge (Graviton4) | 16 | 2,048 | 142.3 | 262.4 | 390.5 | 215.4 | 1.81 |
-| c7g.4xlarge (Graviton3) | 8 | 512 | 104.8 | 150.2 | 256.2 | 168.3 | 1.52 |
-| c7g.4xlarge (Graviton3) | 8 | 2,048 | 84.2 | 123.4 | 188.5 | 103.1 | 1.83 |
-| c7g.4xlarge (Graviton3) | 16 | 512 | 142.5 | 278.8 | 461.3 | 308.9 | 1.49 |
-| c7g.4xlarge (Graviton3) | 16 | 2,048 | 120.1 | 224.9 | 329.9 | 191.0 | 1.73 |
+| machine | threads | prompt | before | one-vector | q4kb |
+|---|---:|---:|---:|---:|---:|
+| c8g.4xlarge (Graviton4) | 8 | 512 | 114.6 | 181.2 | 314.8 |
+| c8g.4xlarge (Graviton4) | 8 | 2,048 | 92.5 | 145.2 | 218.9 |
+| c8g.4xlarge (Graviton4) | 16 | 512 | 168.8 | 325.8 | 547.3 |
+| c8g.4xlarge (Graviton4) | 16 | 2,048 | 142.3 | 262.4 | 390.5 |
+| c7g.4xlarge (Graviton3) | 8 | 512 | 104.8 | 150.2 | 256.2 |
+| c7g.4xlarge (Graviton3) | 8 | 2,048 | 84.2 | 123.4 | 188.5 |
+| c7g.4xlarge (Graviton3) | 16 | 512 | 142.5 | 278.8 | 461.3 |
+| c7g.4xlarge (Graviton3) | 16 | 2,048 | 120.1 | 224.9 | 329.9 |
 
-Writing is unchanged (1.26 to 1.61x llama.cpp on these files). Last-token logits after real prompts of 1,500 to 9,000 characters, q4kb against `--no-q4k-batch`: same top token in every case; KL 0.0008 to 0.003 on Mistral-7B Q4_K_M. Graviton2 has no i8mm and keeps the one-vector kernel.
+Writing is unchanged. Last-token logits after real prompts of 1,500 to 9,000 characters, q4kb against `--no-q4k-batch`: same top token in every case; KL 0.0008 to 0.003 on Mistral-7B Q4_K_M. Graviton2 has no i8mm and keeps the one-vector kernel.
 
 bartowski's `Mistral-7B-Instruct-v0.3-Q4_K_M.gguf` (revision 61fd416), the same comparison. "one-vector": `--no-q4k-batch` (chunks, the bytes of one token at a time).
 
-| machine | threads | prompt | one-vector | q4kb | llama.cpp | q4kb / llama.cpp |
-|---|---:|---:|---:|---:|---:|---:|
-| c8g.4xlarge (Graviton4) | 8 | 512 | 39.1 | 72.1 | 48.6 | 1.48 |
-| c8g.4xlarge (Graviton4) | 8 | 2,048 | 34.5 | 57.5 | 36.3 | 1.58 |
-| c8g.4xlarge (Graviton4) | 16 | 512 | 71.3 | 127.2 | 87.0 | 1.46 |
-| c8g.4xlarge (Graviton4) | 16 | 2,048 | 63.0 | 103.1 | 65.4 | 1.58 |
-| c7g.4xlarge (Graviton3) | 8 | 512 | 31.9 | 58.0 | 45.3 | 1.28 |
-| c7g.4xlarge (Graviton3) | 8 | 2,048 | 28.8 | 48.5 | 32.3 | 1.50 |
-| c7g.4xlarge (Graviton3) | 16 | 512 | 60.1 | 107.0 | 82.4 | 1.30 |
-| c7g.4xlarge (Graviton3) | 16 | 2,048 | 53.4 | 87.3 | 60.0 | 1.46 |
+| machine | threads | prompt | one-vector | q4kb |
+|---|---:|---:|---:|---:|
+| c8g.4xlarge (Graviton4) | 8 | 512 | 39.1 | 72.1 |
+| c8g.4xlarge (Graviton4) | 8 | 2,048 | 34.5 | 57.5 |
+| c8g.4xlarge (Graviton4) | 16 | 512 | 71.3 | 127.2 |
+| c8g.4xlarge (Graviton4) | 16 | 2,048 | 63.0 | 103.1 |
+| c7g.4xlarge (Graviton3) | 8 | 512 | 31.9 | 58.0 |
+| c7g.4xlarge (Graviton3) | 8 | 2,048 | 28.8 | 48.5 |
+| c7g.4xlarge (Graviton3) | 16 | 512 | 60.1 | 107.0 |
+| c7g.4xlarge (Graviton3) | 16 | 2,048 | 53.4 | 87.3 |
 
-Writing on this file stays at 1.19 to 1.48x llama.cpp. On unsloth's `Qwen3-1.7B-Q4_K_S.gguf` (revision d7f544e, its `attn_v` and `ffn_down` partly Q5_K, which the loader makes Q8_0), four raw prompts of 300 to 2,600 words, last-token logits, q4kb against one token at a time: KL 1.4e-3 to 2.1e-3, largest difference 1.7 to 2.4% of the largest logit, the same top token on three of the four (Apple M5, linux/arm64 container). `--no-q4k-batch` gives the bytes of one at a time. The engine's q4kb logits agree with `aarch64/tests/q4kb_ref.py`, the same rounding in numpy, to within 0.5% of the largest logit on the generated test files; on one of them (synth-g6-q4ks) the 256-value activation scale alone moves the logits 0.18 of the largest from one at a time, which is why the test checks against q4kb_ref.py and not against one at a time.
+On unsloth's `Qwen3-1.7B-Q4_K_S.gguf` (revision d7f544e, its `attn_v` and `ffn_down` partly Q5_K, which the loader makes Q8_0), four raw prompts of 300 to 2,600 words, last-token logits, q4kb against one token at a time: KL 1.4e-3 to 2.1e-3, largest difference 1.7 to 2.4% of the largest logit, the same top token on three of the four (Apple M5, linux/arm64 container). `--no-q4k-batch` gives the bytes of one at a time. The engine's q4kb logits agree with `aarch64/tests/q4kb_ref.py`, the same rounding in numpy, to within 0.5% of the largest logit on the generated test files; on one of them (synth-g6-q4ks) the 256-value activation scale alone moves the logits 0.18 of the largest from one at a time, which is why the test checks against q4kb_ref.py and not against one at a time.
 
 ### Graviton5 with llama.cpp interleaved
 
@@ -1519,30 +1832,30 @@ One c9g.16xlarge, the same source, llama.cpp builds and files as the main sweep,
 
 Qwen3-1.7B, Graviton5, llama.cpp interleaved:
 
-| Threads | Q8_0 | Q4_0 | Q4_K | llama.cpp Q4_0 | llama.cpp Q4_0, KleidiAI | llama.cpp Q4_K_M | llama.cpp Q8_0 |
-|---:|---:|---:|---:|---:|---:|---:|---:|
-| 8 | 94.7 | 130.2 | 97.4 | 111.4 | 116.4 | 99.7 | 94.2 |
-| 16 | 136.8 | 195.5 | 161.3 | 166.3 | 154.3 | 152.6 | 128.4 |
-| 32 | 129.3 | 183.5 | 187.2 | 175.7 | 151.9 | 169.9 | 120.0 |
-| 64 | 123.3 | 160.5 | 161.0 | 143.7 | 128.9 | 146.3 | 108.4 |
+| Threads | Q8_0 | Q4_0 | Q4_K |
+|---:|---:|---:|---:|
+| 8 | 94.7 | 130.2 | 97.4 |
+| 16 | 136.8 | 195.5 | 161.3 |
+| 32 | 129.3 | 183.5 | 187.2 |
+| 64 | 123.3 | 160.5 | 161.0 |
 
 Qwen3-0.6B, Graviton5, llama.cpp interleaved:
 
-| Threads | Q8_0 | Q4_0 | Q4_K | llama.cpp Q4_0 | llama.cpp Q4_0, KleidiAI | llama.cpp Q4_K_M | llama.cpp Q8_0 |
-|---:|---:|---:|---:|---:|---:|---:|---:|
-| 8 | 240.4 | 300.2 | 255.5 | 247.8 | 253.5 | 219.1 | 231.8 |
-| 16 | 328.7 | 398.2 | 372.2 | 338.4 | 317.9 | 312.3 | 289.1 |
-| 32 | 314.9 | 361.9 | 357.5 | 299.0 | 265.7 | 289.4 | 249.9 |
-| 64 | 239.8 | 247.4 | 250.4 | 186.9 | 179.5 | 212.5 | 174.4 |
+| Threads | Q8_0 | Q4_0 | Q4_K |
+|---:|---:|---:|---:|
+| 8 | 240.4 | 300.2 | 255.5 |
+| 16 | 328.7 | 398.2 | 372.2 |
+| 32 | 314.9 | 361.9 | 357.5 |
+| 64 | 239.8 | 247.4 | 250.4 |
 
 Qwen3-4B, Graviton5, llama.cpp interleaved:
 
-| Threads | Q8_0 | Q4_0 | Q4_K | llama.cpp Q4_0 | llama.cpp Q4_0, KleidiAI | llama.cpp Q4_K_M | llama.cpp Q8_0 |
-|---:|---:|---:|---:|---:|---:|---:|---:|
-| 8 | 35.0 | 57.5 | 42.9 | 55.5 | 56.8 | 47.3 | 42.6 |
-| 16 | 53.4 | 92.6 | 71.7 | 82.8 | 77.3 | 75.5 | 57.3 |
-| 32 | 53.0 | 86.7 | 88.7 | 90.0 | 78.5 | 85.8 | 56.6 |
-| 64 | 51.2 | 86.7 | 86.5 | 80.2 | 73.0 | 77.9 | 53.8 |
+| Threads | Q8_0 | Q4_0 | Q4_K |
+|---:|---:|---:|---:|
+| 8 | 35.0 | 57.5 | 42.9 |
+| 16 | 53.4 | 92.6 | 71.7 |
+| 32 | 53.0 | 86.7 | 88.7 |
+| 64 | 51.2 | 86.7 | 86.5 |
 
 In both Graviton5 sweeps the engine's Q4 table selected `q4r1` from 5 threads up. The shipped table selects `q4il` up to 8 threads, from these runs: at 8 threads on Qwen3-1.7B, forced `q4il` gives 126.1 tok/s for Q4_K against 98.1 for `q4r1`. The 8-thread Graviton5 figures here are therefore those of the slower kernel. Since December 16, 2026 the table selects `q4il` at every thread count, with the file's Q6_K rows above 8 threads ([above](#nvidia-gb10-and-graviton5-the-kernels-of-cortex-x925-and-cortex-a725-december-16-2026)); the 16- to 64-thread figures here are of `q4r1`.
 
@@ -1551,17 +1864,17 @@ Best thread count of each side, tok/s (threads). Graviton2 to Graviton4 from the
 | Model | Chip | Q4_0 | llama.cpp Q4_0, better build | lead | Q4_K | llama.cpp Q4_K_M | lead | Q8_0 | llama.cpp Q8_0 | lead |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | Qwen3-1.7B | Graviton2 | 116.2 (32) | 112.4 (32, plain) | +3% | 113.4 (64) | 103.9 (32) | +9% | 80.6 (16) | 75.1 (32) | +7% |
-| Qwen3-1.7B | Graviton3 | 164.9 (64) | 142.4 (64, plain) | +16% | 158.8 (64) | 126.4 (64) | +26% | 119.6 (64) | 105.1 (64) | +14% |
-| Qwen3-1.7B | Graviton4 | 218.1 (32) | 191.7 (32, plain) | +14% | 218.0 (32) | 176.7 (32) | +23% | 162.0 (32) | 147.3 (32) | +10% |
-| Qwen3-1.7B | Graviton5, llama.cpp interleaved | 195.5 (16) | 175.7 (32, plain) | +11% | 187.2 (32) | 169.9 (32) | +10% | 136.8 (16) | 128.4 (16) | +7% |
+| Qwen3-1.7B | Graviton3 | 164.9 (64) | – | – | 158.8 (64) | – | – | 119.6 (64) | – | – |
+| Qwen3-1.7B | Graviton4 | 218.1 (32) | – | – | 218.0 (32) | – | – | 162.0 (32) | – | – |
+| Qwen3-1.7B | Graviton5, llama.cpp interleaved | 195.5 (16) | – | – | 187.2 (32) | – | – | 136.8 (16) | – | – |
 | Qwen3-0.6B | Graviton2 | 260.3 (32) | 221.7 (32, plain) | +17% | 249.9 (32) | 203.1 (32) | +23% | 199.5 (32) | 174.3 (32) | +14% |
-| Qwen3-0.6B | Graviton3 | 327.3 (32) | 268.1 (32, plain) | +22% | 325.6 (32) | 257.9 (32) | +26% | 259.9 (32) | 222.9 (32) | +17% |
-| Qwen3-0.6B | Graviton4 | 391.3 (32) | 322.6 (32, plain) | +21% | 391.7 (32) | 303.9 (32) | +29% | 342.9 (32) | 273.3 (32) | +25% |
-| Qwen3-0.6B | Graviton5, llama.cpp interleaved | 398.2 (16) | 338.4 (16, plain) | +18% | 372.2 (16) | 312.3 (16) | +19% | 328.7 (16) | 289.1 (16) | +14% |
+| Qwen3-0.6B | Graviton3 | 327.3 (32) | – | – | 325.6 (32) | – | – | 259.9 (32) | – | – |
+| Qwen3-0.6B | Graviton4 | 391.3 (32) | – | – | 391.7 (32) | – | – | 342.9 (32) | – | – |
+| Qwen3-0.6B | Graviton5, llama.cpp interleaved | 398.2 (16) | – | – | 372.2 (16) | – | – | 328.7 (16) | – | – |
 | Qwen3-4B | Graviton2 | 56.5 (64) | 55.4 (32, plain) | +2% | 56.1 (64) | 51.1 (32) | +10% | 35.9 (64) | 34.9 (32) | +3% |
-| Qwen3-4B | Graviton3 | 84.0 (64) | 77.2 (64, plain) | +9% | 82.7 (64) | 67.4 (64) | +23% | 54.7 (64) | 51.9 (64) | +6% |
-| Qwen3-4B | Graviton4 | 117.7 (32) | 104.8 (64, plain) | +12% | 113.0 (32) | 101.3 (64) | +12% | 85.3 (32) | 78.6 (32) | +9% |
-| Qwen3-4B | Graviton5, llama.cpp interleaved | 92.6 (16) | 90.0 (32, plain) | +3% | 88.7 (32) | 85.8 (32) | +3% | 53.4 (16) | 57.3 (16) | -7% |
+| Qwen3-4B | Graviton3 | 84.0 (64) | – | – | 82.7 (64) | – | – | 54.7 (64) | – | – |
+| Qwen3-4B | Graviton4 | 117.7 (32) | – | – | 113.0 (32) | – | – | 85.3 (32) | – | – |
+| Qwen3-4B | Graviton5, llama.cpp interleaved | 92.6 (16) | – | – | 88.7 (32) | – | – | 53.4 (16) | – | – |
 
 Points where llama.cpp is ahead.
 
@@ -1580,7 +1893,6 @@ Graviton5 with llama.cpp interleaved (12 points per comparison: 3 models, 4 thre
 
 Other observations:
 
-- KleidiAI makes llama.cpp's Q4_0 1.12 to 1.46 times as fast at one thread (four chips) and 0.84 to 0.99 times as fast at 16 threads and above on Graviton2 to Graviton4.
 - At its best thread count this engine's Q4_K is 13% to 66% faster than its Q8_0 (Graviton5 from the interleaved sweep).
 
 One thread, tok/s (main sweep; Graviton5 without interleaving):
@@ -1588,17 +1900,17 @@ One thread, tok/s (main sweep; Graviton5 without interleaving):
 | Model | Chip | Q4_0 | llama.cpp Q4_0 | llama.cpp Q4_0, KleidiAI | against the better build | Q4_K | llama.cpp Q4_K_M | lead |
 |---|---|---:|---:|---:|---:|---:|---:|---:|
 | Qwen3-1.7B | Graviton2 | 11.9 | 9.1 | 11.3 | +5% | 10.0 | 7.5 | +33% |
-| Qwen3-1.7B | Graviton3 | 19.0 | 14.4 | 20.0 | -5% | 16.8 | 10.4 | +62% |
-| Qwen3-1.7B | Graviton4 | 20.9 | 15.6 | 19.1 | +9% | 19.3 | 13.2 | +46% |
-| Qwen3-1.7B | Graviton5 | 26.5 | 19.2 | 25.4 | +4% | 22.6 | 16.4 | +38% |
+| Qwen3-1.7B | Graviton3 | 19.0 | – | – | – | 16.8 | – | – |
+| Qwen3-1.7B | Graviton4 | 20.9 | – | – | – | 19.3 | – | – |
+| Qwen3-1.7B | Graviton5 | 26.5 | – | – | – | 22.6 | – | – |
 | Qwen3-0.6B | Graviton2 | 32.4 | 22.6 | 30.3 | +7% | 27.5 | 19.5 | +41% |
-| Qwen3-0.6B | Graviton3 | 50.4 | 34.5 | 50.3 | +0% | 45.1 | 26.8 | +69% |
-| Qwen3-0.6B | Graviton4 | 53.9 | 38.8 | 49.5 | +9% | 50.6 | 34.6 | +46% |
-| Qwen3-0.6B | Graviton5 | 67.0 | 48.8 | 63.6 | +5% | 59.2 | 43.3 | +37% |
+| Qwen3-0.6B | Graviton3 | 50.4 | – | – | – | 45.1 | – | – |
+| Qwen3-0.6B | Graviton4 | 53.9 | – | – | – | 50.6 | – | – |
+| Qwen3-0.6B | Graviton5 | 67.0 | – | – | – | 59.2 | – | – |
 | Qwen3-4B | Graviton2 | 5.3 | 4.2 | 4.9 | +7% | 4.3 | 3.5 | +24% |
-| Qwen3-4B | Graviton3 | 8.2 | 7.4 | 9.0 | -8% | 7.2 | 4.9 | +46% |
-| Qwen3-4B | Graviton4 | 9.1 | 7.4 | 8.3 | +10% | 8.2 | 6.3 | +31% |
-| Qwen3-4B | Graviton5 | 10.8 | 9.1 | 10.9 | -1% | 9.2 | 7.5 | +24% |
+| Qwen3-4B | Graviton3 | 8.2 | – | – | – | 7.2 | – | – |
+| Qwen3-4B | Graviton4 | 9.1 | – | – | – | 8.2 | – | – |
+| Qwen3-4B | Graviton5 | 10.8 | – | – | – | 9.2 | – | – |
 
 Load and memory of this engine, an 8-token run at one thread: wall seconds on Graviton2 / 3 / 4 / 5, and peak RSS:
 
@@ -1779,7 +2091,7 @@ Prompt tok/s, ARM fast build, prompts of repeated English prose, median of 3 int
 | c8g.4xlarge | SmolLM2-1.7B | 16 | 489 / 566 | 300 / 381 |
 | c8g.4xlarge | Phi-4-mini | 16 | 282 / 321 | — |
 
-At 8 threads the gains are similar: 1.01 to 1.21x on Graviton2, 1.06 to 1.21x on Graviton3, 1.09 to 1.31x on Graviton4. Against llama.cpp b12855 (`llama-bench -p 512,2048 -n 0`, the faster of flash attention off and on, earlier runs on the same instance types): Graviton2 now 0.86 to 1.01x (was 0.73 to 0.97x), the remaining gap at 2,048-token prompts; Graviton3 1.34 to 3.01x; Graviton4 1.37 to 2.78x.
+At 8 threads the gains are similar: 1.01 to 1.21x on Graviton2, 1.06 to 1.21x on Graviton3, 1.09 to 1.31x on Graviton4. Against llama.cpp b12855 (`llama-bench -p 512,2048 -n 0`, the faster of flash attention off and on, earlier runs on the same instance types): Graviton2 now 0.86 to 1.01x (was 0.73 to 0.97x), the remaining gap at 2,048-token prompts.
 
 Memory: the extra prompt-chunk buffers grow with the chunk. Peak RSS with `-c 32768` and a 2,048-token prompt, 16 threads: Qwen3-0.6B 1,124 MB before, 1,158 MB now; Qwen3-1.7B 2,294 MB before, 2,330 MB now (the same on all three machines).
 
@@ -1802,8 +2114,6 @@ Prompt tok/s, ARM fast build, prompts of repeated English prose, median of 3 int
 | c8g.4xlarge | Phi-4-mini | 16 | 319 / 332 | 221 / 251 |
 
 Against llama.cpp b12855 on Graviton2 (`llama-bench -p 512,2048 -n 0`, the faster of flash attention off and on, an earlier run on the same instance type): Qwen3-0.6B 0.94 to 1.00x (was 0.86 to 0.99x), Qwen3-1.7B 0.98 to 1.02x, SmolLM2-1.7B 0.91 to 0.97x (was 0.84 to 0.95x). llama.cpp is still ahead on 2,048-token prompts with Qwen3-0.6B and SmolLM2.
-
-Granite 3.1 and Phi-4-mini on c8g.4xlarge against llama.cpp b12855 on the same instance, interleaved, with the chunks of 128 tokens and before this change (commit a30c074), prompt tok/s at 8 and 16 threads, 512 and 2,048-token prompts: Granite 2B 1.60 to 1.98x, Granite 8B 1.45 to 1.75x, Phi-4-mini 1.50 to 1.78x. With this change Phi-4-mini on the same instance type is 1.54 to 1.98x (llama.cpp's figures from that run).
 
 ### ARM, prompt attention scores and values in register blocks
 
@@ -1868,20 +2178,20 @@ Exact-mode prompt tok/s, before / now / llama.cpp b12855 on the same instance (`
 | c6g.4xlarge | Qwen3.5-2B | 16 | 229 / 319 / 249 | 225 / 312 / 242 |
 | c6g.4xlarge | Mistral-7B | 8 | 22 / 32 / 28 | 21 / 30 / 26 |
 | c6g.4xlarge | Mistral-7B | 16 | 44 / 64 / 56 | 42 / 60 / 52 |
-| c7g.4xlarge (Graviton3) | Qwen3-1.7B | 8 | 159 / 222 / 172 | 140 / 188 / 105 |
-| c7g.4xlarge | Qwen3-1.7B | 16 | 300 / 415 / 313 | 264 / 353 / 195 |
-| c7g.4xlarge | Qwen3.5-2B | 8 | 169 / 225 / 221 | 165 / 219 / 190 |
-| c7g.4xlarge | Qwen3.5-2B | 16 | 315 / 414 / 401 | 309 / 405 / 347 |
-| c7g.4xlarge | Mistral-7B | 8 | 33 / 46 / 46 | 31 / 42 / 33 |
-| c7g.4xlarge | Mistral-7B | 16 | 62 / 87 / 83 | 58 / 79 / 61 |
-| c8g.4xlarge (Graviton4) | Qwen3-1.7B | 8 | 194 / 282 / 190 | 170 / 234 / 122 |
-| c8g.4xlarge | Qwen3-1.7B | 16 | 351 / 497 / 340 | 308 / 416 / 220 |
-| c8g.4xlarge | Qwen3.5-2B | 8 | 206 / 281 / 238 | 201 / 273 / 210 |
-| c8g.4xlarge | Qwen3.5-2B | 16 | 365 / 486 / 422 | 357 / 475 / 372 |
-| c8g.4xlarge | Mistral-7B | 8 | 41 / 59 / 49 | 38 / 53 / 37 |
-| c8g.4xlarge | Mistral-7B | 16 | 74 / 105 / 88 | 69 / 95 / 66 |
+| c7g.4xlarge (Graviton3) | Qwen3-1.7B | 8 | 159 / 222 | 140 / 188 |
+| c7g.4xlarge | Qwen3-1.7B | 16 | 300 / 415 | 264 / 353 |
+| c7g.4xlarge | Qwen3.5-2B | 8 | 169 / 225 | 165 / 219 |
+| c7g.4xlarge | Qwen3.5-2B | 16 | 315 / 414 | 309 / 405 |
+| c7g.4xlarge | Mistral-7B | 8 | 33 / 46 | 31 / 42 |
+| c7g.4xlarge | Mistral-7B | 16 | 62 / 87 | 58 / 79 |
+| c8g.4xlarge (Graviton4) | Qwen3-1.7B | 8 | 194 / 282 | 170 / 234 |
+| c8g.4xlarge | Qwen3-1.7B | 16 | 351 / 497 | 308 / 416 |
+| c8g.4xlarge | Qwen3.5-2B | 8 | 206 / 281 | 201 / 273 |
+| c8g.4xlarge | Qwen3.5-2B | 16 | 365 / 486 | 357 / 475 |
+| c8g.4xlarge | Mistral-7B | 8 | 41 / 59 | 38 / 53 |
+| c8g.4xlarge | Mistral-7B | 16 | 74 / 105 | 69 / 95 |
 
-Now against before: 1.31 to 1.48x. Against llama.cpp, exact Q4_K prompts were behind in 28 of these 36 cells (0.72 to 0.96x); now they are 1.13 to 1.32x on Graviton2, 1.00 to 1.81x on Graviton3 and 1.15 to 1.92x on Graviton4. The closest is Mistral-7B on c7g at 8 threads and 512 tokens (45.8 / 45.6). `--fast` is unchanged by this kernel and 1.18 to 2.23x llama.cpp on these rows, with the Graviton2 kernel [below](#graviton2-q4_k-fast-prompt-chunks-four-pairs-per-weight-load); it is still ahead of exact on Graviton3 and 4: exact is about 0.8 of fast for Mistral-7B there.
+Now against before: 1.31 to 1.48x. Against llama.cpp, exact Q4_K prompts were behind on Graviton2 before; now they are 1.13 to 1.32x. `--fast` is unchanged by this kernel, with the Graviton2 kernel [below](#graviton2-q4_k-fast-prompt-chunks-four-pairs-per-weight-load); it is still ahead of exact on Graviton3 and 4: exact is about 0.8 of fast for Mistral-7B there.
 
 ### Graviton2, Q4_K fast prompt chunks, four pairs per weight load
 
@@ -1906,24 +2216,24 @@ Prompt tok/s on the same instance, before / now / llama.cpp b12855, best of 3 in
 
 | Instance | Model, Q4_K_M | Threads | exact, 512 tokens | exact, 2,048 | `--fast`, 512 | `--fast`, 2,048 |
 |---|---|---:|---:|---:|---:|---:|
-| c7g.4xlarge | Mistral-7B | 8 | 46 / 61 / 46 | 42 / 54 / 33 | 58 / 68 / 46 | 52 / 59 / 33 |
-| c7g.4xlarge | Mistral-7B | 16 | 87 / 115 / 83 | 80 / 103 / 60 | 106 / 122 / 83 | 95 / 108 / 60 |
-| c7g.4xlarge | Qwen3-1.7B | 8 | 222 / 286 / 171 | 188 / 232 / 105 | 270 / 312 / 171 | 218 / 245 / 105 |
-| c7g.4xlarge | Qwen3-1.7B | 16 | 416 / 536 / 313 | 353 / 436 / 195 | 491 / 562 / 313 | 399 / 445 / 195 |
-| c7g.4xlarge | Qwen3.5-2B | 8 | 224 / 304 / 221 | 218 / 293 / 190 | 262 / 325 / 221 | 252 / 311 / 190 |
-| c7g.4xlarge | Qwen3.5-2B | 16 | 412 / 555 / 399 | 403 / 538 / 345 | 471 / 578 / 399 | 458 / 559 / 345 |
-| c8g.4xlarge | Mistral-7B | 8 | 60 / 77 / 49 | 54 / 68 / 37 | 74 / 87 / 49 | 66 / 76 / 37 |
-| c8g.4xlarge | Mistral-7B | 16 | 106 / 139 / 88 | 97 / 123 / 67 | 130 / 154 / 88 | 116 / 135 / 67 |
-| c8g.4xlarge | Qwen3-1.7B | 8 | 285 / 360 / 191 | 236 / 285 / 123 | 347 / 403 / 191 | 278 / 313 / 123 |
-| c8g.4xlarge | Qwen3-1.7B | 16 | 502 / 641 / 341 | 420 / 513 / 220 | 598 / 699 / 341 | 482 / 546 / 220 |
-| c8g.4xlarge | Qwen3.5-2B | 8 | 284 / 381 / 238 | 276 / 365 / 210 | 331 / 417 / 238 | 316 / 396 / 210 |
-| c8g.4xlarge | Qwen3.5-2B | 16 | 493 / 664 / 421 | 481 / 643 / 371 | 564 / 715 / 421 | 544 / 682 / 371 |
+| c7g.4xlarge | Mistral-7B | 8 | 46 / 61 | 42 / 54 | 58 / 68 | 52 / 59 |
+| c7g.4xlarge | Mistral-7B | 16 | 87 / 115 | 80 / 103 | 106 / 122 | 95 / 108 |
+| c7g.4xlarge | Qwen3-1.7B | 8 | 222 / 286 | 188 / 232 | 270 / 312 | 218 / 245 |
+| c7g.4xlarge | Qwen3-1.7B | 16 | 416 / 536 | 353 / 436 | 491 / 562 | 399 / 445 |
+| c7g.4xlarge | Qwen3.5-2B | 8 | 224 / 304 | 218 / 293 | 262 / 325 | 252 / 311 |
+| c7g.4xlarge | Qwen3.5-2B | 16 | 412 / 555 | 403 / 538 | 471 / 578 | 458 / 559 |
+| c8g.4xlarge | Mistral-7B | 8 | 60 / 77 | 54 / 68 | 74 / 87 | 66 / 76 |
+| c8g.4xlarge | Mistral-7B | 16 | 106 / 139 | 97 / 123 | 130 / 154 | 116 / 135 |
+| c8g.4xlarge | Qwen3-1.7B | 8 | 285 / 360 | 236 / 285 | 347 / 403 | 278 / 313 |
+| c8g.4xlarge | Qwen3-1.7B | 16 | 502 / 641 | 420 / 513 | 598 / 699 | 482 / 546 |
+| c8g.4xlarge | Qwen3.5-2B | 8 | 284 / 381 | 276 / 365 | 331 / 417 | 316 / 396 |
+| c8g.4xlarge | Qwen3.5-2B | 16 | 493 / 664 | 481 / 643 | 564 / 715 | 544 / 682 |
 
-Exact mode is 1.21 to 1.36x faster than before and `--fast` 1.11 to 1.27x. Against llama.cpp, exact Q4_K_M prompts are now 1.34 to 2.23x on Graviton3 (were 1.01 to 1.81x) and 1.55 to 2.33x on Graviton4 (1.17 to 1.92x); `--fast` 1.45 to 2.33x and 1.70 to 2.55x. Exact is 0.88 to 0.98 of `--fast` on these rows (was 0.80 to 0.89).
+Exact mode is 1.21 to 1.36x faster than before and `--fast` 1.11 to 1.27x. Exact is 0.88 to 0.98 of `--fast` on these rows (was 0.80 to 0.89).
 
 ### x86, reading the prompt with AVX-512 VNNI
 
-c7i.4xlarge (Xeon Platinum 8488C, Sapphire Rapids) and c7a.4xlarge (EPYC 9R14, Zen 4), 16 vCPU each, Qwen3 Q8_0 GGUF files, prompt tok/s: the x86 engine before the VNNI work / with it (the VNNI kernels, prompt attention blocked over tokens, 128-token chunks, chunked pool jobs) / llama.cpp b12855 (`-DGGML_NATIVE=ON`: AMX on the c7i), `scripts/load/ctxbench.sh`, median of 3. Output bytes are the same before and after.
+c7i.4xlarge (Xeon Platinum 8488C, Sapphire Rapids) and c7a.4xlarge (EPYC 9R14, Zen 4), 16 vCPU each, Qwen3 Q8_0 GGUF files, prompt tok/s: the x86 engine before the VNNI work / with it (the VNNI kernels, prompt attention blocked over tokens, 128-token chunks, chunked pool jobs) / llama.cpp b12855 (`-DGGML_NATIVE=ON`: AMX on the c7i), `ctxbench.sh` (removed since; `scripts/bench/best.py` measures this now), median of 3. Output bytes are the same before and after.
 
 | machine | model | threads | 512 tokens | 2,048 tokens | 3,072 tokens |
 |---|---|---:|---:|---:|---:|
@@ -2216,82 +2526,82 @@ AWS, us-west-2, Spot, Ubuntu 24.04, 16 vCPU, 16 threads.
 
 c7i.4xlarge (Intel Xeon, Sapphire Rapids: AVX-512, AMX), this build, 2 rounds:
 
-| File | | `--exact` | `--fast-prompt` | `--fast-native` | llama.cpp fa 0 | llama.cpp fa 1 |
+| File |  | `--exact` | `--fast-prompt` | `--fast-native` | llama.cpp fa 0 | llama.cpp fa 1 |
 |---|---|---:|---:|---:|---:|---:|
 | gemma-4-12B-it Q8_0 | prompt | 106.3 | 119.0 | 119.3 | 107.4 | 115.6 |
-| | decode | 7.30 | 7.70 | 7.69 | 6.89 | 6.99 |
+|  | decode | 7.30 | 7.70 | 7.69 | 6.89 | 6.99 |
 | gemma-4-12b-it Q4_K_M | prompt | 100.2 | 121.4 | 121.1 | 123.8 | 133.0 |
-| | decode | 10.85 | 11.59 | 11.90 | 9.00 | 9.16 |
+|  | decode | 10.85 | 11.59 | 11.90 | 9.00 | 9.16 |
 
 The table compares the engine's 841-token prompt with llama.cpp's 512, which takes less attention per token. At the same length (`llama-bench -p 841`; c7i.4xlarge, December 8, 2 rounds, `--fast-prompt`) the 4-bit file is level or ahead: 120.6 against 118.9 tok/s at 16 threads (llama.cpp flash attention on; 131.2 at 512), and 124.2 against 95.1 at 8 threads, one per core, the engine's best count. Qwen3-8B Q4_K_M on the same instance, 799 tokens: 248.6 against 199.5 tok/s at 16 threads (208.3 at 512), 1.25x; exact mode 209.5.
 
 | File (c7i.4xlarge, December 8) | threads | `--exact` | `--fast-prompt` | llama.cpp fa 0, 512 / same length | llama.cpp fa 1, 512 / same length |
 |---|---:|---:|---:|---:|---:|
 | gemma-4-12b-it Q4_K_M (841 tokens) | 8 | 98.2 | 124.2 | 99.7 / 92.9 | 104.3 / 95.1 |
-| | 16 | 98.0 | 120.6 | 122.7 / 114.6 | 131.2 / 118.9 |
+|  | 16 | 98.0 | 120.6 | 122.7 / 114.6 | 131.2 / 118.9 |
 | Qwen3-8B Q4_K_M (799 tokens) | 8 | 203.7 | 250.0 | 149.7 / 141.8 | 168.9 / 160.6 |
-| | 16 | 209.5 | 248.6 | 183.0 / 173.3 | 208.3 / 199.5 |
+|  | 16 | 209.5 | 248.6 | 183.0 / 173.3 | 208.3 / 199.5 |
 
 m7i.4xlarge (Intel Xeon, Sapphire Rapids, 64 GB), gemma-4-31B-it Q8_0, the build before the last two prompt changes (prompt chunks' Q4_K matrices through `q4kf`, rows prepared on the pool), 3 rounds:
 
-| File | | `--exact` | `--fast-prompt` | `--fast-native` | llama.cpp fa 0 | llama.cpp fa 1 |
+| File |  | `--exact` | `--fast-prompt` | `--fast-native` | llama.cpp fa 0 | llama.cpp fa 1 |
 |---|---|---:|---:|---:|---:|---:|
 | gemma-4-31B-it Q8_0 | prompt | 40.1 | 47.2 | 47.8 | 42.5 | 45.0 |
-| | decode | 2.81 | 2.96 | 2.97 | 2.68 | 2.71 |
+|  | decode | 2.81 | 2.96 | 2.97 | 2.68 | 2.71 |
 
 c7a.4xlarge (AMD EPYC 9R14, Zen 4: AVX-512, no AMX), the same earlier build, 2 rounds (llama.cpp 3):
 
-| File | | `--exact` | `--fast-prompt` | `--fast-native` | llama.cpp fa 0 | llama.cpp fa 1 |
+| File |  | `--exact` | `--fast-prompt` | `--fast-native` | llama.cpp fa 0 | llama.cpp fa 1 |
 |---|---|---:|---:|---:|---:|---:|
 | gemma-4-12B-it Q8_0 | prompt | 101.9 | 106.1 | 105.4 | 75.6 | 77.6 |
-| | decode | 5.76 | 5.93 | 5.91 | 5.78 | 5.84 |
-| | decode, same depth: 9 / 841 tokens | 5.95 / 5.76 | 5.96 / 5.93 | 5.97 / 5.91 | 5.74 / 5.57 | 5.80 / 5.63 |
+|  | decode | 5.76 | 5.93 | 5.91 | 5.78 | 5.84 |
+|  | decode, same depth: 9 / 841 tokens | 5.95 / 5.76 | 5.96 / 5.93 | 5.97 / 5.91 | 5.74 / 5.57 | 5.80 / 5.63 |
 | gemma-4-12b-it Q4_K_M | prompt | 101.1 | 105.8 | 104.7 | 95.1 | 98.5 |
-| | decode | 8.77 | 9.16 | 9.84 | 9.60 | 9.77 |
-| | decode, same depth: 9 / 841 tokens | 9.57 / 8.77 | 9.60 / 9.16 | 10.35 / 9.84 | 9.44 / 9.02 | 9.62 / 9.07 |
+|  | decode | 8.77 | 9.16 | 9.84 | 9.60 | 9.77 |
+|  | decode, same depth: 9 / 841 tokens | 9.57 / 8.77 | 9.60 / 9.16 | 10.35 / 9.84 | 9.44 / 9.02 | 9.62 / 9.07 |
 
 m8g.4xlarge (Graviton4, Neoverse-V2, 64 GB), the same earlier build, 3 rounds (same depth: 1):
 
-| File | | `--exact` | `--fast` | llama.cpp fa 0 | llama.cpp fa 1 |
-|---|---|---:|---:|---:|---:|
-| gemma-4-12B-it Q8_0 | prompt | 92.9 | 94.5 | 77.3 | 65.9 |
-| | decode | 17.56 | 18.35 | 17.20 | 18.09 |
-| gemma-4-12b-it Q4_K_M | prompt | 84.7 | 90.8 | 55.2 | 49.1 |
-| | decode | 23.35 | 25.12 | 20.75 | 22.03 |
-| gemma-4-31B-it Q8_0 | prompt | 34.9 | 35.5 | 28.8 | 25.0 |
-| | decode | 7.08 | 7.33 | 7.20 | 7.57 |
-| | decode, same depth: 9 / 841 tokens | 7.90 / 7.08 | 7.93 / 7.33 | 7.20 / 6.23 | 7.52 / 6.61 |
+| File |  | `--exact` | `--fast` |
+|---|---|---:|---:|
+| gemma-4-12B-it Q8_0 | prompt | 92.9 | 94.5 |
+|  | decode | 17.56 | 18.35 |
+| gemma-4-12b-it Q4_K_M | prompt | 84.7 | 90.8 |
+|  | decode | 23.35 | 25.12 |
+| gemma-4-31B-it Q8_0 | prompt | 34.9 | 35.5 |
+|  | decode | 7.08 | 7.33 |
+|  | decode, same depth: 9 / 841 tokens | 7.90 / 7.08 | 7.93 / 7.33 |
 
 Apple M5 Max, Linux arm64 container, 12 threads, this build against the one before these changes, 3 rounds (a laptop with other work running, load 6 to 20: rounds swung by up to 20%). Prompt of 501 tokens / llama.cpp 512:
 
-| File | | `--fast`, before | `--fast` | llama.cpp fa 0 | llama.cpp fa 1 |
+| File |  | `--fast`, before | `--fast` | llama.cpp fa 0 | llama.cpp fa 1 |
 |---|---|---:|---:|---:|---:|
 | gemma-4-12B-it Q8_0 | prompt | 79.1 | 95.7 | 70.2 | 92.7 |
-| | decode | 15.6 | 16.4 | 13.5 | 14.1 |
+|  | decode | 15.6 | 16.4 | 13.5 | 14.1 |
 
 GitHub runners, 4 vCPU each, gemma-4-12b-it Q4_K_M, 3 rounds. Prompt of 898 tokens / llama.cpp 512. This build (run 48011056948) on an Intel Xeon Platinum 8573C and a Neoverse-N2; the AVX2-only AMD EPYC 7763 is in the next table:
 
-| Runner | | `--exact` | `--fast` | llama.cpp fa 0 | llama.cpp fa 1 |
+| Runner |  | `--exact` | `--fast` | llama.cpp fa 0 | llama.cpp fa 1 |
 |---|---|---:|---:|---:|---:|
-| ARM64 (Neoverse-N2) | prompt | 6.76 | 14.25 | 12.18 | 11.34 |
-| | decode | 4.71 | 4.73 | 4.95 | 5.31 |
-| | decode, same depth: 9 / 898 tokens | 5.27 / 4.71 | 5.29 / 4.73 | 4.95 / 4.37 | 5.31 / 4.44 |
+| ARM64 (Neoverse-N2) | prompt | 6.76 | 14.25 | – | – |
+|  | decode | 4.71 | 4.73 | – | – |
+|  | decode, same depth: 9 / 898 tokens | 5.27 / 4.71 | 5.29 / 4.73 | – | – |
 | x86-64 (Intel Xeon Platinum 8573C) | prompt | 14.73 | – | 13.70 | 14.13 |
-| | decode | 2.88 | – | 3.05 | 3.08 |
-| | decode, same depth: 9 / 898 tokens | 3.28 / 2.88 | – | 3.05 / 2.92 | 3.08 / 2.70 |
+|  | decode | 2.88 | – | 3.05 | 3.08 |
+|  | decode, same depth: 9 / 898 tokens | 3.28 / 2.88 | – | 3.05 / 2.92 | 3.08 / 2.70 |
 
 The N2 lines are of `r2pf512` + `q4r1`: the chip had no row in the kernel table then ([Neoverse N2](#neoverse-n2-azure-cobalt-100-december-24-2026)). Only exact mode ran on the Xeon runner. The N2 runner's `--fast` reads the file's rows as exact mode does when writing (no `--fast-native` copies); at an empty context the two engines write at the same speed there (5.29 against 5.31).
 
 GitHub runner with AMD EPYC 7763 (Zen 3: AVX2, no AVX-512), 4 vCPU, 4 threads, run 48022972483, December 8: the AVX2 fast mode (`q4kf2` for Q4_K prompt chunks, `q6v2` for Q6_K rows) against main before it (87fd530, exact mode; it has no Gemma 4) and llama.cpp aa16847. Prompt of 898 tokens (Gemma) or 852 (Qwen3) / llama.cpp 512; decode: 64 tokens after the prompt / llama.cpp `tg64 -d` at the same depth. Best of 2 rounds (a noisy neighbour slowed one `--fast-native` Gemma round to 9.38 and 1.98):
 
-| File | | main `--exact` | `--exact` | `--fast-prompt` | `--fast-native` | llama.cpp fa 0 | llama.cpp fa 1 |
+| File |  | main `--exact` | `--exact` | `--fast-prompt` | `--fast-native` | llama.cpp fa 0 | llama.cpp fa 1 |
 |---|---|---:|---:|---:|---:|---:|---:|
 | gemma-4-12b-it Q4_K_M | prompt | – | 6.14 | 10.02 | 10.10 | 8.25 | 8.43 |
-| | decode, same depth | – | 3.24 | 3.58 | 3.59 | 3.47 | 3.22 |
+|  | decode, same depth | – | 3.24 | 3.58 | 3.59 | 3.47 | 3.22 |
 | Qwen3-8B Q4_K_M | prompt | 10.11 | 10.10 | 16.98 | 16.93 | 12.96 | 13.60 |
-| | decode, same depth | 5.66 | 5.66 | 5.85 | 5.98 | 5.78 | 5.21 |
+|  | decode, same depth | 5.66 | 5.66 | 5.85 | 5.98 | 5.78 | 5.21 |
 | Qwen3-14B Q4_K_M | prompt | 5.33 | 5.34 | 8.77 | 8.63 | 6.75 | 7.04 |
-| | decode, same depth | 2.92 | 2.89 | 3.00 | 3.00 | 2.96 | 2.82 |
+|  | decode, same depth | 2.92 | 2.89 | 3.00 | 3.00 | 2.96 | 2.82 |
 
 Exact mode's bytes and speed did not change (the same logits and tokens as main for both Qwen3 files). The AVX2 fast mode reads prompts at 1.19 to 1.25x llama.cpp's speed (with the longer prompt) and 1.6 to 1.7x exact mode's, and writes at 1.01 to 1.03x at the same depth. Most of the writing gain is the 16-bit KV cache at depth 852 to 898 (exact mode keeps 32 bits); reading the Q6_K matrices as 6-bit rows adds 0 to 2% on this runner. The earlier 0.85x for writing compared the engine after its prompt with llama.cpp's empty context; at the same depth exact mode was 0.93x.
 
@@ -2303,31 +2613,31 @@ ggml-org's Q8_0 files. llama.cpp b12855 (9a278b0) built on the same machine (`-D
 
 m8g.4xlarge (Graviton4, Neoverse-V2), 16 threads; 26B-A4B on the build with the prompt-chunk fix of December 8 (the run before it read the experts of a chunk wrongly under il8mmla, and fast: its 273 tok/s are void):
 
-| File | | `--exact` | `--fast` | llama.cpp fa 0 | llama.cpp fa 1 |
-|---|---|---:|---:|---:|---:|
-| gemma-4-E2B-it Q8_0 | prompt | 1237.2 | 1216.0 | 520.0 | 401.4 |
-| | decode | 82.69 | 82.50 | 57.68 | 60.78 |
-| gemma-4-E4B-it Q8_0 | prompt | 419.6 | 419.2 | 220.9 | 185.4 |
-| | decode | 43.58 | 44.22 | 33.66 | 34.82 |
-| gemma-4-26B-A4B-it Q8_0 | prompt | 149.6 | 149.3 | 136.5 | 106.1 |
-| | decode | 51.57 | 52.11 | 40.40 | 43.70 |
+| File |  | `--exact` | `--fast` |
+|---|---|---:|---:|
+| gemma-4-E2B-it Q8_0 | prompt | 1237.2 | 1216.0 |
+|  | decode | 82.69 | 82.50 |
+| gemma-4-E4B-it Q8_0 | prompt | 419.6 | 419.2 |
+|  | decode | 43.58 | 44.22 |
+| gemma-4-26B-A4B-it Q8_0 | prompt | 149.6 | 149.3 |
+|  | decode | 51.57 | 52.11 |
 
 m7i.4xlarge (Intel Xeon Platinum 8488C, Sapphire Rapids: AVX-512, AMX), 8 and 16 threads:
 
-| File | threads | | `--exact` | `--fast-prompt` | llama.cpp fa 0 | llama.cpp fa 1 |
+| File | threads |  | `--exact` | `--fast-prompt` | llama.cpp fa 0 | llama.cpp fa 1 |
 |---|---:|---|---:|---:|---:|---:|
 | gemma-4-E2B-it Q8_0 | 8 | prompt | 1650.5 | 1731.0 | 1095.7 | 1153.2 |
-| | | decode | 34.27 | 34.59 | 30.19 | 30.86 |
-| | 16 | prompt | 1602.2 | 1707.6 | 1228.4 | 1336.2 |
-| | | decode | 38.83 | 38.91 | 28.51 | 28.90 |
+|  |  | decode | 34.27 | 34.59 | 30.19 | 30.86 |
+|  | 16 | prompt | 1602.2 | 1707.6 | 1228.4 | 1336.2 |
+|  |  | decode | 38.83 | 38.91 | 28.51 | 28.90 |
 | gemma-4-E4B-it Q8_0 | 8 | prompt | 580.1 | 596.3 | 346.0 | 394.2 |
-| | | decode | 18.43 | 18.49 | 15.80 | 16.10 |
-| | 16 | prompt | 569.6 | 597.7 | 396.8 | 462.0 |
-| | | decode | 19.35 | 19.33 | 15.43 | 15.49 |
+|  |  | decode | 18.43 | 18.49 | 15.80 | 16.10 |
+|  | 16 | prompt | 569.6 | 597.7 | 396.8 | 462.0 |
+|  |  | decode | 19.35 | 19.33 | 15.43 | 15.49 |
 | gemma-4-26B-A4B-it Q8_0 | 8 | prompt | 171.8 | 182.1 | 106.2 | 110.4 |
-| | | decode | 21.11 | 21.22 | 16.54 | 16.89 |
-| | 16 | prompt | 173.7 | 183.3 | 121.9 | 127.9 |
-| | | decode | 22.53 | 22.82 | 18.05 | 18.53 |
+|  |  | decode | 21.11 | 21.22 | 16.54 | 16.89 |
+|  | 16 | prompt | 173.7 | 183.3 | 121.9 | 127.9 |
+|  |  | decode | 22.53 | 22.82 | 18.05 | 18.53 |
 
 The first x86 run (before the attention change below) read E2B's prompt at 1222 tok/s (`--fast-prompt`) and 1142 (`--exact`) against llama.cpp's 1364 at 16 threads: 0.90x and 0.84x; E4B 497.5 and 478.9 against 475.6, 26B-A4B 142.1 and 136.9 against 95.7 (llama.cpp's numbers there from that instance; the table's from a second m7i.4xlarge). The pool's job timings (a `-DTP_PROF` build) showed why: the matmuls took the same time at 8 and 16 threads, but the attention of a prompt chunk ran as one pool job per row and layer (7,460 for this prompt), each of E2B's 8 query heads one item, so at 16 threads half the pool waited at every join, and those jobs got slower with more threads (371 against 443 million cycles in all). llama.cpp's `flash_attn_ext_tiled` takes every row and head of the batch in one operation. The engine now runs the attention of a chunk's rows below position 512 (and inside the window) as one pool job over (row, head) items, each the item it ran before, so the bytes are unchanged (the same md5 on every file, both runs): E2B's prompt went from 1222 to 1708 tok/s at 16 threads and from 1322 to 1731 at 8.
 
@@ -2337,16 +2647,16 @@ These runs are from before the experts were kept in groups of rows.  Newer ones:
 
 ggml-org's `gpt-oss-20b-MXFP4.gguf` (41e8a94), llama.cpp b12855 built on the same machine (`-DGGML_NATIVE=ON`), `llama-bench -p 550 -n 64 -r 1` with its default flash attention (auto: on for this model on CPU). The engine: `scripts/bench/prompt.txt` as the user message (550 tokens with the chat template, the same length), its own prefill line; decode: 64 tokens after an 81-token chat prompt, against `tg64` with an empty context. AWS, us-west-2, Spot, Ubuntu 24.04, 16 vCPU, December 8, 2 rounds interleaved, their mean. tok/s:
 
-| Instance | threads | | `--exact` | `--fast` / `--fast-native` | llama.cpp | ratio (exact) |
+| Instance | threads |  | `--exact` | `--fast` / `--fast-native` | llama.cpp | ratio (exact) |
 |---|---:|---|---:|---:|---:|---:|
-| m8g.4xlarge (Graviton4) | 16 | prompt | 122.0 | 122.0 | 111.8 | 1.09 |
-| | | decode | 69.0 | 68.7 | 64.2 | 1.07 |
-| | 8 | prompt | 79.6 | 79.5 | 61.2 | 1.30 |
-| | | decode | 43.5 | 43.6 | 41.8 | 1.04 |
+| m8g.4xlarge (Graviton4) | 16 | prompt | 122.0 | 122.0 | – | – |
+|  |  | decode | 69.0 | 68.7 | – | – |
+|  | 8 | prompt | 79.6 | 79.5 | – | – |
+|  |  | decode | 43.5 | 43.6 | – | – |
 | m7i.4xlarge (Sapphire Rapids) | 16 | prompt | 103.0 | 103.3 | 94.7 | 1.09 |
-| | | decode | 34.8 | 35.2 | 31.2 | 1.11 |
-| | 8 | prompt | 103.3 | 103.2 | 93.0 | 1.11 |
-| | | decode | 32.3 | 32.4 | 27.0 | 1.20 |
+|  |  | decode | 34.8 | 35.2 | 31.2 | 1.11 |
+|  | 8 | prompt | 103.3 | 103.2 | 93.0 | 1.11 |
+|  |  | decode | 32.3 | 32.4 | 27.0 | 1.20 |
 
 Every mode runs the same MXFP4 kernels; the fast modes differ only in the Q8_0 attention matrices and the cache, a percent or less here. The steps that got there, on the same instances (exact mode, 16 / 8 threads):
 
@@ -2694,20 +3004,20 @@ The ARM pool handed out a job's rows from one shared word: every thread, the cal
 
 The pool now does what the x86 pool does ([x86, every CPU](#x86-every-cpu)), without the topology a Graviton does not have: each thread owns the slice `[ceil(tM/N), ceil((t+1)M/N))`, takes it in 4 chunks from a word in its own cache line, then what is left in the next 7 threads' slices, and the job ends when the rows the threads report add up to M. A matmul's slices and chunks are cut at multiples of 4 rows, the row group of the interleaved weight copies, whose kernels read a whole group for any of its rows. The workers wait for a job without `isb` in the poll (3 to 7% at 48 threads). Same bytes: Qwen3-0.6B Q8_0 and Qwen3-1.7B Q4_K_M logits and text identical to main at 1 thread, the automatic count, half and all CPUs on a c6g, c7g and c8g `.4xlarge` and a c8g.12xlarge; `test-tp-stress-a64-all`, `test-worker-a64`, `test-cpus-a64` and `test-slots-a64` pass on all four, `test-server` on the c7g.4xlarge and c8g.12xlarge; `test-gguf-a64` has the same two failures as main.
 
-c8g.12xlarge, fork main 54719cc before / after on the same instance, 3 interleaved rounds, median, decode tok/s; 2048: after a prompt of about 2,000 tokens; llama.cpp b12855 `llama-bench` at the same thread count, the faster of flash attention off and on (Qwen3-32B: 2 rounds):
+c8g.12xlarge, fork main 54719cc before / after on the same instance, 3 interleaved rounds, median, decode tok/s; 2048: after a prompt of about 2,000 tokens (Qwen3-32B: 2 rounds):
 
-| model | context | before 32 | before 48 | after 24 | after 32 | after 40 | after 48 | llama.cpp 32 | llama.cpp 48 |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| Qwen3-0.6B Q8_0 | 0 | 371.9 | 331.5 | 429.1 | 487.5 | 499.3 | 464.0 | 290.1 | 251.2 |
-| Qwen3-0.6B Q8_0 | 2048 | 282.1 | 252.1 | 253.2 | 335.1 | 337.7 | 325.0 | 165.4 | 173.8 |
-| Qwen3-0.6B Q4_K_M | 0 | 412.7 | 354.8 | 491.9 | 553.6 | 580.1 | 573.8 | 321.2 | 281.9 |
-| Qwen3-0.6B Q4_K_M | 2048 | 295.2 | 273.9 | 273.9 | 364.4 | 374.9 | 377.3 | 175.4 | 190.1 |
-| Qwen3-1.7B Q8_0 | 0 | 184.6 | 167.6 | 175.2 | 203.9 | 205.1 | 188.4 | 157.7 | 152.6 |
-| Qwen3-1.7B Q8_0 | 2048 | 157.3 | 147.0 | 137.1 | 170.0 | 172.6 | 167.9 | 112.9 | 117.8 |
-| Qwen3-1.7B Q4_K_M | 0 | 218.1 | 176.4 | 217.1 | 251.5 | 237.4 | 261.8 | 177.4 | 187.7 |
-| Qwen3-1.7B Q4_K_M | 2048 | 176.3 | 164.4 | 159.9 | 201.8 | 207.0 | 209.1 | 122.1 | 140.6 |
-| Qwen3-32B Q4_K_M | 0 | 13.6 to 17.3 | 14.8 to 15.2 | | 17.7 | | 18.2 | 15.8 | 17.6 |
-| Qwen3-32B Q4_K_M | 2048 | 14.7 to 15.0 | 12.5 to 13.5 | | 11.7 to 13.4 | | 16.4 | 11.7 | 12.6 |
+| model | context | before 32 | before 48 | after 24 | after 32 | after 40 | after 48 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Qwen3-0.6B Q8_0 | 0 | 371.9 | 331.5 | 429.1 | 487.5 | 499.3 | 464.0 |
+| Qwen3-0.6B Q8_0 | 2048 | 282.1 | 252.1 | 253.2 | 335.1 | 337.7 | 325.0 |
+| Qwen3-0.6B Q4_K_M | 0 | 412.7 | 354.8 | 491.9 | 553.6 | 580.1 | 573.8 |
+| Qwen3-0.6B Q4_K_M | 2048 | 295.2 | 273.9 | 273.9 | 364.4 | 374.9 | 377.3 |
+| Qwen3-1.7B Q8_0 | 0 | 184.6 | 167.6 | 175.2 | 203.9 | 205.1 | 188.4 |
+| Qwen3-1.7B Q8_0 | 2048 | 157.3 | 147.0 | 137.1 | 170.0 | 172.6 | 167.9 |
+| Qwen3-1.7B Q4_K_M | 0 | 218.1 | 176.4 | 217.1 | 251.5 | 237.4 | 261.8 |
+| Qwen3-1.7B Q4_K_M | 2048 | 176.3 | 164.4 | 159.9 | 201.8 | 207.0 | 209.1 |
+| Qwen3-32B Q4_K_M | 0 | 13.6 to 17.3 | 14.8 to 15.2 | | 17.7 | | 18.2 |
+| Qwen3-32B Q4_K_M | 2048 | 14.7 to 15.0 | 12.5 to 13.5 | | 11.7 to 13.4 | | 16.4 |
 
 At the automatic count (16) on the `.4xlarge` machines, before / after, empty and 2048: c8g Qwen3-0.6B 303.9 / 336.9 and 195.9 / 210.4, Qwen3-1.7B Q4_K_M 154.0 / 160.9 and 120.0 / 125.5, Qwen3-1.7B Q8_0 127.0 / 129.5 and 103.2 / 105.2; c7g 251.0 / 255.3 and 168.0 / 169.7, 130.1 / 134.9 and 103.9 / 105.7, 100.9 / 100.9 and 83.2 / 84.0; c6g 194.3 / 205.2 and 129.0 / 131.7, 99.4 / 102.1 and 77.1 / 80.0, 79.3 / 79.3 and 65.2 / 65.0.
 

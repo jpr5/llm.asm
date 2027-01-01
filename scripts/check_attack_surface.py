@@ -56,7 +56,7 @@ def server_settings():
     names = set(re.findall(r'\("?[^"\n]*"[a-z0-9-]+", "([A-Z][A-Z0-9_]+)"', read("server/main.go")))
     for f in files("server/*.go"):
         if not f.endswith("_test.go"):
-            names |= set(re.findall(r'\b(?:env|envTrue|envFalse|Getenv|LookupEnv)\("([A-Z0-9_]+)"', read(f)))
+            names |= set(re.findall(r'\b(?:env|envTrue|envFalse|Getenv|LookupEnv|settings\.Get)\("([A-Z0-9_]+)"', read(f)))
     if len(names) < 30:
         sys.exit("check_attack_surface: only %d settings found in server/: has main.go another form now?" % len(names))
     return names
@@ -217,7 +217,7 @@ def tests():
     n = set()
     for f in files("server/**/*_test.go"):
         n |= set(re.findall(r"^func ((?:Test|Fuzz)\w+)\(", read(f), re.M))
-    n |= set(re.findall(r"^((?:test|fuzz)-[A-Za-z0-9_-]+)(?:\s[^:=]*)?:(?!=)", read("Makefile"), re.M))
+    n |= set(re.findall(r"^((?:test|fuzz)-[A-Za-z0-9_-]+)(?:\s[^:=]*)?:(?!=)", "\n".join(map(read, ["Makefile", "tests/exact/exact.mk"] + files("mk/*.mk"))), re.M))
     return n
 
 

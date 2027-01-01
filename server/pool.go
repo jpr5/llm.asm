@@ -161,7 +161,7 @@ func (p *Pool) goesOn(k int, owner *[32]byte, marks []uint64) int {
 func (p *Pool) take(ctx context.Context, owner *[32]byte, segs []Segment) (int, error) {
 	var marks []uint64
 	if owner != nil {
-		marks = promptMarks(segs)
+		marks = promptMarks(withoutOutline(segs)) // (the next message's prompt goes on where this one ends)
 	}
 	load := map[any]int{}
 	for {

@@ -22,9 +22,9 @@
 ;   xb = W_out z
 ;
 ; The state S [n_ssm][H][N][P] f32 and the conv history [n_ssm][3][C] are
-; one mapping (gh_setup, once per model), cleared at position 0. One
-; sequence: prompts go through transformer_forward token by token, which is
-; what the ARM engine's prompt chunks equal byte for byte.
+; one mapping (gh_setup, once per model), cleared at position 0; a worker's
+; slots have one each (transformer.asm seq_state_set), and a pass over
+; several sequences' tokens finds them in gh_rst.
 ; ============================================================================
 
 extern g_gh_on
@@ -173,6 +173,7 @@ gh_begin:
     call    sys_write_all
     mov     edi, 1
     call    sys_exit_group              ; (every thread: the pool's too)
+    ud2
 
 ; ----------------------------------------------------------------------------
 ; gh_win(rdi = x, rsi = n, r12 = the layer's entry): gh_proj rows [z | xBC | dt] =
@@ -390,20 +391,7 @@ gh_heads_range:
     mov     rax, [rbx + GHL_DTB]
     vcvtss2sd xmm1, xmm1, [rax + r12*4]
     vaddsd  xmm0, xmm0, xmm1
-    vucomisd xmm0, [rel gh_d20]
-    ja      .sp                         ; softplus(v) = v (false on NaN)
-    vmovsd  xmm1, [rel gh_dm110]        ; below -110: log(1 + exp(v)) is 0 in f64
-    vucomisd xmm1, xmm0                 ; (no need to call exp_f64 there)
-    ja      .sp0
-    call    exp_f64
-    vaddsd  xmm0, xmm0, [rel gh_d1]
-    call    log_f64
-    jmp     .sp
-.sp0:
-    vxorpd  xmm0, xmm0, xmm0
-.sp:
-    vcvtsd2ss xmm0, xmm0, xmm0
-    CUT     xmm0, xmm1
+    call    gh_softplus
     vmovss  [rsp], xmm0                 ; dt
     vcvtss2sd xmm0, xmm0, xmm0
     mov     rax, [rbx + GHL_A]
@@ -429,6 +417,11 @@ gh_heads_range:
     imul    rax, r9
     imul    rax, r10
     mov     rdi, [rel gh_state]
+    mov     rcx, [rel gh_rst]
+    test    rcx, rcx
+    jz      .st
+    mov     rdi, [rcx + rbp*8]          ; (the row's own sequence's)
+.st:
     lea     rdi, [rdi + rax*4]          ; S
     mov     rax, r12
     imul    rax, r9
@@ -452,7 +445,7 @@ gh_heads_range:
     vmovss  xmm1, [rsp]
     mov     rax, [rbx + GHL_D]
     vmovss  xmm2, [rax + r12*4]
-    call    ssm_scan_head
+    call    ssm_step
     inc     rbp
     cmp     rbp, [rel gh_bn]
     jb      .tok
@@ -567,14 +560,42 @@ gh_conv_range:
     imul    rax, r15
     imul    rax, rax, 12
     mov     rsi, [rel gh_conv]
+    mov     rcx, [rel gh_rst]
+    test    rcx, rcx
+    jz      .hist
+    sub     rsi, [rel gh_state]
+    add     rsi, [rcx + rbp*8]          ; (the row's own sequence's)
+.hist:
     add     rsi, rax
     add     rsi, r12                    ; the slice of the history
+    mov     [rsp], rsi
     mov     rdi, r14
     mov     rdx, [rbx + GHL_CONV]
     add     rdx, r12
     mov     rcx, r13
     mov     r8, r15                     ; rows of C channels
     call    conv4_step_ld
+    cmp     rbp, [rel dn_snapn]
+    jae     .kept
+    lea     rsi, [rel dn_snapv]
+    cmp     qword [rsi + rbp*8], 0
+    je      .kept
+    mov     rsi, [rsp]
+    call    gh_kept                     ; (the slice of its three rows)
+    lea     rax, [r15*4]
+    mov     edx, 3
+.krow:
+    push    rsi
+    push    rdi
+    mov     rcx, r13
+    rep     movsd
+    pop     rdi
+    pop     rsi
+    add     rsi, rax
+    add     rdi, rax
+    dec     edx
+    jnz     .krow
+.kept:
     mov     rdi, r14
     mov     rsi, [rbx + GHL_CB]
     add     rsi, r12
@@ -594,6 +615,24 @@ gh_conv_range:
     pop     r12
     pop     rbp
     pop     rbx
+    ret
+
+; gh_kept(rsi = a place in the state, rbp the token) -> rdi = that place in the copy behind the token (dn_snapv).  Clobbers no other
+gh_kept:
+    lea     rdi, [rel dn_snapv]
+    mov     rdi, [rdi + rbp*8]
+    add     rdi, rsi
+    cmp     qword [rel gh_rst], 0
+    jne     .own
+    sub     rdi, [rel gh_state]
+    cld
+    ret
+.own:                                   ; (the row's own sequence's)
+    push    rcx
+    mov     rcx, [rel gh_rst]
+    sub     rdi, [rcx + rbp*8]
+    pop     rcx
+    cld
     ret
 
 ; gh_j_post(rdi = b0, rsi = b1): per token z = silu(z) * y, the gated norm per
@@ -655,6 +694,26 @@ gh_j_post:
     ret
 %endif
 
+; gh_softplus(xmm0 f64) -> xmm0 = f32 log(1 + exp(v)), below 2^-64: 0. Clobbers what exp_f64 and log_f64 do.
+gh_softplus:
+    sub     rsp, 8
+    vucomisd xmm0, [rel gh_d20]
+    ja      .sp                         ; softplus(v) = v (false on NaN)
+    vmovsd  xmm1, [rel gh_dm110]        ; below -110: log(1 + exp(v)) is 0 in f64
+    vucomisd xmm1, xmm0                 ; (no need to call exp_f64 there)
+    ja      .sp0
+    call    exp_f64
+    vaddsd  xmm0, xmm0, [rel gh_d1]
+    call    log_f64
+    jmp     .sp
+.sp0:
+    vxorpd  xmm0, xmm0, xmm0
+.sp:
+    vcvtsd2ss xmm0, xmm0, xmm0
+    CUT     xmm0, xmm1
+    add     rsp, 8
+    ret
+
 section .rodata
 align 8
 gh_d20:     dq 20.0
@@ -684,5 +743,9 @@ gh_y:           resq 1
 gh_ones:        resq 1
 gh_job:         resq 1                  ; gh_mamba / gh_chunk -> the jobs: the layer's entry
 gh_bn:          resq 1                  ; ... and the tokens (1, or a prompt chunk's)
+gh_rst:         resq 1                  ; transformer_decode_batch: each row's state, 0: all rows are one sequence's
+global dn_snapv, dn_snapn
+dn_snapv:       resq PREFILL_BATCH_MAX  ; a pass with guesses: by row, where the copy of the conv histories behind it goes (guess_rows.inc; 0: none),
+dn_snapn:       resq 1                  ; and for how many rows from the first on (0: no copies)
 
 section .text

@@ -3,19 +3,19 @@
 ; ahead of tieops' own main by test_slots.sh, with prog.asm built -DSL_FITS.  test_slots.py --fits writes the cases
 ; and says what each has to give.
 ;
-; In: cases of 42 dwords: writers, sl_pc_n, sl_pc_slot, sl_n, sl_cur, g_pos, g_max_seq, OC_MAX_CHUNK,
-; sl_pc_end, a request for sl_select, sl_row[16], sl_pos[16].  Out: two dwords a case.  The pass: 1 it fits; 0 it is refused, and sl_step said so (-1, ops_failed) and
+; In: cases of 59 dwords: writers, sl_pc_n, sl_pc_slot, sl_n, sl_cur, g_pos, g_max_seq, OC_MAX_CHUNK,
+; sl_pc_end, a request for sl_select, sl_row[16], sl_pos[16], vocab, sl_tok[16].  Out: two dwords a case.  The pass: 1 it fits; 0 it is refused, and sl_step said so (-1, ops_failed) and
 ; wrote none of the pass; 2 one of these is not so.  sl_select: 1 the request is at hand; 0 it is refused, said so, and the one
 ; at hand stays, with its position; 2 neither
 ; ============================================================================
 bits 64
 default rel
 %include "ops.inc"
-%define CASE            168
+%define CASE            236
 %define PASS_IDS        512
 
 extern sl_fits, sl_step, sl_select, sl_pc_end, sl_pos, sl_cur, sl_who, sl_ids, sl_sig, sl_n, sl_row, sl_tok, sl_pc_n, sl_pc_slot, sl_pc_ids
-extern g_chunk_max, g_pos, g_max_seq, ops_ctx, ops_failed, g_env
+extern vocab, g_prog, pfx_ring, g_chunk_max, g_pos, g_max_seq, ops_ctx, ops_failed, g_env
 global _start
 
 section .bss
@@ -25,6 +25,7 @@ answer:         resd 2
 alignb 16
 state:          resb 0x2000
 env:            resb 4096
+program:        resb 256
 ids:            resd 4096
 
 section .text
@@ -52,6 +53,9 @@ _start:
     mov [ops_ctx+OC_STATE],rax
     lea rax,[ids]
     mov [sl_pc_ids],rax
+    lea rax,[program]                   ; a model that has nothing but keys and values
+    mov [g_prog],rax
+    mov qword [pfx_ring],-1
 .next:
     xor r12d,r12d
 .read:
@@ -90,6 +94,11 @@ _start:
     mov ecx,16
     rep movsd
     lea rdi,[sl_pos]
+    mov ecx,16
+    rep movsd
+    lodsd
+    mov [vocab],rax
+    lea rdi,[sl_tok]
     mov ecx,16
     rep movsd
     mov edi,[rbx]

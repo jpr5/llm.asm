@@ -9,10 +9,15 @@
 ;   Granite 4.0-H,  the Mamba-2 states and conv histories (gh_state)
 ;   Nemotron-H
 ;   Inkling 2       the conv histories (ik_hist0)
+;   DeepSeek V4.1   the layers' windows (DSB_RING), the unfinished groups (DSB_RAW), the tokens by position
+;                   mod 256 (ds_tok)
 ; Buffers that a model sets up at its first token are set up here first.
 
 global state_bytes
 global state_copy
+%if MTP_RUN
+global state_rest
+%endif
 
 section .text
 
@@ -38,11 +43,23 @@ state_bytes:
 %endif
 %if GM_ON
     cmp     qword [rel g_gm_on], 3
-    jne     .no_ik
+    jb      .no_ik
+    ja      .ds
     call    ik_ready
     lea     rdx, [rel st_parts]
     mov     rax, [rel ik_hist0]
     mov     rcx, [rel ik_histb]
+    call    .part
+    jmp     .no_ik
+.ds:
+    mov     rax, DSB(RING)
+    mov     rcx, [rel ds_sz + 8*DSB_RING]
+    call    .part
+    mov     rax, DSB(RAW)
+    mov     rcx, [rel ds_sz + 8*DSB_RAW]
+    call    .part
+    lea     rax, [rel ds_tok]
+    mov     ecx, 1024
     call    .part
 .no_ik:
 %endif
@@ -95,9 +112,26 @@ state_bytes:
 .p_ret:
     ret
 
+%if MTP_RUN
+; state_rest(rdi, esi): state_copy but for the DeltaNet or Mamba-2 states (the first dn_states() bytes), which a pass with guesses leaves
+; right (dn_replay.inc)
+state_rest:
+    call    dn_states
+    jmp     st_go
+%endif
+
 ; state_copy(rdi = a copy of state_bytes() bytes, esi: 0 = state to copy, 1 =
-; copy to state). After state_bytes.
+; copy to state). The state is that of the sequence in g_ctx now: with several slots each has its own
 state_copy:
+    xor     eax, eax
+st_go:
+    push    rdi
+    push    rsi
+    push    rax
+    call    state_bytes
+    pop     r11                         ; bytes to leave out in front
+    pop     rsi
+    pop     rdi
     lea     r8, [rel st_parts]
     mov     r9, [rel st_n]
     mov     r10, rdi
@@ -115,6 +149,10 @@ state_copy:
     jz      .copy
     xchg    rsi, rdi
 .copy:
+    add     rsi, r11
+    add     rdi, r11
+    sub     rcx, r11
+    xor     r11d, r11d
     shr     rcx, 2
     rep     movsd
     add     r8, 16

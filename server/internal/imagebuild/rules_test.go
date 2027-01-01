@@ -14,6 +14,9 @@ import (
 	"strings"
 	"testing"
 	"unicode"
+
+	"llm-asm/server/internal/cards"
+	"llm-asm/server/internal/chatform"
 )
 
 const checkout = "../../../"
@@ -26,6 +29,28 @@ func source(t *testing.T, name string) string {
 		t.Fatal(err)
 	}
 	return string(b)
+}
+
+// What a file is that no engine runs is said by tie in the engines' words, for the same files.
+func TestWhatAFileIs(t *testing.T) {
+	types, archs, says := map[string]int{}, map[string]int{}, map[int]string{}
+	table := source(t, "shared/gguf_what.inc")
+	for _, m := range regexp.MustCompile(`(?m)^WH_(TYPE|ARCH) "([^"]+)", (\d+)$`).FindAllStringSubmatch(table, -1) {
+		n, _ := strconv.Atoi(m[3])
+		map[string]map[string]int{"TYPE": types, "ARCH": archs}[m[1]][m[2]] = n
+	}
+	for _, m := range regexp.MustCompile(`(?m)^WH_SAY (\d+), "error: ([^"]+)"$`).FindAllStringSubmatch(table, -1) {
+		n, _ := strconv.Atoi(m[1])
+		says[n] = m[2]
+	}
+	if rows := len(regexp.MustCompile(`(?m)^WH_(TYPE|ARCH|SAY) `).FindAllString(table, -1)); rows != len(types)+len(archs)+len(says) || rows == 0 {
+		t.Fatalf("%d rows in the table, %d types, %d architectures and %d texts read", rows, len(types), len(archs), len(says))
+	}
+	for _, x := range [][2]any{{whatTypes, types}, {whatArchs, archs}, {whatSays, says}} {
+		if !reflect.DeepEqual(x[0], x[1]) {
+			t.Errorf("tie has\n%v\nthe engines\n%v", x[0], x[1])
+		}
+	}
 }
 
 // The tables in the program are the ones of the sources that the engines are assembled from.
@@ -75,8 +100,8 @@ func TestRulesAreTheEngines(t *testing.T) {
 		t.Fatal("no gg_tpl_rules in aarch64/gguf.s")
 	}
 	var rules, tried [][3]string
-	for _, x := range templateRules {
-		rules = append(rules, [3]string{fmt.Sprint(x.kind), x.a, x.b})
+	for _, x := range chatform.Rules {
+		rules = append(rules, [3]string{fmt.Sprint(x.Kind), x.A, x.B})
 	}
 	for _, m := range regexp.MustCompile(`\.byte\s+(\d+)[^\n]*\n\s*NEEDLE\s+"([^"]*)"[^\n]*\n\s*NEEDLE\s+"([^"]*)"`).FindAllStringSubmatch(table[1], -1) {
 		tried = append(tried, [3]string{m[1], strings.ReplaceAll(m[2], `\\`, `\`), strings.ReplaceAll(m[3], `\\`, `\`)})
@@ -97,33 +122,12 @@ func TestRulesAreTheEngines(t *testing.T) {
 		}
 	}
 	same("the template programs", programs, kinds)
-	for _, x := range templateRules {
-		if kinds[int(x.kind)] == "" {
-			t.Errorf("template kind %d has no program in the no-OS images", x.kind)
+	for _, x := range chatform.Rules {
+		if kinds[x.Kind] == "" {
+			t.Errorf("template kind %d has no program in the no-OS images", x.Kind)
 		}
 	}
 
-	// the texts of the known templates
-	texts, err := filepath.Glob(checkout + "aarch64/tests/*chat_template*.jinja")
-	if err != nil || len(texts) == 0 {
-		t.Fatal(err, texts)
-	}
-	for _, f := range []string{"qwen3", "qwen35"} {
-		known, there := map[string]string{}, map[string]string{}
-		for _, k := range knownTemplates(f) {
-			known[fmt.Sprintf("%016x", k.hash)] = k.file
-		}
-		for _, name := range texts {
-			b, err := os.ReadFile(name)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if h := fmt.Sprintf("%016x", fnv1a64(b)); slices.Contains(accepted[f], h) {
-				there[h] = filepath.Base(name)
-			}
-		}
-		same("the template texts of "+f+" (copy aarch64/tests/*chat_template*.jinja to known/templates)", known, there)
-	}
 }
 
 // The estimate against what the images had in use on EC2.
@@ -156,8 +160,74 @@ func TestRawMemoryOfState(t *testing.T) {
 	if small, large := gib(16), gib(4096); large < small+1 || large < 2 {
 		t.Errorf("%d GiB with a small state, %d with one of 1.125 GiB", small, large)
 	}
-	if x := gib(1<<32 - 1); x < 1<<19 {
+	if x := gib(1<<31 - 1); x < 1<<19 { // (the most that the gate lets through)
 		t.Errorf("%d GiB for a state of a million", x)
+	}
+}
+
+// What guess-ahead keeps beside a running state counts, as much as the engines say.
+func TestRawStateOfGuesses(t *testing.T) {
+	m := regexp.MustCompile(`(?m)^LM_NUM DN_ROOM,\s+(\d+)$`).FindStringSubmatch(source(t, "shared/limits.inc"))
+	if m == nil || m[1] != strconv.Itoa(guessCopies) {
+		t.Fatalf("shared/limits.inc: DN_ROOM is %q, not %d", m, guessCopies)
+	}
+	state := func(arch string) int64 {
+		var tensors []Tensor
+		for l := range 48 { // twice Qwen3.5-9B's
+			tensors = append(tensors, Tensor{fmt.Sprintf("blk.%d.ssm_a", l), []uint64{32}, "F32"})
+		}
+		p := filepath.Join(t.TempDir(), "m.gguf")
+		if err := os.WriteFile(p, ggufFile([][3]any{{arch + ".ssm.inner_size", 4, uint32(4096)}, {arch + ".ssm.state_size", 4, uint32(128)}}, noTensors), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		g, err := ReadGGUF(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		g.Tensors = tensors
+		n, err := g.rawState(arch)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	for _, arch := range []string{"qwen35", "qwen4exp"} {
+		if one, with := state("nemotron_h")+64<<20, state(arch)+64<<20; one != 48*4096*128*4 || with != 3*one { // (the state itself, and DN_ROOM)
+			t.Errorf("%s: %d bytes with the copies, %d without", arch, with, one)
+		}
+	}
+}
+
+// The room for a text is as much as the engines take for the largest request of a context of up to 65,536 tokens (REQ_LEAST), and is asked for with a SentencePiece vocabulary.
+func TestRawMemoryOfText(t *testing.T) {
+	m := regexp.MustCompile(`(?m)^LM_NUM REQ_LEAST, (\w+)`).FindStringSubmatch(source(t, "shared/limits.inc"))
+	if m == nil {
+		t.Fatal("shared/limits.inc: no REQ_LEAST")
+	}
+	if n, err := strconv.ParseInt(m[1], 0, 64); err != nil || 67*n != spmScratch {
+		t.Errorf("67 x %s, not %d", m[1], int64(spmScratch))
+	}
+	var last int64
+	for _, model := range []string{"gpt2", "llama"} { // (as many tensors as leave the sum just below a GiB)
+		b := ggufFile([][3]any{{"general.architecture", 8, "llama"}, {"llama.embedding_length", 4, uint32(256)},
+			{"llama.attention.head_count", 4, uint32(4)}, {"tokenizer.ggml.model", 8, model}}, noTensors)
+		p := filepath.Join(t.TempDir(), "m.gguf")
+		if err := os.WriteFile(p, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		g, err := ReadGGUF(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		g.Tensors = []Tensor{{"token_embd.weight", []uint64{32, (1<<30 - 384<<20 - 110_000_000 - 20<<20) / 34 * 100 / 104}, "Q8_0"}}
+		n, err := g.RawGiB("amd64")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if last != 0 && n != last+1 {
+			t.Errorf("%d GiB with a SentencePiece vocabulary, %d without", n, last)
+		}
+		last = n
 	}
 }
 
@@ -258,13 +328,15 @@ print(json.dumps(out))`)
 
 // known/gpu.json has the tensors that the graph programs declare (gpu/bm/runtime/ops/families): the
 // name, with %d for the layer, and the types. Types after the word "test" are left out: no card has run them.
+// So are those in metal_too(...): a Mac alone takes them.
 func TestGPUPrograms(t *testing.T) {
 	line := regexp.MustCompile(`^l?tensor\s+\w+\s+"([^"]+)"(?:\s+optional)?\s+types((?: (?:f32|f16|bf16|mxfp4|q\d\w*|iq\d\w*))+)`)
+	macs := regexp.MustCompile(` metal_too\([^)]*\)`)
 	for arch, e := range gpuEngines() {
 		var declared [][2]string
 		for _, f := range strings.Split(e.Programs, ", ") {
 			for _, l := range strings.Split(source(t, "gpu/bm/runtime/ops/families/"+f), "\n") {
-				m := line.FindStringSubmatch(l)
+				m := line.FindStringSubmatch(macs.ReplaceAllString(l, ""))
 				if m == nil {
 					if strings.HasPrefix(l, "tensor ") || strings.HasPrefix(l, "ltensor ") {
 						t.Errorf("%s: not read: %s", f, l)
@@ -306,7 +378,6 @@ func TestGPURules(t *testing.T) {
 		{"gemma4", nil, ""}, {"gemma4", []string{"token_embd.weight", "Q5_K"}, "token_embd.weight has type Q5_K"},
 		{"gemma4", []string{"per_layer_token_embd.weight", "Q8_0"}, "per-layer embeddings (E2B, E4B)"},
 		{"gemma4", []string{"blk.0.ffn_gate_inp.weight", "F32", "blk.0.ffn_gate_up_exps.weight", "Q4_K", "blk.0.ffn_down_exps.weight", "Q5_1"}, ""},
-		{"gemma4", []string{"blk.0.ffn_gate_up_exps.weight", "Q6_K"}, "layer 0's experts have type Q6_K"},
 		{"gemma4", []string{"blk.0.ffn_gate_up_exps.weight", "Q5_1"}, "blk.0.ffn_gate_up_exps.weight has type Q5_1"},
 		{"muse-glimmer", nil, ""}, {"muse-glimmer", []string{"output.weight", "Q6_K"}, "output.weight has type Q6_K"},
 		{"muse-glimmer", []string{"blk.0.ffn_down.weight", "Q5_K"}, "blk.0.ffn_down.weight has type Q5_K"},
@@ -328,60 +399,47 @@ func TestGPURules(t *testing.T) {
 	}
 
 	q35 := func(change func(*shape)) *shape {
-		s := &shape{"qwen35", 1, 0, 16, 4, 0, 0, []string{"Q4_K"}, map[string]string{"blk.0.ssm_alpha.weight": "Q4_K"}}
+		s := &shape{"qwen35", 1, 0, 16, 4, 0, 0, []string{"Q4_K"}, map[string]string{"blk.0.ssm_alpha.weight": "Q4_K"}, 0, false}
 		change(s)
 		return s
 	}
 	dense := func(change func(*shape)) *shape {
-		s := &shape{"qwen3", 1, 0, 16, 4, 128, 2048, []string{"F32", "Q4_K"}, map[string]string{"token_embd.weight": "Q4_K"}}
+		s := &shape{"qwen3", 1, 0, 16, 4, 128, 2048, []string{"F32", "Q4_K"}, map[string]string{"token_embd.weight": "Q4_K"}, 0, false}
 		change(s)
 		return s
 	}
-	gemma := func(dim int64) *shape { return &shape{"gemma4", 0, 0, 16, 2, 512, dim, nil, nil} }
-	const l40s, untried = "in exact mode on an L40S only", "has not run on a GPU yet"
+	gemma := func(dim int64, experts string) *shape {
+		return &shape{"gemma4", 1, 0, 16, 2, 512, dim, []string{"Q4_K"}, map[string]string{"blk.0.ffn_gate_up_exps.weight": experts}, 0, false}
+	}
+	const untried = "a file of this kind has not run on a GPU for nvidia-linux images yet"
 	for _, c := range []struct {
 		what    string
 		s       *shape
 		says    string // of the engine
 		refused string
 	}{
-		{"Gemma 4 26B-A4B", gemma(2816), "gemma4.asm", ""}, {"Gemma 4 31B", gemma(5376), "gemma4.asm", ""}, {"Gemma 4 12B", gemma(3840), "gemma4.asm", ""},
-		{"Gemma 4 E2B", gemma(1536), "", "GPUs have run 26B-A4B, 12B and 31B only"},
+		{"Gemma 4 26B-A4B", gemma(2816, "Q4_K"), "gemma4.asm", ""}, {"Gemma 4 31B", gemma(5376, ""), "gemma4.asm", ""}, {"Gemma 4 12B", gemma(3840, ""), "gemma4.asm", ""},
+		{"Gemma 4 of a width that there is no model of", gemma(1664, ""), "", untried},
+		{"Gemma 4 26B-A4B with experts in Q6_K", gemma(2816, "Q6_K"), "", "experts=Q6_K"},
 		{"Qwen3.5", q35(func(*shape) {}), "or upstream's bare-metal Qwen3.5 engine", ""},
-		{"Qwen3.5-27B", q35(func(s *shape) { s.heads = 24 }), l40s, ""},
-		{"Qwen3.5-27B with an MTP block", q35(func(s *shape) { s.heads, s.mtp = 24, 1 }), l40s, ""},
-		{"Qwen3.5-27B, ssm_alpha in F32", q35(func(s *shape) { s.heads, s.tensor["blk.0.ssm_alpha.weight"] = 24, "F32" }), "", "F32 ssm_alpha) " + untried},
-		{"Qwen3.5, 3 heads a KV head", q35(func(s *shape) { s.heads = 12 }), "", "12 query heads to 4 KV heads) " + untried},
-		{"Qwen3.5 with an MTP block", q35(func(s *shape) { s.mtp = 1 }), "", "an MTP block) " + untried},
+		{"Qwen3.5-27B", q35(func(s *shape) { s.heads = 24 }), "families/qwen35.asm)", ""},
+		{"Qwen3.5-27B with an MTP block", q35(func(s *shape) { s.heads, s.mtp = 24, 1 }), "families/qwen35.asm)", ""},
+		{"Qwen3.5, 3 heads a KV head", q35(func(s *shape) { s.heads = 12 }), "", "heads=3"},
+		{"Qwen3.5 with an MTP block", q35(func(s *shape) { s.mtp = 1 }), "families/qwen35.asm)", ""},
+		{"Qwen3.5 with two MTP blocks", q35(func(s *shape) { s.mtp = 2 }), "", "mtp=2"},
 		{"a mixture of Qwen3.5's", q35(func(s *shape) { s.arch, s.kvHeads = "qwen35moe", 2 }), "qwen35moe.asm", ""},
-		{"Muse Glimmer", &shape{"muse-glimmer", 1, 0, 32, 2, 128, 6656, []string{"F32", "Q4_K"}, map[string]string{"token_embd.weight": "Q4_K", "output.weight": "Q4_K"}}, "muse.asm", ""},
+		{"Muse Glimmer", &shape{"muse-glimmer", 1, 0, 32, 2, 128, 6656, []string{"F32", "Q4_K"}, map[string]string{"token_embd.weight": "Q4_K", "output.weight": "Q4_K"}, 0, false}, "muse.asm", ""},
 		{"Qwen3", dense(func(*shape) {}), "qwen3.asm", ""},
 		{"a type that no program reads", dense(func(s *shape) { s.types = []string{"F32", "Q3_K"} }), "", "does not read tensors of type Q3_K"},
 		{"Qwen3 with heads of 96", dense(func(s *shape) { s.headDim = 96 }), "", "attention heads of 128 values, this model's have 96"},
 		{"Llama with heads of 64", dense(func(s *shape) { s.arch, s.headDim = "llama", 64 }), "llama.asm", ""},
 		{"Llama, 16 heads a KV head", dense(func(s *shape) { s.arch, s.headDim, s.heads, s.kvHeads = "llama", 64, 32, 2 }), "", "up to 8 query heads a KV head, this model has 32 to 2"},
 		{"rows of 2080", dense(func(s *shape) { s.dim = 2080 }), "", "rows of a multiple of 128 values, this model's have 2080"},
-		{"no GPU engine", dense(func(s *shape) { s.arch = "nemotron_h" }), "", "nemotron_h runs on the CPU images"},
+		{"no GPU engine", dense(func(s *shape) { s.arch = "granitehybrid" }), "", "granitehybrid runs on the CPU images"},
 	} {
-		says, err := c.s.gpuCheck()
+		says, err := c.s.gpuCheck(cards.Start, GPULinux)
 		if (err != nil) != (c.refused != "") || err != nil && !strings.Contains(err.Error(), c.refused) || !strings.Contains(says, c.says) {
 			t.Errorf("%s: %q, %v", c.what, says, err)
-		}
-	}
-
-	const both, fast = "fast and exact mode", "fast mode only"
-	for _, c := range []struct{ arch, types, volta, blackwell, only string }{
-		{"qwen3", "F32 Q4_K Q6_K", both, both, ""}, {"llama", "F32 Q4_K", fast, "not tried", ""}, {"qwen3", "F32 Q8_0", "does not start", "not tried", ""},
-		{"qwen35", "F32 Q4_K", "does not start", both, ""}, {"qwen35", "F32 Q6_K Q4_K Q5_K Q8_0", "does not start", both, ""}, {"qwen35", "F32 Q5_K Q6_K Q8_0", "does not start", "not tried", ""},
-		{"qwen35moe", "F32 Q4_K", "does not start", "fast mode, on an RTX PRO 4500 exact mode too", ""},
-		{"qwen35moe", "F32 Q4_K Q5_K Q6_K Q8_0", "does not start", both + ", on an RTX PRO 4500 alone", ""}, {"qwen35moe", "F32 Q3_K", "does not start", "not tried", ""},
-		{"muse-glimmer", "F32 Q4_K", "does not start", "not tried", "the cards that have run it"},
-		{"qwen4exp", "F16 F32 BF16 IQ4_XS Q4_K Q5_K Q6_K Q8_0", "does not start", both + ", on an RTX PRO 4500 alone", ""}, {"qwen4exp", "F16 F32 BF16 Q4_K Q5_K Q6_K Q8_0", "does not start", "not tried", ""},
-		{"gemma4", "F32 Q4_K Q5_1 Q8_0", "does not start", both + ", on an RTX PRO 4500 alone", ""}, {"gemma4", "F32 Q4_K Q6_K", "does not start", "not tried", ""},
-	} {
-		s := &shape{arch: c.arch, headDim: 128, dim: map[string]int64{"gemma4": 2816}[c.arch], types: strings.Fields(c.types)}
-		if !strings.HasPrefix(s.volta(), c.volta) || !strings.HasPrefix(s.blackwell(), c.blackwell) || !strings.Contains(s.only(), c.only) || (s.only() == "") != (c.only == "") {
-			t.Errorf("%s, %s: %q %q %q", c.arch, c.types, s.volta(), s.blackwell(), s.only())
 		}
 	}
 }

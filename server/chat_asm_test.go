@@ -93,7 +93,7 @@ func TestChatAsm(t *testing.T) {
 		r := rand.New(rand.NewSource(1))
 		n, refused := 0, 0
 		for i := 0; i < 60000; i++ {
-			kind := uint32(i % 26) // 0 Qwen3, 1 .. 18 archtmpl.go's, 19 Qwen3.5, 20 Qwen3-Next, 21 Qwen3's think block with a file's ids, 22 Ornith, 23 Qwen3.8, 24 Muse Glimmer, 25 Inkling 2 (their kinds, 21 and 22, as READY has them)
+			kind := uint32(i % 30) // 0 Qwen3, 1 .. 18 archtmpl.go's, 19 Qwen3.5, 20 Qwen3-Next, 21 Qwen3's think block with a file's ids, 22 Ornith, 23 Qwen3.8, 24 Muse Glimmer, 25 Inkling 2, 26 Granite 3.0, 27 Qwen3 2507, 28 Phi-4, 29 DeepSeek V4.1 (their kinds, 21 to 26, as READY has them)
 			think := r.Intn(2) == 1
 			msgs := make([]Message, 1+r.Intn(5))
 			for j := range msgs {
@@ -115,11 +115,17 @@ func TestChatAsm(t *testing.T) {
 			}
 			var want []Segment
 			why, drv := "", uint64(kind)
-			answer := r.Intn(4) == 0 // response_format
+			split := msgs[len(msgs)-1].Role == "user" && r.Intn(3) == 0 // /v1/decide: the last message stays open
+			if split {
+				msgs[len(msgs)-1].Content = `"` + msgs[len(msgs)-1].Content
+				think, flags = false, 16
+			}
+			prefix := 0
+			answer := !split && r.Intn(4) == 0 || split && (kind == 24 || kind == 25) // response_format
 			if answer {
 				flags |= 8
 			}
-			late := kind == 24 || kind == 25
+			late := kind >= 24
 			if late {
 				kind -= 24 - tplMuse
 				drv = uint64(kind)
@@ -134,7 +140,11 @@ func TestChatAsm(t *testing.T) {
 					a.Effort = "high"
 				}
 				if why = a.messagesError(msgs); why == "" {
-					want = a.Prompt(msgs)
+					if want = a.Prompt(msgs); split {
+						a.Answer = false // (OpenPrompt's own)
+						open, reply := a.OpenPrompt(msgs)
+						want, prefix = append(open, reply...), len(open)
+					}
 				}
 			} else {
 				id := TemplateIDs{ImStart: ids[0], ImEnd: ids[1], ThinkStart: ids[2], ThinkEnd: ids[3], User: ids[4], Assistant: ids[5], NL: ids[6], NL2: ids[7]}
@@ -150,7 +160,9 @@ func TestChatAsm(t *testing.T) {
 				case 22, 23:
 					id.ThinkNL, id.KeepThink, id.SysEffort, drv = true, true, kind == 23, uint64(kind-3)
 				}
-				want = buildPrompt(&id, sys, msgs, think)
+				if want = buildPrompt(&id, sys, msgs, think); split {
+					want, prefix = openPromptIDs(&id, sys, msgs)
+				}
 			}
 			st, segs, got := d.run(t, drv, flags, ids, date, msgs)
 			if why != "" {
@@ -163,15 +175,15 @@ func TestChatAsm(t *testing.T) {
 			for _, s := range want {
 				b = appendSegment(b, s)
 			}
-			if n++; st != 1 || segs != uint64(len(want)) || !bytes.Equal(got, b) {
+			if n++; st != 1 || segs != uint64(prefix)<<32|uint64(len(want)) || !bytes.Equal(got, b) {
 				t.Fatalf("%s: kind %d think %v %q:\n%d, %d segments %q\nwant %d segments %q", cmd, kind, think, msgs, st, segs, got, len(want), b)
 			}
 		}
 		// a kind this table does not have, and a conversation over the room
-		if st, _, _ := d.run(t, 23, 0, [10]uint32{}, date, []Message{{"user", "a"}}); st != -1 {
-			t.Fatalf("%s: kind 23: %d, want a refusal", cmd, st)
+		if st, _, _ := d.run(t, 27, 0, [10]uint32{}, date, []Message{{"user", "a"}}); st != -1 {
+			t.Fatalf("%s: kind 27: %d, want a refusal", cmd, st)
 		}
-		for _, k := range []uint64{0, 1, 7, 11, 13, 21, 22} {
+		for _, k := range []uint64{0, 1, 7, 11, 13, 21, 22, 23} {
 			for _, size := range []int{1 << 20, 1<<20 - 30, 2 << 20} {
 				if st, _, _ := d.run(t, k, 0, [10]uint32{}, date, []Message{{"user", strings.Repeat("a", size)}}); st != 0 {
 					t.Fatalf("%s: kind %d, %d bytes: %d, want 0", cmd, k, size, st)
@@ -194,7 +206,7 @@ func TestChatAsm(t *testing.T) {
 			t.Fatalf("%s: a text that grows past the room: %d, want 0", cmd, st)
 		}
 		// what the think switch can do, 19: a template without a think block (Qwen3-Next)
-		for kind := uint32(0); kind <= 23; kind++ {
+		for kind := uint32(0); kind <= 27; kind++ {
 			info, k, flags := ReadyInfo{Arch: &ArchTemplate{Kind: kind}}, uint64(kind), uint64(0)
 			if kind == 0 {
 				info.Arch = nil
@@ -212,19 +224,25 @@ func TestChatAsm(t *testing.T) {
 					want |= 1 << i
 				}
 			}
+			switch k { // levels of effort, and for the first three thoughts with the switch off, too
+			case tplGptOss, tplMuse, tplInkling:
+				want |= 24
+			case 20: // Qwen3.8
+				want |= 8
+			}
 			if st, _, _ := d.run(t, k+512, flags, [10]uint32{}, date, []Message{{"user", "a"}}); st != want {
 				t.Fatalf("%s: kind %d: think switch %d, want %d", cmd, kind, st, want)
 			}
 		}
 		// a reply's tokens as the client gets them
 		for i := 0; i < 5000; i++ {
-			kind, think := []uint32{tplGptOss, tplMistral, tplGemma4, tplMuse, tplInkling, 0}[i%6], r.Intn(2) == 1
+			kind, think := []uint32{tplGptOss, tplMistral, tplGemma4, tplMuse, tplInkling, 0, tplGemma4N}[i%7], r.Intn(2) == 1
 			ids := [10]uint32{1, 2, 3, 4, 5, 6}
 			var toks []uint32
 			var texts [][]byte
 			for k := 1 + r.Intn(30); k > 0; k-- {
 				toks = append(toks, uint32(1+r.Intn(8)))
-				texts = append(texts, []byte([]string{"", " ", " final", "final", "analysis", "a", " b", "\n", "é", " to", "=self", " to=self", "=user"}[r.Intn(13)]))
+				texts = append(texts, []byte([]string{"", " ", " final", "final", "analysis", "a", " b", "\n", "é", " to", "=self", " to=self", "=user", "<|channel>", "<channel|>", "<|channel>", "<channel|>", "thought\n", "thought\nI", "thought", "two\n", "ten bytes!", "<|channel "}[r.Intn(23)]))
 			}
 			p := parsedChat{}
 			trim := spaceTrim{}

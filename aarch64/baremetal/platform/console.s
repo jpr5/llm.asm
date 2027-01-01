@@ -41,9 +41,11 @@ con_init:
         ldrb    w9, [x19]
         cmp     w9, #'8'
         b.eq    2f
+.if BM_CLOUD == 0
         ldrb    w9, [x19, #1]
         cmp     w9, #'c'                        // pciserial
         b.eq    3f
+.endif
         mov     w13, #UART_PL011
         b       .Lset
 2:      mov     w13, #UART_8250_8
@@ -52,6 +54,7 @@ con_init:
         b.ne    .Lset
         mov     w13, #UART_8250_32
         b       .Lset
+.if BM_CLOUD == 0
 3:      // 16550 on a PCI card: I/O BAR inside the given I/O window; set 8N1
         mov     x20, x12
         mov     w0, #0x1B36
@@ -73,15 +76,20 @@ con_init:
         strb    w9, [x12, #3]                   // 8 data bits, 1 stop bit
         mov     w13, #UART_8250_8
         b       .Lset
+.endif
 .Lspcr: movz    w0, #0x5053
         movk    w0, #0x5243, lsl #16            // "SPCR"
         bl      acpi_find
         cbnz    x0, 0f
+.if WITH_AZURE == 0
+        b       9f
+.else
         bl      hv_detect                       // Hyper-V without an SPCR: its
         cbz     x0, 9f                          // first PL011 is at a fixed address
         ldr     x12, =0xEFFEC000
         mov     w13, #UART_PL011
         b       .Lhave
+.endif
 0:
         ldrb    w9, [x0, #36]                   // interface type
         ldrb    w10, [x0, #40]                  // address space: 0 = memory
@@ -131,7 +139,22 @@ con_init:
 pciserial_ids:  .short 0x0002, 0
         .text
 
-// kputc(w0 = byte), raw. Clobbers x9-x11.
+// kputc(w0 = byte), raw. Clobbers x9-x11. After one wait that was too long it looks once
+// a byte and drops what the UART does not take, until it is ready again.
+        .equ    TX_ROUNDS,      0x100000
+.macro  TX_WAIT ld, off, ready                  // x10 = registers; \ready w11, #5: the transmitter takes a byte
+        LDG     w9, g_uart_stuck, x11
+        cmp     w9, #0
+        mov     w9, #TX_ROUNDS
+        mov     w11, #1
+        csel    w9, w9, w11, eq
+91:     \ld     w11, [x10, #\off]
+        \ready  w11, #5, 92f
+        subs    w9, w9, #1
+        b.ne    91b
+        b       .Ltx_stuck
+92:     STG     wzr, g_uart_stuck, x11
+.endm
         .type kputc, %function
 kputc:
         LDG     w9, g_uart_type, x10
@@ -143,17 +166,18 @@ kputc:
         cmp     w9, #UART_8250_32
         b.eq    5f
         ret
-1:      ldr     w11, [x10, #0x18]               // FR
-        tbnz    w11, #5, 1b                     // TXFF
+1:      TX_WAIT ldr, 0x18, tbz                  // FR: TXFF
         str     w0, [x10]
         ret
-3:      ldrb    w11, [x10, #5]                  // LSR
-        tbz     w11, #5, 3b                     // THRE
+3:      TX_WAIT ldrb, 5, tbnz                   // LSR: THRE
         strb    w0, [x10]
         ret
-5:      ldr     w11, [x10, #20]
-        tbz     w11, #5, 5b
+5:      TX_WAIT ldr, 20, tbnz
         str     w0, [x10]
+        ret
+.Ltx_stuck:
+        mov     w9, #1
+        STG     w9, g_uart_stuck, x11
         ret
         .size kputc, . - kputc
 
@@ -328,3 +352,4 @@ con_readline:
         .global g_uart_base, g_uart_type
 g_uart_base:    .quad 0
 g_uart_type:    .quad 0
+g_uart_stuck:   .quad 0                         // the last wait for it was too long

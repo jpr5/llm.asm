@@ -1,5 +1,5 @@
 #!/bin/sh
-# 3-launch.sh [SIZE] -- a generation 2 managed disk (ARM64, or x64 with ARCH=x64) from the uploaded
+# 3-launch.sh [SIZE] -- a generation 2 managed disk (ARM64, or x64 with TIE_ARCH=x64) from the uploaded
 # VHD, and one VM of SIZE booting from it (default: $VM_SIZE, or the first of
 # $VM_SIZES the region offers to the subscription), with:
 #   - the HTTP port open to this machine's public address only
@@ -10,9 +10,9 @@
 # The v6 and v7 sizes are NVMe-only: the disk is marked as supporting NVMe and the
 # VM gets the NVMe disk controller. The firmware reads the disk; the image
 # has no disk driver. Does nothing if a VM is already up.
-# User data: USERDATA=file passes that file as it is; otherwise an image built
-# with TOKEN_FROM=metadata gets TIE_TOKEN=<the run's token>.
-# CVM=1: the VHD becomes an image version of a Compute Gallery definition of
+# User data: TIE_USERDATA=file passes that file as it is; otherwise an image built
+# with TIE_TOKEN_FROM=metadata gets TIE_API_KEY=<the run's token>.
+# TIE_CVM=1: the VHD becomes an image version of a Compute Gallery definition of
 # security type ConfidentialVMSupported (generation 2, specialized) in $RG,
 # and the VM boots from it as a confidential VM: VM guest state encrypted,
 # vTPM on, Secure Boot off (the image is not signed). az vm create wants an
@@ -78,7 +78,7 @@ fi
 if [ -n "${USERDATA:-}" ]; then
 	set -- "$@" --user-data "$USERDATA"
 elif [ "$(get token-from)" = metadata ]; then
-	printf 'TIE_TOKEN=%s\n' "$(get token)" > "$OUT/userdata.txt"
+	printf 'TIE_API_KEY=%s\n' "$(get token)" > "$OUT/userdata.txt"
 	set -- "$@" --user-data "$OUT/userdata.txt"
 fi
 put vm "$VM"

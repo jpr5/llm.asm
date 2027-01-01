@@ -1,6 +1,7 @@
 package verify
 
 import (
+	"cmp"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -32,28 +33,34 @@ func TestSNPFirmwareLevels(t *testing.T) {
 		status     string
 		want       []string
 		not        string
+		launch     uint64 // when the VM was started; 0: tcb
 	}{
-		{"AWS's and Google's", "Milan", 0xa00f11, 0xe11f000000000004, good, day, "ok", []string{"has the levels", "as of December 23, 2026", "Milan chip reports SNP level 0x1f and microcode 0xe1"}, "NOT judged"},
-		{"Azure's", "Genoa", 0xa10f11, 0x581c00000000000c, good, day, "warn", []string{"behind AMD's fixes: this Genoa chip", "0x1c and microcode 0x58", "need 0x1e and 0x5b", "(AMD-SB-3037, AMD-SB-3038, AMD-SB-3059, AMD-SB-3061)"}, "AMD-SB-3034"},
-		{"one level short", "Genoa", 0xa10f11, 0x5b1d00000000000c, good, day, "warn", []string{"(AMD-SB-3059)"}, ""},
-		{"microcode short", "Genoa", 0xa10f11, 0x5a1e00000000000c, good, day, "warn", []string{"(AMD-SB-3061)", "need 0x1e and 0x5b"}, ""},
-		{"the platform bit", "Genoa", 0xa10f11, 0x5b1e00000000000c, 0x7, day, "warn", []string{"(AMD-SB-3033)"}, ""},
-		{"the host's own microcode", "Genoa", 0xa10f11, 0x5b1600000000000c, good, day, "FAIL", []string{"the host can't forge the report", "AMD-SB-3019"}, ""},
-		{"the same by the microcode", "Genoa", 0xa10f11, 0x531e00000000000c, good, day, "FAIL", []string{"AMD-SB-3019"}, ""},
-		{"Milan-X has its own microcode", "Milan", 0xa00f12, 0x4e1f000000000004, good, day, "ok", []string{"Milan-X"}, ""},
-		{"Milan with Milan-X's", "Milan", 0xa00f11, 0x4e1f000000000004, good, day, "FAIL", []string{"0x4e"}, ""},
-		{"Turin's order", "Turin", 0xb00f21, 0x7600000008010101, good, day, "ok", []string{"SNP level 0x8 and microcode 0x76"}, ""},
-		{"Turin read as Genoa would pass", "Turin", 0xb00f21, 0x7608000000010101, good, day, "warn", []string{"SNP level 0x0"}, ""},
-		{"Turin Dense", "Turin", 0xb10f10, 0x6700000008010101, good, day, "ok", []string{"Turin Dense"}, ""},
-		{"a stepping nobody listed", "Genoa", 0xa10f14, 0x011e00000000000c, good, day, "warn", []string{"microcode level NOT judged"}, ""},
-		{"an old report", "Genoa", 0, 0x541600000000000a, good, day, "FAIL", []string{"AMD-SB-3019"}, ""},
-		{"a chip nobody listed", "Venice", 0, 0xffff000000000000, good, day, "warn", []string{"NOT judged"}, "has the levels"},
-		{"no line", "", 0xc00f11, 0xffff000000000000, good, day, "warn", []string{"NOT judged"}, "has the levels"},
-		{"a tie half a year old", "Milan", 0xa00f11, 0xe11f000000000004, good, amdFixesAsOf.Add(amdFixesAge + time.Hour), "warn", []string{"a newer tie knows"}, ""},
+		{"AWS's and Google's", "Milan", 0xa00f11, 0xe11f000000000004, good, day, "ok", []string{"has the levels", "as of December 30, 2026", "Milan chip reports SNP level 0x1f and microcode 0xe1"}, "NOT judged", 0},
+		{"Azure's", "Genoa", 0xa10f11, 0x581c00000000000c, good, day, "warn", []string{"behind AMD's fixes: this Genoa chip", "0x1c and microcode 0x58", "need 0x1e and 0x5b", "(AMD-SB-3037, AMD-SB-3038, AMD-SB-3059, AMD-SB-3061)"}, "AMD-SB-3034", 0},
+		{"one level short", "Genoa", 0xa10f11, 0x5b1d00000000000c, good, day, "warn", []string{"(AMD-SB-3059)"}, "", 0},
+		{"microcode short", "Genoa", 0xa10f11, 0x5a1e00000000000c, good, day, "warn", []string{"(AMD-SB-3061)", "need 0x1e and 0x5b"}, "", 0},
+		{"the platform bit", "Genoa", 0xa10f11, 0x5b1e00000000000c, 0x7, day, "warn", []string{"(AMD-SB-3033)"}, "", 0},
+		{"memory without error correction", "Genoa", 0xa10f11, 0x5b1e00000000000c, 1<<5 | 3, day, "warn", []string{"(AMD-SB-3064)"}, "", 0},
+		{"the host's own microcode", "Genoa", 0xa10f11, 0x5b1600000000000c, good, day, "FAIL", []string{"the host can't forge the report", "AMD-SB-3019"}, "", 0},
+		{"the same by the microcode", "Genoa", 0xa10f11, 0x531e00000000000c, good, day, "FAIL", []string{"AMD-SB-3019"}, "", 0},
+		{"Milan-X has its own microcode", "Milan", 0xa00f12, 0x4e1f000000000004, good, day, "ok", []string{"Milan-X"}, "", 0},
+		{"Milan with Milan-X's", "Milan", 0xa00f11, 0x4e1f000000000004, good, day, "FAIL", []string{"0x4e"}, "", 0},
+		{"Turin's order", "Turin", 0xb00f21, 0x7600000008010101, good, day, "ok", []string{"SNP level 0x8 and microcode 0x76"}, "", 0},
+		{"Turin read as Genoa would pass", "Turin", 0xb00f21, 0x7608000000010101, good, day, "warn", []string{"SNP level 0x0"}, "", 0},
+		{"Turin Dense", "Turin", 0xb10f10, 0x6700000008010101, good, day, "ok", []string{"Turin Dense"}, "", 0},
+		{"a stepping nobody listed", "Genoa", 0xa10f14, 0x011e00000000000c, good, day, "warn", []string{"microcode level NOT judged"}, "", 0},
+		{"an old report", "Genoa", 0, 0x541600000000000a, good, day, "FAIL", []string{"AMD-SB-3019"}, "", 0},
+		{"a chip nobody listed", "Venice", 0, 0xffff000000000000, good, day, "warn", []string{"NOT judged"}, "has the levels", 0},
+		{"no line", "", 0xc00f11, 0xffff000000000000, good, day, "warn", []string{"NOT judged"}, "has the levels", 0},
+		{"a tie half a year old", "Milan", 0xa00f11, 0xe11f000000000004, good, amdFixesAsOf.Add(amdFixesAge + time.Hour), "warn", []string{"a newer tie knows"}, "", 0},
+		{"firmware brought up to date under the VM", "Milan", 0xa00f11, 0xe11f000000000004, good, day, "FAIL", []string{"the host can't forge the report", "0x16 and microcode 0xd5 for the time when it started this VM"}, "", 0xd516000000000004},
+		{"the same, and nothing to forge with", "Milan", 0xa00f11, 0xe11f000000000004, good, day, "warn", []string{"0x1d and microcode 0xe1 for the time", "A new start of the VM can end that"}, "", 0xe11d000000000004},
+		{"Turin's order at the start", "Turin", 0xb00f21, 0x7600000008010101, good, day, "warn", []string{"SNP level 0x7 and microcode 0x76 for the time"}, "", 0x7600000007010101},
+		{"started with newer firmware than it reports", "Milan", 0xa00f11, 0xe11f000000000004, good, day, "ok", []string{"has the levels"}, "", 0xe220000000000004},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			r := &Result{}
-			checkSNPFirmware(r, &spb.Report{ReportedTcb: c.tcb, PlatformInfo: c.info, Cpuid1EaxFms: c.fms}, c.line, c.at)
+			checkSNPFirmware(r, &spb.Report{ReportedTcb: c.tcb, LaunchTcb: cmp.Or(c.launch, c.tcb), PlatformInfo: c.info, Cpuid1EaxFms: c.fms}, c.line, c.at)
 			var all []string
 			for _, l := range r.Checks {
 				if l.Status == c.status {

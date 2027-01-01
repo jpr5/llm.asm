@@ -300,10 +300,13 @@ cpu_init:
     pop     rbx
     ret
 
-; ipi(edi = destination id, esi = ICR low word). Clobbers rax, rcx, rdx.
+; ipi(edi = destination id, esi = ICR low word). Clobbers rax, rcx, rdx. Nothing is sent to an id
+; that this mode cannot name, or that means every core: the boot core would be among those it reaches.
 ipi:
     cmp     qword [rel g_x2apic], 0
     jne     .x2
+    cmp     edi, 0xFF
+    jae     .ok
     mov     rdx, [rel g_lapic]
     mov     dword [rdx + LAPIC_ESR], 0
     mov     eax, edi
@@ -320,6 +323,8 @@ ipi:
 .ok:
     ret
 .x2:
+    cmp     edi, -1
+    je      .ok
     mov     eax, esi
     mov     edx, edi
     mov     ecx, MSR_X2APIC_ICR
@@ -456,10 +461,15 @@ cpu_wake_all:
     pause
     jmp     .wait
 .waited:
+    mov     rax, [rel g_cpus_up]        ; a core that is missing may still come: without the page
+    add     rax, [rel g_cpus_dead]      ; it would fault with no handler, which ends the machine. With
+    cmp     rax, r13                    ; it, it finds that it was given up on, and halts
+    jb      .missing
     mov     rdi, [rel g_tramp_page]     ; the start page is done with
     lea     rsi, [rdi + 4096]
     xor     edx, edx                    ; PG_NONE
     call    pt_set
+.missing:
     mov     ebx, 1
 .dead:
     cmp     rbx, r13
@@ -654,7 +664,8 @@ plat_event_wake:
 ; the caller and 1.. for pool cores. The pool takes every core that is free
 ; at the first call. One caller at a time.
 ; Job word: generation << 32 | next index; claims are compare-and-swap on the
-; whole word, so a core late for an old job cannot claim from a new one.
+; whole word. It has no index left while the job's fields change, so a core
+; late for an old job cannot claim from it with the new job's number.
 ; ----------------------------------------------------------------------------
 %define PF_WORD         0
 %define PF_DONE         8
@@ -687,6 +698,7 @@ plat_parallel_for:
     inc     r15
     jmp     .start
 .go:
+    mov     dword [rbx + PF_WORD], -1   ; (all of the old job's are done: nobody changes it)
     mov     [rbx + PF_FN], r12
     mov     [rbx + PF_ARG], r13
     mov     [rbx + PF_N], r14
@@ -848,7 +860,6 @@ default rel
 
 section .bss
 alignb 64
-g_pf:           resb 64
 g_event_seq:    resq 1
 g_cpu_lock:     resq 1
 g_ncpus:        resq 1
@@ -860,5 +871,11 @@ g_lapic:        resq 1
 g_x2apic:       resq 1
 g_sipi:         resq 1
 g_gs_ok:        resq 1
+alignb 64
+
+; what says which function runs next: in front of every buffer (link.ld)
+section .bss.front nobits alloc noexec write align=64
+alignb 64
+g_pf:           resb 64
 alignb 64
 g_cpus:         resb MAX_CPUS * CPU_SIZE

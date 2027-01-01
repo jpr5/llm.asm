@@ -24,7 +24,7 @@
         .text
         .global kernel_main, plat_alloc, plat_alloc_raw, plat_mem_piece, plat_free, plat_clock_ns, plat_unix_time
         .global plat_exit, plat_set_trap_hook, plat_frame_resume, plat_mem_total
-        .global psci_call, plat_fatal
+        .global psci_call, plat_fatal, mem_init, g_addr_end, pa_bits
 
 // ----------------------------------------------------------------------------
 // Exception vectors. Only "synchronous, current EL, SP0" can be legitimate
@@ -243,6 +243,12 @@ plat_fatal:
         mov     x0, #71
         b       plat_exit
 
+// where a call ends to a part that this image was built without (scripts/asm_split.py --cut)
+        .global tie_absent
+tie_absent:
+        ADRL    x0, s_absent
+        b       plat_fatal
+
 // plat_set_trap_hook(x0 = fn(frame))
 plat_set_trap_hook:
         STG     x0, g_trap_hook
@@ -333,10 +339,20 @@ kernel_main:
         .size kernel_main, . - kernel_main
 
 // ----------------------------------------------------------------------------
-// mem_init: free regions = EfiConventionalMemory (type 7) of at least 1 MiB.
+// mem_init: g_addr_end; free regions = EfiConventionalMemory (type 7) of at least 1 MiB.
 // ----------------------------------------------------------------------------
         .type mem_init, %function
 mem_init:
+        mrs     x9, id_aa64mmfr0_el1            // PARange: the CPU's address bits, at most 48
+        and     x9, x9, #15
+        mov     x10, #5
+        cmp     x9, #5
+        csel    x9, x9, x10, lo
+        ADRL    x10, pa_bits
+        ldrb    w10, [x10, x9]
+        mov     x9, #1
+        lsl     x9, x9, x10
+        STG     x9, g_addr_end
         ADRL    x9, g_mmap_buf
         LDG     x10, g_mmap_size
         add     x10, x9, x10
@@ -351,9 +367,9 @@ mem_init:
         ldr     w16, [x9]
         cmp     w16, #7
         b.ne    2f
-        ldr     x16, [x9, #8]                   // PhysicalStart
-        ldr     x17, [x9, #24]                  // NumberOfPages
-        lsl     x17, x17, #12
+        MEM_RANGE x9, x16, x17, x8
+        subs    x17, x17, x16                   // bytes
+        b.ls    2f
         cmp     x17, #0x100000
         b.lo    2f
         cmp     x13, #MAX_REGIONS
@@ -379,9 +395,9 @@ plat_mem_total:
         LDG     x0, g_mem_total
         ret
 
-// plat_mem_piece() -> x0 = the free bytes of the region that has the most, less
-// what the engine has to leave (g_mem_cap): blocks of 2 MiB and more that come
-// to less than that together all fit in it. Leaf; clobbers x9-x14.
+// plat_mem_piece() -> x0 = the free bytes of the region that has the most:
+// blocks of 2 MiB and more that come to less than that together all fit in it.
+// Leaf; clobbers x9-x14.
         .type plat_mem_piece, %function
 plat_mem_piece:
         mov     x0, #0
@@ -400,15 +416,69 @@ plat_mem_piece:
         add     x12, x12, #REG_SIZE
         sub     x13, x13, #1
         b       1b
-2:      LDG     x13, g_mem_cap
-        cbz     x13, 3f
-        LDG     x14, g_mem_used
-        subs    x13, x13, x14
-        csel    x13, xzr, x13, lo
-        cmp     x0, x13
-        csel    x0, x13, x0, hi
-3:      ret
+2:      ret
         .size plat_mem_piece, . - plat_mem_piece
+
+// plat_keep(x0 = bytes): so many, in one piece, are out of reach of plat_alloc and
+// plat_mem_piece until plat_keep_back(): the end of a region, of the one that has
+// the least of those with room for them and 64 MiB more, else for them alone.
+// None: all of the largest one. Leaves; clobber x0, x1, x2, x9-x16.
+        .type plat_keep, %function
+plat_keep:
+        mov     x11, #0x1FFFFF
+        add     x0, x0, x11
+        bic     x0, x0, x11
+        mov     x1, #(64 << 20)
+        add     x1, x1, x0
+        mov     x15, #0
+        mov     x2, #0                          // the largest
+        mov     x9, #-1
+1:      ADRL    x12, g_regions
+        LDG     x13, g_nregions
+2:      cbz     x13, 4f
+        ldr     x14, [x12, #REG_CUR]
+        add     x14, x14, x11
+        bic     x14, x14, x11
+        ldr     x10, [x12, #REG_END]
+        bic     x10, x10, x11
+        subs    x10, x10, x14
+        b.ls    3f
+        cmp     x10, x2
+        csel    x2, x10, x2, hi
+        cmp     x10, x1
+        b.lo    3f
+        cmp     x10, x9
+        b.hs    3f
+        mov     x9, x10
+        mov     x15, x12
+3:      add     x12, x12, #REG_SIZE
+        sub     x13, x13, #1
+        b       2b
+4:      cbnz    x15, 5f
+        cmp     x1, x0
+        mov     x1, x0
+        b.ne    1b
+        mov     x1, x2
+        mov     x0, x2
+        cbnz    x2, 1b
+        ret
+5:      ldr     x10, [x15, #REG_END]
+        ADRL    x12, g_keep
+        stp     x15, x10, [x12]
+        bic     x10, x10, x11
+        sub     x10, x10, x0
+        str     x10, [x15, #REG_END]
+        ret
+        .size plat_keep, . - plat_keep
+        .type plat_keep_back, %function
+plat_keep_back:
+        ADRL    x12, g_keep
+        ldp     x9, x10, [x12]
+        cbz     x9, 1f
+        str     x10, [x9, #REG_END]
+        str     xzr, [x12]
+1:      ret
+        .size plat_keep_back, . - plat_keep_back
 
 // ----------------------------------------------------------------------------
 // plat_alloc(x0 = bytes) -> x0 = zeroed block (4 KiB aligned; 2 MiB aligned
@@ -416,6 +486,10 @@ plat_mem_piece:
 // plat_alloc_raw(x0 = bytes): the same, but not zeroed: whatever was in memory
 // at boot is still there.
 // ----------------------------------------------------------------------------
+alloc_none:
+        STG     x0, g_mem_want
+        mov     x0, #0
+        ret
         .type plat_alloc_raw, %function
 plat_alloc_raw:
         mov     w3, #1
@@ -424,6 +498,8 @@ plat_alloc_raw:
 plat_alloc:
         mov     w3, #0
 alloc_any:
+        lsr     x9, x0, #47                     // more than there can be: a product of somebody's numbers
+        cbnz    x9, alloc_none                  // (rounded up it would wrap, and memory would be given out twice)
         stp     x29, x30, [sp, #-32]!
         mov     x29, sp
         stp     x19, x20, [sp, #16]
@@ -440,13 +516,7 @@ alloc_any:
 1:      swpal   w10, w11, [x9]
         cbnz    w11, 1b
         mov     x20, #0
-        LDG     x13, g_mem_cap                  // while the engine starts: no further
-        cbz     x13, 20f
-        LDG     x14, g_mem_used
-        add     x14, x14, x19
-        cmp     x14, x13
-        b.hi    41f
-20:     ADRL    x12, g_regions
+        ADRL    x12, g_regions
         LDG     x13, g_nregions
 2:      cbz     x13, 4f
         ldr     x14, [x12, #REG_CUR]
@@ -467,7 +537,9 @@ alloc_any:
         ldr     x13, [x12]
         add     x13, x13, x19
         str     x13, [x12]
-41:     stlr    wzr, [x9]
+        b       42f
+41:     STG     x19, g_mem_want                 // no room
+42:     stlr    wzr, [x9]
         cbz     x20, 5f
         cbnz    w3, 5f
         mov     x0, x20
@@ -612,6 +684,7 @@ plat_exit:
         .global plat_reset
         .type plat_reset, %function
 plat_reset:
+        bl      pci_quiet
         ldr     x0, =0x84000009                 // SYSTEM_RESET
         bl      psci_call
 1:      wfi
@@ -620,6 +693,7 @@ plat_reset:
         .ltorg
 
         .section .rodata
+s_absent:       .asciz "a part that this image was built without was called"
 s_no_mem:       .asciz "no memory for the platform stack"
 
         .bss
@@ -627,15 +701,24 @@ s_no_mem:       .asciz "no memory for the platform stack"
         .global g_el2, g_sysregs, g_psci_hvc
 g_el2:          .quad 0
 g_sysregs:      .skip 48
-g_trap_hook:    .quad 0
 g_probe_fix:    .quad 0                         // plat_probe32: where a fault resumes
         .global g_mmu_fw
 g_mmu_fw:       .quad 0                         // 1: still on the firmware's page tables
 g_psci_hvc:     .quad 0
 g_mem_lock:     .quad 0
 g_nregions:     .quad 0
+g_addr_end:     .quad 0                         // no address from here on (mem_init)
 g_mem_total:    .quad 0
-        .global g_mem_used, g_mem_cap
+        .global g_mem_used, g_mem_want, plat_keep, plat_keep_back
 g_mem_used:     .quad 0                         // bytes handed out and not given back
-g_mem_cap:      .quad 0                         // g_mem_used may not pass this (0: no limit)
+g_keep:         .quad 0, 0                      // plat_keep: the region, or 0, and its own end
+g_mem_want:     .quad 0                         // the last allocation there was no room for, or 0
 g_regions:      .skip MAX_REGIONS * REG_SIZE
+
+        .section .rodata
+pa_bits:        .byte 32, 36, 40, 42, 44, 48
+
+// what says which function runs next: in front of every buffer (link.ld)
+        .section .bss.front, "aw", %nobits
+        .balign 64
+g_trap_hook:    .quad 0

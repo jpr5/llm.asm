@@ -361,7 +361,7 @@ func TestScoreProtocol(t *testing.T) {
 	req := &ScoreRequest{Prefix: []Segment{{Kind: segTokens, Tokens: []uint32{1, 2}}}, Think: true,
 		Groups: []ScoreGroup{{Cands: [][]Segment{{{Kind: segText, Text: []byte("yes")}}, {{Kind: segTokens, Tokens: []uint32{9}}}}},
 			{Own: []Segment{{Kind: segText, Text: []byte("q")}}, Cands: [][]Segment{{{Kind: segText, Text: []byte("a")}}}}}}
-	b, err := req.Encode()
+	b, err := req.Encode(leastRequest)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -386,18 +386,18 @@ func TestScoreProtocol(t *testing.T) {
 	if !bytes.Equal(b, want) {
 		t.Fatalf("SCORE frame\n% x\nwant\n% x", b, want)
 	}
-	if _, err := (&ScoreRequest{}).Encode(); err == nil {
+	if _, err := (&ScoreRequest{}).Encode(leastRequest); err == nil {
 		t.Fatal("a SCORE without groups encoded")
 	}
 	big := &ScoreRequest{Groups: []ScoreGroup{{Cands: make([][]Segment, maxMarks)}}}
-	if _, err := big.Encode(); err == nil {
+	if _, err := big.Encode(leastRequest); err == nil {
 		t.Fatal("1025 markers encoded")
 	}
 
 	// GENERATE with logprobs and a bias: flags, top_n in the last fixed field, the block after the segments
 	g := &GenRequest{Segments: []Segment{{Kind: segTokens, Tokens: []uint32{5}}}, MaxTokens: 1, TopP: 1, Logprobs: true, TopN: 4,
 		Bias: []TokenBias{{ID: 3, Bias: -1.5}}}
-	gb, err := g.Encode()
+	gb, err := g.Encode(leastRequest)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -406,7 +406,7 @@ func TestScoreProtocol(t *testing.T) {
 		le.Uint32(p[44:]) != 1 || le.Uint32(p[48:]) != 3 || math.Float32frombits(le.Uint32(p[52:])) != -1.5 {
 		t.Fatalf("GENERATE frame % x", gb)
 	}
-	if _, err := (&GenRequest{Segments: g.Segments, TopN: 21, Logprobs: true}).Encode(); err == nil {
+	if _, err := (&GenRequest{Segments: g.Segments, TopN: 21, Logprobs: true}).Encode(leastRequest); err == nil {
 		t.Fatal("top_n 21 encoded")
 	}
 

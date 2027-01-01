@@ -46,10 +46,10 @@ about the model's size plus a few MiB.
 Settings: `--cmdline "ctx=2048 threads=8"` for `os` (the kernel options of
 [02-baremetal-os](../02-baremetal-os/README.md#multiboot-kernel-cmdline-options));
 `--cfg FILE` for the others (`LLM.CFG`: [BAREMETAL.md](BAREMETAL.md#llmcfg)).
-Without `--cfg` the stick gets `mode=server`, `model=MODEL.BIN`, `port=8080`,
-`name=` (the file's name, or `--name`) and `engine=--exact` (x86) /
+Without `--cfg` the stick gets `mode=server`, `model_path=MODEL.BIN`, `port=8080`,
+`model_name=` (the file's name, or `--name`) and `engine_args=--exact` (x86) /
 `--fast` (arm64), and no token: anyone on its network can use the API. Put
-`token=` in your `--cfg` to set one (the script says the stick is then
+`api_key=` in your `--cfg` to set one (the script says the stick is then
 private).
 
 ## Building

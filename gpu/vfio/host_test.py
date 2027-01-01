@@ -39,7 +39,7 @@ import bm_test  # noqa: E402
 
 PAGE = 4096
 EDGE = 64                                   # pages: the firmware reads more than it's asked for, so what's beside another file too
-CFG = "mode=server\nmodel=model.bin\nport=8080\nmetadata=off\n"
+CFG = "mode=server\nmodel_path=model.bin\nport=8080\nmetadata=off\n"
 MARK = b"the host's own bytes, in no hash" * 2
 LISTENS, CHANGED = b"http: listening", b"the model on the disk is not the one that was read at the start"
 DAMAGED, UNREAD = b"model check failed", b"cannot be read from the disk"

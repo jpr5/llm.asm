@@ -10,15 +10,14 @@ need vm 3-launch.sh
 VM=$(get vm)
 MIN=${1:-5}
 F="$OUT/console-$VM.txt"
-i=0
-while [ "$i" -lt $((MIN * 4)) ]; do
+within $((MIN * 60))
+while :; do
 	az vm boot-diagnostics get-boot-log -g "$RG" -n "$VM" > "$F.new" 2>/dev/null || true
 	[ -s "$F.new" ] && mv "$F.new" "$F"
 	if [ -f "$F" ] && grep -aqE 'http: listening|serial console|\[exit [0-9]+\]|\*\*\* ' "$F"; then
 		break
 	fi
-	i=$((i + 1))
-	sleep 15
+	again 15 || break
 done
 rm -f "$F.new"
 URI=$(az vm get-instance-view -g "$RG" -n "$VM" --query instanceView.bootDiagnostics.consoleScreenshotBlobUri -o tsv 2>/dev/null || true)

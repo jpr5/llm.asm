@@ -15,7 +15,6 @@ import (
 	"encoding/asn1"
 	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -32,6 +31,7 @@ import (
 	"github.com/google/go-sev-guest/verify/trust"
 	"github.com/google/go-tpm/tpm2"
 	"llm-asm/server/internal/attest"
+	"llm-asm/server/internal/once"
 )
 
 // Expect is what the verifier holds the evidence to.
@@ -66,6 +66,12 @@ type Expect struct {
 	// their event (ple, draft, kev). A PLE table changes the answers, so one that
 	// neither this nor the manifest names fails, as the model does.
 	FileSHA256 map[string]string
+	// Steer: the steering files that you expect. A model that is steered fails without its file here, and one that isn't
+	// fails with one. On a server whose requests choose, every file that they can choose has to be here; for an answer
+	// of such a server the one that it used.
+	Steer      []SteerFile
+	steerAlpha bool // a strength was asked for by itself, not taken from the file (ExpectAlpha)
+	answer     bool // what is checked is one answer (VerifyReceipt)
 	// SNPMeasurements: accepted SEV-SNP launch measurements (hex, 48
 	// bytes). Empty: not pinned; on Azure it must then be one of SeenOnAzure,
 	// elsewhere it is reported with a warning.
@@ -79,6 +85,8 @@ type Expect struct {
 	// PCRBases: accepted values (hex) of the measurement PCR before the server's first
 	// measurement. Empty: zero, or what the server has measured itself (attest.StartEvent).
 	PCRBases []string
+	// NeedGPU: the evidence has to have the report of an NVIDIA GPU, beside what the platform signs.
+	NeedGPU bool
 	// AllowNoPlatform: accept evidence without a platform report (a TPM
 	// simulator); such evidence proves nothing about the hardware.
 	AllowNoPlatform bool
@@ -144,6 +152,7 @@ type Result struct {
 	ModelSHA256 string
 	machine     string // as the signed part of the evidence names it: checkMachine
 	named       bool   // the names of the measurements are measured too: checkStart
+	gpuJudged   bool   // whether the GPU's report is this machine's has been checked: checkSigned, checkGPUSession
 }
 
 // OK: no check failed.
@@ -243,8 +252,14 @@ func Verify(ev *attest.Evidence, exp Expect) *Result {
 	r := verifyMachine(ev, exp)
 	if ev.GPU == nil && ev.Platform != nil && ev.Platform.Type == attest.PlatformGoogleVTPM {
 		r.add(false, "GPU report present (google-vtpm claims a genuine GPU)")
+	} else if ev.GPU == nil && exp.NeedGPU {
+		r.add(false, "GPU report present (--need-gpu): the evidence has none")
 	}
 	verifyGPU(r, ev, exp)
+	if ev.GPU != nil && !r.gpuJudged { // on whatever platform, also one that comes later
+		r.add(false, "the GPU's report is this machine's: nothing that the machine had signed names it.  A server up to v0.9.3 made this evidence, "+
+			"or somebody added the report, which the owner of any such GPU can get.  So this proves nothing about the machine's GPU")
+	}
 	checkMachine(r, ev, exp)
 	return r
 }
@@ -308,12 +323,13 @@ func verifyMachine(ev *attest.Evidence, exp Expect) *Result {
 
 	// 1. The quote: signed by the AK over our nonce, covering the PCRs given.
 	qa, err := tpm2.Unmarshal[tpm2.TPMSAttest](ev.Quote.Attest)
-	if !r.add(err == nil && qa.Type == tpm2.TPMSTAttestQuote, "TPM quote parses (TPM_GENERATED, type quote)") {
+	if !r.add(err == nil && qa.Type == tpm2.TPMSTAttestQuote, "TPM quote parses (type quote)") {
 		return r
 	}
+	// go-tpm reads this word and doesn't compare it.  A TPM signs with the same key what a program gave it, but never with this in front
+	r.add(qa.Magic.Check() == nil, "the quote is one that the TPM made itself (TPM_GENERATED), not a text that it was given to sign")
 	r.add(VerifySignature(akPub, ev.Quote.Attest, ev.Quote.Signature) == nil, "quote is signed by the attestation key")
-	qd, what := exp.signed()
-	r.add(bytes.Equal(qa.ExtraData.Buffer, qd), "quote covers %s", what)
+	checkSigned(r, qa.ExtraData.Buffer, ev, exp, "quote covers %s")
 	qi, err := qa.Attested.Quote()
 	var sel []int
 	if err == nil {
@@ -379,8 +395,16 @@ func verifyMachine(ev *attest.Evidence, exp Expect) *Result {
 	}
 	if bare {
 		verifyBareMetal(r, ev, sel, exp)
-	} else if len(exp.ImageDigests) > 0 || exp.ConfigSHA256 != "" {
-		r.add(false, "boot image or LLM.CFG pinned, but the evidence is not from the bare-metal image")
+	} else {
+		if len(exp.ImageDigests) > 0 || exp.ConfigSHA256 != "" {
+			r.add(false, "boot image or LLM.CFG pinned, but the evidence is not from the bare-metal image")
+		}
+		checkSystem(r, ev, exp, func(p int) string {
+			if !slices.Contains(sel, p) {
+				return ""
+			}
+			return ev.PCRs[strconv.Itoa(p)]
+		})
 	}
 
 	// 4. What was measured against what the client expects.
@@ -406,7 +430,7 @@ func forReceipt(r *Result, ev *attest.Evidence, bare bool, exp Expect) bool {
 }
 
 // signed is what the hardware has signed for the nonce, and for the receipt when there is one.
-func (e *Expect) signed() ([]byte, string) {
+func (e *Expect) signed() ([]byte, string) { // (but for a GPU's report: checkSigned)
 	if len(e.Receipt) == sha256.Size {
 		return attest.ReceiptBinding(e.Nonce, [sha256.Size]byte(e.Receipt)), "the hash of the nonce and the receipt"
 	}
@@ -512,7 +536,7 @@ func verifyAzureSNP(r *Result, ev *attest.Evidence, hcl *attest.HCLReport, exp E
 // the hardware's report covers: the vTPM's attestation key and the nonce.
 func verifyRuntimeData(r *Result, ev *attest.Evidence, runtimeData []byte, akPub *tpm2.TPMTPublic, exp Expect) {
 	var rt attest.RuntimeData
-	if !r.add(json.Unmarshal(runtimeData, &rt) == nil, "runtime data parses") {
+	if !r.add(once.Unmarshal(runtimeData, &rt) == nil, "runtime data parses") {
 		return
 	}
 	akKey, _ := tpm2.Pub(*akPub)
@@ -583,8 +607,12 @@ type measuredManifest struct {
 		PLE    struct {
 			SHA256 string `json:"sha256"`
 		} `json:"ple"`
+		MTP struct {
+			SHA256 string `json:"sha256"`
+		} `json:"mtp"`
 	} `json:"model"`
 	GPU struct {
+		Family   string `json:"family"`
 		Program  string `json:"program_sha256"` // a GPU container's engine
 		Firmware struct {
 			SHA256 string `json:"sha256"`
@@ -595,6 +623,9 @@ type measuredManifest struct {
 		EngineSHA256 string `json:"engine_sha256"`
 	} `json:"reference"`
 }
+
+// onlyConfidential begins the family of an engine that takes no GPU but one in confidential mode (scripts/gpu/cc.sh).
+const onlyConfidential = "nvidia-cc"
 
 func verifyExpectations(r *Result, ev *attest.Evidence, exp Expect) {
 	events := map[string]attest.Event{}
@@ -624,7 +655,7 @@ func verifyExpectations(r *Result, ev *attest.Evidence, exp Expect) {
 		ms := sha256.Sum256(man)
 		r.add(!events["manifest"].Absent && events["manifest"].SHA256 == hex.EncodeToString(ms[:]),
 			"measured build manifest is %s", src)
-		if r.add(json.Unmarshal(man, &m) == nil, "build manifest parses") {
+		if r.add(once.Unmarshal(man, &m) == nil, "build manifest parses") {
 			for _, own := range OwnPrograms(m.Engine.Version, m.Engine.Own) {
 				r.note("warn", "%s", own)
 			}
@@ -637,6 +668,11 @@ func verifyExpectations(r *Result, ev *attest.Evidence, exp Expect) {
 			if ple := events["ple"]; m.Model.PLE.SHA256 != "" {
 				r.add(ple.SHA256 == m.Model.PLE.SHA256, "measured PLE table %s is the manifest's %s", orNone(ple.SHA256), short(m.Model.PLE.SHA256))
 			}
+			if mtp, has := events["mtp"]; !has && m.Model.MTP.SHA256 != "" { // (an image that downloads it starts without where it can't be had)
+				r.note("info", "the manifest's guessing layer %s isn't measured: the server started without it, which changes no answer", short(m.Model.MTP.SHA256))
+			} else if has && m.Model.MTP.SHA256 != "" {
+				r.add(mtp.SHA256 == m.Model.MTP.SHA256, "measured guessing layer %s is the manifest's %s", orNone(mtp.SHA256), short(m.Model.MTP.SHA256))
+			}
 			if fw, has := events["firmware"]; has && m.GPU.Firmware.SHA256 != "" {
 				r.add(fw.SHA256 == m.GPU.Firmware.SHA256, "measured GPU firmware %s is the manifest's %s", short(fw.SHA256), short(m.GPU.Firmware.SHA256))
 			} else if has && !fw.Absent {
@@ -644,12 +680,14 @@ func verifyExpectations(r *Result, ev *attest.Evidence, exp Expect) {
 			} else if !has && m.GPU.Firmware.SHA256 != "" && ev.Kind == attest.KindBareMetal {
 				r.add(false, "the build manifest is a GPU image's: it names GPU firmware, and this image measured none")
 			}
+			if ev.Kind != attest.KindBareMetal && m.GPU.Program != "" && ev.GPU == nil && strings.HasPrefix(m.GPU.Family, onlyConfidential) {
+				r.add(false, "GPU report present: the engine is one for a GPU in confidential mode alone, and the evidence has none")
+			} else if ev.Kind != attest.KindBareMetal && m.GPU.Program != "" && ev.GPU == nil { // whatever is pinned, on whatever platform
+				r.note("warn", "the model runs on a GPU, and nothing here says that it is a genuine one, in confidential mode, or what else is on it")
+			}
 			if ev.Kind != attest.KindBareMetal && exp.EngineSHA256 == "" {
 				if arch, sure := r.arch(ev); m.GPU.Program != "" {
 					r.add(events["engine"].SHA256 == m.GPU.Program, "measured engine is the manifest's program for the GPU")
-					if ev.GPU == nil {
-						r.note("warn", "the model runs on a GPU, and nothing here says that it is a genuine one or what else is on it")
-					}
 				} else if m.Reference.EngineSHA256 == "" {
 					r.note("warn", "measured engine NOT compared: the manifest has no digest of one (--engine-sha256)")
 				} else if m.Reference.Platform == "linux/"+arch {
@@ -671,14 +709,15 @@ func verifyExpectations(r *Result, ev *attest.Evidence, exp Expect) {
 	if exp.ModelSHA256 != "" {
 		r.add(strings.EqualFold(events["model"].SHA256, exp.ModelSHA256), "measured model is the expected one")
 	}
-	for _, f := range []struct{ name, what string }{{"ple", "PLE table"}, {"draft", "draft model"}, {"kev", "Kev head"}} {
+	for _, f := range []struct{ name, what string }{{"ple", "PLE table"}, {"mtp", "guessing layer"}, {"draft", "draft model"}, {"kev", "Kev head"}} {
 		e, has := events[f.name]
 		if want := exp.FileSHA256[f.name]; want != "" {
 			r.add(has && strings.EqualFold(e.SHA256, want), "measured %s %s is the expected one", f.what, orNone(e.SHA256))
-		} else if has && f.name != "ple" {
+		} else if has && f.name != "ple" && (f.name != "mtp" || m.Model.MTP.SHA256 == "") {
 			r.note("warn", "measured %s %s NOT compared with anything (--%s-sha256)", f.what, short(e.SHA256), f.name)
 		}
 	}
+	checkSteering(r, ev, exp)
 	if fw, has := events["firmware"]; has && !fw.Absent && man == nil {
 		r.add(false, "measured GPU firmware %s is compared with nothing (--manifest)", short(fw.SHA256))
 	}

@@ -36,7 +36,7 @@ else
 				--labels "$LABELS" $(limit_flags)
 		fi
 		echo "helper $HELPER is building; waiting for $GS/status"
-		i=0
+		within 2400
 		while :; do
 			ST=$(status)
 			case "$ST" in
@@ -44,12 +44,10 @@ else
 			failed) gcloud storage cp "$GS/helper.log" "$OUT/helper.log" || true
 			        echo "helper failed: see $OUT/helper.log (the helper is kept; 6-cleanup.sh deletes it)" >&2; exit 1 ;;
 			esac
-			i=$((i + 1))
-			if [ "$i" -gt 160 ]; then
+			if ! again 15; then
 				gcloud compute instances get-serial-port-output "$HELPER" --zone "$ZONE" > "$OUT/helper-console.txt" 2>/dev/null || true
 				echo "helper did not finish in 40 minutes: see $OUT/helper-console.txt" >&2; exit 1
 			fi
-			sleep 15
 		done
 	fi
 	gcloud storage cp "$GS/helper.log" "$OUT/helper.log" || true

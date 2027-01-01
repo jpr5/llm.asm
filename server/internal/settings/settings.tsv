@@ -1,0 +1,201 @@
+# Every setting that somebody can give TIE in the environment, or in a cloud's user data: its name, who reads it, what it says.
+# A name begins with TIE_.  Go reads them with settings.Get and settings.Lookup, which know no others; tests/security/rules/settings_table.py
+# holds the engines, the scripts and the documents to this list.  What the server's do in full is in server/README.md, Configuration.
+#   server   the server, in containers too        engine, gpu, amd, spark, metal   the engines
+#   image    an image without an operating system, from the user data             tie, build   tie, and tie build
+#   scripts  the checkout's scripts too: tie build and scripts/dist/tie.sh hand them over without TIE_ in front
+#   import   docker/import                        ec2, azure, gcp   scripts/baremetal
+#   cfg      LLM.CFG, the file that an image without an operating system reads: there TIE_CTX_LEN is ctx_len, all of them so (docs/BAREMETAL.md)
+TIE_LISTEN	server	the address that the server listens on
+TIE_ENGINE_PATH	server,tie	the engine's program
+TIE_ENGINE_RUN	server	a program that starts the engine, an emulator for example
+TIE_ENGINE_ARGS	server,cfg	more options for the engine
+TIE_ENGINE_DEFAULT_MODE	server	the engine's mode when nothing else says one; an image sets it
+TIE_CHAT_FORM	server	the form of the prompt, by its name
+TIE_MODEL_PATH	server,cfg	the model file
+TIE_MODEL_NAME	server,ec2,azure,gcp,cfg	the model's id in the API
+TIE_MODEL_URL	server,image	where the model file is fetched from
+TIE_MODEL_SHA256	server,image,cfg	the sha256 that it has to have
+TIE_MODEL_SIZE	server,image	its size in bytes
+TIE_PLE_PATH	server,gpu,metal,build,cfg	a Qwen4 or DeepSeek V4.1 model's second file, its PLE table
+TIE_PLE_URL	server	where the PLE table is fetched from
+TIE_PLE_SHA256	server,cfg	the sha256 that it has to have
+TIE_PLE_SIZE	server	its size in bytes
+TIE_MTP_PATH	server	the file with the model's own guessing layer
+TIE_MTP_URL	server	where that file is fetched from
+TIE_MTP_SHA256	server	the sha256 that it has to have
+TIE_MTP_SIZE	server	its size in bytes
+TIE_KEV_HEAD	server	a Kev model's head file
+TIE_BUILD_MANIFEST	server	the build manifest that the server shows
+TIE_API_KEY	server,image,tie,azure,gcp,cfg	the bearer token
+TIE_API_KEY_FILE	server	a file with the bearer token
+TIE_NO_API_KEY	server	1: no bearer token, on purpose
+TIE_TLS_CERT	server	the certificate for HTTPS
+TIE_TLS_KEY	server	its private key
+TIE_TLS_CLIENT_CA	server	clients need a certificate that this CA has signed
+TIE_TLS_RELOAD	server	how often the certificate's files are looked at again
+TIE_TRUSTED_PROXIES	server	load balancers whose X-Forwarded-For counts
+TIE_THREADS	server,cfg	the engine's threads
+TIE_WORKERS	server	how many engines run side by side
+TIE_SLOTS	server,cfg	requests that one engine runs side by side
+TIE_CTX_LEN	server,image,tie,cfg	the context in tokens
+TIE_QUEUE_SIZE	server,cfg	requests that may wait
+TIE_MAX_PENDING	server	requests that are read at the same time
+TIE_MAX_CONNECTIONS	server	open connections
+TIE_MAX_BODY_BYTES	server	the largest request
+TIE_MAX_MESSAGES	server	messages in a request
+TIE_ANSWER_MEMORY	server	memory for all answers together
+TIE_RETRY_AFTER	server	the least Retry-After
+TIE_PROMPT_CACHE	server,image,cfg	for whom the start of a prompt is kept
+TIE_PROMPT_CACHE_SHARES	server	how many clients share the kept prompts
+TIE_PROMPT_CACHE_MEMORY	server	memory for the kept prompts
+TIE_DRAFT_MODEL_PATH	server	a small model that guesses ahead
+TIE_DRAFT_K	server	how many tokens it guesses
+TIE_DRAFT_P_MIN	server	how sure it has to be
+TIE_DRAFT_ADAPT	server	1: as many as pay off
+TIE_SPLITTING	server	0: this server runs no part of a model that is split
+TIE_SPLIT	server	this machine's place among those that run one model
+TIE_SPLIT_AT	server	the first machine's address
+TIE_SPLIT_LISTEN	server	where this machine waits for the others
+TIE_SPLIT_SECRET_FILE	server	the file with the secret that they share
+TIE_STEERING	server,cfg	1: steering is on, 0: it is off
+TIE_STEER	server,cfg	the steering file
+TIE_STEER_ALPHA	server	its strength
+TIE_STEER_DIR	server	a folder of steering files to choose from
+TIE_STEER_DEFAULT	server	the one that a request gets that names none
+TIE_STEER_MAX	server	the largest strength that a request may ask for
+TIE_DEFAULT_MAX_TOKENS	server,cfg	max_tokens when a request has none
+TIE_DEFAULT_TEMPERATURE	server	temperature when a request has none
+TIE_DEFAULT_TOP_P	server	top_p when a request has none
+TIE_REQUEST_TIMEOUT	server	how long a request may work
+TIE_QUEUE_TIMEOUT	server	how long it may wait
+TIE_SHUTDOWN_TIMEOUT	server	time to finish at the end
+TIE_ENGINE_STARTUP_TIMEOUT	server	time for the engine to load the model
+TIE_ENGINE_CANCEL_TIMEOUT	server	time for the engine to stop a request
+TIE_WRITE_TIMEOUT	server	time for a client to take a piece of an answer
+TIE_LOG_FORMAT	server	text or json
+TIE_VERIFY	server,cfg	0: the model file isn't held against its check file
+TIE_ATTEST	server	1: prove what runs here or don't start, 0: don't
+TIE_ATTEST_PLATFORM	server	what the proof comes from
+TIE_ATTEST_TPM	server	the TPM's device
+TIE_ATTEST_TSM	server	a report entry of configfs-tsm
+TIE_ATTEST_PCR	server	the PCR that is extended
+TIE_ATTEST_EVENT_LOG	server	the firmware's boot log
+TIE_ATTEST_OPEN	server,image,cfg	1: the proof needs no token
+TIE_ATTEST_MACHINE_SECRET_FILE	server	the secret that the machine was started with
+TIE_RECEIPTS	server	no longer a setting: the server says so and doesn't start
+TIE_EXACT	server,engine,gpu,spark,image	1: exact mode
+TIE_FAST	gpu	fast mode for a model that no card has run in it
+TIE_DATE	server,engine	the day that gpt-oss's prompt has
+TIE_DRAFT	server,gpu	1, 0: a model's own guessing layer on NVIDIA, on or off
+TIE_KEEP_MB	server,gpu	the GPU's memory for kept prompts, in MiB
+TIE_MODE_REFUSED	server	the server sets it for itself: why the engine didn't start in the image's default mode
+TIE_PROVE	server,engine,gpu,metal	1: the engine computes its known answers first; the server sets it after a doubt
+TIE_GPU	gpu,amd	which GPU
+TIE_FIRMWARE	gpu,amd	the folder with the GPU's firmware
+TIE_GPU_FULL_HOST_ACCESS	gpu	1: run without an IOMMU
+TIE_HOPPER	gpu	a Hopper card's way in
+TIE_CC_FD	gpu	the engine's end of its helper's socket
+TIE_PROF	gpu,metal	where the GPU's times are written
+TIE_AMDVF_BAR0	amd	for tests of AMD's driver
+TIE_AMDVF_GROUP	amd	for tests of AMD's driver
+TIE_AMDVF_HOLD	amd	for tests of AMD's driver
+TIE_AMDVF_MTYPE	amd	for tests of AMD's driver
+TIE_AMDVF_QUEUE	amd	for tests of AMD's driver
+TIE_AMDVF_SYNC	amd	for tests of AMD's driver
+TIE_AMDVF_VRAM	amd	for tests of AMD's driver
+TIE_AMDVF_WC	amd	for tests of AMD's driver
+TIE_ALLOW_UNPROTECTED_MEMORY	image,cfg	1: start without the memory's protection
+TIE_ALLOW_UNPROTECTED_TCP	image,cfg	1: take TCP connections without their protection
+TIE_TCP_PEER_CONNS	image,cfg	connections from one address
+TIE_WATCHDOG	image,cfg	seconds until the watchdog starts the machine again
+TIE_OFF_AFTER	image	minutes until the machine stops
+TIE_HOME	tie	where tie start keeps its servers
+TIE_SERVER	tie	the server's program for tie serve
+TIE_CACHE	tie,build	where downloads are kept
+TIE_RUN_IMAGE	build	the container that the reference answer is computed in
+TIE_REGISTRY_LOGIN_AT	build	the host that a registry's login goes to
+TIE_BUCKET	build,scripts,ec2,gcp	your S3 bucket for an AMI
+TIE_HTTP_PORT	build,scripts,ec2,azure,gcp	the port of an image without HTTPS
+TIE_PROJECT	build,scripts,import	the project's name, in the names of files and images
+TIE_OWNER	build,scripts	the account at the registry
+TIE_REGISTRY	build,scripts	the registry
+TIE_IMAGE_NAME	build,scripts	the image's name
+TIE_SOURCE_URL	build,scripts	where the source is
+TIE_LABEL_NS	build,scripts	the start of the labels' names
+TIE_COPYRIGHT_NOTICE	build,scripts	the copyright line in the notices
+TIE_FORCE_TAG	build,scripts	1: a version tag may be moved
+TIE_NOOS_HTTPS	build,scripts	0: an image without an operating system gets no HTTPS
+TIE_RAW_ARCH	build,scripts	the disk's processor: arm64 or amd64
+TIE_LOCAL_REGISTRY	build,scripts	a registry on this machine
+TIE_DRY_RUN	build,scripts	1: only say what would be done
+TIE_VERSION	build,scripts,tie,import	the version that is built
+TIE_WEIGHTS	build,scripts	a row's model file
+TIE_SOURCE	import	where the releases are
+TIE_WORK	import	the folder for the download
+TIE_PREFIX	ec2,gcp	test machines: the folder in the bucket
+TIE_LAUNCH	ec2	test machines: your script that starts an instance
+TIE_RIG	ec2	test machines: a second set of ids and results
+TIE_MODEL_KEY	ec2	test machines: the model's name in the bucket
+TIE_PROMPT	ec2,azure,gcp,cfg	test machines: the test's prompt
+TIE_MAX_TOKENS	ec2,azure,gcp	test machines: the length of its answer
+TIE_HELPER_TYPE	ec2,gcp	test machines: the helper's machine
+TIE_HELPER_ID	ec2	test machines: a helper that is running already
+TIE_BAKE_ID	ec2	test machines: the baseline's machine that is running already
+TIE_VOLUME_GIB	ec2	test machines: the disk's size
+TIE_TOKEN_FROM	ec2,azure,gcp	test machines: metadata: the token comes with the user data
+TIE_USERDATA	ec2,azure,gcp	test machines: a file of user data of your own
+TIE_IMDS_V2_ONLY	ec2	test machines: 1: IMDSv1 is off
+TIE_MYIP	ec2,azure,gcp	test machines: the address that may connect
+TIE_REBOOTS	ec2	test machines: how often it is started again
+TIE_SG_TRIES	ec2	test machines: how often a group's deletion is tried
+TIE_STOP_TIMEOUT	ec2	test machines: how long a stop may take
+TIE_SUBSCRIPTION	azure	test machines: the subscription's id
+TIE_LOCATION	azure	test machines: the region
+TIE_RG	azure	test machines: the start of the resource group's name
+TIE_VM_SIZE	azure	test machines: the machine's size
+TIE_VM_SIZES	azure	test machines: the sizes to choose from
+TIE_DISK_CONTROLLER	azure	test machines: NVMe or SCSI
+TIE_SECURITY_TYPE	azure	test machines: the machine's security type
+TIE_CVM	azure	test machines: 1: a confidential VM
+TIE_ARCH	azure,gcp	test machines: the image's processor
+TIE_IMAGE_ENGINE	azure,gcp	test machines: asmllm, or echo without a model
+TIE_MODEL	azure,gcp	test machines: the model file
+TIE_HTTPS	azure,gcp	test machines: 1: the image has HTTPS
+TIE_EXPECTED	azure,gcp	test machines: a file with the answer that is right
+TIE_BUILD	azure,gcp	test machines: make or docker
+TIE_DOCKER_IMAGE	azure,gcp	test machines: the container to build in
+TIE_LICENSES_DIR	azure	test machines: the licences for the disk
+TIE_GCP_PROJECT	gcp	test machines: the project's id
+TIE_ZONE	gcp	test machines: the zone
+TIE_NETWORK	gcp	test machines: the network
+TIE_EXTERNAL_IP	gcp	test machines: 1: an external address
+TIE_TUNNEL_PORT	gcp	test machines: the tunnel's port here
+TIE_TUNNEL_WAIT	gcp	test machines: how long the tunnel is waited for
+TIE_MAX_RUN	gcp	test machines: how long a machine may run
+TIE_GVNIC	gcp,cfg	test machines: the network card's queue format
+TIE_NIC_TYPE	gcp	test machines: the network card
+TIE_BOOT_DISK_TYPE	gcp	test machines: the boot disk
+TIE_HELPER_IMAGE_FAMILY	gcp	test machines: the helper's image
+TIE_HELPER_IMAGE_PROJECT	gcp	test machines: where that image is
+TIE_HELPER_DISK_GB	gcp	test machines: the helper's disk
+TIE_MODE	cfg	server, or console where the image has a prompt
+TIE_PORT	cfg	the port that the image listens on
+TIE_IP	cfg	a fixed address instead of DHCP's
+TIE_GW	cfg	the gateway that goes with it
+TIE_ONEXIT	cfg	poweroff, reboot or halt when the engine ends
+TIE_STOP_MS	cfg	how long a request may go on after a stop request
+TIE_POWER	cfg	where a stop request comes from, instead of what the ACPI tables say
+TIE_SLEEP_BUTTON	cfg	what the sleep button does
+TIE_TRACE	cfg	1: every step of the network's start is said
+TIE_UART	cfg	the console, instead of the ACPI table's
+TIE_METADATA	cfg	which cloud the token is asked from, or off
+TIE_METADATA_ADDR	cfg	the address of a cloud's metadata service, for tests
+TIE_CLOCK	cfg	where the clock's rate comes from, on x86-64
+TIE_X2APIC	cfg	1: x2APIC mode, on x86-64
+TIE_MODEL_CRC	cfg	the CRC of the model's check file, for receipts
+TIE_PLE_CRC	cfg	the same of the PLE table's
+TIE_STEER_SHA256	cfg	the sha256 that the steering file has to have
+TIE_ENGINE_VERSION	cfg	TIE's version, for receipts
+TIE_ENGINE_COMMIT	cfg	its commit
+TIE_SELFTEST	cfg	what an image made for tests tries by itself

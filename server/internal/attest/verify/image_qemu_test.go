@@ -29,11 +29,13 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
 	pb "github.com/google/go-tdx-guest/proto/tdx"
 	"llm-asm/server/internal/attest"
+	"llm-asm/server/internal/gpucc/gpucctest"
 )
 
 const ( // tdx_sim.asm's SF_*
@@ -58,6 +60,7 @@ type qemuGuest struct {
 	token  string
 	serial string
 	exited chan struct{}
+	ended  string // how QEMU ended, once exited is closed
 }
 
 // tdxHost is such a machine, and the TDX module's and the host's part.
@@ -100,6 +103,10 @@ func boot(t *testing.T, dir, image, cfg string, smp int, args ...string) *qemuGu
 	arm, boot := os.Getenv("TIE_ARCH") == "arm64", "BOOTX64.EFI"
 	if arm {
 		boot = "BOOTAA64.EFI"
+		// the machine's memory, all of it: a page that a full disk has no room for later ends QEMU with a signal, without a word
+		if out, err := exec.Command("fallocate", "-l", "1G", filepath.Join(dir, "ram")).CombinedOutput(); err != nil {
+			t.Fatalf("no room for the machine's memory: %v\n%s", err, out)
+		}
 	}
 	mk.Env = append(os.Environ(), "BOOT_NAME="+boot, "LICENSES_DIR="+filepath.Join(dir, "LICENSES"))
 	if strings.Contains(cfg, "model_crc=") {
@@ -120,7 +127,7 @@ func boot(t *testing.T, dir, image, cfg string, smp int, args ...string) *qemuGu
 	if !arm {
 		nic += ",disable-modern=on"
 		vars := writeFile(t, filepath.Join(dir, "vars.fd"), must(os.ReadFile(strings.Replace(fw, "CODE", "VARS", 1))))
-		machine = []string{"-M", "q35", "-drive", "if=pflash,format=raw,readonly=on,file=" + fw, "-drive", "if=pflash,format=raw,file=" + vars}
+		machine = []string{"-M", "q35", "-drive", "if=pflash,format=raw,readonly=on,file=" + qemuFile(fw), "-drive", "if=pflash,format=raw,file=" + qemuFile(vars)}
 	}
 	free := must(net.Listen("tcp", "127.0.0.1:0"))
 	port := free.Addr().(*net.TCPAddr).Port
@@ -135,19 +142,36 @@ func boot(t *testing.T, dir, image, cfg string, smp int, args ...string) *qemuGu
 	m.url, m.client = "http://"+at, http.DefaultClient
 	q := strings.Fields(os.Getenv("TIE_QEMU"))
 	cmd := exec.Command(q[0], slices.Concat(q[1:], machine, []string{"-cpu", "max", "-smp", fmt.Sprint(smp), "-m", "1G",
-		"-drive", "if=none,format=raw,id=d0,file=" + disk, "-device", "nvme,drive=d0,serial=bm0,bootindex=0",
+		"-drive", "if=none,format=raw,id=d0,file=" + qemuFile(disk), "-device", "nvme,drive=d0,serial=bm0,bootindex=0",
 		"-netdev", fmt.Sprintf("user,id=n0,hostfwd=tcp:%s-10.0.2.15:%s", at, listens), "-device", nic,
 		"-serial", "file:" + m.serial, "-display", "none", "-monitor", "none", "-no-reboot"}, args)...)
-	cmd.Stderr = os.Stderr
+	cmd.Args = append(cmd.Args, "-trace", "qemu_system_shutdown_request") // whether the guest switched itself off (reason=6) or restarted (7)
+	words := must(os.Create(filepath.Join(dir, "qemu.err")))
+	cmd.Stderr = words
+	began := time.Now()
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	go func() { cmd.Wait(); close(m.exited) }()
+	go func() {
+		err := cmd.Wait()
+		words.Close()
+		var fs syscall.Statfs_t
+		syscall.Statfs(dir, &fs)
+		m.ended = fmt.Sprintf("QEMU ended after %.1f s: %v, error %v; %d MB of the disk free; its words: %s",
+			time.Since(began).Seconds(), cmd.ProcessState, err, uint64(fs.Bavail)*uint64(fs.Bsize)>>20, must(os.ReadFile(words.Name())))
+		close(m.exited)
+	}()
 	t.Cleanup(func() {
-		cmd.Process.Kill()
-		<-m.exited
+		select {
+		case <-m.exited:
+			cmd.Process.Kill()
+		default: // (it runs until now: this is what ends it, not the machine, which prove.py takes a killed program for)
+			cmd.Process.Kill()
+			<-m.exited
+			m.ended = strings.ReplaceAll(m.ended, "signal: killed", "ended by this test")
+		}
 		if t.Failed() {
-			t.Logf("console:\n%s", m.text())
+			t.Logf("%s\nconsole:\n%s", m.ended, m.text())
 		}
 	})
 	return m
@@ -165,7 +189,7 @@ func bootTDX(t *testing.T, f *fakeTDX, flags uint32, cfg string, smp int) *tdxHo
 	late := uint32(len(log) - len(ccel(h.log[:len(h.log)-2]))) // written at ExitBootServices
 	writeFile(t, filepath.Join(dir, "LICENSES", "SIM.LOG"), append(binary.LittleEndian.AppendUint32(binary.LittleEndian.AppendUint32(nil, flags), late), log...))
 	writeFile(t, filepath.Join(dir, "LICENSES", "BUILD.JSON"), []byte(snpManifest()))
-	sock := filepath.Join(dir, "com2")
+	sock := filepath.Join(gpucctest.SocketDir(t), "com2")
 	l := must(net.Listen("unix", sock))
 	defer l.Close()
 	h.qemuGuest = boot(t, dir, image, cfg, smp, "-serial", "unix:"+sock)
@@ -317,7 +341,7 @@ func (h *qemuGuest) says(want string) {
 		select {
 		case <-h.exited:
 			if !strings.Contains(h.text(), want) {
-				h.t.Fatalf("stopped without saying %q", want)
+				h.t.Fatalf("stopped without saying %q: %s", want, h.ended)
 			}
 			return
 		default:
@@ -424,7 +448,7 @@ func TestTDXImage(t *testing.T) {
 	if image == "" {
 		t.Skip("make test-baremetal-tdx-x86 runs it")
 	}
-	const cfg = "mode=server\nmodel=MODEL.BIN\nport=8080\nip=10.0.2.15/24\ngw=10.0.2.2\n"
+	const cfg = "mode=server\nmodel_path=MODEL.BIN\nport=8080\nip=10.0.2.15/24\ngw=10.0.2.2\n"
 	f := newFakeTDX()
 	exp := f.expect()
 	exp.TLSKey, exp.RTMRs, exp.TDXMeasurements = "", nil, nil
@@ -534,8 +558,8 @@ func TestTDXImage(t *testing.T) {
 		})
 	})
 	t.Run("token in LLM.CFG", func(t *testing.T) {
-		h := bootTDX(t, f, 0, cfg+"token=x\n", 1)
-		h.says("error: token= in LLM.CFG")
+		h := bootTDX(t, f, 0, cfg+"api_key=x\n", 1)
+		h.says("error: api_key= in LLM.CFG")
 	})
 	t.Run("5-level paging", func(t *testing.T) {
 		h := bootTDX(t, f, sfLA57, cfg, 3) // the boot core alone: the others wait in 4-level paging
@@ -597,3 +621,6 @@ func TestTDXImage(t *testing.T) {
 		})
 	}
 }
+
+// qemuFile is a file's name behind "file=" in one of QEMU's options, where a comma would begin the next one.
+func qemuFile(name string) string { return strings.ReplaceAll(name, ",", ",,") }

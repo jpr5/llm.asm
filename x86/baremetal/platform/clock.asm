@@ -38,7 +38,7 @@
 %define WINDOW_MS       10
 %include "clock_src.inc"
 
-extern acpi_find, g_cfg, kputs, kputu, k_streq, g_boot_t0, g_epoch_base, g_epoch_tsc
+extern acpi_find, fw_device, g_cfg, kputs, kputu, k_streq, g_boot_t0, g_epoch_base, g_epoch_tsc
 extern clock_pick
 %ifdef BM_CVM
 extern g_tdx
@@ -131,6 +131,11 @@ clock_init:
     jz      .pmt
     mov     rbx, [rax + 44]             ; register block
     test    rbx, rbx
+    jz      .pmt
+    mov     rdi, rbx                    ; a device's: its counter is started below
+    mov     esi, 1024
+    call    fw_device
+    test    eax, eax
     jz      .pmt
     mov     [rel g_hpet], rbx
     mov     rax, [rbx]                  ; capabilities

@@ -82,7 +82,7 @@ func TestExactServer(t *testing.T) {
 				sc = append(sc, Scored{LogProb: lp})
 				q.Options = append(q.Options, strconv.Itoa(j))
 			}
-			r := decision(q, sc, 0)
+			r := decideOne(q, sc, 0)
 			got = append(got, strconv.Itoa(r["index"].(int)))
 			for _, o := range q.Options {
 				put(float64(r["probabilities"].(map[string]any)[o].(decimal.Number)))

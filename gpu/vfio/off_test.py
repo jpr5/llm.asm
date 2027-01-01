@@ -19,8 +19,8 @@ import md_test  # noqa: E402
 
 def boot(a, port, value, seconds):
     """-> what the console says, whether it served, and after how long it was off (None: it was still on). 0 seconds: until it serves"""
-    md_test.Meta.userdata = b"TIE_TOKEN=tok-1\nTIE_OFF_AFTER=" + value + b"\n"
-    m = bm_test.Machine(a, "mode=server\nmodel=model.bin\nport=8080\nmetadata=aws\nmetadata_addr=10.0.2.2:%d\n" % port, 1, a.model,
+    md_test.Meta.userdata = b"TIE_API_KEY=tok-1\nTIE_OFF_AFTER=" + value + b"\n"
+    m = bm_test.Machine(a, "mode=server\nmodel_path=model.bin\nport=8080\nmetadata=aws\nmetadata_addr=10.0.2.2:%d\n" % port, 1, a.model,
                         net_port=bm_test.free_port())
     t, served = time.time(), False
     try:

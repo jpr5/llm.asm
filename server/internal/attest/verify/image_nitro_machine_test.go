@@ -48,7 +48,7 @@ func TestNitroMachine(t *testing.T) {
 	defer meta.Close()
 	signer := must(nitrotest.NewSigner(time.Now()))
 	manifest := []byte(fmt.Sprintf(`{"model":{"sha256":"%s"},"gpu":{"firmware":{"file":"GSP.DAT","sha256":"%s"}}}`, hexSHA("weights"), hexSHA("firmware")))
-	cfg := fmt.Sprintf("mode=server\nmodel=MODEL.BIN\nport=8443\nip=10.0.2.15/24\ngw=10.0.2.2\nmetadata=aws\nmetadata_addr=10.0.2.2:%d\n", meta.Listener.Addr().(*net.TCPAddr).Port) + receiptCfg()
+	cfg := fmt.Sprintf("mode=server\nmodel_path=MODEL.BIN\nport=8443\nip=10.0.2.15/24\ngw=10.0.2.2\nmetadata=aws\nmetadata_addr=10.0.2.2:%d\n", meta.Listener.Addr().(*net.TCPAddr).Port) + receiptCfg()
 	put("root.pem", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: signer.Root.Raw}))
 	put("expect.json", must(must(NewImageExpect(path, []byte(cfg), manifest)).JSON()))
 	for !is("user-data") {

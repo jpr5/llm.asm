@@ -3,7 +3,7 @@
 # --gpu FAMILY): one GPT disk, one FAT32 EFI system partition holding
 #   \EFI\BOOT\BOOTX64.EFI   TIE's x86 bare-metal platform with the GPU engine
 #                           and the FAMILY adapter (scripts/gpu/bm.sh)
-#   \LLM.CFG                mode=server, model=MODEL.GGUF, port, name (no token),
+#   \LLM.CFG                mode=server, model_path=MODEL.GGUF, port, name (no token),
 #                           and what replay receipts name: the model's sha256,
 #                           VERSION and REVISION (docs/RECEIPTS.md)
 #   \MODEL.GGUF, \MODEL.CRC the model and its check file (platform verify.asm)
@@ -22,19 +22,20 @@
 #   WEIGHTS=FILE        the model, a GGUF (required); over SPLIT_BYTES
 #                       (4000 MiB; a multiple of 64 KiB) it goes on the
 #                       disk in parts of that length
-#   MODEL_NAME=NAME     name= in LLM.CFG (default: the file's name)
+#   TIE_MODEL_NAME=NAME     model_name= in LLM.CFG (default: the file's name)
 #   PLE=FILE            a Qwen4 model's second GGUF, its PLE table: \PLE.GGUF, in
-#                       parts too, with \PLE.CRC and ple= in LLM.CFG
+#                       parts too, with \PLE.CRC and ple_path= in LLM.CFG
 #   LICENSES_DIR=DIR    licence texts and notice for \LICENSES (optional); no
 #                       OUT.img.expect.json without a BUILD.JSON in it
-#   BUILD_MANIFEST=FILE its sha256 goes into OUT.img.json
-#   GPU_EFI=FILE        a BOOTX64.EFI built already by bm.sh FAMILY
+#   TIE_BUILD_MANIFEST=FILE its sha256 goes into OUT.img.json
+#   GPU_EFI=FILE        a BOOTX64.EFI built already by bm.sh FAMILY.  Without it the boot file has what
+#                       this model can reach and no other model's code (MODEL= there)
 #   VERSION, REVISION   the release and the commit (tie sets both);
 #                       REVISION's default: this checkout's
 #   NOOS_HTTPS=0        without HTTPS, on HTTP_PORT (8080).  By default the image has HTTPS of its
 #                       own (bm.sh; shared/tls), on port 8443, where tie start looks for it
-#   EXTRA_CFG="key=value ..." (no token= there)
-#   BAKE_TOKEN=yes TOKEN_FILE=FILE  a private image only: token= in LLM.CFG
+#   EXTRA_CFG="key=value ..." (no api_key= there)
+#   BAKE_TOKEN=yes TOKEN_FILE=FILE  a private image only: api_key= in LLM.CFG
 # Needs what bm.sh needs, and mkfs.fat, mtools, sgdisk; go (tie-crc) or
 # python3 (scripts/tiecrc.py) for MODEL.CRC; go for OUT.img.expect.json.
 set -eu
@@ -60,11 +61,11 @@ case ${NOOS_HTTPS:=1} in
 *) die "NOOS_HTTPS is 0 or 1" ;;
 esac
 : "${HTTP_PORT:=8080}" "${EXTRA_CFG:=}"
-case " $EXTRA_CFG" in *" token="*) die "no token= in EXTRA_CFG: BAKE_TOKEN=yes TOKEN_FILE=file" ;; esac
+case " $EXTRA_CFG" in *" api_key="*) die "no api_key= in EXTRA_CFG: BAKE_TOKEN=yes TOKEN_FILE=file" ;; esac
 sha() {
 	if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1
 }
-size() { wc -c < "$1" | tr -d ' '; }
+size() { bytes_of "$1"; }
 if [ -z "${REVISION:-}" ]; then
 	REVISION=$(git -C "$top" rev-parse HEAD 2>/dev/null || true)
 	[ -z "$(git -C "$top" status --porcelain --untracked-files=no 2>/dev/null)" ] || REVISION=$REVISION-dirty
@@ -72,8 +73,8 @@ fi
 bytes=$(size "$WEIGHTS")
 split=${SPLIT_BYTES:-4194304000}
 [ "$split" -lt 4294967296 ] || die "SPLIT_BYTES must be under 4 GiB"
-name=${MODEL_NAME:-$(basename "$WEIGHTS" .gguf)}
-cfg_value "the model's name (MODEL_NAME, or else the file's)" "$name"
+name=${TIE_MODEL_NAME:-$(basename "$WEIGHTS" .gguf)}
+cfg_value "the model's name (TIE_MODEL_NAME, or else the file's)" "$name"
 out=$(cd "$(dirname "$img")" 2>/dev/null && pwd) || { mkdir -p "$(dirname "$img")"; out=$(cd "$(dirname "$img")" && pwd); }
 img=$out/$(basename "$img")
 tmp=$(mktemp -d "$out/.gpuimg.XXXXXX")
@@ -84,7 +85,7 @@ nparts=$(( (bytes + split - 1) / split ))
 
 efi=${GPU_EFI:-}
 if [ -z "$efi" ]; then
-	NOOS_HTTPS=$NOOS_HTTPS sh "$top/scripts/gpu/bm.sh" "$fam"
+	MODEL=$WEIGHTS NOOS_HTTPS=$NOOS_HTTPS sh "$top/scripts/gpu/bm.sh" "$fam"
 	efi=$top/build/gpu/bm/$fam$https/BOOTX64.EFI
 fi
 [ -f "$efi" ] || die "no $efi"
@@ -97,32 +98,39 @@ cfg=$tmp/LLM.CFG baked=no
 set -f                          # (EXTRA_CFG is words, not file names)
 {
 	echo "mode=server"
-	echo "model=MODEL.GGUF"
-	[ -z "${PLE:-}" ] || echo "ple=PLE.GGUF"
+	echo "model_path=MODEL.GGUF"
+	[ -z "${PLE:-}" ] || echo "ple_path=PLE.GGUF"
 	# (printf: some shells' echo reads \c and \n in what it is given)
-	printf 'port=%s\nname=%s\n' "$HTTP_PORT" "$name"
+	printf 'port=%s\nmodel_name=%s\n' "$HTTP_PORT" "$name"
 	for kv in $EXTRA_CFG; do printf '%s\n' "$kv"; done
 	[ $baked = no ] || cfg_token "${TOKEN_FILE:-}"
 } > "$cfg"
 set +f
 cfg_check "$cfg" $baked
-[ "${BAKE_TOKEN:-}" = yes ] && echo "# LLM.CFG has token=: this image is PRIVATE and must not be published"
+[ "${BAKE_TOKEN:-}" = yes ] && echo "# LLM.CFG has api_key=: this image is PRIVATE and must not be published"
 
 crc=$tmp/MODEL.CRC
-if command -v go >/dev/null 2>&1; then
-	make -s -C "$top" tie-crc
-	"$top/build/tie-crc" write --part "$split" -o "$crc" "$WEIGHTS"
-else
-	echo "# no go here: scripts/tiecrc.py writes MODEL.CRC (about 10 MB/s)"
-	python3 "$top/scripts/tiecrc.py" write --part "$split" -o "$crc" "$WEIGHTS"
-fi
-wsha=$(sha "$WEIGHTS")
+# check FILE CRC: its check file, and its sha256 in $summed.  Both read all of it, at the same time: a large file comes from the disk once
+check() {
+	sha "$1" > "$tmp/sum" & reads=$!
+	if command -v go >/dev/null 2>&1; then
+		"$top/build/tie-crc" write --part "$split" -o "$2" "$1"
+	else
+		python3 "$top/scripts/tiecrc.py" write --part "$split" -o "$2" "$1"
+	fi || { wait "$reads" || :; die "no check file of $1"; }
+	wait "$reads" || die "cannot read $1"
+	summed=$(cat "$tmp/sum")
+	[ ${#summed} -eq 64 ] || die "no sha256 of $1"
+}
+if command -v go >/dev/null 2>&1; then make -s -C "$top" tie-crc; else echo "# no go here: scripts/tiecrc.py writes MODEL.CRC (about 10 MB/s)"; fi
+check "$WEIGHTS" "$crc"
+wsha=$summed
 sh "$top/scripts/dist/receipt-cfg.sh" "$crc" "$wsha" "${VERSION:-}" "$REVISION" >> "$cfg"
 plejson=
 if [ -n "${PLE:-}" ]; then
 	command -v go >/dev/null 2>&1 || die "PLE= needs go (tie-crc)"
-	"$top/build/tie-crc" write --part "$split" -o "$tmp/PLE.CRC" "$PLE"
-	plesha=$(sha "$PLE")
+	check "$PLE" "$tmp/PLE.CRC"
+	plesha=$summed
 	KEY=ple sh "$top/scripts/dist/receipt-cfg.sh" "$tmp/PLE.CRC" "$plesha" "" "" >> "$cfg"
 	plejson=",\"ple_file\":\"PLE.GGUF\",\"ple_bytes\":$(size "$PLE"),\"ple_sha256\":\"$plesha\""
 fi
@@ -153,7 +161,7 @@ fi
 isha=$(sha "$img")
 printf '%s  %s\n' "$isha" "$(basename "$img")" > "$img.sha256"
 msha=
-[ -z "${BUILD_MANIFEST:-}" ] || msha=$(sha "$BUILD_MANIFEST")
+[ -z "${TIE_BUILD_MANIFEST:-}" ] || msha=$(sha "$TIE_BUILD_MANIFEST")
 parts=
 if [ "$nparts" -gt 1 ]; then
 	parts="{\"file\":\"MODEL.GGUF\",\"bytes\":$split}" n=2

@@ -209,22 +209,22 @@ func TestClientOf(t *testing.T) {
 		{"[2001:db8:9:1:2:3:4:5]:1000", nil, nil, nil, "2001:db8:9:1::/64"},
 		{"[::ffff:203.0.113.9]:1000", nil, nil, nil, "203.0.113.9"},
 		{"[fe80::1%eth0]:1000", nil, nil, nil, "fe80::/64"},
-		{"10.1.2.3:1000", nil, nil, proxies, "10.1.2.3"},
-		{"10.1.2.3:1000", []string{"198.51.100.1"}, nil, proxies, "198.51.100.1"},
-		{"10.1.2.3:1000", []string{"6.6.6.6, 198.51.100.1"}, nil, proxies, "198.51.100.1"}, // the client wrote the first
-		{"10.1.2.3:1000", []string{"6.6.6.6", "198.51.100.1, 192.0.2.7"}, nil, proxies, "198.51.100.1"},
-		{"10.1.2.3:1000", []string{"198.51.100.1:4711"}, nil, proxies, "198.51.100.1"},
-		{"10.1.2.3:1000", []string{"[2001:db8:9:1::5]:4711"}, nil, proxies, "2001:db8:9:1::/64"},
-		{"10.1.2.3:1000", []string{"198.51.100.1, nonsense"}, nil, proxies, "10.1.2.3"},
-		{"10.1.2.3:1000", []string{"10.9.9.9"}, nil, proxies, "10.9.9.9"},
-		{"[2001:db8:1::1]:1000", []string{"198.51.100.1"}, nil, proxies, "198.51.100.1"},
-		{"10.1.2.3:1000", []string{"198.51.100.1"}, cert, proxies, "198.51.100.1"}, // the proxy's certificate
+		{"10.1.2.3:1000", nil, nil, proxies, "10.1.2.3 > 10.1.2.3"},
+		{"10.1.2.3:1000", []string{"198.51.100.1"}, nil, proxies, "10.1.2.3 > 198.51.100.1"},
+		{"10.1.2.3:1000", []string{"6.6.6.6, 198.51.100.1"}, nil, proxies, "10.1.2.3 > 198.51.100.1"}, // the client wrote the first
+		{"10.1.2.3:1000", []string{"6.6.6.6", "198.51.100.1, 192.0.2.7"}, nil, proxies, "10.1.2.3 > 198.51.100.1"},
+		{"10.1.2.3:1000", []string{"198.51.100.1:4711"}, nil, proxies, "10.1.2.3 > 198.51.100.1"},
+		{"10.1.2.3:1000", []string{"[2001:db8:9:1::5]:4711"}, nil, proxies, "10.1.2.3 > 2001:db8:9:1::/64"},
+		{"10.1.2.3:1000", []string{"198.51.100.1, nonsense"}, nil, proxies, "10.1.2.3 > 10.1.2.3"},
+		{"10.1.2.3:1000", []string{"10.9.9.9"}, nil, proxies, "10.1.2.3 > 10.9.9.9 > 10.9.9.9"},
+		{"[2001:db8:1::1]:1000", []string{"198.51.100.1"}, nil, proxies, "2001:db8:1::1 > 198.51.100.1"},
+		{"10.1.2.3:1000", []string{"198.51.100.1"}, cert, proxies, "10.1.2.3 > 198.51.100.1"}, // the proxy's certificate
 		{"203.0.113.9:1000", nil, cert, proxies, "certificate 7692c3ad3540bb803c020b3aee66cd8887123234ea0c6e7143c0add73ff431ed"},
 		{"@", nil, nil, nil, "invalid IP"},
 	} {
-		s := &Server{cfg: Config{TrustedProxies: c.proxies}}
+		s := &Server{eng: newFake(""), cfg: Config{TrustedProxies: c.proxies}}
 		r := &http.Request{RemoteAddr: c.remote, Header: http.Header{"X-Forwarded-For": c.header}, TLS: c.tls}
-		if got := s.clientOf(r); got != c.want {
+		if got := s.clientOf(r).turn(); got != c.want {
 			t.Errorf("%s %q: %q, want %q", c.remote, c.header, got, c.want)
 		}
 	}
@@ -304,4 +304,22 @@ func TestOneClientCantKeepOthersOut(t *testing.T) {
 	is("the first", other, "200 ")
 	is("the third client", third, "200 ")
 	is("the one that waited", many[0], "200 ")
+}
+
+// An address has several notations, and a proxy is ours in each of them.
+func TestProxySpelling(t *testing.T) {
+	for _, named := range []string{"10.0.0.1", "10.0.0.0/8", "::ffff:10.0.0.1", "::ffff:a00:1", "::ffff:10.0.0.0/104", "::ffff:10.0.0.1/128"} {
+		proxies, err := parseProxies(named)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, from := range []string{"10.0.0.1:5", "10.0.0.1", "[::ffff:10.0.0.1]:5", "::ffff:a00:1", "[::ffff:a00:1]"} {
+			if !trusted(parseClient(from), proxies) {
+				t.Errorf("%s isn't the proxy named as %s", from, named)
+			}
+		}
+		if trusted(parseClient("192.0.2.1"), proxies) || trusted(parseClient("[::a00:1]:5"), proxies) {
+			t.Errorf("%s: somebody else counts as it", named)
+		}
+	}
 }

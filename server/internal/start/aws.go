@@ -204,6 +204,7 @@ func (w aws) network(ctx context.Context, r *Runner, s *Server) error {
 
 type ami struct {
 	ImageID, Name, OwnerID, TpmSupport, State, RootDeviceName string
+	SourceImageID, SourceImageRegion                          string // what AWS says it was copied from
 	BlockDeviceMappings                                       []struct {
 		DeviceName string
 		Ebs        struct {
@@ -294,15 +295,19 @@ func (s *Server) Once() float64 {
 
 func (w aws) Create(s *Server, init string) ([][]string, error) {
 	tags := "Tags=[{Key=" + Tag + ",Value=" + s.Name + "},{Key=" + RunTag + ",Value=" + s.Run + "},{Key=Name,Value=" + s.Name + "}]"
-	group := []string{"ec2", "create-security-group", "--group-name", s.Name, "--description", "made by tie start", "--tag-specifications", "ResourceType=security-group," + tags}
-	in, there := []string{"--group-name", s.Name}, []string{"--security-groups", s.Name}
-	if s.VPC != "" { // outside the default network a group has to be named by its id
-		group = append(group, "--vpc-id", s.VPC, "--query", "GroupId", "--output", "text")
-		in, there = []string{"--group-id", newGroup}, []string{"--security-group-ids", newGroup, "--subnet-id", s.Subnet, "--associate-public-ip-address"}
+	group := []string{"ec2", "create-security-group", "--group-name", s.Name, "--description", groupSays(s.Run), "--tag-specifications", "ResourceType=security-group," + tags}
+	there := []string{"--security-group-ids", newGroup}
+	if s.VPC != "" {
+		group = append(group, "--vpc-id", s.VPC)
+		there = append(there, "--subnet-id", s.Subnet, "--associate-public-ip-address")
+	}
+	group = append(group, "--query", "GroupId", "--output", "text")
+	if s.Run != "" { // AWS keeps it with the machine, and nobody can put it onto one that is there already
+		there = append(there, "--client-token", s.Run)
 	}
 	vm := []string{"ec2", "run-instances", "--instance-type", s.Size, "--user-data", "file://" + init,
 		"--instance-initiated-shutdown-behavior", "terminate", "--metadata-options", "HttpTokens=required,HttpPutResponseHopLimit=1",
-		"--tag-specifications", "ResourceType=instance," + tags, "ResourceType=volume," + tags}
+		"--tag-specifications", "ResourceType=instance," + tags, "ResourceType=volume," + tags, "--query", "Instances[0].InstanceId", "--output", "text"}
 	vm = append(vm, there...)
 	if s.Kind == GPU {
 		// A disk made from an image fetches each block from S3 when it is first read, at a
@@ -324,16 +329,39 @@ func (w aws) Create(s *Server, init string) ([][]string, error) {
 	}
 	return append(w.copyFirst(s),
 		w.with(s, group...),
-		w.with(s, append(append([]string{"ec2", "authorize-security-group-ingress"}, in...), "--protocol", "tcp", "--port", fmt.Sprint(s.Port()), "--cidr", s.Allow)...),
+		w.with(s, "ec2", "authorize-security-group-ingress", "--group-id", newGroup, "--protocol", "tcp", "--port", fmt.Sprint(s.Port()), "--cidr", s.Allow),
 		w.with(s, vm...),
 	), nil
 }
 
+// groupSays is the description of a start's security group.  AWS never changes one after the group was made.
+func groupSays(run string) string { return strings.TrimSpace("made by tie start " + run) }
+
 type ec2Instance struct {
 	InstanceID, PublicIPAddress string
+	ClientToken, RootDeviceName string
 	State                       struct{ Name string }
 	Tags                        awsTags
 	SecurityGroups              []struct{ GroupID string }
+	BlockDeviceMappings         []struct {
+		DeviceName string
+		Ebs        struct{ VolumeID string }
+	}
+}
+
+// madeBy: this run made the machine, by what AWS keeps of its launch.
+func (i ec2Instance) madeBy(run string) bool { return run != "" && i.ClientToken == run }
+
+// parts keeps the ids of what the server's machine has, its disk and its security group, where they aren't known: start makes one of each.
+func (s *Server) parts(i ec2Instance) {
+	for _, b := range i.BlockDeviceMappings {
+		if s.Volume == "" && b.DeviceName == i.RootDeviceName {
+			s.Volume = b.Ebs.VolumeID
+		}
+	}
+	if s.Group == "" && len(i.SecurityGroups) == 1 { // started by hand, from --dry-run, or on another computer
+		s.Group = i.SecurityGroups[0].GroupID
+	}
 }
 
 type awsTags []struct{ Key, Value string }
@@ -362,15 +390,22 @@ func (w aws) machines(ctx context.Context, r *Runner, s *Server, filter string) 
 	return out, nil
 }
 
-// mine are the machines of this very start.
+// mine is the machine of this very start.  Others can have its marks (Server.Instance), so the id counts.  Without one, because it was started
+// by hand, it is the one that AWS launched with this start's number, and there may be no other; askOnly takes none without an id.
 func (w aws) mine(ctx context.Context, r *Runner, s *Server) (out []ec2Instance, err error) {
 	m, err := w.machines(ctx, r, s, "Name=tag:"+Tag+",Values="+s.Name)
+	if err != nil {
+		return nil, err
+	}
 	for _, i := range m {
-		if i.Tags.of(RunTag) == s.Run {
+		if i.Tags.of(RunTag) == s.Run && (i.InstanceID == s.Instance || s.Instance == "" && i.madeBy(s.Run)) {
 			out = append(out, i)
 		}
 	}
-	return out, err
+	if len(out) > 1 {
+		return nil, fmt.Errorf("AWS has %d machines with the marks of %s, and nothing here says which one was started for it", len(out), s.Name)
+	}
+	return out, nil
 }
 
 func (w aws) Address(ctx context.Context, r *Runner, s *Server) (string, error) {
@@ -384,11 +419,11 @@ func (w aws) Address(ctx context.Context, r *Runner, s *Server) (string, error) 
 		}
 		if i.PublicIPAddress != "" {
 			if s.Kind == GPU { // AWS's document names it, and AMD's report doesn't
-				s.Machine = i.InstanceID
+				if err := s.itIs(i.InstanceID); err != nil {
+					return "", err
+				}
 			}
-			if s.VPC != "" && s.Group == "" && len(i.SecurityGroups) == 1 { // started by hand, from --dry-run
-				s.Group = i.SecurityGroups[0].GroupID
-			}
+			s.parts(i)
 			return i.PublicIPAddress, nil
 		}
 	}
@@ -411,36 +446,53 @@ func (w aws) Left(ctx context.Context, r *Runner, s *Server) ([]Item, error) {
 	if err != nil {
 		return nil, err
 	}
+	machines := 0
 	for _, i := range m {
-		if o.ours("machine", i.Tags.of(Tag), i.Tags.of(RunTag)) {
+		if o.ours(thing{kind: "machine", id: i.InstanceID, name: i.Tags.of(Tag), run: i.Tags.of(RunTag), known: s.Instance, made: i.madeBy(i.Tags.of(RunTag)),
+			delete: w.with(s, "ec2", "terminate-instances", "--instance-ids", i.InstanceID)}) {
+			machines++
+			s.parts(i)
 			out = append(out, Item{Kind: "machine", Name: s.Name, ID: i.InstanceID})
 		}
 	}
+	if machines > 1 && len(o.runs) == 1 {
+		return nil, fmt.Errorf("AWS has %d machines with the marks of %s, and nothing here says which one was started for it.  Delete it in AWS's console", machines, s.Name)
+	}
 	var v struct {
 		Volumes []struct {
-			VolumeID string
-			Tags     awsTags
+			VolumeID    string
+			Tags        awsTags
+			Attachments []struct{ InstanceID string }
 		}
 	}
 	if err := r.Must(ctx, &v, w.with(s, "ec2", "describe-volumes", "--filters", "Name=tag:"+Tag+",Values="+s.Name, "--output", "json")...); err != nil {
 		return nil, err
 	}
 	for _, i := range v.Volumes {
-		if o.ours("disk", i.Tags.of(Tag), i.Tags.of(RunTag)) {
+		if s.Volume == "" { // no machine of this start is there, and nothing says which disk it had
+			if slices.ContainsFunc(m, func(x ec2Instance) bool { return len(i.Attachments) > 0 && i.Attachments[0].InstanceID == x.InstanceID }) {
+				continue // it goes with that machine, which is named already
+			}
+			o.foreign = append(o.foreign, fmt.Sprintf("there is a disk %s with the marks of %s and no machine of this start with it, so this program leaves it alone.  If you know that it's yours to delete: %s",
+				i.VolumeID, s.Name, Line(w.with(s, "ec2", "delete-volume", "--volume-id", i.VolumeID))))
+			continue
+		}
+		if o.ours(thing{kind: "disk", id: i.VolumeID, name: i.Tags.of(Tag), run: i.Tags.of(RunTag), known: s.Volume}) {
 			out = append(out, Item{Kind: "disk", Name: s.Name, ID: i.VolumeID})
 		}
 	}
 	var g struct {
 		SecurityGroups []struct {
-			GroupID string
-			Tags    awsTags
+			GroupID, Description string
+			Tags                 awsTags
 		}
 	}
 	if err := r.Must(ctx, &g, w.with(s, "ec2", "describe-security-groups", "--filters", "Name=group-name,Values="+s.Name, "--output", "json")...); err != nil {
 		return nil, err
 	}
 	for _, i := range g.SecurityGroups {
-		if o.ours("security group", i.Tags.of(Tag), i.Tags.of(RunTag)) {
+		if run := i.Tags.of(RunTag); o.ours(thing{kind: "security group", id: i.GroupID, name: i.Tags.of(Tag), run: run, known: s.Group, made: run != "" && i.Description == groupSays(run),
+			delete: w.with(s, "ec2", "delete-security-group", "--group-id", i.GroupID)}) {
 			out = append(out, Item{Kind: "security group", Name: s.Name, ID: i.GroupID})
 		}
 	}

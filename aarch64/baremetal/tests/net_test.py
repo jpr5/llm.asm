@@ -346,6 +346,34 @@ def case_flood(args, t):
         t.check(took == 1 and sizes and max(sizes) <= 536 and sum(sizes) > 536,
                 "MSS 1000 through a cookie: segments of at most 536 bytes (%s, cookies accepted %s)"
                 % (sizes[:6], took))
+        # a table full of handshakes that begin again and again, each time with another number: their age counts from the first
+        stop = time.time() + 2.0
+        while time.time() < stop:
+            for h in half:
+                h.iss = (h.iss + 99991) & 0xFFFFFFFF
+                h.syn()
+            time.sleep(0.2)
+            net.drain()
+        c, sa, t1 = Conn(net, t.port()), None, time.time()
+        c.syn()
+        sa = c.synack(1.0)
+        body, said = None, 0.0
+        if sa:
+            c.ack()
+            while body is None and time.time() < t1 + 8:
+                for h in half:
+                    h.iss = (h.iss + 99991) & 0xFFFFFFFF
+                    h.syn()
+                if time.time() >= said:
+                    net.send(c.port, c.snd, c.rcv, ACK | tcp_test.PSH, tcp_test.request("/healthz"))
+                    said = time.time() + 1.0
+                c.pump(0.2)
+                body = c.data or None
+        t.check(body is not None and body.endswith(b"ok\n"), "%d handshakes that begin again every 0.2 s, then a client gets in (%.1f s)" % (len(half), time.time() - t1))
+        for h in half:
+            net.send(h.port, h.iss + 1, 0, RST)
+        time.sleep(0.2)
+        net.drain()
         # a flood: 3000 SYNs from as many ports, nobody answers
         syn0 = tcp_test.counters(net, t.port())["tcp_syn"]
         t0 = time.time()
@@ -452,7 +480,7 @@ def arp_for(net, ip, timeout=1.0):
 
 
 def case_dhcp(args, t):
-    cfg = "mode=server\nport=8080\nmodel=LLM.CFG\n"
+    cfg = "mode=server\nport=8080\nmodel_path=LLM.CFG\n"
     net, m = boot(args, cfg=cfg)
     t.net = net
     S1, S2 = socket_aton("10.0.2.2"), socket_aton("10.0.2.3")

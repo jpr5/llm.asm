@@ -6,9 +6,10 @@
 %include "bm.inc"
 %define INSZ    1048576
 extern  utf8_push, ob_json, rc_begin, rc_text, sha256_final
-extern  g_content, g_content_len, g_utf, g_ob
+extern  g_content, g_content_len, g_utf, g_ob, ob_into
 section .text
 global _start
+%include "test_in.inc"
 _start:
     lea     rax, [content]
     mov     [g_content], rax
@@ -38,8 +39,9 @@ _start:
     mov     r15d, [r12 + 4]             ; tokens
     mov     r12, rax
     mov     qword [g_content_len], 0
-    lea     rax, [json + 4]
-    mov     [g_ob], rax
+    lea     rdi, [json + 4]
+    mov     esi, 8 * INSZ - 4
+    call    ob_into
     lea     rdi, [rc]
     lea     rsi, [utf]
     call    rc_begin
@@ -47,8 +49,12 @@ _start:
     test    r15, r15
     jz      .last
     dec     r15
-    mov     ecx, [r12]                  ; the token's bytes behind what is there
     lea     rsi, [r12 + 4]
+    mov     rax, r13
+    sub     rax, rsi
+    js      test_large
+    mov     ecx, [r12]                  ; the token's bytes behind what is there
+    FITS    rcx, rax
     mov     rdi, [g_content]
     add     rdi, [g_content_len]
     add     [g_content_len], rcx
@@ -76,9 +82,8 @@ _start:
     syscall
     jmp     .rec
 .end:
-    mov     eax, 60
     xor     edi, edi
-    syscall
+    jmp     test_exit
 piece:                                  ; (edi = final)
     sub     rsp, 8
     call    utf8_push

@@ -129,7 +129,7 @@ func TestEmbeddings(t *testing.T) {
 func TestEmbeddingsValidation(t *testing.T) {
 	f := newFake()
 	f.dim = 8
-	_, ts := newTestServer(t, f, func(c *Config) { c.MaxBodyBytes = 2 * maxRequestPayload })
+	_, ts := newTestServer(t, f, func(c *Config) { c.MaxBodyBytes = 2 * leastRequest })
 	cases := []struct {
 		body, code string
 		status     int
@@ -139,6 +139,12 @@ func TestEmbeddingsValidation(t *testing.T) {
 		{`{"input":[]}`, "invalid_value", 400},
 		{`{"input":[""]}`, "invalid_value", 400},
 		{`{"input":[1,"a"]}`, "invalid_value", 400},
+		{`{"input":[1,null]}`, "invalid_value", 400}, // (null is no token, not the token 0)
+		{`{"input":[null,1]}`, "invalid_value", 400},
+		{`{"input":[null]}`, "invalid_value", 400},
+		{`{"input":["a",null]}`, "invalid_value", 400},
+		{`{"input":[[1,null]]}`, "invalid_value", 400},
+		{`{"input":[1` + strings.Repeat(",1", maxEmbedInputs) + `,null]}`, "invalid_value", 400},
 		{`{"input":[-1]}`, "invalid_value", 400},
 		{`{"input":[999999999]}`, "invalid_value", 400},
 		{`{"input":[{"a":1}]}`, "invalid_value", 400},
@@ -146,7 +152,7 @@ func TestEmbeddingsValidation(t *testing.T) {
 		{`{"input":"x","dimensions":0}`, "invalid_value", 400},
 		{`{"input":"x","dimensions":9}`, "invalid_value", 400},
 		{`{"input":"x","model":"other"}`, "model_not_found", 404},
-		{`{"input":"` + strings.Repeat("x", maxRequestPayload) + `"}`, "context_length_exceeded", 400},
+		{`{"input":"` + strings.Repeat("x", leastRequest) + `"}`, "context_length_exceeded", 400},
 	}
 	for _, c := range cases {
 		resp, m := postEmbed(t, ts, c.body)
@@ -195,7 +201,7 @@ func TestEmbeddingsFrames(t *testing.T) {
 			s = append(s, []Segment{{Kind: segText, Text: []byte(in[0])}})
 		}
 		return s
-	}(), 7)
+	}(), 7, nil, leastRequest)
 	if e != nil {
 		t.Fatal(e)
 	}

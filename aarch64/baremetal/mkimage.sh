@@ -3,7 +3,7 @@
 #   \EFI\BOOT\BOOTAA64.EFI   the bare-metal image (BOOT_NAME=BOOTX64.EFI for
 #                            the x86-64 image, x86/baremetal/)
 #   \LLM.CFG                 configuration (see platform/cfg.s)
-#   \<model file>            payload named by model= in LLM.CFG (optional)
+#   \<model file>            payload named by model_path= in LLM.CFG (optional)
 #   \<model name>.CRC        its check file, if MODEL_CRC is set (the name on
 #                            disk with the extension replaced: MODEL.CRC
 #                            beside MODEL.BIN; platform/verify.s)
@@ -31,8 +31,8 @@
 set -eu
 out=$1 efi=$2 cfg=$3 model=${4:-} name=${5:-}
 [ -n "$model" ] && [ -z "$name" ] && name=$(basename "$model")
-tmpcrc='' cut='' part='' made=''
-trap 'rm -f "$part" "$cut" "$tmpcrc" "$made"' EXIT
+tmpcrc='' part='' made=''
+trap 'rm -f "$part" "$tmpcrc" "$made"' EXIT
 mkdir -p "$(dirname "$out")"
 bytes=$(( $(stat -c %s "$efi") + ${EXTRA_BYTES:-0} ))
 msize=0
@@ -84,20 +84,20 @@ mib=$(( (bytes + (bytes >> 6)) / 1048576 + 8 ))
 # the file's cluster chain from its start.
 cl=1
 while [ "$cl" -lt 128 ] && [ $((mib * 1024 / cl)) -ge 70000 ]; do cl=$((cl * 2)); done
+# on_disk NAME: the size of a file in the partition's root
+on_disk() { mdir -i "$part" "::/$1" | sed -n 's/^ *1 file  *\([0-9 ]*\) bytes.*/\1/p' | tr -d ' '; }
 # in_parts FILE NAME PARTSIZE: FILE onto the partition, cut where PARTSIZE isn't 0
 in_parts() {
 	if [ "$3" -eq 0 ]; then mcopy -i "$part" "$1" "::/$2"; return; fi
 	n=1 at=0 all=$(stat -L -c %s "$1")
-	cut=$(mktemp "$out.cut.XXXXXX")
 	while [ "$at" -lt "$all" ]; do
-		tail -c +$((at + 1)) "$1" | head -c "$3" > "$cut"
 		want=$((all - at)); [ "$want" -le "$3" ] || want=$3
-		[ "$(stat -c %s "$cut")" -eq "$want" ] || { echo "mkimage: cutting $1 at $at failed" >&2; exit 1; }
 		if [ "$n" -eq 1 ]; then pname=$2; else pname=$2.$n; fi
-		mcopy -i "$part" "$cut" "::/$pname"
+		# straight onto the disk: a copy beside it would write a large model twice.  Then its size there: a pipe tells of no short read
+		tail -c +$((at + 1)) "$1" | head -c "$3" | mcopy -i "$part" - "::/$pname"
+		[ "$(on_disk "$pname")" = "$want" ] || { echo "mkimage: cutting $1 at $at failed" >&2; exit 1; }
 		at=$((at + $3)) n=$((n + 1))
 	done
-	rm -f "$cut"
 }
 boot() {
 	mmd -i "$part" ::/EFI ::/EFI/BOOT

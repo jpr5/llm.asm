@@ -172,10 +172,10 @@ func TestParseEventLogTruncated(t *testing.T) {
 func TestBareMetalConfigToken(t *testing.T) {
 	for _, c := range []string{
 		"mode=server\nport=8080\n",
-		"mode=server\n# token=commented out\n",
+		"mode=server\n# api_key=commented out\n",
 		"tokens=x\ntoken\n",
 		"to\x00ken=x\n",
-		"mode=server\r\n\r\nname=q\r\n",
+		"mode=server\r\n\r\nmodel_name=q\r\n",
 		"",
 	} {
 		if err := CheckBareMetalConfig([]byte(c)); err != nil {
@@ -183,14 +183,30 @@ func TestBareMetalConfigToken(t *testing.T) {
 		}
 	}
 	for _, c := range []string{
-		"token=abc\n",
-		"mode=server\ntoken=\n",
-		"mode=server\rtoken=x",
-		"token=a=b\n",
-		"token=x\x00y\n",
+		"api_key=abc\n",
+		"mode=server\napi_key=\n",
+		"mode=server\rapi_key=x",
+		"api_key=a=b\n",
+		"api_key=x\x00y\n",
 	} {
 		if err := CheckBareMetalConfig([]byte(c)); err == nil {
 			t.Errorf("%q accepted", c)
+		}
+	}
+}
+
+// The image takes the last line of a key (cfg.asm, cfg.s), and so does whoever reads the file for it.
+func TestSettings(t *testing.T) {
+	for c, want := range map[string]string{
+		"port=8443\n": "8443", "port=80\nport=8443": "8443", "port=8443\r\nmodel_name=x port=80\n": "8443", "#port=1\nport=2\rport=3": "3", "port=": "", "port=a=b": "a=b",
+		"port=8443\x00x\n": "8443", " port=1\n": "none", "model_name=a port=8443\n": "none", "Port=1\nport\n": "none", "p\x00rt=1\nport\x00=2": "none", "": "none",
+	} {
+		v, there := Settings([]byte(c))["port"]
+		if !there {
+			v = "none"
+		}
+		if v != want {
+			t.Errorf("%q: %q, want %q", c, v, want)
 		}
 	}
 }

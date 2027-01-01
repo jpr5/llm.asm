@@ -141,10 +141,18 @@ nic_json:
         .section .data
         .balign 8
 nic_drivers:
+.if WITH_AWS
         .quad   ena_probe, ena_tx, ena_rx, ena_mac, s_ena_name, 0, 0
+.endif
+.if WITH_GCP
         .quad   gvnic_probe, gvnic_tx, gvnic_rx, gvnic_mac, s_gvnic_name, gvnic_retry, gvnic_json
+.endif
+.if WITH_GCP || BM_VIRTIO
         .quad   virtio_net_probe, virtio_net_tx, virtio_net_rx, virtio_net_mac, s_virtio, 0, 0
+.endif
+.if WITH_AZURE
         .quad   netvsc_probe, netvsc_tx, netvsc_rx, netvsc_mac, s_netvsc, 0, 0
+.endif
         .quad   0
 // largest IP packet the network carries; a driver that learns a smaller one
 // from its device stores it here in probe (TCP derives its segment size)
@@ -194,10 +202,14 @@ net_stat_names: .quad s_ns0, s_ns1, s_ns2, s_ns3, s_ns4, s_ns5, s_ns6, s_ns7, s_
 
         .bss
         .balign 8
-g_nic:          .quad 0
 g_nic_name:     .quad 0
 g_nic_trace:    .quad 0                         // LLM.CFG trace=1
 g_nic_sent:     .quad 0
 g_net_stat:     .skip 8 * NS_COUNT
 g_nic_rcvd:     .quad 0
 g_nic_mac:      .skip 8
+
+// what says which function runs next: in front of every buffer (link.ld)
+        .section .bss.front, "aw", %nobits
+        .balign 64
+g_nic:          .quad 0

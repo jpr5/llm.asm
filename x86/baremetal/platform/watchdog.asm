@@ -39,6 +39,7 @@
 %define WD_MAX          3               ; restarts in a row
 %define WD_HOUR         3600
 %define LOOP_TIMES      30
+%define LOST_S          3               ; for the answers that are on their way when the GPU is lost
 %define FW_WAIT_S       15              ; the firmware has this long to write the variable
 %define WD_MAGIC        0x31474F4457454954 ; "TIEWDOG1"
 %define WD_ATTR         7               ; non-volatile, boot services, runtime
@@ -58,14 +59,14 @@
 %define WDS_LEFT        2               ; stands still, and stays so
 
 extern g_cfg, g_tsc_hz, g_efi_systab, g_cpus_up, kputs, kputu, kputx, kwrite, k_strlen
-extern plat_unix_time, plat_date, plat_reset, plat_reset_raw, mmu_fw_enter, mmu_fw_leave, clock_delay_us, engine_beats
+extern plat_unix_time, plat_date, plat_reset, plat_reset_raw, mmu_fw_enter, mmu_fw_leave, clock_delay_us, engine_beats, engine_lost
 extern efi_puts, ob_s, ob_u, g_md_wd, g_md_wd_set
 %ifdef BM_CVM
 extern g_tdx
 %endif
 
 section .text
-global wd_parse, wd_efi, wd_start, wd_stop, wd_look, wd_json, wd_fault, g_wd_beat
+global wd_parse, wd_efi, wd_start, wd_stop, wd_lost, wd_look, wd_json, wd_fault, g_wd_beat, g_wd_lost, g_wd_count
 
 ; wd_efi(): before ExitBootServices: what the last start left behind is read
 ; and deleted. Firmware calls: 32 bytes of shadow space, rsp aligned.
@@ -126,7 +127,7 @@ wd_start:
     push    rbx
     cmp     qword [rel g_wd_count], 0
     je      .fresh
-    KPUTS   "watchdog: this machine was restarted because the engine stood still"
+    KPUTS   "watchdog: this machine was restarted because the engine stood still, or was lost"
     call    wd_when
     KPUTS   `; restarts in a row: `
     mov     rdi, [rel g_wd_count]
@@ -161,6 +162,11 @@ wd_start:
 .have:
     test    ebx, ebx
     jz      .off
+    mov     qword [rel g_wd_may], 1
+    rdtsc
+    shl     rdx, 32
+    or      rax, rdx
+    mov     [rel g_wd_since], rax
     cmp     qword [rel g_cpus_up], 1
     jbe     .alone
     KPUTS   "watchdog: the machine restarts when the engine stands still for "
@@ -273,7 +279,62 @@ wd_when:
 ; wd_stop(): the machine is going down for another reason
 wd_stop:
     mov     qword [rel g_wd_armed], 0
+    mov     qword [rel g_wd_may], 0
     ret
+
+; ----------------------------------------------------------------------------
+; wd_lost(): after each step of the loop, on its own core.  An engine that can answer nothing any more says why (engine_lost,
+; bm.inc LOST_*): the GPU has work whose end nobody saw (a wait ran out of time; it may still run and write into its memory,
+; and only a reset of the card ends that for certain), it computes wrongly, or the engine's program has ended.  Only a restart helps: the machine
+; restarts.  Every request gets an error from that moment, and /readyz says 503; the answers that
+; are there have LOST_S seconds to go out.  Counted as wd_fire's other restarts are; on a machine with one core, too.  Where there is no restart (watchdog=0,
+; or too many in a row) the machine stays, and answers every request with an error
+; ----------------------------------------------------------------------------
+wd_lost:
+    sub     rsp, 8
+    call    engine_lost
+    test    eax, eax
+    jz      .r
+    mov     ecx, eax
+    rdtsc
+    shl     rdx, 32
+    or      rax, rdx
+    mov     rdx, [rel g_wd_lost]
+    test    rdx, rdx
+    jnz     .again
+    imul    rdx, [rel g_tsc_hz], LOST_S
+    add     rax, rdx
+    mov     [rel g_wd_lost], rax
+    lea     rdi, [rel s_lost_gpu]
+    lea     rax, [rel s_lost_ended]
+    cmp     ecx, LOST_ENDED
+    cmove   rdi, rax
+    lea     rax, [rel s_lost_wrong]
+    cmp     ecx, LOST_WRONG
+    cmove   rdi, rax
+    call    kputs
+    cmp     qword [rel g_wd_may], 0
+    jne     .r
+    KPUTS   `watchdog: not restarted: watchdog=0. Restart the machine to serve again\n`
+.r: add     rsp, 8
+    ret
+.again:
+    cmp     rax, rdx
+    jl      .r
+    cmp     qword [rel g_wd_may], 0
+    je      .r
+    cmp     qword [rel g_wd_state], WDS_WATCH
+    jne     .r                          ; (it has been said, or another core is at it)
+    mov     ecx, 1
+    xchg    [rel g_wd_owned], ecx
+    test    ecx, ecx
+    jnz     .r
+    mov     qword [rel g_wd_state], WDS_FIRING
+    mov     [rel g_wd_fired], rax
+    call    wd_fire
+    mov     qword [rel g_wd_may], 0     ; back: it stays as it is, and that is said once
+    mov     dword [rel g_wd_owned], 0
+    jmp     .r
 
 ; wd_json(): appends {"seconds":..., "restarts_in_a_row":..., "restarted_at":...,
 ; "served_s":...} to the HTTP body; seconds 0: off; the last two are of the
@@ -424,6 +485,8 @@ wd_fire:
     push    r13
     sub     rsp, 48
     cld
+    cmp     qword [rel g_wd_lost], 0
+    jne     .said
     KPUTS   `\nwatchdog: the engine has made no step for `
     mov     rax, [rel g_wd_turn]
     xor     edx, edx
@@ -431,6 +494,7 @@ wd_fire:
     mov     rdi, rax
     call    kputu
     KPUTS   ` s\n`
+.said:
     call    wd_served
     mov     r12, rax
     mov     rbx, [rel g_wd_count]
@@ -538,7 +602,10 @@ wd_guid:        dd 0x7d3c54a1           ; TIE's own
                 dw 0x9b0e, 0x4f6a
                 db 0x8c, 0x21, 0x5e, 0x93, 0xd7, 0x40, 0x1b, 0x6f
 wd_name:        dw 'T','i','e','W','a','t','c','h','d','o','g',0
-s_efi:          db "watchdog: the last start ended because the engine stood still", 10, 0
+s_efi:          db "watchdog: the last start ended because the engine stood still, or was lost", 10, 0
+s_lost_gpu:     db "watchdog: the GPU did not say in time that its work is over, and may still be at it: it gets nothing more, and every request ends with an error", 10, 0
+s_lost_ended:   db "watchdog: the engine has ended: every request gets an error", 10, 0
+s_lost_wrong:   db "watchdog: the GPU computes wrongly: a prompt that is known to be sound gives no numbers, or the same one everywhere: every request gets an error", 10, 0
 s_j_sec:        db `{"seconds":`, 0
 s_j_count:      db `,"restarts_in_a_row":`, 0
 s_j_at:         db `,"restarted_at":`, 0
@@ -550,6 +617,8 @@ alignb 64
 g_wd_beat:      resq 8                  ; the loop's turns (http.asm), on a line of its own
 g_wd_next:      resq 1                  ; time of the next look
 g_wd_armed:     resq 1
+g_wd_may:       resq 1                  ; 1: watchdog= allows restarts (armed: and another core watches the loop)
+g_wd_lost:      resq 1                  ; when the machine restarts because the engine is lost (wd_lost), or 0
 g_wd_last:      resq 1                  ; and of the last one
 g_wd_since:     resq 1                  ; armed at
 g_wd_limit:     resq 1                  ; watchdog=, in ticks

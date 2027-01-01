@@ -15,7 +15,7 @@
 ;   GET  /v1/internal/power/event   answered when a stop or reboot is requested
 ;   POST /v1/internal/poweroff, /v1/internal/reboot   (only with a token)
 ;
-; With a token (token= in LLM.CFG; TIE_TOKEN from the cloud's user data comes
+; With a token (api_key= in LLM.CFG; TIE_API_KEY from the cloud's user data comes
 ; with phase 5) every /v1/ request needs "Authorization: Bearer". The one
 ; exception, in an image that gives evidence: with attest_open=1 or
 ; TIE_ATTEST_OPEN=1, GET /v1/attestation without any Authorization header
@@ -25,13 +25,14 @@
 ; jobs (answers out to TCP as the clients take them, never waiting for one),
 ; and one step of the engine, whose slots run up to slots= chat requests
 ; together. Requests beyond the slots wait in their connections (up to
-; queue=, then 503); up to TCP_MAX_CONN connections, further SYNs get SYN
+; queue_size=, then 503); up to TCP_MAX_CONN connections, further SYNs get SYN
 ; cookies (tcp.asm).
 ; A port of aarch64/baremetal/platform/http.s. http_reply and http_error
 ; take the connection in rbx, as the ARM ones take it in x19.
 ; ============================================================================
 
 %include "bm.inc"
+HAS_MORE
 
 %define H_STATE         T_APP + 0       ; 1 = "100 Continue" sent, 2 = waits
                                         ; for the power event, 3 = evidence without
@@ -43,31 +44,38 @@
 %define HDR_MAX         16384
 %define READ_TIMEOUT_S  30
 %define DRAIN_MS        500
-%define RESP_SIZE       4 * 1048576
-%define CONTENT_SIZE    524288
+%define OPEN_HDR        48
+%define OB_SPARE        128
 %define UTF_SIZE        3 * CONTENT_SIZE + 64
+; g_more takes, times: BIGS (8) large buffers, 2 answers and texts (4 1/2) for each of MAX_SLOTS, g_resp and g_utf (5 1/2), the
+; rules' nodes, pool and texts (17), the table of the messages (1)
+%define MORE_TAKES      (8 + 9 * MAX_SLOTS + 24)
 
-extern net_key_mix
-extern plat_alloc, plat_clock_ns, plat_unix_time, plat_fatal, k_memcpy, k_streq, k_strlen, k_atou
+extern keep_models, st_models, big_init, big_of, big_take, msgs_init
+extern net_key_mix, fmt_json64, fmt_g32
+extern g_steps_ns, plat_alloc, plat_free, plat_clock_ns, plat_unix_time, plat_no_mem, g_mem_kept, k_memcpy, k_streq, k_strlen, k_atou
 extern kputs, kputu, net_poll, net_put_ip, cfg_num, boot_mark, boot_print, boot_json
-extern tcp_write, tcp_send_all, tcp_close, tcp_abort, api_chat, api_vec
+extern tcp_write, tcp_send_all, tcp_close, tcp_abort, api_read
 extern api_init, api_tick, api_sched, api_has_job, api_stop, api_cancel_all, api_active
+extern unused_line
 extern api_busy, api_abort_all, job_out, engine_step, power_late, g_reply_job
 extern power_poll, power_json, power_off, power_request, power_expired
-extern g_unprot, g_tcp_cap_off, g_tcp_hdr, wd_start, g_wd_beat
+extern g_unprot, g_tcp_cap_off, g_tcp_hdr, wd_start, wd_lost, g_wd_beat, g_wd_lost
 extern g_cfg, g_net_ip, g_tcp_port, g_tcp_why, g_tcbs, g_engine_info, g_boot_ticks, g_power_cut
 %ifdef BM_ATTEST
 extern attest_http, asks_receipt, g_md_attest_open, g_md_disk_token
+extern rest_init, rest_keep, rest_wait, rest_turn, g_rest_tcb
 global attest_take
 %endif
 %ifdef BM_TLS
-extern tls_init, tls_new, tls_pump, tls_text, tls_turn
+extern tls_init, tls_new, tls_pump, tls_text, tls_turn, tls_room
 %endif
 
 section .text
 global http_serve, http_reply, http_error, http_log, err_body
-global ob_reset, ob_s, ob_m, ob_c, ob_u, ob_json, utf8_push
-global g_ob, g_resp, g_content, g_content_len, g_utf, g_utf_len
+global ob_reset, ob_into, ob_back, ob_need, ob_to, ob_s, ob_m, ob_c, ob_u, ob_f64, ob_f32, ob_json, utf8_push
+global s_large, s_m_large
+global g_ob, g_ob_end, g_resp, g_content, g_content_len, g_utf, g_utf_len
 global g_http_method, g_http_path, s_ct_json, s_t_invalid
 
 ; ----------------------------------------------------------------------------
@@ -81,11 +89,48 @@ http_serve:
     xchg    al, ah
     movzx   eax, ax
     mov     [rel g_tcp_port], rax
-    mov     edi, RESP_SIZE              ; scratch of the answer writers; each
+    mov     rax, [rel g_engine_info + EI_CTX] ; a short context: room for fewer JSON values
+    mov     ecx, VALUES_MOST / 8
+    cmp     rax, rcx
+    cmova   rax, rcx
+    shl     rax, 3
+    mov     ecx, VALUES_LEAST
+    cmp     rax, rcx
+    cmovb   rax, rcx
+    mov     ecx, VALUES_MOST
+    sub     rcx, rax
+    mov     [rel g_less], rcx
+    mov     rax, [rel g_engine_info + EI_CTX] ; how much more than 1 MiB a request may have
+    mov     ecx, REQ_MOST / REQ_PER_TOKEN
+    cmp     rax, rcx
+    cmova   rax, rcx
+    imul    rax, rax, REQ_PER_TOKEN
+    xor     ecx, ecx
+    sub     rax, REQ_LEAST
+    cmovb   rax, rcx
+    test    rax, rax
+    jz      .no_more
+    push    rax
+    imul    rdi, rax, MORE_TAKES        ; (what all the buffers take for it, if the memory has that beside what they
+    add     rdi, [rel g_mem_kept]       ; take without it)
+    push    rdi
+    call    plat_alloc
+    pop     rsi
+    pop     rcx
+    test    rax, rax
+    jz      .no_more
+    mov     [rel g_more], rcx
+    mov     rdi, rax
+    call    plat_free
+.no_more:
+    call    big_init
+    call    msgs_init
+    SIZE_OF rdi, OUT_SIZE, 2            ; scratch of the answer writers; each
     call    plat_alloc                  ; job has its own text and answer buffers
     mov     [rel g_resp], rax
     mov     r13, rax
-    mov     edi, UTF_SIZE
+    SIZE_OF rdi, CONTENT_SIZE, -1
+    lea     rdi, [rdi + rdi*2 + UTF_SIZE - 3 * CONTENT_SIZE]
     call    plat_alloc
     mov     [rel g_utf], rax
     test    rax, rax
@@ -93,6 +138,9 @@ http_serve:
     test    r13, r13
     jz      .no_mem
     call    api_init
+%ifdef BM_ATTEST
+    call    rest_init
+%endif
 %ifdef BM_TLS
     call    tls_init
 %endif
@@ -133,11 +181,13 @@ http_serve:
     jne     .said
     cmp     qword [rel g_md_disk_token], 0 ; the evidence has LLM.CFG's hash: with it a stranger
     je      .open_ok                    ; could try out tokens at home, also one that isn't in force
-    KPUTS   `\nhttp: GET /v1/attestation needs the token all the same, because token= is in LLM.CFG, whose hash the evidence has`
+    KPUTS   `\nhttp: GET /v1/attestation needs the token all the same, because api_key= is in LLM.CFG, whose hash the evidence has`
     jmp     .said
 .open_ok:
     mov     [rel g_open], rax
     KPUTS   `\nhttp: GET /v1/attestation needs no token`
+%elif ATTESTATION == 0
+    KPUTS   `\nhttp: this image was built without attestation (make ATTESTATION=1)`
 %endif
 .said:
     KPUTS   `\n`
@@ -155,6 +205,9 @@ http_serve:
     jnz     .stop
 %ifdef BM_TLS
     call    tls_turn                    ; whose handshakes go on in this round
+%endif
+%ifdef BM_ATTEST
+    call    rest_turn                   ; a large answer: what its client has taken since makes room
 %endif
     lea     rbx, [rel g_tcbs]
     xor     r12d, r12d
@@ -176,7 +229,8 @@ http_serve:
     jb      .conn
     call    api_tick
     call    api_sched
-    call    engine_step
+    call    timed_step
+    call    wd_lost                     ; (an engine that can answer nothing any more: the machine restarts)
     jmp     .loop
     ; ---- stop requested: drop what has no answer yet, let running
     ; requests go on for stop_ms, then cut them and send what they have,
@@ -196,6 +250,10 @@ http_serve:
     call    api_has_job                 ; running or sending: goes on
     test    rax, rax
     jnz     .s3
+%ifdef BM_ATTEST
+    cmp     rbx, [rel g_rest_tcb]
+    je      .s3
+%endif
     mov     eax, [rbx + T_STATE]
     cmp     eax, TS_OPEN
     jne     .s2
@@ -232,6 +290,9 @@ http_serve:
     inc     qword [rel g_wd_beat]
     call    net_poll                    ; then cut ("length"); answers out
     call    api_tick
+%ifdef BM_ATTEST
+    call    rest_turn
+%endif
     cmp     qword [rel g_power_cut], 0
     jne     .stepped
     call    power_expired
@@ -240,8 +301,12 @@ http_serve:
     mov     qword [rel g_power_cut], 1
     call    api_cancel_all
 .stepped:
-    call    engine_step
+    call    timed_step
+    call    wd_lost                     ; (an engine that can answer nothing any more: the machine restarts)
     call    api_active
+%ifdef BM_ATTEST
+    or      rax, [rel g_rest_tcb]
+%endif
     test    rax, rax
     jz      .ran_out
     call    power_late                  ; a send that still waits 1 s later
@@ -273,7 +338,21 @@ http_serve:
     call    power_off
 .no_mem:
     lea     rdi, [rel s_no_mem]
-    call    plat_fatal
+    call    plat_no_mem
+
+; timed_step(): one step of the engine. What it takes beyond STEP_COUNTS_NS isn't its clients' time (CLIENT_NS)
+timed_step:
+    push    rbx
+    call    plat_clock_ns
+    mov     rbx, rax
+    call    engine_step
+    call    plat_clock_ns
+    sub     rax, rbx
+    sub     rax, STEP_COUNTS_NS
+    jbe     .r
+    add     [rel g_steps_ns], rax
+.r: pop     rbx
+    ret
 
 ; ----------------------------------------------------------------------------
 ; http_conn(rdi = tcb): answer the request if it has arrived completely.
@@ -282,7 +361,7 @@ http_serve:
 ; flags (bit 0 Expect: 100-continue, bit 1 Transfer-Encoding)
 ; ----------------------------------------------------------------------------
 %define HC_AUTH         0
-%define HC_FLAGS        8               ; (and bit 2 evidence without the token)
+%define HC_FLAGS        8               ; (and bit 2 evidence without the token, bit 3 Cache-Control: no-cache)
 %define HC_TMP          16
 http_conn:
     push    rbx
@@ -293,6 +372,10 @@ http_conn:
     push    rbp
     sub     rsp, 24
     mov     rbx, rdi
+%ifdef BM_ATTEST
+    cmp     rbx, [rel g_rest_tcb]       ; its answer is on its way (rest.asm)
+    je      .ret
+%endif
     mov     eax, [rbx + T_FLAGS]
     test    eax, TF_DEAD
     jnz     .close                      ; reset by the peer
@@ -310,7 +393,7 @@ http_conn:
     test    rax, rax
     jnz     .close
 %endif
-    call    plat_clock_ns
+    CLIENT_NS
     mov     [rbx + H_START], rax
 .look:
 %ifdef BM_TLS
@@ -434,8 +517,36 @@ http_conn:
     lea     rsi, [rel s_h_te]
     call    hdr_match
     test    rax, rax
-    jz      .hnext
+    jz      .h5
     or      qword [rsp + HC_FLAGS], 2
+    jmp     .hnext
+.h5:
+    mov     rdi, rbp
+    lea     rsi, [rel s_h_cache]        ; Cache-Control: no-cache or no-store in it: the prompt is read whole
+    call    hdr_match
+    mov     r8, rax
+    test    rax, rax
+    jz      .hnext
+.cc:
+    mov     rdi, r8
+    lea     rsi, [rel s_no_cache]
+    call    hdr_match
+    test    rax, rax
+    jnz     .anew
+    mov     rdi, r8
+    lea     rsi, [rel s_no_store]
+    call    hdr_match
+    test    rax, rax
+    jnz     .anew
+    movzx   eax, byte [r8]
+    inc     r8
+    cmp     eax, `\r`
+    je      .hnext
+    cmp     eax, `\n`
+    je      .hnext
+    jmp     .cc
+.anew:
+    or      qword [rsp + HC_FLAGS], 8
 .hnext:
     mov     rcx, rbp
     sub     rcx, r12
@@ -443,10 +554,45 @@ http_conn:
 .headers_done:
     test    qword [rsp + HC_FLAGS], 2   ; chunked bodies: not supported
     jnz     .e400
-    mov     eax, TCP_RX_SIZE
+    SIZE_OF rax, TCP_RX_SIZE, 0
     sub     rax, r14
     cmp     r15, rax
+    ja      .e413
+    lea     rax, [r14 + r15]
+    cmp     rax, TCP_RX_SIZE
     jbe     .fits
+    call    big_of                      ; more than its place has room for: one of the large buffers
+    test    rax, rax
+    jnz     .fits
+    mov     rdi, [rsp + HC_AUTH]        ; they are few: not for somebody without the token
+    call    check_token
+    test    rax, rax
+    jz      .no_key
+    call    big_take
+    test    rax, rax
+    jz      .no_big
+%ifdef BM_TLS
+    mov     rdi, rbx
+    mov     rsi, rax
+    call    tls_room
+%else
+    mov     rdi, rax
+    mov     rsi, [rbx + T_RX]
+    mov     [rbx + T_RX], rax
+    mov     rdx, [rbx + T_RX_LEN]
+    call    k_memcpy
+%endif
+    jmp     .look
+.no_big:
+    call    ob_reset
+    mov     edi, 503
+    lea     rsi, [rel s_t_invalid]
+    lea     rdx, [rel s_c_busy]
+    xor     ecx, ecx
+    lea     r8, [rel s_m_big]
+    call    http_error
+    jmp     .close
+.e413:
     mov     eax, 413
     jmp     .bad
 .fits:
@@ -467,12 +613,12 @@ http_conn:
 .wait:
     test    dword [rbx + T_FLAGS], TF_FIN_RCVD
     jnz     .close                      ; peer closed before finishing
-    call    plat_clock_ns
+    CLIENT_NS
     sub     rax, [rbx + H_START]
     mov     rcx, READ_TIMEOUT_S * 1000000000
     cmp     rax, rcx
     jb      .ret
-    mov     dword [rel g_tcp_why], WHY_TIMEOUT
+    mov     dword [rel g_tcp_why], WHY_NO_END
     mov     rdi, rbx
     call    tcp_abort
     jmp     .ret
@@ -494,6 +640,16 @@ http_conn:
     test    rax, rax
     jz      .e405get
     call    ob_reset
+    cmp     qword [rel g_wd_lost], 0    ; the engine is lost: no request gets an answer (watchdog.asm)
+    je      .ready_yes
+    lea     rdi, [rel s_lost_w]
+    call    ob_s
+    mov     edi, 503
+    lea     rsi, [rel s_ct_text]
+    xor     edx, edx
+    call    http_reply
+    jmp     .close
+.ready_yes:
     lea     rdi, [rel s_ready_w]
     call    ob_s
     mov     rbp, [rel g_unprot]         ; serving without memory protection (main.asm)
@@ -546,7 +702,7 @@ http_conn:
     call    k_streq
     test    rax, rax
     jz      .e401
-    call    is_get
+    call    is_get_alone                ; (what goes without the token is GET and nothing else, as in the server)
     test    rax, rax
     jz      .e401
     mov     rdi, r12                    ; for a receipt only with the token: that the image wrote
@@ -567,6 +723,7 @@ http_conn:
     jmp     .open_error
 .e401:
 %endif
+.no_key:
     call    ob_reset
     mov     edi, 401
     lea     rsi, [rel s_t_invalid]
@@ -608,6 +765,20 @@ http_conn:
     call    ob_u
     lea     rdi, [rel s_models_c]
     call    ob_s
+    call    keep_models
+    call    st_models
+    lea     rdi, [rel s_models_t]
+    call    ob_s
+    mov     rcx, [rel g_engine_info + EI_TMPL]
+    lea     rdi, [rel s_models_d]
+    cmp     rcx, 31
+    ja      .format                     ; models whose maker gave calls no form (server/toolcalls.go toolFormat)
+    mov     eax, 1 << KIND_LLAMA30 | 1 << KIND_R1 | 1 << KIND_R1THINK | 1 << KIND_CHATML | 1 << KIND_SMOLLM
+    bt      eax, ecx
+    lea     rax, [rel s_models_tie]
+    cmovc   rdi, rax
+.format:
+    call    ob_s
     jmp     .json200
 .boot:
 %ifdef BM_ATTEST
@@ -620,6 +791,12 @@ http_conn:
     test    rax, rax
     jz      .e405get
 .evidence:
+    mov     edi, [rsp + HC_FLAGS]
+    shr     edi, 2
+    and     edi, 1
+    call    rest_wait
+    test    rax, rax
+    jnz     .ret                        ; the next pass of the loop asks again
     call    ob_reset
     mov     rax, [rsp + HC_FLAGS]
     and     eax, 4
@@ -769,6 +946,12 @@ http_conn:
     call    k_streq
     test    rax, rax
     jnz     .post
+    mov     ebp, VK_DECIDE              ; (decide.asm)
+    lea     rdi, [rel g_http_path]
+    lea     rsi, [rel s_p_decide]
+    call    k_streq
+    test    rax, rax
+    jnz     .post
     xor     ebp, ebp
     lea     rdi, [rel g_http_path]
     lea     rsi, [rel s_p_chat]
@@ -784,14 +967,11 @@ http_conn:
     mov     rdi, rbx
     lea     rsi, [r12 + r14]            ; body
     mov     rdx, r15
-    test    ebp, ebp
-    jz      .api_chat
     mov     ecx, ebp
-    call    api_vec                     ; a job now, or answered (refused)
-    jmp     .api_done
-.api_chat:
-    call    api_chat                    ; a job now, or answered (refused)
-.api_done:
+    mov     r8d, [rsp + HC_FLAGS]
+    shr     r8d, 3
+    and     r8d, 1
+    call    api_read                    ; a job now, or answered (refused)
     mov     rdi, rbx
     call    api_has_job
     test    rax, rax
@@ -799,10 +979,13 @@ http_conn:
     jmp     .ret
 .e405post:
     lea     r8, [rel s_m_post]
+    lea     rax, [rel s_h_allow_post]
     jmp     .e405
 .e405get:
     lea     r8, [rel s_m_get]
+    lea     rax, [rel s_h_allow_get]
 .e405:
+    mov     [rel g_allow], rax
     mov     [rsp + HC_TMP], r8
     call    ob_reset
     mov     edi, 405
@@ -835,6 +1018,10 @@ http_conn:
     lea     r8, [rel s_m_badreq]
     call    http_error
 .close:
+%ifdef BM_ATTEST
+    cmp     rbx, [rel g_rest_tcb]       ; not all of it is with TCP yet: rest_turn closes it
+    je      .ret
+%endif
     mov     rdi, rbx
     call    tcp_close
 .ret:
@@ -939,9 +1126,18 @@ open_wait1:
     ret
 %endif
 
-is_get:
+is_get:                                 ; or HEAD, whose answer goes without its body (http_reply)
+    call    is_head
+    test    rax, rax
+    jz      is_get_alone
+    ret
+is_get_alone:
     lea     rdi, [rel g_http_method]
     lea     rsi, [rel s_get]
+    jmp     k_streq
+is_head:
+    lea     rdi, [rel g_http_method]
+    lea     rsi, [rel s_head]
     jmp     k_streq
 is_post:
     lea     rdi, [rel g_http_method]
@@ -950,20 +1146,24 @@ is_post:
 
 ; check_token(rdi = Authorization value or 0) -> rax = 1 if no token is
 ; configured or the header carries it. The comparison does not stop at the
-; first difference. An empty token= value matches no request.
+; first difference. An empty api_key= value matches no request.
 check_token:
     mov     rsi, [rel g_cfg + CFG_TOKEN]
     mov     eax, 1
     test    rsi, rsi
     jz      .r
     xor     eax, eax
-    cmp     byte [rsi], 0               ; "token=" with nothing after it: nobody
+    cmp     byte [rsi], 0               ; "api_key=" with nothing after it: nobody
     je      .r                          ; holds that token
     test    rdi, rdi
     jz      .r
-    cmp     dword [rdi], 0x72616542     ; "Bear"
+    mov     ecx, [rdi]                  ; "Bearer", in small letters or capital ones
+    or      ecx, 0x20202020
+    cmp     ecx, 0x72616562             ; "bear"
     jne     .r
-    cmp     word [rdi + 4], 0x7265      ; "er"
+    movzx   ecx, word [rdi + 4]
+    or      ecx, 0x2020
+    cmp     ecx, 0x7265                 ; "er"
     jne     .r
     cmp     byte [rdi + 6], ' '
     jne     .r
@@ -1028,10 +1228,27 @@ http_reply:
     mov     r12d, edi
     mov     r13, rsi
     mov     r14, rdx
+    cmp     qword [rel g_ob_end], 0
+    jne     .fits
+    call    ob_reset                    ; the body did not fit: an error that says so, in its place
+    lea     rsi, [rel s_t_invalid]
+    lea     rdx, [rel s_large]
+    xor     ecx, ecx
+    lea     r8, [rel s_m_large]
+    call    err_body
+    lea     rdi, [rel s_nl]
+    call    ob_s
+    mov     r12d, 400
+    lea     r13, [rel s_ct_json]
+    xor     r14d, r14d
+.fits:
+    mov     edi, r12d
     call    http_log
     mov     r15, [rel g_ob]             ; body end
     lea     rbp, [rel g_hdr]
-    mov     [rel g_ob], rbp
+    mov     rdi, rbp
+    mov     esi, HEAD_SIZE
+    call    ob_into
     lea     rdi, [rel s_http11]
     call    ob_s
     mov     edi, r12d
@@ -1051,6 +1268,15 @@ http_reply:
     mov     rdi, r14
     call    ob_s
 .clen:
+    mov     rdi, [rel g_reply_job]      ; the fields of its request that did nothing
+    test    rdi, rdi
+    jz      .used
+    call    unused_line
+    test    rax, rax
+    jz      .used
+    mov     rdi, rax
+    call    ob_s
+.used:
     lea     rdi, [rel s_h_clen]
     call    ob_s
     mov     rdi, r15
@@ -1075,8 +1301,32 @@ http_reply:
     mov     rdi, rbx
     mov     rsi, rbp
     call    tcp_send_all
+    call    is_head                     ; the head alone was asked for
+    test    rax, rax
+    jnz     .sent
+    mov     r12, [rel g_resp]
+%ifdef BM_ATTEST
     mov     rdi, rbx
-    mov     rsi, [rel g_resp]
+    mov     rsi, r12
+    mov     rdx, r15
+    sub     rdx, rsi
+    call    tcp_write
+    add     r12, rax
+    cmp     r12, r15
+    je      .sent
+    mov     rdi, rbx                    ; larger than the send buffer: nobody waits for this client
+    mov     rsi, r12
+    mov     rdx, r15
+    sub     rdx, rsi
+    xor     ecx, ecx
+    cmp     qword [rbx + H_STATE], 3
+    sete    cl
+    call    rest_keep
+    test    eax, eax
+    jnz     .sent
+%endif
+    mov     rdi, rbx
+    mov     rsi, r12
     mov     rdx, r15
     sub     rdx, rsi
     call    tcp_send_all
@@ -1136,7 +1386,7 @@ http_error:
     lea     rdx, [rel s_h_wwwauth]
 .a: cmp     r12d, 405
     jne     .b
-    lea     rdx, [rel s_h_allow]
+    mov     rdx, [rel g_allow]
 .b: cmp     r12d, 503
     jne     .c
     lea     rdx, [rel s_h_retry]
@@ -1144,17 +1394,23 @@ http_error:
 %ifdef BM_ATTEST
     cmp     r12d, 429
     jne     .d
-    push    qword [rel g_ob]            ; "Retry-After: " and 1 or 2 digits
-    lea     rax, [rel g_open_hdr]
-    mov     [rel g_ob], rax
+    lea     rdi, [rel g_open_hdr]       ; "Retry-After: " and 1 or 2 digits
+    mov     esi, OPEN_HDR
+    call    ob_into
+    push    rax
+    push    rdx
     lea     rdi, [rel s_h_retry0]
     call    ob_s
     mov     rdi, [rel g_open_wait]
     call    ob_u
-    mov     rax, [rel g_ob]
-    mov     byte [rax], 0
-    pop     qword [rel g_ob]
+    xor     edi, edi
+    call    ob_c
+    pop     rsi
+    pop     rdi
+    call    ob_back
     lea     rdx, [rel g_open_hdr]
+    test    rax, rax
+    cmovz   rdx, rax
 .d:
 %endif
     mov     edi, r12d
@@ -1174,6 +1430,12 @@ err_body:
     mov     r12, rsi
     mov     r13, rdx
     mov     r14, rcx
+    test    rcx, rcx
+    jz      .param
+    cmp     byte [rcx], 0               ; an empty name is none, as in the server
+    jne     .param
+    xor     r14d, r14d
+.param:
     mov     r15, r8
     lea     rdi, [rel s_e_code]
     call    ob_s
@@ -1212,39 +1474,101 @@ ob_zjson:
     mov     rsi, rax
     jmp     ob_json
 
-; ---- output buffer: g_ob points at the next free byte. Each of these
-; clobbers only rax, rcx, rdx, rsi, rdi. ----
+; ---- the writer of all answers: g_ob is where the next byte goes, g_ob_end the end of the room. What does not fit
+; is not written, and nothing after it either (g_ob_end is 0 from then on): http_reply and api.asm's sse_send say so to
+; the client. Whoever writes to g_ob itself asks ob_need for the room first. Each of these clobbers only rax, rcx, rdx,
+; rsi, rdi (but for ob_f64 and ob_f32: as fmt.asm) ----
+; ob_reset(): an answer's body begins. One that fits here fits a job's answer buffer with its head
 ob_reset:
     mov     rax, [rel g_resp]
     mov     [rel g_ob], rax
+    SIZE_OF rax, OUT_SIZE - HEAD_SIZE, 2 ; (rax alone: its callers have a refusal's words in the others)
+    add     rax, [rel g_resp]
+    mov     [rel g_ob_end], rax
     ret
-; ob_c(dil = byte)
+; ob_into(rdi = place, rsi = its bytes): the writer goes there -> rax, rdx = what ob_back takes to put it back,
+; ob_back(rdi, rsi) -> rax = the end of what was written in between, 0: it did not fit
+ob_into:
+    add     rsi, rdi
+ob_back:
+    mov     rax, [rel g_ob]
+    mov     rdx, [rel g_ob_end]
+    mov     [rel g_ob], rdi
+    mov     [rel g_ob_end], rsi
+    test    rdx, rdx
+    cmovz   rax, rdx
+    ret
+; ob_need(rdi = bytes) -> rax = where to write them, carry: there is no room for them (then rax has room for OB_SPARE,
+; which nobody reads); ob_to(rax = the end of what was written). Both clobber nothing else
+ob_need:
+    mov     rax, [rel g_ob]
+    add     rax, rdi
+    cmp     [rel g_ob_end], rax
+    jb      .no
+    mov     rax, [rel g_ob]             ; (the carry is 0)
+    ret
+.no:
+    mov     qword [rel g_ob_end], 0
+    lea     rax, [rel g_ob_spare]
+    stc
+    ret
+ob_to:
+    cmp     qword [rel g_ob_end], 0
+    je      .r
+    mov     [rel g_ob], rax
+.r: ret
+; ob_c(dil = byte). Clobbers rax
 ob_c:
     mov     rax, [rel g_ob]
+    cmp     rax, [rel g_ob_end]
+    jae     ob_full
     mov     [rax], dil
     inc     rax
     mov     [rel g_ob], rax
+    ret
+ob_full:                                ; (also where there was none left before)
+    mov     qword [rel g_ob_end], 0
     ret
 ; ob_m(rdi = bytes, rsi = length)
 ob_m:
     mov     rcx, rsi
     mov     rsi, rdi
-    mov     rdi, [rel g_ob]
+    mov     rdi, rcx
+    call    ob_need
+    jc      .r
+    mov     rdi, rax
     rep     movsb
     mov     [rel g_ob], rdi
-    ret
+.r: ret
 ; ob_s(rdi = NUL-terminated string)
 ob_s:
     mov     rax, [rel g_ob]
 .l: movzx   ecx, byte [rdi]
     test    ecx, ecx
     jz      .e
+    cmp     rax, [rel g_ob_end]
+    jae     ob_full
     mov     [rax], cl
     inc     rax
     inc     rdi
     jmp     .l
 .e: mov     [rel g_ob], rax
     ret
+; ob_f64(rdi = float64 bits): as encoding/json writes it; ob_f32(edi = float32 bits): as fmt_g32
+ob_f64:
+    lea     rdx, [rel fmt_json64]
+    jmp     ob_num
+ob_f32:
+    lea     rdx, [rel fmt_g32]
+ob_num:
+    push    rdi
+    mov     edi, 32
+    call    ob_need
+    mov     rdi, [rsp]
+    mov     rsi, rax
+    call    rdx
+    pop     rdi
+    jmp     ob_to
 ; ob_u(rdi = value): decimal
 ob_u:
     sub     rsp, 24
@@ -1260,10 +1584,13 @@ ob_u:
     jnz     .d
     lea     rcx, [rsp + 24]
     sub     rcx, rsi
-    mov     rdi, [rel g_ob]
+    mov     rdi, rcx
+    call    ob_need
+    jc      .r
+    mov     rdi, rax
     rep     movsb
     mov     [rel g_ob], rdi
-    add     rsp, 24
+.r: add     rsp, 24
     ret
 
 ; ----------------------------------------------------------------------------
@@ -1273,12 +1600,18 @@ ob_u:
 ; ----------------------------------------------------------------------------
 ob_json:
     mov     rax, [rel g_ob]
+    lea     rdx, [rax + 7]              ; a character is up to 6 bytes, and one is for the end
+    cmp     [rel g_ob_end], rdx
+    jb      ob_full
     add     rsi, rdi                    ; end
     lea     r8, [rel hex_digits]
     mov     byte [rax], '"'
     inc     rax
 .l: cmp     rdi, rsi
     jae     .done
+    lea     rdx, [rax + 7]
+    cmp     [rel g_ob_end], rdx
+    jb      ob_full
     movzx   ecx, byte [rdi]
     inc     rdi
     cmp     ecx, '"'
@@ -1484,8 +1817,12 @@ s_continue:     db `HTTP/1.1 100 Continue\r\n\r\n`
 s_h_len:        db "content-length:", 0
 s_h_expect:     db "expect:", 0
 s_h_auth:       db "authorization:", 0
+s_h_cache:      db "cache-control:", 0
+s_no_cache:     db "no-cache", 0
+s_no_store:     db "no-store", 0
 s_h_te:         db "transfer-encoding:", 0
 s_get:          db "GET", 0
+s_head:         db "HEAD", 0
 s_post:         db "POST", 0
 s_p_health:     db "/healthz", 0
 s_p_ready:      db "/readyz", 0
@@ -1493,6 +1830,7 @@ s_p_models:     db "/v1/models", 0
 s_p_chat:       db "/v1/chat/completions", 0
 s_p_emb:        db "/v1/embeddings", 0
 s_p_rerank:     db "/v1/rerank", 0
+s_p_decide:     db "/v1/decide", 0
 s_p_boot:       db "/v1/internal/boot", 0
 s_p_off:        db "/v1/internal/poweroff", 0
 s_p_reboot:     db "/v1/internal/reboot", 0
@@ -1511,11 +1849,13 @@ s_t_server:     db "server_error", 0
 s_off:          db `{"status":"powering off"}\n`, 0
 s_reboot:       db `{"status":"rebooting"}\n`, 0
 s_c_busy:       db "busy", 0
+s_m_big:        db "too many large requests at once; retry later", 0
 s_m_waiters:    db "too many connections wait for the power event", 0
 s_c_forbidden:  db "forbidden", 0
-s_m_off:        db "needs a token (TIE_TOKEN in the user data or token= in LLM.CFG)", 0
+s_m_off:        db "needs a token (TIE_API_KEY in the user data or api_key= in LLM.CFG)", 0
 s_ok:           db `ok\n`, 0
 s_ready_w:      db "ready", 0
+s_lost_w:       db "not ready: the engine can answer nothing any more", 10, 0
 s_unprot:       db "; no memory protection: ", 0
 s_nl_txt:       db `\n`, 0
 s_tcp_off_txt:  db "; tcp per-peer cap off", 0
@@ -1527,7 +1867,8 @@ s_h_ctype:      db `\r\nContent-Type: `, 0
 s_h_clen:       db `\r\nContent-Length: `, 0
 s_h_close:      db `\r\nConnection: close\r\n\r\n`, 0
 s_h_wwwauth:    db `\r\nWWW-Authenticate: Bearer`, 0
-s_h_allow:      db `\r\nAllow: GET, POST`, 0
+s_h_allow_get:  db `\r\nAllow: GET, HEAD`, 0
+s_h_allow_post: db `\r\nAllow: POST`, 0
 s_h_retry:      db `\r\nRetry-After: 1`, 0
 s_ct_text:      db "text/plain; charset=utf-8", 0
 s_ct_json:      db "application/json", 0
@@ -1545,7 +1886,10 @@ s_models_a:     db `{"data":[{"context_length":`, 0
 s_models_a2:    db `,"created":`, 0
 s_models_b:     db `,"id":`, 0
 s_models_b2:    db `,"max_model_len":`, 0
-s_models_c:     db `,"object":"model","owned_by":"llm.asm"}],"object":"list"}\n`, 0
+s_models_c:     db `,"object":"model","owned_by":"llm.asm"`, 0
+s_models_t:     db `,"tool_format":"`, 0
+s_models_d:     db `model"}],"object":"list"}\n`, 0
+s_models_tie:   db `tie"}],"object":"list"}\n`, 0
 s_e_code:       db `{"error":{"code":`, 0
 s_e_msg:        db `,"message":`, 0
 s_e_param:      db `,"param":`, 0
@@ -1562,6 +1906,8 @@ s_st_429:       db "Too Many Requests", 0
 s_st_431:       db "Request Header Fields Too Large", 0
 s_st_500:       db "Internal Server Error", 0
 s_st_503:       db "Service Unavailable", 0
+s_large:        db "answer_too_large", 0
+s_m_large:      db "the answer is longer than the 4 MiB that one answer may have here: ask for less in one request", 0
 
 section .data
 align 8
@@ -1573,14 +1919,14 @@ status_tab:
 section .bss
 alignb 16
 g_ob:           resq 1
+g_ob_end:       resq 1
 g_resp:         resq 1
-g_content:      resq 1
-g_content_len:  resq 1
 g_utf:          resq 1
-g_utf_len:      resq 1
+g_allow:        resq 1                  ; the Allow line of a 405
 g_http_method:  resb 8
 g_http_path:    resb 64
-g_hdr:          resb 512
+g_hdr:          resb HEAD_SIZE
+g_ob_spare:     resb OB_SPARE
 %ifdef BM_ATTEST
 alignb 8
 g_open:         resq 1                  ; 1: evidence without the token
@@ -1588,5 +1934,12 @@ g_open_now:     resq 1                  ; the request attest_http has is one of 
 g_open_used:    resq 1                  ; places taken, of OPEN_BURST
 g_open_last:    resq 1                  ; ns: since when the next one comes back
 g_open_wait:    resq 1                  ; seconds for Retry-After on a 429
-g_open_hdr:     resb 32
+g_open_hdr:     resb OPEN_HDR
 %endif
+
+; of the answer that is being written (bm.inc)
+section pass nobits alloc noexec write align=16
+alignb 16
+g_content:      resq 1
+g_content_len:  resq 1
+g_utf_len:      resq 1

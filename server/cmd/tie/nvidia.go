@@ -15,6 +15,7 @@ import (
 	"llm-asm/server/internal/attest"
 	"llm-asm/server/internal/attest/verify"
 	"llm-asm/server/internal/nvrim"
+	"llm-asm/server/internal/once"
 )
 
 // nvidiaFile is where verify --save keeps it, beside evidence.json.
@@ -65,7 +66,7 @@ func nvidia(rep *attest.GPUReport, file, dir string, fetch bool, at time.Time) (
 		return nil, err
 	}
 	c := &nvrim.Collateral{}
-	if err := json.Unmarshal(b, c); err != nil {
+	if err := once.Unmarshal(b, c); err != nil {
 		return nil, fmt.Errorf("%s: %v", file, err)
 	}
 	return c, nil

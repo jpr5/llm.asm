@@ -54,7 +54,7 @@ var owner = tpm2.AuthHandle{Handle: tpm2.TPMRHOwner, Auth: tpm2.PasswordAuth(nil
 
 func newParavisor(t *testing.T, kind uint32) *paravisor {
 	p := &paravisor{TPMCloser: openSim(t), kind: kind}
-	if attest.HasAzureKey(p.TPMCloser) {
+	if has, err := attest.HasAzureKey(p.TPMCloser); has || err != nil {
 		t.Error("a TPM without Azure's key passes for one of Azure's")
 	}
 	k, err := tpm2.CreatePrimary{PrimaryHandle: tpm2.TPMRHEndorsement, InPublic: tpm2.New2B(attest.AKTemplate)}.Execute(p.TPMCloser)
@@ -71,7 +71,7 @@ func newParavisor(t *testing.T, kind uint32) *paravisor {
 		NVIndex: attest.AzureReportIndex, NameAlg: tpm2.TPMAlgSHA256, DataSize: 2000,
 		Attributes: tpm2.TPMANV{OwnerWrite: true, OwnerRead: true, NoDA: true, NT: tpm2.TPMNTOrdinary}})}.Execute(p.TPMCloser)
 	do(t, 0, err)
-	if !attest.HasAzureKey(p.TPMCloser) {
+	if has, err := attest.HasAzureKey(p.TPMCloser); !has || err != nil {
 		t.Error("Azure's TPM isn't known as one")
 	}
 	return p

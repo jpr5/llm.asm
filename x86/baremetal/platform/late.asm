@@ -42,7 +42,7 @@
 
 extern on_aws, nvme_efi_note, nvme_open, fat_files, pg_pass, pg_from_disk, g_efi_volume
 extern g_pg_len, g_pg_ext, g_pg_next, g_pg_on, g_pg_sha, pg_ahead, nvme_wait, g_cfg, g_part_n, g_part_size, g_load
-extern g_ple_state, g_ple_check, g_vf_ctx, g_vf_state, g_vf_check, vf_feed, vf_late_end
+extern g_ple_state, g_ple_check, g_vf_ctx, g_vf_state, g_vf_check, vf_feed, vf_late_end, vf_moved
 extern env_fill, boot_mark, clock_ms, kputs, kputu, plat_fatal
 
 section .text
@@ -71,22 +71,12 @@ late_file:
     test    rax, rax
     jnz     .no
 .there:
+    call    keep
+    call    vf_moved                    ; its check is the record's alone: the next file has one of its own
     mov     [rbx + L_LEN], r12
     mov     [rbx + L_MEM], r13
-    mov     rax, [rel g_pg_ext]
-    mov     [rbx + L_EXT], rax
-    mov     rax, [rel g_pg_next]
-    mov     [rbx + L_NEXT], rax
     mov     rax, [rel g_cfg + CFG_MODEL]
     mov     [rbx + L_NAME], rax
-    mov     rax, [rel g_part_n]
-    mov     [rbx + L_PART_N], rax
-    mov     rax, [rel g_part_size]
-    mov     [rbx + L_PART_SIZE], rax
-    lea     rsi, [rel g_vf_ctx]
-    lea     rdi, [rbx + L_VF]
-    mov     ecx, VF_CTX_SIZE / 8
-    rep     movsq
     mov     qword [rbx + L_ON], 1
     xor     eax, eax
     jmp     .r
@@ -108,6 +98,42 @@ late_sha:
     lea     rax, [rdi + L_SHA]
 .r: ret
 
+; keep(rbx = a file's record): what the platform has of the file at hand, and its check
+keep:
+    mov     rax, [rel g_pg_len]
+    mov     [rbx + L_LEN], rax
+    mov     rax, [rel g_pg_ext]
+    mov     [rbx + L_EXT], rax
+    mov     rax, [rel g_pg_next]
+    mov     [rbx + L_NEXT], rax
+    mov     rax, [rel g_part_n]
+    mov     [rbx + L_PART_N], rax
+    mov     rax, [rel g_part_size]
+    mov     [rbx + L_PART_SIZE], rax
+    lea     rsi, [rel g_vf_ctx]
+    lea     rdi, [rbx + L_VF]
+    mov     ecx, VF_CTX_SIZE / 8
+    rep     movsq
+    ret
+
+; take(rbx = its record): it is the file at hand again
+take:
+    mov     rax, [rbx + L_LEN]
+    mov     [rel g_pg_len], rax
+    mov     rax, [rbx + L_EXT]
+    mov     [rel g_pg_ext], rax
+    mov     rax, [rbx + L_NEXT]
+    mov     [rel g_pg_next], rax
+    mov     rax, [rbx + L_PART_N]
+    mov     [rel g_part_n], rax
+    mov     rax, [rbx + L_PART_SIZE]
+    mov     [rel g_part_size], rax
+    lea     rsi, [rbx + L_VF]
+    lea     rdi, [rel g_vf_ctx]
+    mov     ecx, VF_CTX_SIZE / 8
+    rep     movsq
+    ret
+
 late_read:
     push    rbx
     push    r12
@@ -115,6 +141,8 @@ late_read:
     mov     rax, [rel g_late + L_ON]
     or      rax, [rel g_late + L_SIZE + L_ON]
     jz      .r
+    cmp     qword [rel g_load + LOAD_FAILED], 0 ; the start has failed: main.asm says why, and nothing more is read
+    jne     .stop
     call    nvme_open
     lea     rdi, [rel s_no_nvme]
     test    rax, rax
@@ -132,11 +160,20 @@ late_read:
     shr     rdi, 20
     call    kputu
     KPUTS   " MiB from the disk"
+    lea     rbx, [rel g_late]
+    cmp     qword [rbx + L_ON], 0
+    jne     .table
+    call    keep                        ; (the model was read before: its verdict, and where it lies)
+.table:
     lea     rbx, [rel g_late + L_SIZE]  ; the table, then the model: what is said later is
     call    file                        ; about the model
     test    rax, rax
     jnz     .failed
     lea     rbx, [rel g_late]
+    cmp     qword [rbx + L_ON], 0
+    jne     .model
+    call    take
+.model:
     call    file
     test    rax, rax
     jnz     .failed
@@ -160,6 +197,7 @@ late_read:
     ret
 .failed:
     mov     qword [rel g_load + LOAD_FAILED], LOAD_FAILED_CHECK
+.stop:
     mov     qword [rel g_pg_on], 0
     jmp     .r
 
@@ -169,20 +207,7 @@ file:
     sub     rsp, 8
     cmp     qword [rbx + L_ON], 1
     jne     .ok
-    mov     rax, [rbx + L_LEN]
-    mov     [rel g_pg_len], rax
-    mov     rax, [rbx + L_EXT]
-    mov     [rel g_pg_ext], rax
-    mov     rax, [rbx + L_NEXT]
-    mov     [rel g_pg_next], rax
-    mov     rax, [rbx + L_PART_N]
-    mov     [rel g_part_n], rax
-    mov     rax, [rbx + L_PART_SIZE]
-    mov     [rel g_part_size], rax
-    lea     rsi, [rbx + L_VF]
-    lea     rdi, [rel g_vf_ctx]
-    mov     ecx, VF_CTX_SIZE / 8
-    rep     movsq
+    call    take
     mov     r12, [rel g_cfg + CFG_MODEL]
     mov     rax, [rbx + L_NAME]
     mov     [rel g_cfg + CFG_MODEL], rax

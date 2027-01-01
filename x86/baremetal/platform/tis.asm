@@ -93,6 +93,8 @@ tis_open:
     mov     edi, TIS_BASE
     mov     esi, 0x1000
     call    plat_map_mmio
+    test    rax, rax
+    jnz     .no
     mov     qword [rel g_tis_ok], 1
 .look:
     mov     al, [rbx + TIS_ACCESS]

@@ -27,6 +27,7 @@ extern gvnic_probe, gvnic_tx, gvnic_rx, gvnic_mac, gvnic_retry, gvnic_json
 %ifdef BM_CVM
 extern g_tdx, g_sev, g_cvm_iso
 %endif
+extern g_pci_unmapped, kputs, kputx
 
 section .text
 global nic_init, nic_tx, nic_rx, g_nic_mac, g_nic_name, g_nic_trace
@@ -80,6 +81,13 @@ nic_init:
     pop     rbx
     ret
 .none:
+    cmp     qword [rel g_pci_unmapped], 0
+    je      .no_card
+    KPUTS   "pci: no memory to map the configuration space at "
+    mov     rdi, [rel g_pci_unmapped]
+    call    kputx
+    KPUTS   `: no card behind it was looked for\n`
+.no_card:
     mov     eax, 1
     pop     rbx
     ret
@@ -166,10 +174,18 @@ nic_json:
 section .data
 align 8
 nic_drivers:
+%if WITH_AWS
     dq      ena_probe, ena_tx, ena_rx, ena_mac, s_ena, 0, 0
+%endif
+%if WITH_GCP || BM_VIRTIO
     dq      virtio_net_probe, virtio_net_tx, virtio_net_rx, virtio_net_mac, s_virtio, 0, 0
+%endif
+%if WITH_AZURE
     dq      netvsc_probe, netvsc_tx, netvsc_rx, netvsc_mac, s_netvsc, 0, 0
+%endif
+%if WITH_GCP
     dq      gvnic_probe, gvnic_tx, gvnic_rx, gvnic_mac, s_gvnic, gvnic_retry, gvnic_json
+%endif
     dq      0
 ; largest IP packet the network carries (a driver may lower it in probe)
 g_nic_mtu:      dq 1500
@@ -217,10 +233,14 @@ s_ns25:         db "tls_gave_up_other", 0
 
 section .bss
 alignb 8
-g_nic:          resq 1
 g_nic_name:     resq 1
 g_nic_trace:    resq 1
 g_nic_sent:     resq 1
 g_nic_rcvd:     resq 1
 g_nic_mac:      resq 1
 g_net_stat:     resq NS_COUNT
+
+; what says which function runs next: in front of every buffer (link.ld)
+section .bss.front nobits alloc noexec write align=64
+alignb 64
+g_nic:          resq 1

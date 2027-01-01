@@ -84,6 +84,9 @@ func TestPlacesWait(t *testing.T) {
 // 32 waiting requests of the largest bodies that the API takes, from one client and from 32: what they keep has a bound.
 func TestQueueMemoryBounded(t *testing.T) {
 	const waiting, most = 32, 1 << 20
+	old := placeWait
+	t.Cleanup(func() { placeWait = old })
+	placeWait = 4 * time.Minute // what waits is measured here, not how fast a small machine reads under the race detector
 	text := strings.Repeat("some words of a prompt ", most/23-60)
 	str := func(v any) string { b, _ := json.Marshal(v); return string(b) }
 	var msgs []map[string]string
@@ -106,19 +109,22 @@ func TestQueueMemoryBounded(t *testing.T) {
 	for i := range 300 {
 		bias[fmt.Sprint(i)] = 1
 	}
+	const ctx = 65536 // (a body of 1 MiB is what it asks for: limits.go)
 	for _, c := range []struct{ name, path, body string }{
 		{"one long message", "/v1/chat/completions", `{"messages":[{"role":"user","content":` + str(text) + `}]}`},
 		{"escaped text", "/v1/chat/completions", `{"messages":[{"role":"user","content":"` + strings.Repeat(`\u00e9\n`, most/8-40) + `"}]}`},
 		{"many messages", "/v1/chat/completions", `{"logit_bias":` + str(bias) + `,"messages":` + str(msgs) + `}`},
+		{"the shortest messages", "/v1/chat/completions", `{"messages":[` + strings.Repeat(`{"role":"user","content":""},`, ctx/7) + `{"role":"user","content":"a"}]}`},
+		{"the shortest lists of parts", "/v1/chat/completions", `{"messages":[` + strings.Repeat(`{"role":"user","content":[{"type":"text","text":"b"}]},`, 7000) + `{"role":"user","content":"a"}]}`},
 		{"tools", "/v1/chat/completions", `{"messages":[{"role":"user","content":"hi"}],"tools":` + str(tools) + `}`},
 		{"embeddings", "/v1/embeddings", `{"input":` + str(inputs) + `}`},
 		{"embeddings of ids", "/v1/embeddings", `{"input":[` + strings.Repeat("1,", most/4-16) + `1]}`},
 	} {
 		for _, clients := range []int{1, waiting} {
 			f := newFake("a")
-			f.hold, f.dim = make(chan struct{}), 4
+			f.hold, f.dim, f.seq = make(chan struct{}), 4, ctx
 			s, ts := newTestServer(t, f, func(cfg *Config) {
-				cfg.QueueSize, cfg.MaxBodyBytes, cfg.MaxMessages, cfg.RequestTimeout = waiting, most, 256, time.Minute
+				cfg.QueueSize, cfg.MaxBodyBytes, cfg.MaxMessages, cfg.RequestTimeout = waiting, most, 0, 10*time.Minute
 				cfg.TrustedProxies, _ = parseProxies("127.0.0.1")
 			})
 			hold, err := s.queue.AcquireFor(context.Background(), "somebody else") // the engine is busy: all wait
@@ -153,7 +159,7 @@ func TestQueueMemoryBounded(t *testing.T) {
 					}
 				}()
 			}
-			for end := time.Now().Add(30 * time.Second); s.queue.Depth() < waiting && time.Now().Before(end); {
+			for end := time.Now().Add(4 * time.Minute); s.queue.Depth() < waiting && time.Now().Before(end); {
 				time.Sleep(5 * time.Millisecond)
 			}
 			if n := s.queue.Depth(); n != waiting {
@@ -272,7 +278,7 @@ func TestSignOfLife(t *testing.T) {
 	}
 }
 
-// The wait has a limit and the work has one; with REQUEST_TIMEOUT alone they are one.
+// The wait has a limit and the work has one; with TIE_REQUEST_TIMEOUT alone they are one.
 func TestWaitAndWork(t *testing.T) {
 	for _, c := range []struct {
 		name                  string
@@ -319,9 +325,9 @@ func TestWaitAndWork(t *testing.T) {
 	if _, _, err := parseConfig([]string{"-queue-timeout", "0"}, io.Discard); err == nil {
 		t.Error("-queue-timeout 0 taken")
 	}
-	t.Setenv("REQUEST_TIMEOUT", "7m")
+	t.Setenv("TIE_REQUEST_TIMEOUT", "7m")
 	if got, _, err := parseConfig(nil, io.Discard); err != nil || got.QueueTimeout != 0 || got.RequestTimeout != 7*time.Minute {
-		t.Errorf("REQUEST_TIMEOUT=7m: %v %v %v", got.QueueTimeout, got.RequestTimeout, err)
+		t.Errorf("TIE_REQUEST_TIMEOUT=7m: %v %v %v", got.QueueTimeout, got.RequestTimeout, err)
 	}
 }
 
@@ -329,7 +335,7 @@ func TestWaitAndWork(t *testing.T) {
 // and only that many go. Clients with one request each keep theirs, and a client alone keeps all.
 func TestOneClientMakesRoom(t *testing.T) {
 	const after = 300 * time.Millisecond
-	s := &Server{cfg: Config{QueueTimeout: 10 * time.Second, RequestTimeout: time.Minute}}
+	s := &Server{eng: newFake(""), cfg: Config{QueueTimeout: 10 * time.Second, RequestTimeout: time.Minute}}
 	begin := func(q *Queue, who string) (*clock, func(), chan error) {
 		c, stop := s.requestTime(context.Background())
 		got, rel := make(chan error, 1), make(chan func(), 1)
@@ -427,7 +433,7 @@ func TestOneClientMakesRoom(t *testing.T) {
 
 // How long somebody would wait, by the time that the last answers took; whoever would wait for a timeout is told at once.
 func TestExpectedWait(t *testing.T) {
-	s := &Server{cfg: Config{QueueTimeout: 10 * time.Second, RequestTimeout: time.Minute}}
+	s := &Server{eng: newFake(""), cfg: Config{QueueTimeout: 10 * time.Second, RequestTimeout: time.Minute}}
 	q := NewQueueSlots(100, 2)
 	join := func(who string) error { // it waits, or is refused at once
 		c, stop := s.requestTime(context.Background())
@@ -515,7 +521,7 @@ func TestExpectedWait(t *testing.T) {
 	}
 	set(0.1, 9)
 	if _, _, after := ask(); after != "3" {
-		t.Errorf("RETRY_AFTER is the least: %s", after)
+		t.Errorf("TIE_RETRY_AFTER is the least: %s", after)
 	}
 	rel()
 }

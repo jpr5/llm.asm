@@ -9,6 +9,7 @@ default rel
 extern  sha256_init, sha256_update, sha256_final, g_sha_hw
 section .text
 global _start
+%include "test_in.inc"
 _start:
     lea     r12, [inbuf]
     xor     r13d, r13d                  ; bytes read
@@ -35,6 +36,9 @@ _start:
     mov     eax, [r12 + 8]
     mov     [g_sha_hw], eax
     add     r12, 12
+    mov     rax, r13
+    sub     rax, r12
+    FITS    r14, rax
     test    r15, r15
     cmovz   r15, r14
     lea     rdi, [ctx]
@@ -62,9 +66,8 @@ _start:
     syscall
     jmp     .rec
 .end:
-    mov     eax, 60
     xor     edi, edi
-    syscall
+    jmp     test_exit
 section .bss
 alignb 16
 ctx:    resb SHA_SIZE + 8

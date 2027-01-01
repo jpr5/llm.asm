@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
 """ctx_test.py --efi BOOTX64.EFI --gpu TIE_GPU --server SERVER [--mem 4G]
 
-ctx= in the LLM.CFG of the no-OS GPU image is the container's CTX_LEN: under QEMU, without a GPU (scripts/gpu/bm.sh null,
+ctx_len= in the LLM.CFG of the no-OS GPU image is the container's TIE_CTX_LEN: under QEMU, without a GPU (scripts/gpu/bm.sh null,
 null_linux.sh), the image beside the Go server in front of the container's engine, each with the same number and as much
 free card memory (the null family's, changed in copies of both programs):
 
-  context   both have the same one: as many tokens as asked for, the model file's own, or as many as fit; without ctx=,
-            with ctx=0 and with ctx=auto the image has the one that it takes by itself
+  context   both have the same one: as many tokens as asked for, the model file's own, or as many as fit; without ctx_len=,
+            with ctx_len=0 and with ctx_len=auto the image has the one that it takes by itself
   said      the console says so when there are fewer than asked for, and nothing about it otherwise
   receipts  settings.context is the context that there is, and in exact mode the receipts are the same bytes
-  unclear   ctx=8k is no number: the console names the line, and nothing is served, as the server stops with CTX_LEN=8k
+  unclear   ctx_len=8k is no number: the console names the line, and nothing is served, as the server stops with TIE_CTX_LEN=8k
+  chosen    log-probabilities, logit_bias, a schema and functions, streamed and not, and /v1/decide: the same answers
   full      a prompt that doesn't fit is refused by both, an answer ends when the context is full
 
 The models are small ones with random weights, written here, one of them for upstream's Qwen3.5 engine, which sizes its
@@ -109,28 +110,28 @@ def main():
         own = struct.unpack_from("<I", b, b.index(b".context_length") + 19)[0]
         path("BUILD.JSON", json.dumps({"engine": {"version": "1.2.3", "revision": "abc"}}).encode())
         fits = ", the most that fits into the GPU's free memory (%s asked for)\n"
-        file_own = "gpu engine: ctx=%s: the context is %d, the model file's own\n"
-        # (the model, exact mode, MiB free, ctx=, the context, 0: fewer than asked for, and what the console says of it)
+        file_own = "gpu engine: ctx_len=%s: the context is %d, the model file's own\n"
+        # (the model, exact mode, MiB free, ctx_len=, the context, 0: fewer than asked for, and what the console says of it)
         cases = [(long, True, 1536, None, None, None), (long, True, 1536, "0", None, None), (long, True, 1536, "auto", None, None),
                  (long, True, 1536, "3001", 3001, None), (long, False, 1536, "3001", 3001, None), (long, True, 1536, "50000", 50000, None),
                  (long, True, 1100, "262144", 0, fits), (long, True, 2800, "300000", 262144, file_own),
                  (other, False, 1536, None, None, None), (other, False, 1536, str(own - 1), own - 1, None),
                  (other, False, 1536, str(own + 1), own, file_own)]
-        alone = {}
+        alone, most = {}, None
         a.efi, efi = with_memory(a.efi, 1536, path("BOOTX64.EFI")), a.efi
-        m = bm_test.Machine(a, "mode=server\nmodel=model.bin\nport=8080\nctx=8k\n", 1, long, net_port=bm_test.free_port())
+        m = bm_test.Machine(a, "mode=server\nmodel_path=model.bin\nport=8080\nctx_len=8k\n", 1, long, net_port=bm_test.free_port())
         try:
             t = m.wait_exit()
-            r = subprocess.run([a.server, "--listen", "127.0.0.1:0", "--engine", a.gpu, "--model", long, "-no-api-key"], env=dict(os.environ, CTX_LEN="8k"), capture_output=True, timeout=60)
-            check("ctx=8k: unclear", b'error: this line of LLM.CFG is unclear: "ctx=8k": digits alone, or auto' in t and b"http: listening" not in t and b"loading model" not in t
+            r = subprocess.run([a.server, "--listen", "127.0.0.1:0", "--engine", a.gpu, "--model", long, "-no-api-key"], env=dict(os.environ, TIE_CTX_LEN="8k"), capture_output=True, timeout=60)
+            check("ctx_len=8k: unclear", b'error: this line of LLM.CFG is unclear: "ctx_len=8k": digits alone, or auto' in t and b"http: listening" not in t and b"loading model" not in t
                   and r.returncode != 0 and b"8k" in r.stderr, r.stderr.decode().strip()[-100:])
         except RuntimeError as e:
-            check("ctx=8k: unclear", False, e)
+            check("ctx_len=8k: unclear", False, e)
         finally:
             m.close()
             a.efi = efi
         for model, exact, mib, asked, want, line in cases:
-            name = "%s, %s, %d MiB free, %s" % (os.path.basename(model), "exact" if exact else "fast", mib, "ctx=" + asked if asked else "no ctx=")
+            name = "%s, %s, %d MiB free, %s" % (os.path.basename(model), "exact" if exact else "fast", mib, "ctx_len=" + asked if asked else "no ctx_len=")
             crc = path("m.crc")
             bm_test.make_crc(a, model, crc)
             with open(crc, "rb") as f:
@@ -138,16 +139,18 @@ def main():
             with open(model, "rb") as f:
                 sha = hashlib.sha256(f.read()).hexdigest()
             mode, bport, gport = "--exact" if exact else "--fast", bm_test.free_port(), bm_test.free_port()
-            cfg = ("mode=server\nmodel=model.bin\nport=8080\nname=m\nengine=%s\nmodel_sha256=%s\nmodel_crc=%s\nengine_version=1.2.3\nengine_commit=abc\n"
-                   % (mode, sha, word)) + ("ctx=%s\n" % asked if asked else "")
+            cfg = ("mode=server\nmodel_path=model.bin\nport=8080\nmodel_name=m\nengine_args=%s\nmodel_sha256=%s\nmodel_crc=%s\nengine_version=1.2.3\nengine_commit=abc\n"
+                   % (mode, sha, word)) + ("ctx_len=%s\n" % asked if asked else "")
             a.efi, efi = with_memory(a.efi, mib, path("BOOTX64.EFI")), a.efi
             gpu = with_memory(a.gpu, mib, path("tie-gpu"))
             m = go = None
             try:
                 m = bm_test.Machine(a, cfg, 1, model, net_port=bport, crc=crc)
                 with open(path("log"), "w+") as log:
+                    # (-slots auto as in the NVIDIA container: the image runs one request at a time, and so does the container with a model that no card has shown
+                    # with more; four that somebody asks for share the memory, and each gets less)
                     go = subprocess.Popen([a.server, "--listen", "127.0.0.1:%d" % gport, "--engine", gpu, "--model", model, "--model-name", "m", "-no-api-key",
-                                           "-ctx", asked if asked and asked != "0" else "auto", "-engine-args", mode, "-build-manifest", path("BUILD.JSON")],
+                                           "-ctx", asked if asked and asked != "0" else "auto", "-slots", "auto", "-engine-args", mode, "-build-manifest", path("BUILD.JSON")],
                                           stdout=log, stderr=log)
                 said = serving(m, a.timeout)
                 for _ in range(600):
@@ -157,10 +160,12 @@ def main():
                         break
                     time.sleep(0.1)
                 here, there = context(bport), context(gport)
+                if (model, mib, asked) == (long, 1100, "262144"):
+                    most = here
                 if asked in (None, "0", "auto"):
                     want = alone.setdefault((model, exact, mib), here)
                 check(name + ": the container's context", here == there and (here == want if want else 2048 <= here < int(asked)), "%d, %d" % (here, there))
-                about = [x + "\n" for x in said.split("\n") if "gpu engine: ctx=" in x or " asked for)" in x]
+                about = [x + "\n" for x in said.split("\n") if "gpu engine: ctx_len=" in x or " asked for)" in x]
                 end = line and (line % ((asked, here) if line is file_own else asked))
                 check(name + ": said", any(x.endswith(end) for x in about) if line else not about, "".join(about).strip())
                 check(name + ": the console's own line", ", context %d," % here in said)
@@ -174,6 +179,24 @@ def main():
                     check("%s: %s" % (name, what), good, "%s, %s" % (x[1] or "%d tokens" % x[4], "receipt: context %s" % x[3] if x[2] else "no receipt"))
                     if not good:
                         print("  image  %r\n  server %r" % (x, y))
+                # what the host's own code chooses from the logits: the same answers, numbers and all
+                asks = [("logprobs", dict(body, logprobs=True, top_logprobs=5)), ("logit_bias", dict(body, logit_bias={"40": 100, "41": 99.5}, logprobs=True)),
+                        ("a schema and both", dict(body, logprobs=True, top_logprobs=2, logit_bias={"40": 5}, response_format={"type": "json_object"}))]
+                asks += [(n, dict(q, seed=3)) for n, q in bm_test.CHAT_REQUESTS if n.startswith("tools") and "think" not in q]
+                for what, q in asks if asked == "3001" else ():
+                    for stream in (False, True):
+                        q["stream"] = stream
+                        x, y = (bm_test.digest(*bm_test.post(port, "/v1/chat/completions", q), stream) for port in (bport, gport))
+                        for z in y:                 # the container keeps prompts, and says how much of one it had
+                            if isinstance(z, dict):
+                                z.pop("prompt_tokens_details", None)
+                        check("%s: %s%s" % (name, what, ", stream" if stream else ""), x == y and x[0] == (400 if "twice" in what else 200), "" if x == y else "\n  image  %r\n  server %r" % (x, y))
+                for what, qs in (("one question", [{"type": "bool", "prompt": "Good?"}]), ("three questions", [{"type": "bool"}, {"options": ["a", "b c", "<d>"]}, {"id": "x", "options": ["1", "2"]}]),
+                                 ("an option twice", [{"options": ["a", "a"]}])) if asked == "3001" else ():
+                    q = {"messages": [{"role": "system", "content": "Be brief."}, U("hello world")], "questions": qs, "receipt": exact}
+                    x, y = (bm_test.post(port, "/v1/decide", q) for port in (bport, gport))
+                    good = x[0] == y[0] == (400 if "twice" in what else 200) and bm_test.DECIDE_OWN.sub(b"", x[2]) == bm_test.DECIDE_OWN.sub(b"", y[2])
+                    check("%s: /v1/decide, %s" % (name, what), good, "" if good else "\n  image  %r\n  server %r" % (x[2], y[2]))
             except (RuntimeError, OSError) as e:
                 check(name, False, e)
             finally:
@@ -183,6 +206,25 @@ def main():
                 if go:
                     go.terminate()
                     go.wait()
+        # four requests at a time that somebody asks for, and no kernel for several with a file of this shape: the one that is left has the whole memory
+        gpu, port = with_memory(a.gpu, 1100, path("tie-gpu")), bm_test.free_port()
+        with open(path("log"), "w+") as log:
+            go = subprocess.Popen([a.server, "--listen", "127.0.0.1:%d" % port, "--engine", gpu, "--model", long, "--model-name", "m", "-no-api-key", "-ctx", "262144",
+                                   "-slots", "4", "-engine-args", "--exact"], stdout=log, stderr=log)
+            for _ in range(600):
+                with open(log.name) as f:
+                    linux = f.read()
+                if "engine ready" in linux or go.poll() is not None:
+                    break
+                time.sleep(0.1)
+        try:
+            got = context(port)
+        except OSError as e:
+            got = e
+        go.terminate()
+        go.wait()
+        check("four requests asked for, no kernels but for one: its context", got == most, "%s, alone %s" % (got, most))
+        check("four requests asked for, no kernels but for one: said", "no kernel for so many requests" in linux and linux.count("starting again with --slots 1:") == 1)
     print("ctx_test: %s" % ("%d FAILED" % bad if bad else "all passed"))
     return 1 if bad else 0
 

@@ -8,7 +8,7 @@
 # what the card driver saw) are printed and kept in out/soak-boot.json.
 # Direct to an external address, or through an IAP tunnel, which adds its
 # own delays and failures: for a verdict on the card run it with
-# EXTERNAL_IP=1 at 3-launch.sh if the project allows, and in both queue
+# TIE_EXTERNAL_IP=1 at 3-launch.sh if the project allows, and in both queue
 # formats.
 . "$(dirname "$0")/config.sh"
 need instance 3-launch.sh

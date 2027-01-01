@@ -3,7 +3,7 @@
 //
 // After DHCP and before the HTTP server starts, md_token asks the metadata
 // service of the cloud the network card belongs to for the instance's user
-// data and takes the token from a line "TIE_TOKEN=<token>" in it:
+// data and takes the token from a line "TIE_API_KEY=<token>" in it:
 //
 //   ena    AWS    PUT /latest/api/token (IMDSv2 session), then
 //                 GET /latest/user-data with X-aws-ec2-metadata-token
@@ -16,16 +16,17 @@
 // nobody unless metadata= in LLM.CFG names a cloud.
 //
 // Which token the server requires, first match wins:
-//   1. TIE_TOKEN in the user data (empty or not 1 to 256 printable
+//   1. TIE_API_KEY in the user data (empty or not 1 to 256 printable
 //      characters: every /v1/ request is refused);
-//   2. token= in LLM.CFG;
+//   2. api_key= in LLM.CFG;
 //   3. none: every /v1/ request is refused. A cloud instance never serves
 //      without a token unless LLM.CFG says metadata=off.
 // The token is never printed. A line TIE_ALLOW_UNPROTECTED_MEMORY=1 lets the image
 // serve without memory protection (md_allow, main.s); TIE_TCP_PEER_CONNS=N
 // and TIE_ALLOW_UNPROTECTED_TCP=1 set the TCP per-peer cap (md_tcp, tcp.s),
 // TIE_WATCHDOG=N the watchdog (watchdog.s), TIE_ATTEST_OPEN=1 lets an image that
-// gives evidence give it without the token (http.s).
+// gives evidence give it without the token (http.s), TIE_PROMPT_CACHE=key or off
+// keeps prompts for fewer than LLM.CFG says (keep.s).
 //
 // The HTTP client is one TCP connection at a time with its own small state
 // machine (tcp.s only accepts connections): active open, the request in one
@@ -50,6 +51,7 @@
         .equ    BUF_SIZE,       266240          // 256 KiB of user data (Google's limit) and its header
         .equ    REQ_MAX,        768
         .equ    TOKEN_MAX,      256
+        .equ    KEY_LEN,        12              // "TIE_API_KEY="
         .equ    ALLOW_LEN,      29              // "TIE_ALLOW_UNPROTECTED_MEMORY="
         .equ    SESS_MAX,       128
         .equ    ATTEMPTS,       3
@@ -201,13 +203,13 @@ md_token:
         bl      put_cloud
         KPUTS   " user data"
         b       .Lms
-21:     KPUTS   "metadata: TIE_TOKEN in the "
+21:     KPUTS   "metadata: TIE_API_KEY in the "
         bl      put_cloud
         KPUTS   " user data is not 1 to 256 printable characters: every /v1/ request is refused"
         b       .Lms
 3:      cmp     w23, #R_NONE
         b.ne    .Lfail
-.Lnone: KPUTS   "metadata: no TIE_TOKEN in the "
+.Lnone: KPUTS   "metadata: no TIE_API_KEY in the "
         bl      put_cloud
         KPUTS   " user data"
         b       .Ldisk
@@ -224,11 +226,11 @@ md_token:
 4:      KPUTS   ")"
 .Ldisk: ldr     x9, [x19, #CFG_TOKEN]
         cbz     x9, 5f
-        KPUTS   "; the token= of LLM.CFG is used"
+        KPUTS   "; the api_key= of LLM.CFG is used"
         b       .Lms
 5:      ADRL    x9, s_empty                     // an empty token matches no request (http.s)
         str     x9, [x19, #CFG_TOKEN]
-        KPUTS   "; no token= in LLM.CFG: every /v1/ request is refused"
+        KPUTS   "; no api_key= in LLM.CFG: every /v1/ request is refused"
 .Lms:   LDG     w9, g_md_v1
         cbz     w9, 6f
         KPUTS   "; without an IMDSv2 session"
@@ -319,8 +321,11 @@ md_fetch:
         mov     w19, w0
         STG     wzr, g_md_why
         STG     wzr, g_md_status
+.if WITH_AWS
+.if WITH_AZURE || WITH_GCP
         cmp     w19, #C_AWS
         b.ne    .Lf_azure
+.endif
         // IMDSv2: a session token first; without one, IMDSv1 may still answer
         bl      rq_reset
         ADRL    x0, s_aws_put
@@ -363,10 +368,14 @@ md_fetch:
         bl      rq_s
         bl      md_get
         b       .Lf_plain
+.endif
 
 .Lf_azure:
+.if WITH_AZURE
+.if WITH_GCP
         cmp     w19, #C_AZURE
         b.ne    .Lf_gcp
+.endif
         bl      rq_reset
         ADRL    x0, s_az_get
         bl      rq_s
@@ -389,12 +398,15 @@ md_fetch:
 3:      mov     w9, #3                          // not base64
         STG     w9, g_md_why
         b       .Lf_fail
+.endif
 
 .Lf_gcp:
+.if WITH_GCP
         bl      rq_reset
         ADRL    x0, s_gcp_get
         bl      rq_s
         bl      md_get
+.endif
 .Lf_plain:
         cbz     x0, .Lf_fail
         cmp     x0, #404
@@ -1267,7 +1279,7 @@ md_line:
 // (1 if "1", else 2); the last such line of each counts, none leaves 0
 // (tcp.s, tcp_cap_note). TIE_WATCHDOG= sets g_md_wd (its seconds, or -1) and
 // g_md_wd_set (watchdog.s, wd_start), TIE_ATTEST_OPEN= g_md_attest_open (1 if "1",
-// else 2; http.s).
+// else 2; http.s), TIE_PROMPT_CACHE= g_md_keep (KEEP_*, or -1; keep.s).
 md_tcp:
         stp     x29, x30, [sp, #-32]!
         mov     x29, sp
@@ -1310,6 +1322,14 @@ md_tcp:
 4:      STG     x9, g_md_attest_open
 5:      mov     x0, x19
         mov     x1, x20
+        ADRL    x2, s_keep
+        mov     x3, #17
+        bl      md_line
+        cbz     x0, 6f
+        bl      keep_word
+        STG     x0, g_md_keep
+6:      mov     x0, x19
+        mov     x1, x20
         ADRL    x2, s_wd
         mov     x3, #13
         bl      md_line
@@ -1323,7 +1343,7 @@ md_tcp:
         ret
 
 // md_userdata(x0 = user data, x1 = length) -> x0 = 0 if no line starts with
-// TIE_TOKEN=, 1 if the last such line holds a usable token (now in
+// TIE_API_KEY=, 1 if the last such line holds a usable token (now in
 // g_md_token), 2 if it does not (g_md_token is empty)
 md_userdata:
         stp     x29, x30, [sp, #-64]!
@@ -1347,15 +1367,15 @@ md_userdata:
         add     x23, x23, #1
         b       2b
 3:      sub     x9, x23, x19
-        cmp     x9, #10
+        cmp     x9, #KEY_LEN
         b.lo    4f
         mov     x0, x19
         ADRL    x1, s_key
-        mov     x2, #10
+        mov     x2, #KEY_LEN
         bl      k_memeq
         cbz     x0, 4f
         mov     x24, #1
-        add     x21, x19, #10
+        add     x21, x19, #KEY_LEN
         mov     x9, x23                         // trailing CR and blanks are not the token's
 31:     cmp     x9, x21
         b.ls    32f
@@ -1418,12 +1438,13 @@ s_w_status:     .asciz "HTTP status "
 s_w_big:        .asciz "answer larger than 256 KiB"
 s_w_b64:        .asciz "user data not base64"
 s_w_arp:        .asciz "no ARP answer from the next hop"
-s_key:          .ascii "TIE_TOKEN="
+s_key:          .ascii "TIE_API_KEY="
 s_allow:        .ascii "TIE_ALLOW_UNPROTECTED_MEMORY="
 s_tcp_cap:      .ascii "TIE_TCP_PEER_CONNS="
 s_wd:           .ascii "TIE_WATCHDOG="
 s_tcp_off:      .ascii "TIE_ALLOW_UNPROTECTED_TCP="
 s_open:         .ascii "TIE_ATTEST_OPEN="
+s_keep:         .ascii "TIE_PROMPT_CACHE="
 s_http1:        .ascii "HTTP/1."
 s_h_len:        .asciz "content-length:"
 s_h_te:         .asciz "transfer-encoding:"
@@ -1457,8 +1478,9 @@ g_md_cloud:     .quad 0
         .global g_md_public
 g_md_public:    .quad 0                         // md_public: an IPv4 address, or 0
         .endif
-        .global g_md_tcp_cap, g_md_tcp_off, g_md_wd, g_md_wd_set, g_md_attest_open, g_md_disk_token
-g_md_disk_token: .quad 0                        // not 0: LLM.CFG has a token= with something in it
+        .global g_md_tcp_cap, g_md_tcp_off, g_md_wd, g_md_wd_set, g_md_attest_open, g_md_disk_token, g_md_keep
+g_md_keep:      .quad 0                         // TIE_PROMPT_CACHE: KEEP_*, -1 none of the words, 0 no line (md_tcp)
+g_md_disk_token: .quad 0                        // not 0: LLM.CFG has an api_key= with something in it
 g_md_attest_open: .quad 0                       // TIE_ATTEST_OPEN: 1 open, 2 not, 0 no line (md_tcp)
 g_md_wd:        .quad 0                         // TIE_WATCHDOG (md_tcp)
 g_md_wd_set:    .quad 0

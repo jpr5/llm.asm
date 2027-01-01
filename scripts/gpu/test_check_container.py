@@ -6,6 +6,7 @@ import json
 import os
 import sys
 import unittest
+from unittest import mock
 
 import check_container as c
 from check_image_test import go  # noqa: E402  (check_container put scripts/dist on the path)
@@ -52,7 +53,7 @@ def fetching(row):
     i["dirs"]["models"] = 0o755
     s = c.fetch_settings(row)
     i["config"].update(Env=["%s=%s" % kv for kv in s.items()], Volumes={"/models": {}})
-    i["config"]["Labels"].update({c.OCI + "ref.name": "gpu-%s-v%s" % (row, VERSION), c.NS + "model.sha256": s["MODEL_SHA256"]})
+    i["config"]["Labels"].update({c.OCI + "ref.name": "gpu-%s-v%s" % (row, VERSION), c.NS + "model.sha256": s["TIE_MODEL_SHA256"]})
     return i
 
 
@@ -60,19 +61,25 @@ class Check(unittest.TestCase):
     def test_fetch_rows(self):
         for row in FETCH:
             self.assertEqual(c.problems(fetching(row), row, "nvidia-linux", VERSION, REV), [])
-        self.assertEqual(c.fetch_settings(FETCH[1])["PLE_PATH"], "/models/Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf")
+        self.assertEqual(c.fetch_settings(FETCH[1])["TIE_PLE_PATH"], "/models/Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf")
+
+        with mock.patch.object(c, "model_pins", lambda row: [["o/r", "c", "m.gguf", "a", "1"], ["o/l", "c", "mtp-m.gguf", "b", "2", "mtp"]]):
+            s = c.fetch_settings("x")
+            self.assertEqual((s["TIE_MTP_PATH"], s["TIE_MTP_SHA256"]), ("/models/mtp-m.gguf", "b"))
+        with mock.patch.object(c, "model_pins", lambda row: [["o/r", "c", "m.gguf", "a", "1"], ["o/l", "c", "mtp-m.gguf", "b", "2", "mtp-cpu"]]):
+            self.assertNotIn("TIE_MTP_PATH", c.fetch_settings("x"))
 
         def env(k, v):
             def change(i):
                 i["config"]["Env"] = [e for e in i["config"]["Env"] if not e.startswith(k + "=")] + (["%s=%s" % (k, v)] if v else [])
             return change
         for row, said, change in (
-                (FETCH[0], "MODEL_SHA256", env("MODEL_SHA256", "0" * 64)),
-                (FETCH[0], "MODEL_URL", env("MODEL_URL", "https://huggingface.co/ggml-org/gpt-oss-20b-GGUF/resolve/main/gpt-oss-20b-MXFP4.gguf")),
-                (FETCH[0], "MODEL_SIZE", env("MODEL_SIZE", None)),
-                (FETCH[0], "PLE_URL", env("PLE_URL", "https://x/y")),
-                (FETCH[1], "PLE_SHA256", env("PLE_SHA256", None)),
-                (FETCH[0], "settings that no image has: NO_API_KEY", env("NO_API_KEY", "1")),
+                (FETCH[0], "TIE_MODEL_SHA256", env("TIE_MODEL_SHA256", "0" * 64)),
+                (FETCH[0], "TIE_MODEL_URL", env("TIE_MODEL_URL", "https://huggingface.co/ggml-org/gpt-oss-20b-GGUF/resolve/main/gpt-oss-20b-MXFP4.gguf")),
+                (FETCH[0], "TIE_MODEL_SIZE", env("TIE_MODEL_SIZE", None)),
+                (FETCH[0], "TIE_PLE_URL", env("TIE_PLE_URL", "https://x/y")),
+                (FETCH[1], "TIE_PLE_SHA256", env("TIE_PLE_SHA256", None)),
+                (FETCH[0], "settings that no image has: TIE_NO_API_KEY", env("TIE_NO_API_KEY", "1")),
                 (FETCH[0], "settings that no image has: SSL_CERT_FILE", env("SSL_CERT_FILE", "/models/ca.pem")),
                 (FETCH[0], "not /server alone", lambda i: i["config"].update(Entrypoint=["/tie-gpu"])),
                 (FETCH[0], "built with the tags (none), not attest,gpu", lambda i: i["files"]["server"].update(bytes=go())),

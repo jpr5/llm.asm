@@ -19,6 +19,11 @@ OS_ELF = "./build/asm-llm-os.elf"
 OS_CUT_HINT = "[cut at max_tokens - type /more to continue this reply]"
 
 
+def reply(turn: str) -> str:
+    """What the model said in a turn: without the lines of numbers that the program prints about itself"""
+    return "\n".join(x for x in turn.splitlines() if "[asm-llm" not in x)
+
+
 def run_phase1(model: str, prompt: str, max_tokens: int, think: bool = False, threads: int = 32):
     cmd = [
         PHASE1_BIN,
@@ -249,7 +254,7 @@ def test_multiturn_os(model: str, smp: int = 16):
         ok = (
             proc.returncode == 0
             and "Alex" in t2
-            and "42" in t2
+            and "42" in reply(t2)
             and "[chat] history cleared" in t3
             and "Alex" not in t4
             and ctx1 > 0
@@ -315,7 +320,7 @@ def test_multiturn_phase1(model: str, threads: int = 16):
     ok = (
         res.returncode == 0
         and "Alex" in t2
-        and "42" in t2
+        and "42" in reply(t2)
         and "[chat] history cleared" in t3
         and "Alex" not in t4
         and ctx1 > 0
@@ -406,6 +411,8 @@ def capture_vga_screenshot(model: str, out_dir: Path, smp: int = 16):
             proc.wait(timeout=5.0)
 
         img = Image.open(ppm_path)
+        if len(img.convert("RGB").getcolors(1 << 24)) < 2:
+            raise SystemExit("[FAIL] the VGA screenshot has one colour: nothing is on the screen")
         img.save(png_path, optimize=True)
         os.unlink(ppm_path)
         if os.path.exists(sock_path):
@@ -427,6 +434,8 @@ def main():
     ap.add_argument("--only-chat", action="store_true")
     ap.add_argument("--max-threads", type=int, default=32)
     args = ap.parse_args()
+    if args.max_threads < 1:
+        ap.error("--max-threads is at least 1")
 
     out_dir = Path(args.run_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -507,9 +516,10 @@ def main():
     for smp in [s for s in (1, 2, 4, 8, 16, 24, 32) if s <= args.max_threads]:
         r = run_os_batch(args.model, bench_prompt, 64, smp=smp, think=False, print_tokens=True, timeout_s=120)
         online_ok = (r["smp_online"] == smp)
-        det_ok = (r["gen_tokens"] == ref_p1["gen_tokens"]) and (r["text"] == ref_p1["text"])
+        det_ok = bool(ref_p1["gen_tokens"]) and (r["gen_tokens"] == ref_p1["gen_tokens"]) and (r["text"] == ref_p1["text"])
         smp_all_ok = smp_all_ok and online_ok and det_ok
-        det_str = "EXACT (64/64)" if det_ok else "MISMATCH"
+        n = len(r["gen_tokens"].split(",")) if r["gen_tokens"] else 0
+        det_str = f"EXACT ({n} tokens)" if det_ok else "MISMATCH"
         log(f"{smp:5d} | {r['smp_online']:2d}/{r['smp_total']:<3d} | {r['boot_ready_ms']:8.2f} | {r['boot_ttft_ms']:9.2f} | "
             f"{r['prefill_ms']:10.2f} | {r['prefill_tps']:11.2f} | {r['decode_ms']:9.2f} | {r['decode_tps']:10.2f} | "
             f"{r['wall_ms']:9.1f} | {det_str}")
@@ -517,7 +527,7 @@ def main():
     # 3. Interactive REPL Test (2 consecutive questions + /halt)
     log("\n=== 3. INTERACTIVE BARE-METAL REPL TEST (COM1 SERIAL, 2 TURNS + /halt) ===")
     repl = test_repl(args.model, smp=os_smp)
-    repl_ok = (repl["returncode"] == 0 and "Paris" in repl["turn1"] and "56" in repl["turn2"] and "Powering off" in repl["shutdown_msg"])
+    repl_ok = (repl["returncode"] == 0 and "Paris" in repl["turn1"] and "56" in reply(repl["turn2"]) and "Powering off" in repl["shutdown_msg"])
     log(f"[{'PASS' if repl_ok else 'FAIL'}] REPL exit_code={repl['returncode']}")
     log("--- Turn 1 ---\n" + repl["turn1"].strip())
     log("--- Turn 2 ---\n" + repl["turn2"].strip())

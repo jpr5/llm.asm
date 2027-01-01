@@ -15,13 +15,13 @@ import (
 // ourFiles are the embedded files that are this project's own work, or licence texts. Any other
 // one is somebody else's, and the notice of the program that carries it names it.
 var ourFiles = []string{
-	"exact.version", "cmd/tie-gpu-cc/tie-gpu", "internal/gpucc/card/launch.page", "internal/imagebuild/known/gpu.json",
-	"internal/imagebuild/known/licenses/", "internal/imagebuild/known/render.py", "internal/imagebuild/parts.json", "internal/start/images.json",
+	"internal/settings/settings.tsv", "exact.version", "cmd/tie/layers.tsv", "cmd/tie-gpu-cc/tie-gpu", "internal/gpucc/card/launch.page", "internal/imagebuild/known/gpu.json",
+	"internal/imagebuild/known/licenses/", "internal/imagebuild/parts.json", "internal/start/images.json", "internal/chatform/forms.json", "internal/rules/tools.rules", "internal/modules/modules.tsv", "internal/cards/cards.tsv",
 }
 
 // programNotices: the notices (licenses/notices) that go with a program; one that isn't here carries nothing of others.
 var programNotices = map[string][]string{
-	".":              {"server", "server-attest", "nvidia-open"},
+	".":              {"server", "tools", "server-attest", "nvidia-open"},
 	"cmd/tie":        {"tie"},
 	"cmd/tie-boot":   {"tie"}, // (scripts/gpu/cc-image.sh)
 	"cmd/tie-gpu-cc": {"tie"},

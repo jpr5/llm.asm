@@ -13,6 +13,7 @@
  *     of it is still under way: what is hashed next doesn't change any more
  *   - every command asks for blocks of the disk, into the memory that the reading is for
  *   - the driver touches nothing but its registers and its own memory (pages without access around them)
+ *   - a controller that it gives up can write to memory no more
  *   - it comes back
  * A controller that writes where it was not told to, or says that a command is done before it is, can't
  * be held off by a driver: docs/ATTESTATION.md says who has to be trusted for that.
@@ -51,7 +52,8 @@ void kputs(const char *s) { (void)s; }
 void kputu(u64 v) { (void)v; }
 void *pci_at(u64 bdf) { (void)bdf; return pci; }
 u64 pci_bar(void *f, u32 i) { (void)f, (void)i; return (u64)regs; }
-void pci_enable(void *f) { (void)f; }
+void pci_enable(void *f) { *((u8 *)f + 4) |= 6; }
+void pci_mute(void *f) { *((u8 *)f + 4) &= ~4; }
 u64 plat_map_mmio(u64 a, u64 n) { return a != (u64)regs || n != REGS; }
 void *plat_alloc(u64 n) { if (n > OWN) DIE("asks for %lu bytes", n); memset(own, 0, OWN); return own; }
 
@@ -185,7 +187,7 @@ static u8 *room(u64 n) {
 
 int main(int argc, char **argv) {
 	double secs = argc > 1 ? atof(argv[1]) : 10;
-	u64 seed = argc > 2 ? strtoull(argv[2], 0, 0) : 1, opened = 0, done = 0, refused = 0;
+	u64 seed = argc > 2 ? strtoull(argv[2], 0, 0) : 1, opened = 0, done = 0, refused = 0, left = 0;
 	regs = room(REGS), own = room(OWN), buf = room(BUF), disk = room(DISK);
 	rs = 88172645463325252ull;
 	for (u64 i = 0; i < DISK; i += 8) { u64 v = rnd(); memcpy(disk + i, &v, 8); }
@@ -210,6 +212,12 @@ int main(int argc, char **argv) {
 		if (ok && dstrd > 9) DIE("doorbells outside of its registers");
 		if (!ok) { refused++; if (!lies) DIE("an honest controller is refused"); continue; }
 		opened++;
+		if (!lies && !below(4)) {       /* a volume that starts where no disk has a block: the sum comes back to one that it has */
+			u64 was = g_nv_first;
+			g_nv_first = -1 - below(8), lo = (u64)buf, hi = lo + PAGE;
+			if (nvme_read(8 * PAGE, PAGE, buf) == 0) DIE("reads a volume that starts at block %lx", g_nv_first);
+			g_nv_first = was;
+		}
 		u64 waiting = 0, w_at = 0, w_n = 0;
 		for (int i = 0; i < 6; i++) {
 			u64 n = (1 + below(below(3) ? 40 : BUF / PAGE / 2)) * PAGE, at = below((DISK - FIRST * 512 - n) / PAGE) * PAGE;
@@ -229,12 +237,18 @@ int main(int argc, char **argv) {
 				}
 				r = nvme_read(at, n, to);
 			}
-			if (r) { if (!lies) DIE("an honest controller cannot be read"); if (under_way()) break; continue; }
+			if (r) {
+				if (!lies) DIE("an honest controller cannot be read");
+				if (!under_way()) continue;
+				if (pci[4] & 4 || r32(0x14) & 1) DIE("given up, and the controller may still write to memory");
+				left++;
+				break;
+			}
 			if (under_way()) DIE("done, and %d commands are still under way", under_way());
 			if (memcmp(to, disk + FIRST * 512 + at, n)) DIE("done, and the bytes are not the disk's");
 			done++;
 		}
 	}
-	printf("nvme_attack: %lu controllers, %lu refused, %lu opened, %lu readings done and right\n", round_no, refused, opened, done);
-	return done ? 0 : 1;
+	printf("nvme_attack: %lu controllers, %lu refused, %lu opened, %lu readings done and right, %lu given up with commands under way\n", round_no, refused, opened, done, left);
+	return done && left ? 0 : 1;
 }

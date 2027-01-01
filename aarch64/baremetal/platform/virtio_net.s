@@ -26,6 +26,9 @@
         .equ    C_QDESC,        0x20
         .equ    C_QAVAIL,       0x28
         .equ    C_QUSED,        0x30
+        .equ    C_BYTES,        0x38
+        .equ    CAPS_MAX,       48              // a function's 192 bytes have no more
+        .equ    RESET_WAIT_NS,  5000000000
         // queue record
         .equ    Q_DESC,         0
         .equ    Q_AVAIL,        8
@@ -58,19 +61,36 @@ virtio_net_probe:
         mov     x22, #0                         // notify
         mov     x23, #0                         // device
         mov     w24, #0                         // notify multiplier
+        mov     w26, #CAPS_MAX
 1:      ands    w20, w20, #0xFC
         b.eq    3f
+        subs    w26, w26, #1                    // (a list that goes round)
+        b.lo    3f
         add     x25, x19, x20
         ldrb    w9, [x25]
         cmp     w9, #0x09                       // vendor specific
         b.ne    2f
         mov     x0, x19
-        ldrb    w1, [x25, #4]
+        ldrb    w28, [x25, #4]                  // (each field is read once: the host can change it at any time)
+        mov     w1, w28
         bl      pci_bar
         cbz     x0, 2f
-        ldr     w9, [x25, #8]
-        add     x0, x0, x9
+        mov     x27, x0
+        mov     x0, x19
+        mov     w1, w28
+        bl      pci_bar_size
+        ldp     w9, w10, [x25, #8]              // the structure's place in it and its length
+        add     x11, x9, x10
+        cmp     x11, x0
+        b.hi    2f                              // beyond it: none
+        add     x0, x27, x9
         ldrb    w9, [x25, #3]                   // cfg_type
+        mov     w11, #C_BYTES                   // what is used of each
+        mov     w12, #6
+        cmp     w9, #1
+        csel    w11, w11, w12, eq
+        cmp     w10, w11
+        b.lo    2f
         cmp     w9, #1
         csel    x21, x0, x21, eq
         cmp     w9, #4
@@ -78,6 +98,7 @@ virtio_net_probe:
         cmp     w9, #2
         b.ne    2f
         mov     x22, x0
+        STG     x10, g_notify_len, x11
         ldr     w24, [x25, #16]
 2:      ldrb    w20, [x25, #1]
         b       1b
@@ -86,8 +107,16 @@ virtio_net_probe:
         cbz     x23, .Lno
 
         strb    wzr, [x21, #C_STATUS]           // reset
+        bl      plat_clock_ns
+        ldr     x25, =RESET_WAIT_NS
+        add     x25, x0, x25
 4:      ldrb    w9, [x21, #C_STATUS]
-        cbnz    w9, 4b
+        cbz     w9, 5f
+        bl      plat_clock_ns
+        cmp     x0, x25
+        b.lo    4b
+        b       .Lno
+5:
         mov     w9, #1                          // ACKNOWLEDGE
         strb    w9, [x21, #C_STATUS]
         mov     w9, #3                          // + DRIVER
@@ -168,6 +197,7 @@ virtio_net_probe:
         b       9f
 .Lno:   mov     x0, #1
 9:      LEAVE
+        .ltorg
 
 // vn_queue(w0 = index, x1 = record): rings and buffers for one queue
 // x21 = common configuration, x22 = notify base, w24 = notify multiplier
@@ -205,7 +235,11 @@ vn_queue:
         ldr     x9, [x20, #Q_USED]
         str     x9, [x21, #C_QUSED]
         ldrh    w9, [x21, #C_QNOTIFY]
-        mul     w9, w9, w24
+        umull   x9, w9, w24
+        add     x10, x9, #2
+        LDG     x11, g_notify_len
+        cmp     x10, x11
+        b.hi    8f
         add     x9, x22, x9
         str     x9, [x20, #Q_NOTIFY]
         mov     w9, #1
@@ -237,7 +271,8 @@ virtio_net_rx:
         b.ne    1f
         mov     x0, #0
         b       9f
-1:      and     x12, x10, #QSIZE - 1
+1:      DEV_SEEN
+        and     x12, x10, #QSIZE - 1
         add     x12, x9, x12, lsl #3
         ldr     w20, [x12, #4]                  // descriptor id
         ldr     w21, [x12, #8]                  // bytes written
@@ -306,6 +341,7 @@ virtio_net_tx:
         ldrh    w11, [x9, #2]
         cmp     w11, w10, uxth
         b.eq    3f
+        DEV_SEEN
         cmp     x14, #QSIZE                     // all are free: the device counts too many
         b.hs    3f
         and     x12, x10, #QSIZE - 1
@@ -373,4 +409,5 @@ virtio_net_mac: .skip 8
 g_rxq:          .skip Q_SIZE
 g_txq:          .skip Q_SIZE
 g_tx_nfree:     .quad 0
+g_notify_len:   .quad 0                         // bytes of the notify registers
 g_tx_free:      .skip 2 * QSIZE

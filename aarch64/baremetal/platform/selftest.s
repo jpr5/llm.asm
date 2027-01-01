@@ -14,6 +14,7 @@
 //   stack_overflow       unbounded recursion on the main stack  -> guard page
 //   stack_overflow_cpu   the same on a second core
 // Each prints "selftest: NAME at ADDRESS" first; the fault's report follows.
+// (selftest=no_clock is efi.s's: a machine whose firmware has not set the clock's rate)
 //   no_page_tables       mmu_init acts as if there were no memory for the
 //                        page tables (mmu.s); the run goes on as it would
 //                        then (main.s refuses to serve unless allowed)

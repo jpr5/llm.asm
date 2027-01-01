@@ -77,7 +77,6 @@ func TestSNPReceipt(t *testing.T) {
 			{`"tokens":2`, `"tokens":3`},
 			{`"created":1797987043`, `"created":1797987044`},
 			{`"spec":"replay-receipt/0",`, `"spec":"replay-receipt/0","note":"mine",`},
-			{`,"created":1797987043`, `,"model":{"sha256":"` + hexSHA("weightz") + `"},"created":1797987043`}, // a second model
 			{`"value":"`, `"value":"AAAA`},
 		} {
 			raw := strings.Replace(signed, c[0], c[1], 1)
@@ -86,6 +85,8 @@ func TestSNPReceipt(t *testing.T) {
 			}
 			onlyFail(t, check(raw), "the signature is its key's")
 		}
+		twice := [2]string{`,"created":1797987043`, `,"model":{"sha256":"` + hexSHA("weightz") + `"},"created":1797987043`} // a second model
+		onlyFail(t, check(strings.Replace(signed, twice[0], twice[1], 1)), `"model" is there twice`)
 		// something after the signature is not covered by it
 		onlyFail(t, check(strings.TrimSuffix(signed, "}")+`,"note":"mine"}`), "not the receipt's last member")
 	})
@@ -137,6 +138,24 @@ func TestSNPReceipt(t *testing.T) {
 		onlyFail(t, run(named, "table", "other table", nil), "is the measured one")
 		onlyFail(t, run(build, "table", "table", nil), "names no PLE table")
 		wantNone(t, run(build, "table", "table", map[string]string{"ple": strings.ToUpper(hexSHA("table"))}))
+		// the guessing layer: used, or measured and left out by the engine; and a receipt of a server that didn't say it yet
+		layered := strings.Replace(build, `"}}`, `","mtp":{"sha256":"`+hexSHA("layer")+`"}}}`, 1)
+		withLayer := func(said string) *Result {
+			d, ev := at(layered, "mtp", "layer")
+			e := exp
+			e.Manifest = []byte(layered)
+			return VerifyReceipt(d.SignReceipt([]byte(strings.Replace(plain, `"},"engine"`, `"`+said+`},"engine"`, 1))), []byte(request), ev, e)
+		}
+		sum := `,"mtp_sha256":"` + hexSHA("layer") + `"`
+		wantNone(t, withLayer(sum))
+		wantNone(t, withLayer(sum+`,"mtp":"used"`))
+		left := withLayer(`,"mtp":"not used: guessing is off"`)
+		wantNone(t, left)
+		hasCheck(t, left, "info", "made no part of this answer")
+		onlyFail(t, withLayer(sum+`,"mtp":"not used: guessing is off"`), "names no guessing layer")
+		onlyFail(t, withLayer(""), "is the measured one")
+		onlyFail(t, withLayer(`,"mtp":"used"`), "is the measured one")
+		onlyFail(t, withLayer(`,"mtp":"used","mtp_sha256":"`+hexSHA("other layer")+`"`), "is the measured one")
 		onlyFail(t, run(build, "table", "table", map[string]string{"ple": hexSHA("other table")}), "is the expected one")
 		r := run(named, "table", "table", nil, "draft", "a draft", "kev", "a head")
 		wantNone(t, r)
@@ -147,6 +166,19 @@ func TestSNPReceipt(t *testing.T) {
 		e := exp // a manifest that names a table, and a server that has none
 		e.Manifest, e.AnyNonce = []byte(named), true
 		mustFail(t, Verify(ev, e), "(there is none) is the manifest's")
+		// a guessing layer that the image downloads: the manifest's, or none, and no other one
+		layer := strings.Replace(build, `"}}`, `","mtp":{"sha256":"`+hexSHA("layer")+`"}}}`, 1)
+		with := func(beside ...string) *Result {
+			_, ev := at(layer, beside...)
+			e := exp
+			e.Manifest, e.AnyNonce = []byte(layer), true
+			return Verify(ev, e)
+		}
+		wantNone(t, with("mtp", "layer"))
+		mustFail(t, with("mtp", "another layer"), "measured guessing layer")
+		none := with()
+		wantNone(t, none)
+		hasCheck(t, none, "info", "the server started without it")
 	})
 	t.Run("another engine version", func(t *testing.T) {
 		onlyFail(t, check(string(d.SignReceipt([]byte(strings.Replace(plain, "1.2.3", "1.2.4", 1))))), "the measured manifest's")

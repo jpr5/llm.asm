@@ -215,12 +215,22 @@ attest_efi_files:
         ADRL    x0, g_att_dig + 64
         ADRL    x1, ev_model
         bl      extend
+        ADRL    x20, g_att_dig + 32 * NDIG
+        bl      st_proof                        // steer=: what steers it
+        cbz     x0, 4f
+        mov     x2, x20
+        bl      sha_of
+        mov     x0, x20
+        ADRL    x1, ev_steer
+        bl      extend
+        add     x20, x20, #32
+4:
         .ifdef BM_TLS                           // the key that tls.s made at this start
         ADRL    x0, g_tls_info
         mov     x1, #TLS_INFO
-        ADRL    x2, g_att_dig + 32 * NDIG
+        mov     x2, x20
         bl      sha_of
-        ADRL    x0, g_att_dig + 32 * NDIG
+        mov     x0, x20
         ADRL    x1, ev_tls
         bl      extend
         .endif
@@ -458,7 +468,12 @@ att_bind:
 
 // att_hex(x0 = bytes, x1 = length): lower-case hex at g_ob
 att_hex:
-        LDG     x9, g_ob
+        mov     x13, x30
+        mov     x12, x0
+        lsl     x0, x1, #1
+        bl      ob_need
+        b.lo    3f
+        mov     x0, x12
         ADRL    x10, hexdig
 1:      cbz     x1, 2f
         ldrb    w11, [x0], #1
@@ -471,12 +486,18 @@ att_hex:
         sub     x1, x1, #1
         b       1b
 2:      STG     x9, g_ob
-        ret
+3:      ret     x13
 
 // att_b64(x0 = bytes, x1 = length): standard base64 with padding, in quotes
 // (Go's encoding/json for []byte)
 att_b64:
-        LDG     x9, g_ob
+        mov     x14, x30
+        mov     x12, x0
+        lsl     x0, x1, #1                      // (4 for 3, and at most 6 more)
+        add     x0, x0, #6
+        bl      ob_need
+        b.lo    6f
+        mov     x0, x12
         ADRL    x10, b64dig
         mov     w11, #'"'
         strb    w11, [x9], #1
@@ -514,7 +535,7 @@ att_b64:
         sturb   w13, [x9, #-2]
 5:      strb    w11, [x9], #1
         STG     x9, g_ob
-        ret
+6:      ret     x14
 
 // ob_event(x0 = index, x1 = text up to the path, x2 = path): {"name":..,"path":..,"sha256":..}
 ob_event:
@@ -700,12 +721,25 @@ attest_http:
         cmp     x2, #0
         csel    x2, x9, x2, eq
         bl      ob_event
-        .ifdef BM_TLS
+        LDG     x9, g_st_pack
+        cbz     x9, 5f
         mov     x0, #NDIG
+        ADRL    x1, s_e_steer
+        ADRL    x9, g_cfg
+        ldr     x2, [x9, #CFG_STEER]
+        bl      ob_event
+5:
+        .ifdef BM_TLS
+        LDG     x9, g_st_pack
+        cmp     x9, #0
+        cset    x0, ne
+        add     x0, x0, #NDIG
         ADRL    x1, s_e_tls
         ADRL    x2, s_p_tls
         bl      ob_event
         .endif
+        O       s_a_ends
+        bl      st_evidence
         O       s_a_doc
         LDG     x0, g_doc_at
         LDG     x1, g_doc_len
@@ -762,6 +796,8 @@ guid_tcg2:                                      // EFI_TCG2_PROTOCOL 607f766c-74
         TCGEV   ev_config, "tie:config"
         TCGEV   ev_manifest, "tie:manifest"
         TCGEV   ev_model, "tie:model"
+        TCGEV   ev_steer, "tie:steer"
+s_e_steer:      .asciz ",{\"name\":\"steer\",\"path\":"
         .ifdef BM_TLS
         TCGEV   ev_tls, "tie:tls"
 s_e_tls:        .asciz ",{\"name\":\"tls\",\"path\":"
@@ -797,7 +833,8 @@ s_e_absent:     .asciz "\",\"absent\":true}"
 s_p_config:     .asciz "LLM.CFG"
 s_p_manifest:   .asciz "LICENSES/BUILD.JSON"
 s_empty:        .asciz ""
-s_a_doc:        .asciz "],\"platform\":{\"type\":\"nitrotpm\",\"document\":"
+s_a_ends:       .asciz "]"
+s_a_doc:        .asciz ",\"platform\":{\"type\":\"nitrotpm\",\"document\":"
 s_a_build:      .asciz "},\"build\":"
 s_a_nobuild:    .asciz "}"
 s_a_log:        .asciz ",\"event_log\":"
@@ -830,9 +867,8 @@ g_req_nonce:    .skip 32
 
         .bss
         .balign 16
-g_att_dig:      .skip (NDIG + ATT_TLS) * 32     // SHA-256 of config, manifest, model, the key of HTTPS
-g_att_absent:   .skip (NDIG + ATT_TLS) * 8                  // 1: there was none
-g_tcg2:         .quad 0
+g_att_dig:      .skip (NDIG + 1 + ATT_TLS) * 32 // SHA-256 of config, manifest, model, what steers it, the key of HTTPS
+g_att_absent:   .skip (NDIG + 1 + ATT_TLS) * 8                // 1: there was none
 g_att_tried:    .quad 0
 g_att_fail:     .quad 0
 g_att_done:     .quad 0
@@ -853,3 +889,8 @@ g_att_zero:     .skip 48
         .balign 8
 g_att_sha:      .skip SHA_SIZE
 g_doc:          .skip DOC_MAX + 8
+
+// what says which function runs next: in front of every buffer (link.ld)
+        .section .bss.front, "aw", %nobits
+        .balign 64
+g_tcg2:         .quad 0

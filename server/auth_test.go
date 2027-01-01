@@ -51,7 +51,7 @@ func TestAPIKey(t *testing.T) {
 	cfg := testConfig()
 	cfg.APIKey = testKey
 	s := NewServer(cfg, eng, slog.New(slog.NewTextHandler(&logs, nil)))
-	hts := httptest.NewServer(s.Handler())
+	hts := httptest.NewServer(tested(s))
 	t.Cleanup(hts.Close)
 	ts := hts.URL
 	c := http.DefaultClient
@@ -164,7 +164,7 @@ func TestAPIKeyTLS(t *testing.T) {
 }
 
 func TestAPIKeyConfig(t *testing.T) {
-	for _, name := range []string{"API_KEY", "API_KEY_FILE", "TLS_CERT", "TLS_KEY", "TLS_CLIENT_CA", "LISTEN"} {
+	for _, name := range []string{"TIE_API_KEY", "TIE_API_KEY_FILE", "TIE_TLS_CERT", "TIE_TLS_KEY", "TIE_TLS_CLIENT_CA", "TIE_LISTEN"} {
 		t.Setenv(name, "")
 		os.Unsetenv(name) // restored by t.Setenv's cleanup
 	}
@@ -193,7 +193,7 @@ func TestAPIKeyConfig(t *testing.T) {
 			t.Errorf("accepted %v", bad)
 		}
 	}
-	t.Setenv("API_KEY", "from-env")
+	t.Setenv("TIE_API_KEY", "from-env")
 	if c, _, err = parseConfig(nil, io.Discard); err != nil || c.APIKey != "from-env" {
 		t.Fatalf("env: %v %q", err, c.APIKey)
 	}
@@ -201,7 +201,7 @@ func TestAPIKeyConfig(t *testing.T) {
 		t.Fatalf("flag over env: %v %q", err, c.APIKey)
 	}
 	if _, _, err = parseConfig([]string{"-api-key-file", file}, io.Discard); err == nil {
-		t.Error("API_KEY with -api-key-file accepted")
+		t.Error("TIE_API_KEY with -api-key-file accepted")
 	}
 	// the usage text and the errors never show the token
 	var out bytes.Buffer
@@ -211,10 +211,10 @@ func TestAPIKeyConfig(t *testing.T) {
 		strings.Contains(out.String(), testKey) || err == nil || strings.Contains(err.Error(), testKey) {
 		t.Errorf("usage or error shows the token: %v\n%s", err, out.String())
 	}
-	os.Unsetenv("API_KEY")
-	t.Setenv("API_KEY_FILE", file)
+	os.Unsetenv("TIE_API_KEY")
+	t.Setenv("TIE_API_KEY_FILE", file)
 	if c, _, err = parseConfig(nil, io.Discard); err != nil || c.APIKey != testKey {
-		t.Fatalf("API_KEY_FILE: %v %q", err, c.APIKey)
+		t.Fatalf("TIE_API_KEY_FILE: %v %q", err, c.APIKey)
 	}
 
 	// the clear-text warning: token set, no TLS, listen address not loopback
@@ -239,7 +239,7 @@ func TestAPIKeyConfig(t *testing.T) {
 	}
 }
 
-// With ATTEST_OPEN=1 the evidence needs no token, and nothing else changes.
+// With TIE_ATTEST_OPEN=1 the evidence needs no token, and nothing else changes.
 func TestAttestOpen(t *testing.T) {
 	cfg := testConfig()
 	cfg.APIKey = testKey
@@ -253,10 +253,11 @@ func TestAttestOpen(t *testing.T) {
 		return w.Code
 	}
 	const evidence = "/v1/attestation?nonce=000102030405060708090a0b0c0d0e0f"
-	if c := ask(requireAPIKey(testKey, nil, next), "GET", evidence, ""); c != 401 {
+	guard, _ := newTestServer(t, newFake(""), nil)
+	if c := ask(guard.requireAPIKey(testKey, nil, next), "GET", evidence, ""); c != 401 {
 		t.Errorf("off by default: %d", c)
 	}
-	h := requireAPIKey(testKey, &evidenceLimit{}, next)
+	h := guard.requireAPIKey(testKey, &evidenceLimit{}, next)
 	// what is refused for its nonce or its receipt uses up nothing
 	for range evidenceBurst {
 		for _, q := range []string{"", "?nonce=", "?nonce=00", "?nonce=zz", "?nonce=" + strings.Repeat("00", 65), evidence[len("/v1/attestation"):] + "&receipt=00"} {
@@ -344,10 +345,10 @@ func TestKeepMB(t *testing.T) {
 
 // A switch set to neither yes nor no stops the start, too.
 func TestSwitchesAreClear(t *testing.T) {
-	for _, name := range []string{"TIE_EXACT", "TIE_ATTEST", "ATTEST_OPEN", "NO_API_KEY", "DRAFT_ADAPT", "TIE_RECEIPTS", "TIE_DRAFT"} {
+	for _, name := range []string{"TIE_EXACT", "TIE_ATTEST", "TIE_ATTEST_OPEN", "TIE_NO_API_KEY", "TIE_DRAFT_ADAPT", "TIE_RECEIPTS", "TIE_DRAFT"} {
 		t.Setenv(name, "")
 	}
-	for _, name := range []string{"TIE_EXACT", "TIE_ATTEST", "ATTEST_OPEN", "NO_API_KEY", "DRAFT_ADAPT", "TIE_RECEIPTS", "TIE_DRAFT"} {
+	for _, name := range []string{"TIE_EXACT", "TIE_ATTEST", "TIE_ATTEST_OPEN", "TIE_NO_API_KEY", "TIE_DRAFT_ADAPT", "TIE_RECEIPTS", "TIE_DRAFT"} {
 		for _, v := range []string{"y", "enabled", "2", "1;"} {
 			os.Setenv(name, v)
 			if _, _, err := parseConfig(nil, io.Discard); err == nil || !strings.HasPrefix(err.Error(), name+"=") {
@@ -386,6 +387,7 @@ func TestSameAddress(t *testing.T) {
 		c    Config
 		want string // in the line; empty: no line
 	}{
+		{Config{NoAPIKey: true, PromptCache: keepByClient}, "share kept prompts and turns"},
 		{Config{NoAPIKey: true, PromptCache: keepByToken}, "share kept prompts and turns"},
 		{Config{NoAPIKey: true, PromptCache: keepByKey}, "share turns"},
 		{Config{NoAPIKey: true, PromptCache: keepOff}, "share turns"},
@@ -394,7 +396,7 @@ func TestSameAddress(t *testing.T) {
 		{Config{TLSClientCA: "ca.pem", PromptCache: keepByToken}, ""},
 	} {
 		got := sameAddress(tc.c)
-		if (got == "") != (tc.want == "") || !strings.Contains(got, tc.want) || got != "" && !strings.Contains(got, "TRUSTED_PROXIES") {
+		if (got == "") != (tc.want == "") || !strings.Contains(got, tc.want) || got != "" && !strings.Contains(got, "TIE_TRUSTED_PROXIES") {
 			t.Errorf("%+v: %q, want %q", tc.c, got, tc.want)
 		}
 	}
@@ -403,9 +405,9 @@ func TestSameAddress(t *testing.T) {
 // A protection that is given but empty (a secret that did not arrive) stops the
 // start and says how to go on; it never means "off".
 func TestEmptyProtectionRefused(t *testing.T) {
-	names := map[string]string{"API_KEY": "-api-key", "API_KEY_FILE": "-api-key-file", "TLS_CERT": "-tls-cert",
-		"TLS_KEY": "-tls-key", "TLS_CLIENT_CA": "-tls-client-ca", "ATTEST_MACHINE_SECRET_FILE": "-attest-machine-secret-file"}
-	for _, name := range []string{"API_KEY", "API_KEY_FILE", "TLS_CERT", "TLS_KEY", "TLS_CLIENT_CA", "ATTEST_MACHINE_SECRET_FILE", "NO_API_KEY", "LISTEN"} {
+	names := map[string]string{"TIE_API_KEY": "-api-key", "TIE_API_KEY_FILE": "-api-key-file", "TIE_TLS_CERT": "-tls-cert",
+		"TIE_TLS_KEY": "-tls-key", "TIE_TLS_CLIENT_CA": "-tls-client-ca", "TIE_ATTEST_MACHINE_SECRET_FILE": "-attest-machine-secret-file"}
+	for _, name := range []string{"TIE_API_KEY", "TIE_API_KEY_FILE", "TIE_TLS_CERT", "TIE_TLS_KEY", "TIE_TLS_CLIENT_CA", "TIE_ATTEST_MACHINE_SECRET_FILE", "TIE_NO_API_KEY", "TIE_LISTEN"} {
 		t.Setenv(name, "")
 		os.Unsetenv(name)
 	}
@@ -420,7 +422,7 @@ func TestEmptyProtectionRefused(t *testing.T) {
 		if err == nil {
 			t.Fatal("a server open to everyone starts on", listen)
 		}
-		for _, line := range []string{"export API_KEY=$(openssl rand -hex 32)", "export NO_API_KEY=1"} {
+		for _, line := range []string{"export TIE_API_KEY=$(openssl rand -hex 32)", "export TIE_NO_API_KEY=1"} {
 			if !strings.Contains(err.Error(), line) {
 				t.Errorf("the message has no %q: %v", line, err)
 			}
@@ -440,7 +442,7 @@ func TestEmptyProtectionRefused(t *testing.T) {
 			t.Errorf("%s \"\": %v", flag, err)
 		}
 		for _, v := range []string{"", " "} {
-			if v != "" && name != "API_KEY" {
+			if v != "" && name != "TIE_API_KEY" {
 				continue // a path of blanks is a file that is not there
 			}
 			os.Setenv(name, v)
@@ -448,26 +450,26 @@ func TestEmptyProtectionRefused(t *testing.T) {
 			if err == nil || v == "" && !strings.HasPrefix(err.Error(), name+" is given but empty") {
 				t.Errorf("%s=%q: %v", name, v, err)
 			}
-			if v == "" && strings.HasPrefix(name, "API_KEY") != strings.Contains(err.Error(), "NO_API_KEY=1") {
+			if v == "" && strings.HasPrefix(name, "TIE_API_KEY") != strings.Contains(err.Error(), "TIE_NO_API_KEY=1") {
 				t.Errorf("%s: how to go on: %v", name, err)
 			}
 		}
 		os.Unsetenv(name)
 	}
 	// without a token on purpose, also where the variable is always there
-	os.Setenv("API_KEY", "")
-	os.Setenv("NO_API_KEY", "1")
+	os.Setenv("TIE_API_KEY", "")
+	os.Setenv("TIE_NO_API_KEY", "1")
 	if c, _, err := parseConfig(nil, io.Discard); err != nil || c.APIKey != "" || protected(c) != nil {
-		t.Error("NO_API_KEY=1: ", err)
+		t.Error("TIE_NO_API_KEY=1: ", err)
 	}
 	if _, _, err := parseConfig([]string{"-api-key", testKey}, io.Discard); err == nil {
-		t.Error("NO_API_KEY=1 with a token accepted")
+		t.Error("TIE_NO_API_KEY=1 with a token accepted")
 	}
-	os.Setenv("NO_API_KEY", "maybe") // not understood: not a yes
+	os.Setenv("TIE_NO_API_KEY", "maybe") // not understood: not a yes
 	if _, _, err := parseConfig(nil, io.Discard); err == nil {
-		t.Error("NO_API_KEY=maybe opened the server")
+		t.Error("TIE_NO_API_KEY=maybe opened the server")
 	}
-	os.Unsetenv("NO_API_KEY")
+	os.Unsetenv("TIE_NO_API_KEY")
 	if c, _, err := parseConfig([]string{"-api-key", testKey}, io.Discard); err != nil || c.APIKey != testKey {
 		t.Error("a flag with a value over an empty variable: ", err)
 	}

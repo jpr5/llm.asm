@@ -41,7 +41,7 @@ enum { NSTATS = 14, STAGE_MAX = 64, IDX_IRQ0 = 3, IDX_IRQ1 = 5, IDX_TX = 8, IDX_
        NEVENTS = 32, BAR_SIZE = 4096, MSIX_OFFSET = 0x800, MSIX_VECTORS = 17, POSTED_MAX = 256, CFG_GVNIC = 18 };
 enum { OK = 1, E_PRECOND = 0xFFFFFFF5, E_INTERNAL, E_INVAL, E_NOTFOUND, E_RESOURCE = 0xFFFFFFFC, E_UNIMPL = 0xFFFFFFFE };
 enum { F_NOMSIX = 2, F_REFUSE_GQI = 4, F_HOSTRESET = 8, F_STALE = 16, F_FORCE = 32, F_NODEV = 64, F_BADOPTS = 128,
-       F_REFUSE_ALL = 256, F_BADDB = 512, F_EXTRAOPTS = 1024, F_BIGMSIX = 2048, F_RETRY = 4096, F_STALE2 = 8192 };
+       F_REFUSE_ALL = 256, F_BADDB = 512, F_EXTRAOPTS = 1024, F_BIGMSIX = 2048, F_RETRY = 4096, F_STALE2 = 8192, F_NOSIZE = 16384 };
 enum { GQI_RDA = 1, GQI_QPL, DQO_RDA, DQO_QPL };
 
 static const struct mode { const char *name; u32 opts; u16 txn, rxn; u32 flags; } modes[] = {
@@ -52,7 +52,8 @@ static const struct mode { const char *name; u32 opts; u16 txn, rxn; u32 flags; 
 	{"reset-gqi", 0x08, 256, 256, F_HOSTRESET}, {"reset-dqo", 0x10, 512, 256, F_HOSTRESET}, {"stale", 0x08, 256, 256, F_STALE},
 	{"stale2", 0x10, 512, 512, F_STALE2}, {"noits", 0x10, 512, 512, 1}, {"nomsix", 0x10, 512, 512, F_NOMSIX},
 	{"bigmsix", 0x10, 512, 512, F_BIGMSIX}, {"badopts", 0x08, 256, 256, F_BADOPTS}, {"nodev", 0x08, 256, 256, F_NODEV},
-	{"refused", 0x9C, 256, 256, F_REFUSE_ALL}, {"badring", 0x08, 1000, 256, 0}, {"baddb", 0x08, 256, 256, F_BADDB}, {0}};
+	{"refused", 0x9C, 256, 256, F_REFUSE_ALL}, {"badring", 0x08, 1000, 256, 0}, {"baddb", 0x08, 256, 256, F_BADDB},
+	{"nosize", 0x10, 256, 256, F_NOSIZE}, {"nosize-db", 0x08, 256, 256, F_BADDB | F_NOSIZE}, {0}};
 static const struct mode *M;
 
 /* the driver (System V calls) */
@@ -123,8 +124,8 @@ void pci_enable(u8 *f) { f[4] |= 6, f[5] |= 4; }
 void pci_write16(u8 *f, u32 off, u32 v) { f[off] = v, f[off + 1] = v >> 8; }
 int pci_assign_bars(void) { return 0; }
 u64 pci_bar(void *f, u32 n) { (void)f; return n == 0 || n == 2 || n == 4 ? BAR(n) : 0; }
-u64 pci_bar_size(void) { return BAR_SIZE; }
-void *acpi_find(u32 sig) { return sig == 0x4746434D ? m_pcicfg : 0; } /* MCFG: BAR sizes can be probed */
+u64 pci_bar_size(void) { return M->flags & F_NOSIZE ? 0 : BAR_SIZE; }
+void *acpi_find(u32 sig) { return sig == 0x4746434D && !(M->flags & F_NOSIZE) ? m_pcicfg : 0; } /* MCFG: BAR sizes can be probed */
 
 /* ---- the device ---- */
 struct qpl { u64 id, pages, list[64]; };
@@ -254,7 +255,7 @@ static u32 create_tx(const u8 *c)
 	if (m_format >= DQO_RDA)
 		dev(m_txcmpl, M->txn * 8);
 	m_tx_head = m_txc = m_ntxpend = 0;
-	resources(be64(c + 16), M->flags & F_BADDB ? 0x4000 : IDX_TX, CNT_TX);
+	resources(be64(c + 16), M->flags & F_BADDB ? 0x100000 : IDX_TX, CNT_TX);
 	m_tx_created = 1;
 	return OK;
 }

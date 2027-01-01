@@ -10,8 +10,10 @@ import (
 )
 
 // A release has its GPU images in a few regions of AWS. In another one a copy of such an image can stand in the user's own
-// account, under the image's own name. Nothing has to be believed about it: the machine proves what it runs against
-// the release's own values, as with the original. tie stop leaves it for the next start.
+// account, under the image's own name. The machine proves what it runs against the release's own values, as with the
+// original, but it has its token before that: so a copy counts only when AWS says that it was made of the release's image
+// (fromRelease), and not by its name or its tag, which whoever may make images in the account can give to one of his.
+// tie stop leaves it for the next start.
 
 // copyTag marks a copy that start made. It is not Tag: what has that, tie stop deletes.
 const copyTag = "tie-copy"
@@ -34,6 +36,9 @@ func (w aws) copied(ctx context.Context, r *Runner, s *Server) error {
 		return err
 	}
 	if len(l) == 1 {
+		if err := w.fromRelease(ctx, r, s, l[0]); err != nil {
+			return err
+		}
 		switch l[0].State {
 		case "pending":
 			return fmt.Errorf("the copy of this image in your account in %s, %s, isn't finished yet: try again in some minutes", s.Region, l[0].ImageID)
@@ -65,6 +70,27 @@ func (w aws) copied(ctx context.Context, r *Runner, s *Server) error {
 		return errors.New(only + there + fmt.Sprintf(".  Or add --copy-image: AWS then copies it into your account in %s, up to %d GB, for %s, until you delete the copy", s.Region, s.DiskGB, s.CopyCost()))
 	}
 	s.CopyOf, s.ImageID, s.Copied = l[0].ImageID, newImage, true
+	return nil
+}
+
+// fromRelease: AWS itself keeps the image and the region that an image was made of.  This is asked only in a region where the release has no
+// image (foreign), and an image that somebody makes of a machine or of a disk there names that region, or none.
+func (w aws) fromRelease(ctx context.Context, r *Runner, s *Server, a ami) error {
+	not := func(why string) error {
+		return fmt.Errorf("your account has an image named %s in %s, %s, and %s.  So start doesn't use it, and nothing was created.  As long as it has that name, take another region%s",
+			s.Image, s.Region, a.ImageID, why, ": --region "+s.Regions[0]+stay(s, s.Region))
+	}
+	if a.SourceImageID == "" {
+		return not("AWS doesn't say what it was copied from (an old aws command-line tool leaves that out: update it first)")
+	} else if !slices.Contains(s.Regions, a.SourceImageRegion) {
+		return not("it isn't a copy of TIE's: AWS says that it was made in " + a.SourceImageRegion)
+	}
+	l, err := w.images(ctx, r, s, a.SourceImageRegion, s.Owner)
+	if err != nil {
+		return err
+	} else if len(l) != 1 || l[0].ImageID != a.SourceImageID {
+		return not("it isn't a copy of TIE's: AWS says that it was made of " + a.SourceImageID)
+	}
 	return nil
 }
 

@@ -1,0 +1,14 @@
+name	variable	published	tag	folder	parts	option	switch	test	docs	what
+steering	STEERING	1	nosteer	plain	all	--steering	TIE_STEERING	test-steer-plain	STEERING.md	steers a model
+splitting	SPLITTING	0	splitting	split	engine,server	--splitting	TIE_SPLITTING	test-split-plain	MODELS.md	runs one model on several machines
+structured	STRUCTURED	1	nostructured	nostructured	all	-	-	test-module-plain	STRUCTURED.md	writes answers in JSON, by a schema if the request has one
+kept	KEPT	1	nokept	nokept	all	-	TIE_PROMPT_CACHE	test-module-plain	BAREMETAL.md	keeps the start of a prompt for the next one of the same client
+decide	DECIDE	1	nodecide	nodecide	server,boot	-	-	test-module-plain	BAREMETAL.md	answers questions about a text with the model's scores for their options
+embeddings	EMBEDDINGS	1	noembeddings	noembeddings	server,boot	-	-	test-module-plain	BAREMETAL.md	makes vectors of texts and orders documents by a question
+downloads	DOWNLOADS	1	nofetch	nofetch	server	-	-	test-module-plain	DISTRIBUTION.md	fetches a model's files when a server starts
+start	CLOUD_START	1	nostart	nostart	tie	-	-	test-module-plain	START.md	starts a server in the cloud with tie start
+scores	SCORING	1	-	noscores	engine	-	-	test-module-plain	USAGE.md	gives numbers for texts that are there: what decisions, embeddings and reranking ask of an engine
+attestation	ATTESTATION	1	+attest	noattest	server,gpu,boot	-	TIE_ATTEST	test-module-plain	ATTESTATION.md	proves what runs on a machine that can
+receipts	RECEIPTS	1	noreceipts	noreceipts	server,gpu,boot	-	-	test-module-plain	RECEIPTS.md	gives an answer a record with which anybody can make it again
+https	HTTPS	1	nohttps	nohttps	server	-	-	test-module-plain	USAGE.md	serves HTTPS with a certificate from files
+metrics	METRICS	1	nometrics	nometrics	server	-	-	test-module-plain	USAGE.md	counts what the server does, for /metrics

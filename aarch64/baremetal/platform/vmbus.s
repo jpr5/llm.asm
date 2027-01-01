@@ -70,6 +70,7 @@
         .equ    MSG_GPADL_HEADER,       8
         .equ    MSG_GPADL_BODY,         9
         .equ    MSG_GPADL_CREATED,      10
+        .equ    MSG_RELID_RELEASED,     13
         .equ    MSG_INITIATE,           14
         .equ    MSG_VERSION_RESPONSE,   15
         .equ    MSG_BYTES,              240
@@ -91,7 +92,7 @@
 
         .text
         .global hv_detect, hv_delay, vmbus_init, vmbus_find, vmbus_gpadl, vmbus_open
-        .global vmbus_write, vmbus_peek, vmbus_next, g_hv_trace
+        .global vmbus_write, vmbus_peek, vmbus_next, g_hv_trace, vmbus_late, vmbus_offer_at, vmbus_release
 
 // hv_detect() -> x0 = 1 on Hyper-V. Clobbers x9-x13.
         .type hv_detect, %function
@@ -986,6 +987,7 @@ vmbus_peek:
         add     x26, x26, x23
 1:      cmp     x26, #24
         b.lo    8f
+        DEV_SEEN
         add     x0, x22, #4096
         mov     x1, x23
         mov     x2, x24
@@ -1028,12 +1030,98 @@ vmbus_next:
         str     x10, [x0, #CH_IN_R]
         str     xzr, [x0, #CH_CUR]
         ldr     x12, [x0, #CH_IN]
+        dmb     ish                             // what was read of the packet was read before the host may write there
         str     w10, [x12, #4]
         dmb     ish
         ldr     w9, [x12, #12]
         cbnz    w9, vmbus_signal
 1:      ret
         .size vmbus_next, . - vmbus_next
+
+// ----------------------------------------------------------------------------
+// After start: hv_ic.s keeps reading channel messages, since the host may
+// take a channel back and offer it again once the guest runs.
+// ----------------------------------------------------------------------------
+
+// vmbus_offer_at(x0 = index) -> x0 = that offer (OF_*), or 0 past the last
+vmbus_offer_at:
+        LDG     x9, g_hv + HV_NOFFER
+        cmp     x0, x9
+        b.hs    1f
+        ADRL    x9, g_offers
+        mov     x10, #OF_SIZE
+        madd    x0, x0, x10, x9
+        ret
+1:      mov     x0, #0
+        ret
+
+// vmbus_late(x0 = buffer of MSG_BYTES) -> x0 = the type of a channel message
+// that arrived after start (0: none, or the bus is not up), the message in
+// the buffer. An offer is remembered as during start: x1 = its record, or 0
+// when the table is full.
+vmbus_late:
+        ENTER
+        mov     x19, x0
+        ADRL    x20, g_hv
+        ldr     x9, [x20, #HV_STATE]
+        cmp     x9, #1
+        b.ne    8f
+        bl      hv_msg
+        cbz     x0, 8f
+        ldr     w0, [x19]
+        mov     x1, #0
+        cmp     w0, #MSG_OFFER
+        b.ne    9f
+        ldr     x21, [x20, #HV_NOFFER]
+        mov     x0, x19
+        bl      vmbus_offer
+        ldr     x9, [x20, #HV_NOFFER]
+        mov     x0, #MSG_OFFER
+        mov     x1, #0
+        cmp     x9, x21
+        b.eq    9f
+        ADRL    x10, g_offers
+        mov     x11, #OF_SIZE
+        madd    x1, x21, x11, x10
+        b       9f
+8:      mov     x0, #0
+9:      LEAVE
+
+// vmbus_release(w0 = child relid): the guest is done with a rescinded
+// channel, and its offer's place is free for another. [linux]
+// vmbus_release_relid: RELID_RELEASED {header 8, u32 child_relid}.
+// -> x0 = hypervisor status
+vmbus_release:
+        ENTER
+        mov     w19, w0
+        ADRL    x20, g_hv
+        ldr     x21, [x20, #HV_NOFFER]
+        ADRL    x22, g_offers
+        mov     x9, #OF_SIZE
+        madd    x23, x21, x9, x22               // their end
+1:      cmp     x22, x23
+        b.hs    2f
+        ldr     w9, [x22, #OF_RELID]
+        cmp     w9, w19
+        add     x22, x22, #OF_SIZE
+        b.ne    1b
+        sub     x21, x21, #1
+        str     x21, [x20, #HV_NOFFER]
+        sub     x0, x22, #OF_SIZE               // the last one takes its place
+        sub     x1, x23, #OF_SIZE
+        mov     x2, #OF_SIZE
+        bl      k_memcpy
+2:      LDG     x0, g_vm_out
+        mov     w1, #0
+        mov     x2, #MSG_BYTES
+        bl      k_memset
+        LDG     x0, g_vm_out
+        mov     w9, #MSG_RELID_RELEASED
+        stp     w9, wzr, [x0]
+        str     w19, [x0, #8]
+        mov     x1, #12
+        bl      hv_post
+        LEAVE
 
         .section .rodata
         .balign 8

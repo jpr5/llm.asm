@@ -15,6 +15,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 typedef uint8_t u8;
 typedef uint16_t u16;
@@ -42,8 +43,21 @@ void *pci_find(u32 vendor, const u16 *ids) { (void)vendor, (void)ids; return pci
 void pci_enable(void *f) { (void)f; }
 void pci_enable_io(void *f) { (void)f; }
 u64 pci_bar_io(void *f, u32 i) { (void)f, (void)i; return 0; }
-u64 pci_bar(void *f, u32 i) { (void)f; return i == 1 ? (u64)common : i == 2 ? (u64)notify : (u64)device; }
-u64 plat_map_mmio(u64 a, u64 n) { (void)a, (void)n; return 0; }
+static int turns;		/* the host changes the notify structure while the driver reads it: its BAR (1), its length (2) */
+u64 pci_bar(void *f, u32 i) {
+	(void)f;
+	if (turns == 1 && i == 2) pci[0x60 + 4] = 4;
+	return i == 1 ? (u64)common : i == 2 ? (u64)notify : (u64)device;
+}
+u64 pci_bar_size(void *f, u32 i) { (void)f; return i == 4 ? 1 << 20 : 4096; }
+u64 pci_bdf(void *f) { (void)f; return 0; }
+void smmu_bypass(u64 bdf) { (void)bdf; }
+u64 plat_clock_ns(void) { static u64 t; return t += 1000000; }
+u64 plat_map_mmio(u64 a, u64 n) {
+	(void)n;
+	if (turns == 2 && a == (u64)notify) *(u32 *)(pci + 0x60 + 12) = 0xFFFFFFFF;
+	return 0;
+}
 void *plat_alloc(u64 n) {
 	void *p = heap + heap_at;
 	heap_at += (n + 4095) & ~4095ul;
@@ -66,6 +80,25 @@ int main(void) {
 	*(u32 *)(common + 4) = 1;	/* the features word read with either selector */
 	*(u16 *)(common + 0x18) = 256;
 	memcpy(device, "\x02\0\0\0\0\x07", 6);
+	/* what isn't in the card's memory isn't used, and a list that goes round comes to its end */
+	alarm(20);
+	for (int i = 0; i < 6; i++) {
+		static const struct { u32 at, was_not; } odd[] = { { 0x40 + 8, 1 }, { 0x60 + 8, 0xFFFFF000 }, { 0x80 + 12, 4097 }, { 0x40 + 12, 0x37 }, { 0x80 + 12, 5 }, { 0x60 + 16, 0x10000 } };
+		u32 *p = (u32 *)(c + odd[i].at), was = *p;
+		*p = odd[i].was_not, *(u16 *)(common + 0x1E) = 1;
+		CHECK(virtio_net_probe() != 0, "virtio: a card started whose number %d is wrong", i);
+		*p = was, *(u16 *)(common + 0x1E) = 0, heap_at = 0;
+		memset(heap, 0, sizeof heap);
+	}
+	for (turns = 1; turns < 3; turns++) {
+		u32 *at = (u32 *)(c + 0x60 + 8), *mul = (u32 *)(c + 0x60 + 16);
+		if (turns == 1) *at = 8192; else *mul = 0x10000, *(u16 *)(common + 0x1E) = 1;
+		CHECK(virtio_net_probe() != 0, "virtio: a card started whose %s changed while it was read", turns == 1 ? "BAR" : "length");
+		*at = *mul = 0, at[1] = 4096, c[0x60 + 4] = 2, *(u16 *)(common + 0x1E) = 0, heap_at = 0;
+		memset(heap, 0, sizeof heap);
+	}
+	turns = 0;
+	c[0x80 + 1] = 0x40;
 	CHECK(virtio_net_probe() == 0, "virtio: the card did not start");
 	CHECK(!memcmp(virtio_net_mac, device, 6), "virtio: MAC");
 	/* queues: receive is the first 16 KiB and its buffers, then transmit */
@@ -110,7 +143,7 @@ int main(void) {
 #else
 extern u64 g_nic_mac;
 int nic_init(void);
-u64 g_tdx, g_sev, g_cvm_iso, g_cfg[64];
+u64 g_tdx, g_sev, g_cvm_iso, g_cfg[64], g_pci_unmapped;
 static char asked[64];
 
 u64 cfg_num(const char *s) { (void)s; return 0; }

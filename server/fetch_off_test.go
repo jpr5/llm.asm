@@ -17,15 +17,15 @@ func TestNoFetch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"", "MODEL_URL", "PLE_URL"} {
+	for _, name := range []string{"", "TIE_MODEL_URL", "TIE_PLE_URL", "TIE_MTP_URL"} {
 		t.Run(name, func(t *testing.T) {
-			t.Setenv("MODEL_URL", "") // (as the server-fetch image sets PLE_URL for a model without a table)
-			t.Setenv("PLE_URL", "")
+			t.Setenv("TIE_MODEL_URL", "") // (as the server-fetch image sets TIE_PLE_URL for a model without a table)
+			t.Setenv("TIE_PLE_URL", "")
 			if name != "" {
 				t.Setenv(name, "https://example.com/m?sig=SECRET")
 			}
 			var log bytes.Buffer
-			listen, status := fetchFiles(c, nil, slog.New(slog.NewTextHandler(&log, nil)))
+			listen, status := fetchFiles(&c, nil, slog.New(slog.NewTextHandler(&log, nil)))
 			if name != "" {
 				if listen != nil || status != 2 || !strings.Contains(log.String(), name+" is set") || strings.Contains(log.String(), "SECRET") {
 					t.Fatalf("%d %s", status, log.String())

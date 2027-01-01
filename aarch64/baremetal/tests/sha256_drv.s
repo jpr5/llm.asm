@@ -10,6 +10,7 @@
         .endm
         .text
         .global _start
+        .include "test_in.inc"
 _start: ADRS    x19, inbuf
         mov     x20, #0                         // bytes read
 1:      mov     x0, #0
@@ -32,6 +33,9 @@ _start: ADRS    x19, inbuf
         ADRS    x11, g_sha_hw
         str     w10, [x11]
         mov     x19, x9
+        sub     x9, x20, x9
+        cmp     x21, x9
+        b.hi    test_large
         cmp     x22, #0
         csel    x22, x21, x22, eq
         ADRS    x0, ctx
@@ -56,9 +60,8 @@ _start: ADRS    x19, inbuf
         mov     x8, #64                         // write
         svc     #0
         b       3b
-9:      mov     x0, #0
-        mov     x8, #93
-        svc     #0
+9:      mov     w0, #0
+        b       test_exit
 
         .bss
         .balign 16

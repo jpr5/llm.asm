@@ -24,10 +24,10 @@ set -e
 dnf install -y binutils make golang tar gzip python3
 aws s3 cp "$S3/src.tgz" src.tgz
 mkdir -p src && tar -xzf src.tgz -C src && cd src
-make inference-a64-fast
+make inference-a64
 make build/server/server
 install -d /opt/llm-asm /run/llm-asm
-install -m 755 build/a64/fast/asm-llm build/server/server /opt/llm-asm/
+install -m 755 build/a64/dual/asm-llm build/server/server /opt/llm-asm/
 aws s3 cp "s3://$BUCKET/$MODEL_KEY" /opt/llm-asm/model.asmbin
 
 cat > /opt/llm-asm/start.sh <<'SH'
@@ -73,10 +73,8 @@ WantedBy=multi-user.target
 UNIT
 systemctl daemon-reload
 systemctl enable --now llm-asm.service llm-asm-meminfo.service
-for i in $(seq 1 120); do
-	curl -fsS -m 2 http://127.0.0.1:8080/readyz && break
-	sleep 1
-done
+END=$(($(date +%s) + 240))
+until curl -fsS -m 2 http://127.0.0.1:8080/readyz || [ "$(date +%s)" -ge $END ]; do sleep 1; done
 curl -fsS -m 5 http://127.0.0.1:8080/readyz
 # user data must not run again on instances made from the AMI
 cloud-init clean --logs || true

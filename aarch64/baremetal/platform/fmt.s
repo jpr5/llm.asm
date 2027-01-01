@@ -18,7 +18,7 @@
 // ============================================================================
 
         .text
-        .global fmt_g32, fmt_json64, exp_exact
+        .global fmt_g32, fmt_json64, exp_exact, pow10
 
 // ----------------------------------------------------------------------------
 // Ryu state, in x19-x28 of ryu_shortest's callers:
@@ -774,4 +774,9 @@ exp_exact:
         .section .rodata
         .balign 16
 pow10:
+.macro  P10_NOTE text:vararg
+.endm
+.macro  P10 low, high, q
+        .quad   \low, \high
+.endm
         .include "pow10.inc"

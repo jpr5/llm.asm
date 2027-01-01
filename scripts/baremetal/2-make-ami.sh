@@ -2,7 +2,7 @@
 # 2-make-ami.sh -- helper instance builds the image and writes it to an EBS
 # volume; then snapshot, register an arm64 UEFI AMI, remove the helper and
 # the volume. Run on the workstation after 1-upload-source.sh.
-#   HELPER_ID=i-...   use a helper started by hand with out/helper-userdata.sh
+#   TIE_HELPER_ID=i-...   use a helper started by hand with out/helper-userdata.sh
 . "$(dirname "$0")/config.sh"
 need run 1-upload-source.sh
 vacant helper "${HELPER_ID:-}"
@@ -34,9 +34,10 @@ VOL=$(aws ec2 create-volume --availability-zone "$AZ" --size "$VOLUME_GIB" --vol
 put volume "$VOL"
 aws ec2 wait volume-available --volume-ids "$VOL"
 aws ec2 attach-volume --volume-id "$VOL" --instance-id "$HELPER" --device /dev/sdf >/dev/null
+echo "$VOL" | aws s3 cp - "$S3/$RUN/volume" >/dev/null       # the helper writes to this one and to no other
 
 echo "helper $HELPER is building; waiting for $S3/$RUN/status"
-i=0
+within 1800
 while :; do
 	ST=$(aws s3 cp "$S3/$RUN/status" - 2>/dev/null || true)
 	case "$ST" in
@@ -44,9 +45,7 @@ while :; do
 	failed) aws s3 cp "$S3/$RUN/helper.log" "$OUT/helper.log" || true
 	        echo "helper failed: see $OUT/helper.log" >&2; exit 1 ;;
 	esac
-	i=$((i + 1))
-	[ "$i" -le 120 ] || { echo "helper did not finish in 30 minutes" >&2; exit 1; }
-	sleep 15
+	again 15 || { echo "helper did not finish in 30 minutes" >&2; exit 1; }
 done
 aws s3 cp "$S3/$RUN/helper.log" "$OUT/helper.log"
 aws s3 cp "$S3/$RUN/expected.txt" "$OUT/expected.txt"

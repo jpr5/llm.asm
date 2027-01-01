@@ -14,8 +14,13 @@ ARG COLDSNAP_VERSION=0.12.0
 # 8 GB c7i); at opt-level 1 it fits, and coldsnap only waits on it
 ARG CARGO_BUILD_JOBS=2
 ENV CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS}
+# Its own Cargo.lock has crates with published holes, and there is no newer coldsnap: ours has the same crates, those with their
+# repairs. scripts/ci/known-holes-tls.py asks about each of them every night. A new version: its sha256, and a new coldsnap.lock
+ADD --checksum=sha256:731bf6e1fac9ccf757e67b1732f1eac1f253f14e4a8e85fb94b5bf326777e798 https://static.crates.io/crates/coldsnap/coldsnap-${COLDSNAP_VERSION}.crate /src/coldsnap.crate
+COPY coldsnap.lock /src/
 RUN apt-get update && apt-get install -y --no-install-recommends pkg-config libssl-dev ca-certificates \
- && cargo install --locked --root /out coldsnap --version "${COLDSNAP_VERSION}" \
+ && tar -xzf /src/coldsnap.crate -C /src && cp /src/coldsnap.lock "/src/coldsnap-${COLDSNAP_VERSION}/Cargo.lock" \
+ && cargo install --locked --root /out --path "/src/coldsnap-${COLDSNAP_VERSION}" \
       --config 'profile.release.package.aws-sdk-ec2.opt-level=1' \
  && /out/bin/coldsnap upload --help
 

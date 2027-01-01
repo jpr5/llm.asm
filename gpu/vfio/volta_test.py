@@ -32,6 +32,13 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 B = os.path.join(ROOT, "build")
 GPU, OPS, CPU = (os.path.join(B, x) for x in ("tie-gpu70", "tieops70", "asm-llm"))
 ELF = os.path.join(B, "gpu", "ops_sm70", "tops.elf")            # the blob's symbols: the kernels' names
+
+
+def linked(cut):
+    """the same for another card's runtime, as it is in tie-gpu: cut.py has left out what no model reaches, so its kernels lie elsewhere than tieops'"""
+    return os.path.join(B, "gpu", "bm", "nvidia-linux", cut, "tops.elf")
+
+
 sys.path[:0] = [os.path.join(ROOT, "tests", "exact", "gpu"), os.path.join(ROOT, "aarch64", "tests")]
 import gen_fam_gguf  # noqa: E402
 
@@ -59,13 +66,13 @@ def run(gpu, model, mode, ids, cwd, ctx="1024"):
 
 def compare(a, b):
     """scripts/gpu/trace/cmp.py on tie-gpu's and tieops' traces: its launches' line, its verdict"""
-    r = subprocess.run([sys.executable, "-B", os.path.join(ROOT, "scripts", "gpu", "trace", "cmp.py"), ELF, a, OPS, b],
+    r = subprocess.run([sys.executable, "-B", os.path.join(ROOT, "scripts", "gpu", "trace", "cmp.py"), ELF, a, OPS, b, "--same"],
                        capture_output=True, text=True, timeout=300)
     n = re.search(r"^launches: old (\d+), new (\d+)$", r.stdout, re.M)
     d = re.search(r"^launch differences: (\d+) ", r.stdout, re.M)
     if not n or not d:
         return False, (r.stdout + r.stderr)[-400:]
-    return n[1] == n[2] != "0" and d[1] == "0", "%s and %s launches, %s different" % (n[1], n[2], d[1])
+    return r.returncode == 0 and n[1] == n[2] != "0" and d[1] == "0", "%s and %s launches, %s different" % (n[1], n[2], d[1])
 
 
 def main():
@@ -107,7 +114,7 @@ def main():
                 last = r.stderr.rstrip("\n").split("\n")[-1]
                 check("%s: does not start" % what, r.returncode == REFUSED and why in last, "%d: %s" % (r.returncode, last))
                 if a.server:
-                    env = dict(os.environ, LISTEN="127.0.0.1:0", NO_API_KEY="1", MODEL_PATH=path, ENGINE_PATH=GPU, ENGINE_ARGS=mode, CTX_LEN="auto", SLOTS="1", WORKERS="1")
+                    env = dict(os.environ, TIE_LISTEN="127.0.0.1:0", TIE_NO_API_KEY="1", TIE_MODEL_PATH=path, TIE_ENGINE_PATH=GPU, TIE_ENGINE_ARGS=mode, TIE_CTX_LEN="auto", TIE_SLOTS="1", TIE_WORKERS="1")
                     r = subprocess.run([a.server], env=env, cwd=td, capture_output=True, text=True, errors="replace", timeout=120)
                     end = r.stderr.rstrip("\n").split("\n")[-1]
                     check("%s: the server stops" % what, r.returncode == 1 and why in end and "restarting" not in r.stderr, "%d" % r.returncode)

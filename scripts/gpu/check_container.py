@@ -11,7 +11,7 @@ build and the release's tag (gpu-container.yml). REF names it by digest. It chec
   the model    is the file scripts/dist/pins/ROW.tsv pins, and the engine the one its label names. In an image that
                downloads its model (a fetch row) there is none, and its settings are the pin file's: the address, the
                sha256 and the size, of a PLE table too, and a volume for them
-  the engine   for NVIDIA has no kernels for Hopper (H100, H200): no card has run them (HOPPER=1, scripts/gpu/bm.sh)
+  the engine   for NVIDIA has no kernels for Hopper (H100, H200): they are under test (HOPPER=1, scripts/gpu/bm.sh)
   the server   is the one built for a GPU container: its build tags and modules (scripts/dist/check_image.py)
   the notices  NOTICE.TXT, filled in, and the licence texts it names as they are in licenses/
   amd-v710     the five firmware files and LICENSE.amdgpu byte for byte as pinned in gpu/firmware.pins, that licence in
@@ -31,7 +31,8 @@ import tarfile
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 sys.path.insert(0, os.path.join(ROOT, "scripts", "dist"))
-from check_image import server_faults  # noqa: E402
+import parts  # noqa: E402
+from check_image import server_faults, taken, taken_faults  # noqa: E402
 NS = "io.github.jpr5.tie."
 OCI = "org.opencontainers.image."
 KINDS = {"nvidia-linux": "gpu", "amd-v710": "gpu-amd-v710"}         # of the tag KIND-ROW-vVERSION
@@ -56,7 +57,7 @@ def amd_pins():
 
 
 def model_pins(row):
-    """[[repository, commit, file, sha256, size, ...]]: the model, and a Qwen4 model's PLE table"""
+    """[[repository, commit, file, sha256, size, ...]]: the model, and further files, each with a word for what it is"""
     with open(os.path.join(ROOT, "scripts", "dist", "pins", row + ".tsv")) as f:
         return sorted((x.rstrip("\n").split("\t") for x in f if x.strip() and not x.startswith("#")), key=len)
 
@@ -73,7 +74,10 @@ def kind_of(row):
 def fetch_settings(row):
     """What an image that downloads its model has to say of it."""
     out = {}
-    for var, (repo, commit, name, sha, size, *_) in zip(("MODEL", "PLE"), model_pins(row)):
+    for repo, commit, name, sha, size, *what in model_pins(row):
+        var = {"": "TIE_MODEL", "ple": "TIE_PLE", "mtp": "TIE_MTP", "mtp-cpu": ""}["".join(what)]
+        if not var:                     # a guessing layer for the CPU engines' images alone
+            continue
         out.update({var + "_URL": "https://huggingface.co/%s/resolve/%s/%s" % (repo, commit, name), var + "_SHA256": sha,
                     var + "_SIZE": size, var + "_PATH": "/models/" + name.rsplit("/", 1)[-1]})
     return out
@@ -86,7 +90,7 @@ def amd_notice(commit):
 
 def engine_faults(b):
     """What a tie-gpu must not have: the sm90 pack, by its name in it, or the driver code that starts it"""
-    return ["tie-gpu has %s for Hopper GPUs, which no card has run: it was built with HOPPER=1" % what
+    return ["tie-gpu has %s for Hopper GPUs, which is still under test: it was built with HOPPER=1" % what
             for mark, what in ((b"sm90\0", "kernels"), (b"Hopper: kernels sm90", "the start")) if mark in b]
 
 
@@ -129,12 +133,13 @@ def problems(image, row, family, version, revision=None):
             want(files[name]["sha256"] == sha, "%s is not %s" % (name, what))
     env = dict(e.split("=", 1) for e in config.get("Env") or [])
     settings = fetch_settings(row) if fetch else {}
-    for k in ("MODEL_URL", "MODEL_SHA256", "MODEL_SIZE", "PLE_URL", "PLE_SHA256", "PLE_SIZE") + (("MODEL_PATH", "PLE_PATH") if fetch else ()):
+    for k in ("TIE_MODEL_URL", "TIE_MODEL_SHA256", "TIE_MODEL_SIZE", "TIE_PLE_URL", "TIE_PLE_SHA256", "TIE_PLE_SIZE", "TIE_MTP_URL", "TIE_MTP_SHA256", "TIE_MTP_SIZE") + (
+            ("TIE_MODEL_PATH", "TIE_PLE_PATH", "TIE_MTP_PATH") if fetch else ()):
         want(env.get(k) == settings.get(k), "%s is %r, not %r (scripts/dist/pins/%s.tsv)" % (k, env.get(k), settings.get(k), row))
     if fetch:
         want("/models" in (config.get("Volumes") or {}), "/models is no volume: the model would be downloaded at every start")
         want("models" in image["dirs"], "no folder /models")
-        want(label(NS + "model.sha256") == settings["MODEL_SHA256"], "label model.sha256 is not the pinned file's")
+        want(label(NS + "model.sha256") == settings["TIE_MODEL_SHA256"], "label model.sha256 is not the pinned file's")
     is_("model/model.gguf", model_pin(row), "the file scripts/dist/pins/%s.tsv pins" % row)
     is_("model/model.gguf", label(NS + "model.sha256"), "what its label says")
     is_("tie-gpu", label(NS + "program-sha256"), "what its label says")
@@ -166,9 +171,9 @@ def problems(image, row, family, version, revision=None):
         want(label(k) == v, "label %s is %r, not %r" % (k, label(k), v))
     want(("LicenseRef-LICENSE.amdgpu" in (label(OCI + "licenses") or "").split(" AND ")) == amd, "label %slicenses: %r" % (OCI, label(OCI + "licenses")))
     want(config.get("Entrypoint") == ["/server"] and not config.get("Cmd"), "starts %r %r, not /server alone" % (config.get("Entrypoint"), config.get("Cmd")))
-    known = {"PATH", "LISTEN", "ENGINE_PATH", "ENGINE_DEFAULT_MODE", "MODEL_PATH", "MODEL_NAME", "CTX_LEN", "SLOTS", "WORKERS", "PLE_PATH"} | set(settings)
+    known = {"PATH", "TIE_LISTEN", "TIE_ENGINE_PATH", "TIE_ENGINE_DEFAULT_MODE", "TIE_MODEL_PATH", "TIE_MODEL_NAME", "TIE_CTX_LEN", "TIE_SLOTS", "TIE_WORKERS", "TIE_PLE_PATH"} | set(settings)
     known |= {"TIE_FIRMWARE", "TIE_AMDVF_BAR0"} if amd else set()
-    # (NO_API_KEY, TIE_VERIFY, a proxy or other certificates would be for whoever starts it to choose)
+    # (TIE_NO_API_KEY, TIE_VERIFY, a proxy or other certificates would be for whoever starts it to choose)
     want(not set(env) - known, "settings that no image has: " + " ".join(sorted(set(env) - known)))
     want((config.get("User") or "0") == ("0" if amd else "65532:65532"), "runs as user %r" % config.get("User"))
     return bad
@@ -249,6 +254,10 @@ def main():
         sys.exit("check_container.py: name the image by its digest")
     image = read(a.ref)
     bad = problems(image, a.row, a.family, a.version, a.revision)
+    try:            # what runs here is what parts.py would take out of it for tie build
+        bad += taken_faults({n: f["bytes"] for n, f in image["files"].items() if "bytes" in f}, taken(a.ref, "linux/amd64"))
+    except (parts.Refused, OSError, ValueError, KeyError) as e:
+        bad.append("tie build couldn't read it: %s" % e)
     for b in bad:
         print("check_container.py: " + b, file=sys.stderr)
     if bad:

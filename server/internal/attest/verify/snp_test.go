@@ -36,6 +36,7 @@ type fakeSNP struct {
 	certs  bool          // return the certificate table
 	policy abi.SnpPolicy // besides SMT
 	levels *kds.TCBParts // in the report; nil: fakeLevels
+	launch *kds.TCBParts // when the VM was started; nil: levels
 	asked  [][64]byte
 }
 
@@ -55,7 +56,11 @@ func (f *fakeSNP) quote(rd [64]byte) ([]byte, error) {
 		tcb = *f.levels
 	}
 	binary.LittleEndian.PutUint64(r[0x180:0x188], uint64(must(kds.ComposeTCBParts(tcb))))
-	binary.LittleEndian.PutUint64(r[0x40:0x48], 1<<5)
+	if f.launch != nil {
+		tcb = *f.launch
+	}
+	binary.LittleEndian.PutUint64(r[0x1F0:0x1F8], uint64(must(kds.ComposeTCBParts(tcb))))
+	binary.LittleEndian.PutUint64(r[0x40:0x48], 1<<5|1<<2)
 	rep := r[:abi.ReportSize]
 	R, S, err := f.signer.Sign(abi.SignedComponent(rep))
 	if err != nil {

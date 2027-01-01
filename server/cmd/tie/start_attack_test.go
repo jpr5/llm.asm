@@ -32,13 +32,26 @@ func (w *world) started(name string, args ...string) *start.Server {
 	if err != nil {
 		w.t.Fatal(err)
 	}
-	for _, a := range cmds {
-		if _, err := runner.Run(w.t.Context(), a...); err != nil {
-			w.t.Fatal(err)
-		}
+	if err := byHand(w.t, s, cmds); err != nil {
+		w.t.Fatal(err)
 	}
 	w.log()
 	return s
+}
+
+// byHand runs a dry run's commands as a shell does: an id that one of them prints goes into the next, and this computer doesn't learn it.
+func byHand(t *testing.T, s *start.Server, cmds [][]string) error {
+	made := *s
+	for _, a := range cmds {
+		out, err := runner.Run(t.Context(), start.Fill(a, &made)...)
+		if err == nil {
+			err = start.Made(a, out, &made)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (w *world) gpu() []string {
@@ -48,7 +61,7 @@ func (w *world) gpu() []string {
 	}
 	e, _ := json.Marshal(map[string]string{"image_digest_sha384": strings.Repeat("5a", 48), "config": string(b), "manifest": "{}"})
 	w.write("tpm", "v2.0")
-	return []string{"aws", "--gpu", "g6.xlarge", "--plain-http", "--image", "tie-x", "--expect", w.write("x.expect.json", string(e)), "--allow", "203.0.113.5"}
+	return []string{"aws", "--gpu", "g6.xlarge", "--plain-http", "--image", "ami-07070707", "--expect", w.write("x.expect.json", string(e)), "--allow", "203.0.113.5"}
 }
 
 // In another account there is nothing of that name. The machine still runs in its own.
@@ -97,7 +110,7 @@ func TestGPUMachineIsFound(t *testing.T) {
 	if !ok || w.things() != "" {
 		t.Errorf("stop: %v, left %q\n%s", ok, w.things(), errs)
 	}
-	wants(t, "stop", errs, "machine tie-h (i-1)", "security group tie-h (sg-1)") // which ones
+	wants(t, "stop", errs, "machine tie-h (i-0a0a0a0a)", "security group tie-h (sg-0c0c0c0c)") // which ones
 	os.RemoveAll(filepath.Join(w.home, "tie-h"))
 	if _, _, errs := w.run(cmdStop, "", "tie-h", "--cloud", "aws"); !strings.Contains(errs, "There is nothing of tie-h on AWS in us-east-2") {
 		t.Errorf("it doesn't say where it looked: %s", errs)
@@ -121,11 +134,11 @@ func TestPlainHTTPIsAskedFor(t *testing.T) {
 	}
 }
 
-// Anybody can publish an AMI with the name of the user's own.
+// Anybody can publish an AMI with the name of the user's own: it is asked for by its id.
 func TestOwnImageIsTheUsers(t *testing.T) {
 	w := newWorld(t, up)
 	w.run(cmdStart, "", append(w.gpu(), "--dry-run")...)
-	if l := w.log(); !strings.Contains(l, "--owners self --filters Name=name,Values=tie-x") {
+	if l := w.log(); !strings.Contains(l, "--image-ids ami-07070707") || strings.Contains(l, "Name=name,Values=tie-x") {
 		t.Error(l)
 	}
 }
@@ -162,4 +175,45 @@ func TestLineInAShell(t *testing.T) {
 	if !strings.Contains(out, `/o'\''brien; touch x/tie-i/cloud-init.yaml' `) {
 		t.Errorf("%s%s", out, errs)
 	}
+}
+
+// Marks can be copied by whoever may tag, also onto what he may not delete.  stop doesn't do it for him: a thing is the server's by the
+// name or the id that the cloud gave it when it was made.
+func TestCopiedMarks(t *testing.T) {
+	theirs := map[string][]string{"azure": {"group~customers"}, "aws": {"sg~sg-0d0d0d0d.tie-m", "volume~vol-0d0d0d0d"}}
+	for id, things := range theirs {
+		w := newWorld(t, up)
+		s := w.started("tie-m", w.own(id, "--account", accounts[id])...)
+		c, _ := start.ByID(id)
+		if _, err := c.Address(t.Context(), runner, s); err != nil {
+			t.Fatal(err)
+		}
+		own := w.things()
+		for _, n := range things {
+			w.write(n, start.Tag+"="+s.Name+" "+start.RunTag+"="+s.Run)
+		}
+		if err := remove(c, s); err != nil {
+			t.Errorf("%s: %v", id, err)
+		}
+		log := w.log()
+		for _, n := range things {
+			if !strings.Contains(w.things(), n) {
+				t.Errorf("%s: stop deleted %s, which only has the marks\n%s", id, n, log)
+			}
+			os.Remove(filepath.Join(w.dir, n))
+		}
+		if left := w.things(); left != "" {
+			t.Errorf("%s: of the server's own (%s) there is still %s", id, own, left)
+		}
+	}
+	// the machine is gone and nothing says which disk it had: stop names the disk and the command
+	w := newWorld(t, up)
+	s := w.started("tie-m", w.own("aws", "--account", accounts["aws"])...)
+	w.write("volume~vol-0d0d0d0d", start.Tag+"="+s.Name+" "+start.RunTag+"="+s.Run)
+	os.Remove(filepath.Join(w.dir, "ec2~tie-m"))
+	ok, _, errs := w.run(cmdStop, "yes\n", "tie-m")
+	if !ok || !strings.Contains(w.things(), "vol-0d0d0d0d") || strings.Contains(w.things(), "sg~") {
+		t.Errorf("a disk without its machine: %v, there is %q\n%s", ok, w.things(), errs)
+	}
+	wants(t, "stop", errs, "a disk vol-0d0d0d0d with the marks of tie-m and no machine", "delete-volume --volume-id vol-0d0d0d0d")
 }

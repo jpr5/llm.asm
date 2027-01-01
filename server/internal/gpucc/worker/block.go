@@ -79,6 +79,7 @@ type GPU interface {
 
 // Align is what the copy engine can take on its own: what is sent lies on
 // such a boundary and is a multiple of it, but for the CPU's copies.
+// (gpu/bm/cc/state.inc has both numbers for the engine and the image; scripts/check_copies.py holds these to them)
 const Align = 32
 
 // StateMax is the longest message of a turn.

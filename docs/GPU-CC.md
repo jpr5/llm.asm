@@ -100,8 +100,7 @@ then copies a counter the CPU left in shared memory to where the CPU watches.
   Forced on the card: 50 key changes for both channels and 100 new IVs in one run, with right
   answers after each and an old key that opens nothing. The security engine's count buffer must be
   ordinary memory: the driver refuses one allocated as a notifier. On Hopper (H100) the driver does
-  watch: it gives notice in the channel's third notifier, and the client has to stop
-  and report itself idle (2080111A). That path is not built.
+  watch, and says when ([New keys on Hopper](#new-keys-on-hopper)).
 - **The security engine's key** is one for all user processes on the card, and NVIDIA's own
   memory manager leaves it unrotated. After the start we send nothing through that
   engine, so it stays far below the limit. Changing it works on the card
@@ -202,7 +201,7 @@ Qwen3.5-4B in fast mode: 12,300 and 191 tok/s, correlation with the CPU engine's
 
 ### The server on this engine
 
-`scripts/gpu/cc.sh` builds `build/gpu/cc/tie-gpu-cc`, the server's engine for such a card (`ENGINE_PATH`): one static program, the Go
+`scripts/gpu/cc.sh` builds `build/gpu/cc/tie-gpu-cc`, the server's engine for such a card (`TIE_ENGINE_PATH`): one static program, the Go
 program that owns the card (`server/cmd/tie-gpu-cc`, `card.Host`) with the GPU container's worker inside, built with Blackwell's kernels
 (`scripts/gpu/vfio.sh nvidia-cc`). It is one file so that the digest of the engine that the server measures covers both. Exact mode
 starts for the files it starts for on any Blackwell card ([GPU-OPS.md](GPU-OPS.md#the-sm120-build-blackwell)).
@@ -274,7 +273,7 @@ cross as one batch of up to 2 MiB.
   good report say that the keys are shared with that GPU, not with a machine in
   between. This is read from the source, not tried with a false GPU. It holds only if
   the driver in the VM is the real one: see the next section.
-- The binding stays as it is (docs/ATTESTATION.md): the GPU signs
+- The binding stays as it is, but that the VM's TPM signs which report it was, since v0.9.4 (docs/ATTESTATION.md): the GPU signs
   SHA-256("TIE GPU nonce v1\0", SHA-256(nonce), the VM's measurements replayed),
   among them the TLS key, the receipt key and the model's hash. A receipt
   signed by that key then says: this server, in this VM, sent this model to a GPU of
@@ -340,7 +339,7 @@ What each platform shows today:
 
 **We build for the G4 first**, with the weaker claim, as for AWS Graviton: Google vouches for
 the VM. The full chain, with Intel or AMD vouching, would need Google's
-a3-highgpu-1g or Azure's NCC40ads_H100_v5. Both have an H100, on which none of this has run.
+a3-highgpu-1g or Azure's NCC40ads_H100_v5. Both have an H100.  A test build has run on Google's, in no image of ours.
 [What is missing](#hopper-h100-and-h200), and what such a VM costs.
 
 The columns for PCRs and RTMRs follow [GRUB's manual](https://www.gnu.org/software/grub/manual/html_node/Measured-Boot.html),
@@ -363,7 +362,7 @@ and server. It does not protect against Google. Same rank as `nitrotpm`.
 Google's EK/AK root ─► intermediate ─► certificate of the VM's attestation key
                                           │ signs (ECDSA P-256)
                                           ▼
-TPM quote  (SHA-256(nonce); PCRs 0-9, 11-15)
+TPM quote  (the nonce and the GPU's report; PCRs 0-9, 11-15)
    ├─ PCR 0: the firmware, and Google's word that memory encryption is on
    ├─ PCR 4, 7: our one signed file (kernel, command line with the disk's root hash, initrd), Secure Boot's keys
    └─ PCR 15 = base ⊕ engine ⊕ server ⊕ manifest ⊕ model ⊕ tls ⊕ receipt
@@ -435,9 +434,9 @@ server.
 | one signed file | made with `ukify`. No shim, no GRUB, so no keys that an owner could add |
 | a fixed command line | the disk's root hash, `module.sig_enforce=1`, `lockdown=integrity`. A line from the boot entry is ignored. Words from the machine's SMBIOS are not: systemd's stub adds them, even under Secure Boot. So the line ends with `--`: the kernel hands what follows to the first program and takes no option from it, neither another first program nor another disk to start from. `tie-boot` then compares the line with the one that was built, looks that PCR 12 and 13 are zero, both before it reads the disk, and stops otherwise |
 | a read-only system disk | squashfs under dm-verity. One wrong block stops the machine. What changes is in memory |
-| NVIDIA's modules, signed | from Ubuntu's package, signed by Canonical, which Ubuntu's kernel trusts. `cc-image.lock` pins eleven packages by SHA-256, and the kernel and module versions belong together |
+| NVIDIA's modules, signed | from Ubuntu's package, signed by Canonical, which Ubuntu's kernel trusts. `cc-image.lock` pins eleven packages by SHA-256, and the kernel and module versions belong together.  Since December 30, 2026 the driver is 595.112.13; the starts on a card below were with 595.112.07 |
 | module loading closed | `kernel.modules_disabled=1` once the network, NVIDIA's two modules and the signature code that they need are in |
-| settings as data | `TIE_TOKEN`, `TIE_MODEL_URL` with `_SHA256` and `_SIZE`, `TIE_MODEL_NAME`, `TIE_CTX` and `TIE_ATTEST_OPEN` from the instance's user data. Any other line is left alone. Without a token nothing starts |
+| settings as data | `TIE_API_KEY`, `TIE_MODEL_URL` with `_SHA256` and `_SIZE`, `TIE_MODEL_NAME`, `TIE_CTX_LEN` and `TIE_ATTEST_OPEN` from the instance's user data. Any other line is left alone. Without a token nothing starts |
 | the driver's start | NVIDIA's daemon, then a report of the card for a fresh number, checked up to NVIDIA's root, and only then the ready state |
 | a TLS key nobody else has | made in memory at every start. Its digest is in the evidence |
 | the expected values | PCR 4, 7, 12 and 13, in SHA-256 and SHA-384, beside the image (`NAME.img.json`). Not in `BUILD.JSON`: that file is on the disk that they cover |
@@ -552,7 +551,7 @@ tie verify --attest https://HOST:8443 --insecure-tls --attest-platform google-vt
   --manifest BUILD.JSON --engine-sha256 HEX --server-sha256 HEX --model-sha256 HEX --fetch-certs --save DIR
 ```
 
-The token comes from `TIE_TOKEN`. **This image gives no evidence without it, and `tie` doesn't send it to a server that hasn't been checked.** So give the server's key
+The token comes from `TIE_API_KEY`. **This image gives no evidence without it, and `tie` doesn't send it to a server that hasn't been checked.** So give the server's key
 as well, `--tls-key HEX` (it is on the serial console), or put `TIE_ATTEST_OPEN=1` into the user data and name the machine (`--machine-id`). The command ends with 0 only if no line says `FAIL`. Read the `warn` lines too: they are what the check leaves open.
 
 | step | what it proves | what it does not |
@@ -712,7 +711,30 @@ mapped stops the security engine, and why only after long runs, we do not know. 
 card dropping its clocks, looks innocent: one session rested eight times for 20 seconds, the stall of 2.1 ms
 that we take for the clocks going up came back after each rest, and every answer was right, the security
 engine's in 0.55 ms. We did not read the clocks, and the test with locked clocks was not run, as there was no
-hang left to explain.
+hang left to explain. A week later there was one ([below](#a-hang-at-the-first-load)).
+
+### A hang at the first load
+
+**While the card's clocks went up by themselves, its security engine could stop for good.**  On December 30 and 31, 2026, on RTX PRO 6000s at
+Google (driver 595.112.13, exact mode, four requests at a time), it did so at the first load after a start, 0.16 to 0.32 s after the
+card got work.  About 30 seconds later the driver said Xid 109, and the server ended.  Later loads in the same session never hung, in about 80.
+
+| first load after a start, or after a reset of the card | loads | hung |
+|---|---|---|
+| the clocks as the card moves them | 14 | 8 |
+| fixed at the maximum beforehand (`nvidia-smi -lmc`, `-lgc`) | 8 | 0 |
+| raised by the engine itself beforehand | 12 | 0 |
+
+These are from one build, and each of the two good series followed a hang on the same machine.  Only its first load followed a start; the others followed a reset of the
+card, and we haven't shown that the card hangs after a reset too when its clocks are free.  Newer code without the repair loaded in three starts
+of three, which is too few to say that it couldn't hang.
+
+So the engine asks the driver for full clocks before the card's first work, and has them until it ends (`fullClocks` in
+[`rm.go`](../server/internal/gpucc/card/rm.go); any user may ask).  If the driver refuses, the log says so and the engine goes on.  With that our Linux image loaded a model at 10
+starts out of 10, the machine stopped and started again in between.  A load is faster by it too: the server had its engine
+after 3.0 s in seven of the ten starts and 3.9 s in three, where it took 4.3 to 4.9 before.  Our [no-OS driver](#without-nvidias-driver) asks for the same at every start.
+
+**What we don't know:** why the engine stops, whether an H100 does the same, and how much power a card takes that never lowers its clocks.
 
 ## Without NVIDIA's driver
 
@@ -954,7 +976,7 @@ What somebody who runs or reaches the machine could swap, and whether `tie verif
 So the evidence is good against everybody but the host itself, which on a G4 is Google.  The claim stays the one of [`google-vtpm`](ATTESTATION.md#google-cloud-with-an-nvidia-gpu), but one gap is
 closed: under Linux [the relay gap](#the-relay-gap) rests on the pinned image alone, and here the verifier sees for itself that the GPU in the report has the other end of the session.
 
-**The firmware for it.**  NVIDIA publishes reference values for 25 releases of its driver for this chip (as of December 25, 2026), 595.112.07 and 610.57.04 among them, and none for 610.43.02, which our other images have.  So the image for confidential mode
+**The firmware for it.**  NVIDIA publishes reference values for 25 releases of its driver for this chip (as of December 25, 2026), 595.112.07 and 610.57.04 among them, and none for 610.43.02, which our other images had until v0.9.4; they have 610.57.04 now.  So the image for confidential mode
 has one of these two (`gpu/firmware-cc-595.pins`, `gpu/firmware-cc-610.pins`).  Between 610.43.02 and 610.57.04, by NVIDIA's source, nothing that our driver uses is different: the messages, the commands and their layouts, the registers, the heap's size and the checks
 are the same.  What changed for us is the firmware file and its length, the two stages of this mode, and the version's name.  [595.112.07 differs more](#two-releases-of-the-firmware).  The new release also sets a longer time limit for answers on the PCI bus on
 cards for servers; we don't.  The recording on a card was of 610.43.02.  Our driver started a card with these two, and with 595.112.07.
@@ -980,18 +1002,44 @@ checks the text against its digest.  A changed letter in another entry's text go
 ## Hopper: H100 and H200
 
 With Hopper the CPU maker can vouch for the VM, Intel (TDX) or AMD (SEV-SNP), and NVIDIA for the GPU.  That is more than the
-G4 has, where Google vouches for the VM.  TIE has kernels for Hopper, but no card has run them
-([GPU-OPS.md](GPU-OPS.md#the-sm90-build-hopper)), and nothing on this page has run on a Hopper GPU.  What follows is read in
+G4 has, where Google vouches for the VM.
+
+**Run twice, with test builds, on December 29 and 30, 2026.**  Google's a3-highgpu-1g with Intel TDX, NVIDIA's driver 595.112.13, exact mode, as an ordinary user, each answer against v0.9.3's CPU server:
+
+| model | what was asked | against the CPU |
+|---|---|---|
+| Qwen3-4B Q4_K_M (Unsloth) | December 29: eight prompts of 15 to 1,220 tokens, 1,506 tokens written | the same tokens (`tie replay`) |
+| the same | December 30: five answers, 1,193 tokens with their log-probabilities, and two `/v1/decide` | the same |
+| Qwen3.5-4B Q4_K_M (Unsloth) | five answers, 1,341 tokens with their log-probabilities, and two `/v1/decide` | the same |
+| Qwen3-Embedding-0.6B Q8_0 | four vectors | the same numbers; all zeros before the vector was copied out of the card's memory |
+
+`HOPPER=1 sh scripts/gpu/cc.sh` builds it.  It isn't in any release, and it isn't finished: its key changes haven't run on a card ([below](#new-keys-on-hopper)).  Two things differ from the G4:
+
+- **The CPU rings through BAR1** (class C661), as NVIDIA's memory driver does there.
+- **A doorbell is an ordinary store.**  Go's atomic one is a locked exchange, and behind the Intel CPU the card didn't answer to it.
+
+What follows is read in
 NVIDIA's open driver 620.85.02, commit f6913565.
 
 **With NVIDIA's driver in the VM**, as in [our image for the G4](#the-image-for-it), four things are missing:
 
-- **Hopper's classes** in our Go side: copy class C8B5, compute class CBC0, and launch descriptors in QMD v04.  The pack writes them already.
-- **New keys.**  On Blackwell the client counts for itself.  On Hopper the driver counts, and says in the channel's third notifier
-  that new keys are due.  The client stops, reports itself idle (2080111A) and fetches them.  That isn't built.
+- **Hopper's classes** in our Go side: only a build with `HOPPER=1` has them.
+- **New keys** on a card: [built](#new-keys-on-hopper), and tried against a model of the driver alone.
 - **The VM's evidence.**  RTMR2 (TDX) or the vTPM (Azure) has to show our kernel, command line and NVIDIA's modules
   ([what each platform shows](#what-the-vms-evidence-must-add)).
-- **A run on a card,** first without confidential mode, then with it.
+- **More runs on a card:** the other families, fast mode, hours.
+
+<a id="new-keys-on-hopper"></a>**New keys on Hopper**, read in the drivers 580.196.07 and 610.43.02.  On Blackwell the client counts what a key has done.  On Hopper the driver counts, from a buffer that each channel with
+keys hands over with GET_KMB.  It looks once a second, and adds what processes that have ended did with the same keys.  Past the lower limit it writes 1 into the status of the channel's third notifier.  Then
+every channel with these keys has 5 seconds to stop and to report itself idle (2080111A), or it is ended.  A user who asks for new keys before (2080111C) is refused.  In this build:
+
+- every channel with keys has its buffer.  On December 30 the copy channels had none, as on Blackwell: the driver could count nothing of theirs, and logged two failed assertions for each at its end;
+- the notifier is read after each launch and token, before each copy, and twice a second while the engine has nothing to do;
+- the notifier is in memory that the host can write.  A host that keeps the driver's word from us, or makes one up, ends the session.  A key that has done all it may (the driver's upper limit, 389 GB) is not used on.
+
+A launch of more than 5 seconds at the wrong moment would end the session, too.
+
+`gpucc-engine move 1200` (`server/cmd/gpucc-engine`, built with `-tags hopper`) is the test for a card: it moves 1,200 GB there, takes one block in 64 back and compares it, and says when the keys changed.
 
 **With a driver of our own and none of NVIDIA's code**, as in [the image without an operating system](#without-nvidias-driver), there is
 more to it:
@@ -1024,7 +1072,7 @@ Prices change, so follow the links.
 Google's page doesn't name a price for the a3-highgpu-1g itself.  An eighth of its
 [a3-highgpu-8g](https://cloud.google.com/products/compute/pricing/accelerator-optimized) would be 6.59 (Spot) or 4.79 (flex-start), so about 7.03 or 5.30 with
 confidential mode.  Phala runs your container in its own confidential VM, which doesn't fit an image of ours.  VoltageGPU gives you a VM with SSH and
-`sudo`.  We have rented none of these.
+`sudo`.  We have rented Google's alone, on Spot.
 
 ## Before this is more than a proof
 
@@ -1032,4 +1080,4 @@ confidential mode.  Phala runs your container in its own confidential VM, which 
 2. Runs of hours, and key changes that come by themselves.
 3. Sampling: with a temperature the scores of every token, 0.6 MB, cross encrypted, about 2.5 ms a token.
 4. One driver (595) and one card were tried. The channel structure is different from
-   driver 610 on; the probe has only the older one. Hopper needs its own key rotation.
+   driver 610 on; the probe has only the older one. Hopper's own key changes haven't run on a card.

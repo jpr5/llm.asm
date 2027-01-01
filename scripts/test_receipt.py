@@ -8,7 +8,7 @@ server and a real engine on a small model, against the engine's own CLI.
 Checks: the prompt and output fingerprints are those of the token ids the CLI
 prints for the same prompt; the streamed receipt is the same; tie replay says
 match for a sampled answer, and names the field for a changed version, seed,
-request and model file; no receipt in a fast mode. --long: a model whose
+request and model file; the same for an answer of /v1/decide; no receipt in a fast mode. --long: a model whose
 context holds over 2000 tokens, so the prompt's ids come in several frames.
 --tie: tie itself (make tie).
 """
@@ -18,7 +18,6 @@ import json
 import os
 import re
 import shlex
-import socket
 import struct
 import subprocess
 import sys
@@ -26,6 +25,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+from own_port import free_port
 
 TIE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "build", "tie")
 FAILS = []
@@ -39,13 +39,12 @@ def ok(cond, what):
 
 class Server:
     def __init__(self, a, model, mode="--exact"):
-        with socket.socket() as k:
-            k.bind(("127.0.0.1", 0))
-            addr = "127.0.0.1:%d" % k.getsockname()[1]
+        addr = "127.0.0.1:%d" % free_port()
         self.url = "http://" + addr
         self.p = subprocess.Popen([a.server, "-listen", addr, "-engine", a.bin, "-engine-run", a.run, "-model", model,
                                    "-engine-args", mode, "-ctx", "8192", "-no-api-key"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        for _ in range(1200):
+        end = time.monotonic() + 120
+        while time.monotonic() < end:
             try:
                 urllib.request.urlopen(self.url + "/readyz", timeout=5).close()
                 return
@@ -53,9 +52,9 @@ class Server:
                 time.sleep(0.1)
         raise SystemExit("the server did not start")
 
-    def post(self, raw):
+    def post(self, raw, route="/v1/chat/completions"):
         try:
-            with urllib.request.urlopen(self.url + "/v1/chat/completions", data=raw, timeout=900) as r:
+            with urllib.request.urlopen(self.url + route, data=raw, timeout=900) as r:
                 return r.status, r.read()
         except urllib.error.HTTPError as e:
             return e.code, e.read()
@@ -151,6 +150,15 @@ def main():
                "replay, a receipt of %s with %s tokens: %s of the corrections" % (v, "other" if tok[:9] == "0" * 9 else "the same", "speaks" if note else "nothing"))
         rc, out = tie(rec, req + b" ", s.url)
         ok(rc == 1 and out.startswith("NO MATCH: input.sha256"), "replay, another request: " + out.splitlines()[0][:70])
+        ask = json.dumps({"input": "My card was charged twice.", "questions": [{"prompt": "A complaint?", "type": "bool"}, {"options": ["billing", "a long one", "<b>"]}], "receipt": True}).encode()
+        code, out = s.post(ask, "/v1/decide")
+        decided = json.loads(out)
+        rc, out = tie(decided["receipt"], ask, s.url)
+        ok(code == 200 and rc == 0 and out.startswith("MATCH: 2 decisions"), "/v1/decide, replay: " + out.splitlines()[0])
+        with open(at("ans"), "wb") as f:                         # (as it came: its fingerprint is of the bytes)
+            f.write(s.post(ask, "/v1/decide")[1])
+        r = subprocess.run([a.tie, "replay", at("ans"), at("req"), "--url", s.url], capture_output=True, text=True)
+        ok(r.returncode == 0 and "and the answer has the same" in r.stdout, "/v1/decide, replay of the whole answer")
     finally:
         s.close()
     if a.long:

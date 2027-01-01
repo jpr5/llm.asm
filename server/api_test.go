@@ -23,6 +23,7 @@ import (
 // fakeEngine emits fixed token byte strings; it honours ctx and onToken
 // errors the way the supervisor does (cancel -> Done with stopCancelled).
 type fakeEngine struct {
+	seq      uint32 // its context; 0: 2048
 	ready    atomic.Bool
 	tokens   [][]byte
 	arch     *ArchTemplate
@@ -37,9 +38,11 @@ type fakeEngine struct {
 	calls    int
 	events   [][]CallEvent // a CALL frame before each token (toolcalls_test.go)
 	notes    string
+	lps      []*TokenLogprob // each token's, in place of made-up ones
 	// Score: scores(group, candidate) is the candidate's log-probability
 	// (default -(candidate + 1)); lastScore is the request.
 	scores    func(g, c int) float64
+	optTokens func(g, c int) uint32 // how many tokens an option has (default 1)
 	lastScore *ScoreRequest
 	hidden    func(g, m int) []float32
 	lastPoint *PointRequest
@@ -47,6 +50,7 @@ type fakeEngine struct {
 	started   chan struct{} // closed on first Generate, if set
 	once      sync.Once
 	hold      chan struct{} // Generate waits until it is closed, if set
+	read      uint32        // what READY says of the model's second files
 	kept      *uint32       // the engine keeps prompts: so many tokens of one that has an owner
 }
 
@@ -61,11 +65,15 @@ func newFake(tokens ...string) *fakeEngine {
 
 func (f *fakeEngine) Ready() bool { return f.ready.Load() }
 func (f *fakeEngine) Info() ReadyInfo {
-	features := uint32(0)
+	features := f.read
 	if f.kept != nil {
-		features = readyKeepsPrompt
+		features |= readyKeepsPrompt
 	}
-	return ReadyInfo{Features: features, Version: 1, Vocab: 151936, MaxSeq: 2048, MaxPrompt: 8192, MaxGen: 8192, Arch: f.arch, Tmpl: f.tmpl}
+	seq := f.seq
+	if seq == 0 {
+		seq = 2048
+	}
+	return ReadyInfo{Features: features, Version: 1, Vocab: 151936, MaxSeq: seq, MaxPrompt: max(8192, seq), MaxGen: max(8192, seq), Room: requestRoom(seq, 0), Arch: f.arch, Tmpl: f.tmpl}
 }
 
 func (f *fakeEngine) Generate(ctx context.Context, req *GenRequest, onToken func(uint32, []byte) error) (*Done, error) {
@@ -86,7 +94,7 @@ func (f *fakeEngine) Generate(ctx context.Context, req *GenRequest, onToken func
 	if f.err != nil {
 		return nil, f.err
 	}
-	d := &Done{Stop: f.stop, NPrompt: 10, PrefillNS: 1e6, DecodeNS: 2e6}
+	d := &Done{Stop: f.stop, NPrompt: 10, PrefillNS: 1e6, DecodeNS: 2e6, Read: filesRead(f.read)}
 	if f.kept != nil && req.Owner != nil {
 		d.Kept, d.Cached = true, *f.kept
 	}
@@ -122,6 +130,9 @@ func (f *fakeEngine) Generate(ctx context.Context, req *GenRequest, onToken func
 				} else {
 					lp.Top = append(lp.Top, TopLogprob{ID: 1000 + k, LogProb: lp.LogProb - float64(k), Bytes: []byte(fmt.Sprintf("alt%d", k))})
 				}
+			}
+			if f.lps != nil {
+				lp = &TokenLogprob{LogProb: f.lps[i].LogProb, Top: f.lps[i].Top[:min(int(req.TopN), len(f.lps[i].Top))]}
 			}
 			req.OnLogprobs(lp)
 		}
@@ -188,7 +199,7 @@ func (f *fakeEngine) Score(ctx context.Context, req *ScoreRequest) ([]Scored, *D
 	if f.err != nil {
 		return nil, nil, f.err
 	}
-	d := &Done{Stop: stopScored, NPrompt: 21, PrefillNS: 4e6, DecodeNS: 2e6}
+	d := &Done{Stop: stopScored, NPrompt: 21, PrefillNS: 4e6, DecodeNS: 2e6, Read: filesRead(f.read)}
 	if f.delay > 0 {
 		select {
 		case <-time.After(f.delay):
@@ -204,7 +215,11 @@ func (f *fakeEngine) Score(ctx context.Context, req *ScoreRequest) ([]Scored, *D
 			if f.scores != nil {
 				lp = f.scores(g, c)
 			}
-			out = append(out, Scored{Group: uint32(g), Cand: uint32(c), NTokens: 1, First: 7, LogProb: lp,
+			n := uint32(1)
+			if f.optTokens != nil {
+				n = f.optTokens(g, c)
+			}
+			out = append(out, Scored{Group: uint32(g), Cand: uint32(c), NTokens: n, First: 7, LogProb: lp,
 				At: time.Duration(5+g) * time.Millisecond})
 		}
 	}
@@ -223,7 +238,7 @@ func newTestServer(t *testing.T, eng Engine, mod func(*Config)) (*Server, *httpt
 		mod(&cfg)
 	}
 	s := NewServer(cfg, eng, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	ts := httptest.NewServer(s.Handler())
+	ts := httptest.NewServer(tested(s))
 	t.Cleanup(ts.Close)
 	return s, ts
 }
@@ -270,13 +285,14 @@ func TestChatValidation(t *testing.T) {
 		{"content number", `{"messages":[{"role":"user","content":5}]}`, 400, "invalid_value"},
 		{"unknown model", `{"model":"gpt-4",` + user + `}`, 404, "model_not_found"},
 		{"n=2", `{"n":2,` + user + `}`, 400, "invalid_value"},
-		{"stop", `{"stop":["x"],` + user + `}`, 400, "unsupported_parameter"},
+		{"stop", `{"stop":[5],` + user + `}`, 400, "invalid_value"},
 		{"tools", `{"tools":[{"type":"function"}],` + user + `}`, 400, "invalid_value"},
 		{"top_logprobs without logprobs", `{"top_logprobs":2,` + user + `}`, 400, "invalid_value"},
 		{"top_logprobs 21", `{"logprobs":true,"top_logprobs":21,` + user + `}`, 400, "invalid_value"},
 		{"top_logprobs -1", `{"logprobs":true,"top_logprobs":-1,` + user + `}`, 400, "invalid_value"},
 		{"logit_bias key", `{"logit_bias":{"abc":1},` + user + `}`, 400, "invalid_value"},
 		{"logit_bias id past the vocabulary", `{"logit_bias":{"151936":1},` + user + `}`, 400, "invalid_value"},
+		{"logit_bias with a token twice", `{"logit_bias":{"5":100,"05":-100,"005":0.000001},` + user + `}`, 400, "invalid_value"},
 		{"logit_bias 101", `{"logit_bias":{"5":101},` + user + `}`, 400, "invalid_value"},
 		{"logit_bias -100.5", `{"logit_bias":{"5":-100.5},` + user + `}`, 400, "invalid_value"},
 		{"logit_bias null value", `{"logit_bias":{"5":null},` + user + `}`, 400, "invalid_value"},
@@ -634,8 +650,8 @@ func TestOtherEndpoints(t *testing.T) {
 
 // The time to load a model grows with its files, unless the user gave one.
 func TestStartupTimeout(t *testing.T) {
-	t.Setenv("ENGINE_STARTUP_TIMEOUT", "")
-	os.Unsetenv("ENGINE_STARTUP_TIMEOUT") // restored by t.Setenv's cleanup
+	t.Setenv("TIE_ENGINE_STARTUP_TIMEOUT", "")
+	os.Unsetenv("TIE_ENGINE_STARTUP_TIMEOUT") // restored by t.Setenv's cleanup
 	dir := t.TempDir()
 	file := func(name string, size int64) string {
 		p := filepath.Join(dir, name)
@@ -673,7 +689,7 @@ func TestStartupTimeout(t *testing.T) {
 	if d := startupTimeout(conf("-startup-timeout", "2m"), model); d != 2*time.Minute {
 		t.Errorf("flag: %s", d)
 	}
-	t.Setenv("ENGINE_STARTUP_TIMEOUT", "90s")
+	t.Setenv("TIE_ENGINE_STARTUP_TIMEOUT", "90s")
 	if d := startupTimeout(conf(), model, ple); d != 90*time.Second {
 		t.Errorf("environment: %s", d)
 	}
@@ -683,16 +699,16 @@ func TestStartupTimeout(t *testing.T) {
 }
 
 func TestConfigEnvAndFlags(t *testing.T) {
-	for _, name := range []string{"LISTEN", "ENGINE_PATH", "ENGINE_RUN", "MODEL_NAME", "LOG_FORMAT", "THREADS",
-		"CTX_LEN", "MAX_BODY_BYTES", "MAX_MESSAGES", "DEFAULT_MAX_TOKENS", "RETRY_AFTER", "DEFAULT_TEMPERATURE",
-		"SHUTDOWN_TIMEOUT", "ENGINE_STARTUP_TIMEOUT", "ENGINE_CANCEL_TIMEOUT"} {
+	for _, name := range []string{"TIE_LISTEN", "TIE_ENGINE_PATH", "TIE_ENGINE_RUN", "TIE_MODEL_NAME", "TIE_LOG_FORMAT", "TIE_THREADS",
+		"TIE_CTX_LEN", "TIE_MAX_BODY_BYTES", "TIE_MAX_MESSAGES", "TIE_DEFAULT_MAX_TOKENS", "TIE_RETRY_AFTER", "TIE_DEFAULT_TEMPERATURE",
+		"TIE_SHUTDOWN_TIMEOUT", "TIE_ENGINE_STARTUP_TIMEOUT", "TIE_ENGINE_CANCEL_TIMEOUT"} {
 		t.Setenv(name, "")
 		os.Unsetenv(name) // restored by t.Setenv's cleanup
 	}
-	t.Setenv("QUEUE_SIZE", "9")
-	t.Setenv("REQUEST_TIMEOUT", "7s")
-	t.Setenv("MODEL_PATH", "/m.asmbin")
-	t.Setenv("DEFAULT_TOP_P", "0.5")
+	t.Setenv("TIE_QUEUE_SIZE", "9")
+	t.Setenv("TIE_REQUEST_TIMEOUT", "7s")
+	t.Setenv("TIE_MODEL_PATH", "/m.asmbin")
+	t.Setenv("TIE_DEFAULT_TOP_P", "0.5")
 	c, hc, err := parseConfig([]string{"-queue", "3", "-threads", "16"}, io.Discard)
 	if err != nil || hc {
 		t.Fatal(err)
@@ -703,51 +719,55 @@ func TestConfigEnvAndFlags(t *testing.T) {
 	if c.DefaultMaxTokens != 4096 {
 		t.Errorf("an answer without a length: %d tokens", c.DefaultMaxTokens)
 	}
-	if a := strings.Join(engineArgv(c), " "); a != "/asm-llm -m /m.asmbin -c auto -t 16 --slots 4 --worker" {
+	if a := strings.Join(engineArgv(c), " "); a != "/asm-llm -m /m.asmbin -c auto -t 16 --slots 4 --keep-shares 5 --worker" {
 		t.Fatalf("argv %q", a)
 	}
 	c.EngineArgs = "--fast-prompt"
-	if a := strings.Join(engineArgv(c), " "); a != "/asm-llm -m /m.asmbin -c auto -t 16 --fast-prompt --slots 4 --worker" {
+	if a := strings.Join(engineArgv(c), " "); a != "/asm-llm -m /m.asmbin -c auto -t 16 --fast-prompt --slots 4 --keep-shares 5 --worker" {
 		t.Fatalf("argv %q", a)
 	}
 	c.EngineArgs = ""
 	c.EngineRun, c.Threads, c.Slots = "qemu-aarch64 -cpu max", 0, 1
-	want := fmt.Sprintf("qemu-aarch64 -cpu max /asm-llm -m /m.asmbin -c auto -t %d --worker", defaultThreads(cpuCount()))
+	want := fmt.Sprintf("qemu-aarch64 -cpu max /asm-llm -m /m.asmbin -c auto -t %d --slots 1 --keep-shares 5 --worker", defaultThreads(cpuCount(), affinityCPUs()))
 	if a := strings.Join(engineArgv(c), " "); a != want {
 		t.Fatalf("argv %q", a)
+	}
+	c.PromptCache = keepOff
+	if a := strings.Join(engineArgv(c), " "); a != strings.Replace(want, " --slots 1 --keep-shares 5", "", 1) {
+		t.Fatalf("argv %q with TIE_PROMPT_CACHE=off", a)
 	}
 	for _, bad := range [][]string{{"-threads", "65"}, {"-slots", "0"}, {"-slots", "17"}, {"-queue", "-1"}, {"-default-top-p", "0"}, {"extra"}, {"-ctx", "x"}} {
 		if _, _, err := parseConfig(bad, io.Discard); err == nil {
 			t.Errorf("accepted %v", bad)
 		}
 	}
-	t.Setenv("CTX_LEN", "abc")
+	t.Setenv("TIE_CTX_LEN", "abc")
 	if _, _, err := parseConfig(nil, io.Discard); err == nil {
 		t.Error("bad env accepted")
 	}
-	// CTX_LEN=auto: the engine's -c auto; several workers share the memory (--mem-share)
-	t.Setenv("CTX_LEN", "auto")
+	// TIE_CTX_LEN=auto: the engine's -c auto; several workers share the memory (--mem-share)
+	t.Setenv("TIE_CTX_LEN", "auto")
 	c, _, err = parseConfig([]string{"-threads", "4", "-slots", "1", "-workers", "2"}, io.Discard)
 	if err != nil || c.CtxLen != 0 {
-		t.Fatalf("CTX_LEN=auto: %v %d", err, c.CtxLen)
+		t.Fatalf("TIE_CTX_LEN=auto: %v %d", err, c.CtxLen)
 	}
 	c.EngineRun = ""
-	if a := strings.Join(engineArgv(c), " "); a != "/asm-llm -m /m.asmbin -c auto -t 4 --mem-share 2 --worker" {
+	if a := strings.Join(engineArgv(c), " "); a != "/asm-llm -m /m.asmbin -c auto -t 4 --slots 1 --keep-shares 5 --mem-share 2 --worker" {
 		t.Fatalf("argv %q", a)
 	}
-	// not given: auto, but 8192 for several engines, which load side by side; an empty CTX_LEN is not given
+	// not given: auto, but 8192 for several engines, which load side by side; an empty TIE_CTX_LEN is not given
 	for _, s := range []struct {
 		env, args string
 		want      int
 	}{{"", "", 0}, {"", "-workers 2", 8192}, {"", "-draft-model /d", 8192}, {"", "-workers 2 -ctx auto", 0}, {"auto", "-workers 2", 0},
 		{"4096", "-workers 2", 4096}, {"4096", "", 4096}, {"4096", "-ctx 100", 100}} {
-		t.Setenv("CTX_LEN", s.env)
+		t.Setenv("TIE_CTX_LEN", s.env)
 		c, _, err := parseConfig(strings.Fields(s.args), io.Discard)
 		if errors.Is(err, errNoDraft) {
 			continue // a GPU container's server (gpu_off_test.go)
 		}
 		if err != nil || c.CtxLen != s.want {
-			t.Errorf("CTX_LEN=%q %s: %d, %v; want %d", s.env, s.args, c.CtxLen, err, s.want)
+			t.Errorf("TIE_CTX_LEN=%q %s: %d, %v; want %d", s.env, s.args, c.CtxLen, err, s.want)
 		}
 	}
 	if _, _, err := parseConfig([]string{"-ctx", "-1"}, io.Discard); err == nil {

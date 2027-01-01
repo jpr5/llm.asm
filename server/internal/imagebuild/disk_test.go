@@ -77,16 +77,16 @@ func TestGPUDiskAsMkimage(t *testing.T) {
 			}
 			return s
 		}
-		efi, cfg, gsp := append([]byte("MZ"), weights[:700_000]...), []byte("mode=server\nmodel=MODEL.GGUF\n"), weights[1000:3_000_000]
+		efi, cfg, gsp := append([]byte("MZ"), weights[:700_000]...), []byte("mode=server\nmodel_path=MODEL.GGUF\n"), weights[1000:3_000_000]
 		model := write("weights", weights)
 		s := side(model)
 		crc := s.Marshal()
-		files, large := append(pieces("MODEL.GGUF", model, s), diskBytes("", "MODEL.CRC", crc)), s.Size+int64(len(crc))
+		files, large := append(pieces("MODEL.GGUF", model, sumOf(model), s), diskBytes("", "MODEL.CRC", crc)), s.Size+int64(len(crc))
 		env := []string{"MODEL_FIRST=yes", "BOOT_NAME=BOOTX64.EFI", "MODEL_CRC=" + write("MODEL.CRC", crc), "LICENSES_DIR=" + filepath.Join(dir, "lic"), "EXTRA_BYTES=" + strconv.Itoa(len(gsp)+4<<20)}
 		if c.ple > 0 {
 			ple := write("ple", weights[7:7+c.ple])
 			p := side(ple)
-			files = append(append(files, pieces("PLE.GGUF", ple, p)...), diskBytes("", "PLE.CRC", p.Marshal()))
+			files = append(append(files, pieces("PLE.GGUF", ple, sumOf(ple), p)...), diskBytes("", "PLE.CRC", p.Marshal()))
 			large += p.Size + int64(len(p.Marshal()))
 			env = append(env, "PLE_FILE="+ple, "PLE_CRC="+write("PLE.CRC", p.Marshal()))
 		}
@@ -175,7 +175,7 @@ func TestDiskAsMkimage(t *testing.T) {
 		weights := make([]byte, c.model)
 		rand.New(rand.NewSource(1)).Read(weights)
 		efi := append([]byte("MZ"), weights[:700_000]...)
-		cfg := []byte("mode=server\nmodel=MODEL.BIN\n")
+		cfg := []byte("mode=server\nmodel_path=MODEL.BIN\n")
 		model := write("weights", weights)
 		side, err := modelcrc.Build(model, 0)
 		if err != nil {
@@ -199,7 +199,7 @@ func TestDiskAsMkimage(t *testing.T) {
 		if out, err := x.CombinedOutput(); err != nil {
 			t.Fatalf("%v\n%s", err, out)
 		}
-		files := rawFiles("BOOTX64.EFI", efi, cfg, model, side)
+		files := rawFiles("BOOTX64.EFI", efi, cfg, model, sumOf(model), side)
 		for _, n := range names {
 			files = append(files, diskBytes("LICENSES", n, []byte(lic[n])))
 		}
@@ -273,4 +273,9 @@ func TestDiskAsMkimage(t *testing.T) {
 			t.Errorf("%s: %d files, mkimage.sh's has %d, want %d", c.name, len(x2), len(x1), want)
 		}
 	}
+}
+
+func sumOf(path string) string {
+	s, _ := fileSHA256(path)
+	return s
 }

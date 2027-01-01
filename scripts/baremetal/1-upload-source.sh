@@ -1,8 +1,8 @@
 #!/bin/sh
 # 1-upload-source.sh -- pack the checked-out tree and the boot configuration
 # for the helper instance. Run on the workstation.
-# TOKEN_FROM=metadata leaves token= out of LLM.CFG; 3-launch.sh then passes
-# the token as user data (TIE_TOKEN=...).
+# TIE_TOKEN_FROM=metadata leaves api_key= out of LLM.CFG; 3-launch.sh then passes
+# the token as user data (TIE_API_KEY=...).
 . "$(dirname "$0")/config.sh"
 
 RUN=$(new_run)
@@ -16,12 +16,12 @@ put token-from "${TOKEN_FROM:-}"
 # LLM.CFG of the image: server mode, every bring-up step on the console
 cat > "$OUT/llm.cfg" <<CFG
 mode=server
-model=MODEL.BIN
+model_path=MODEL.BIN
 port=$HTTP_PORT
-name=$MODEL_NAME
+model_name=$MODEL_NAME
 trace=1
 CFG
-[ "${TOKEN_FROM:-}" = metadata ] || echo "token=$TOKEN" >> "$OUT/llm.cfg"
+[ "${TOKEN_FROM:-}" = metadata ] || echo "api_key=$TOKEN" >> "$OUT/llm.cfg"
 
 git -C "$REPO" archive --format=tar.gz HEAD > "$OUT/src.tgz"
 aws s3 cp "$OUT/src.tgz" "$S3/$RUN/src.tgz"

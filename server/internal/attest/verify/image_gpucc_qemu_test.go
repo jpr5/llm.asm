@@ -48,6 +48,7 @@ type gpuccMachine struct {
 	*gpucctest.Machine
 	card     *gpucctest.ImageCard
 	hostile  *changedTPM
+	arrive   func() // puts Google's certificate into the TPM
 	mu       *sync.Mutex
 	manifest []byte
 	cfg, efi string
@@ -75,7 +76,7 @@ func gpuccDisk(t *testing.T, dir, more string) (files map[string]string, cfg str
 	w.Write(weights)
 	crc := w.Sidecar().Marshal()
 	manifest = []byte(fmt.Sprintf(`{"model":{"sha256":"%s"},"gpu":{"firmware":{"file":"GSP.DAT","sha256":"%s"}}}`, hexSHA(string(weights)), hexSHA(string(gsp))))
-	cfg = fmt.Sprintf("mode=server\nmodel=MODEL.GGUF\nname=synth\nmodel_sha256=%s\nmodel_crc=%08x\nengine_version=1.2.3\nengine_commit=abc\n",
+	cfg = fmt.Sprintf("mode=server\nmodel_path=MODEL.GGUF\nmodel_name=synth\nmodel_sha256=%s\nmodel_crc=%08x\nengine_version=1.2.3\nengine_commit=abc\n",
 		hexSHA(string(weights)), binary.LittleEndian.Uint32(crc[28:])) + gpucctest.Port() + more
 	return map[string]string{"EFI/BOOT/BOOTX64.EFI": efi, "GSP.DAT": filepath.Join(bm, "GSP.DAT"), "MODEL.GGUF": model,
 		"MODEL.CRC": writeFile(t, filepath.Join(dir, "crc"), crc), "LICENSES/BUILD.JSON": writeFile(t, filepath.Join(dir, "BUILD.JSON"), manifest)}, cfg, manifest, efi
@@ -99,19 +100,27 @@ func bootGPUCC(t *testing.T, g *fakeGoogle, dir, more string, change func(*x509.
 	do(t, 0, err)
 	key := must(tpm2.Pub(*must(k.OutPublic.Contents())))
 	tpm2.FlushContext{FlushHandle: k.ObjectHandle}.Execute(tpm)
-	nvPut(t, tpm, attest.GoogleAKCertIndex, append(g.certify(key.(*ecdsa.PublicKey), change), make([]byte, 9)...))
+	cert := append(g.certify(key.(*ecdsa.PublicKey), change), make([]byte, 9)...)
 	nvPut(t, tpm, attest.GoogleAKTemplateIndex, tpm2.Marshal(&template))
-	short := must(os.MkdirTemp("/tmp", "tie")) // (a socket's name has 107 bytes at most)
-	t.Cleanup(func() { os.RemoveAll(short) })
+	lock(t, tpm) // as after three hard stops
+	sock := filepath.Join(gpucctest.SocketDir(t), "tpm")
 	mu := new(sync.Mutex)
+	arrive := func() { // Google puts its certificate there when it likes
+		mu.Lock()
+		defer mu.Unlock()
+		nvPut(t, tpm, attest.GoogleAKCertIndex, cert)
+	}
+	if !g.late {
+		arrive()
+	}
 	hostile := &changedTPM{TPM: tpm}
-	emulator(t, hostile, mu, filepath.Join(short, "tpm"))
+	emulator(t, hostile, mu, sock)
 
 	files, cfg, manifest, efi := gpuccDisk(t, dir, more)
 	m := gpucctest.Start(t, dir, card, files, cfg,
-		"-machine", "x-oem-id=GOOGLE", "-chardev", "socket,id=tpm,path="+filepath.Join(short, "tpm"), "-tpmdev", "emulator,id=tpm0,chardev=tpm", "-device", "tpm-tis,tpmdev=tpm0")
+		"-machine", "x-oem-id=GOOGLE", "-chardev", "socket,id=tpm,path="+sock, "-tpmdev", "emulator,id=tpm0,chardev=tpm", "-device", "tpm-tis,tpmdev=tpm0")
 	t.Cleanup(m.Stop) // before the card's memory goes
-	return &gpuccMachine{Machine: m, card: card, hostile: hostile, mu: mu, manifest: manifest, cfg: cfg, efi: efi}
+	return &gpuccMachine{Machine: m, card: card, hostile: hostile, arrive: arrive, mu: mu, manifest: manifest, cfg: cfg, efi: efi}
 }
 
 func TestGPUCCImage(t *testing.T) {
@@ -120,7 +129,9 @@ func TestGPUCCImage(t *testing.T) {
 	g := newFakeGoogle(t)
 	buildGPUCC(t, g, dir)
 	certs := pemBlocks(g.gpu.chain)
-	m := bootGPUCC(t, g, dir, "metadata=off\nengine=--exact\ntcp_peer_conns=32\n", nil)
+	g.late = true
+	m := bootGPUCC(t, g, dir, "metadata=off\nengine_args=--exact\ntcp_peer_conns=32\n", nil)
+	g.late = false
 	card, hostile, mu, manifest, cfg, efi := m.card, m.hostile, m.mu, m.manifest, m.cfg, m.efi
 	ended := m.Until("http: listening on", 20*time.Minute)
 	t.Cleanup(func() {
@@ -132,7 +143,8 @@ func TestGPUCCImage(t *testing.T) {
 	if ended {
 		t.Fatal("it ended")
 	}
-	for _, s := range []string{"attest: PCR 15: config, manifest, model and GPU firmware", "attest: the GPU's session is in PCR 15 too, and Google's key is there"} {
+	for _, s := range []string{"attest: PCR 15: config, manifest, model and GPU firmware", "attest: NV 0x01C10002 (Google's certificate for its key): rc 000000000000018b",
+		"attest: the TPM had locked itself (hard stops, or wrong passwords): DictionaryAttackLockReset: rc 0000000000000000"} {
 		if !strings.Contains(m.Text(), s) {
 			t.Fatalf("no line %q", s)
 		}
@@ -171,6 +183,12 @@ func TestGPUCCImage(t *testing.T) {
 		must(0, FillGoogleCA(&ev, g.fetch))
 		return &ev
 	}
+
+	// Google's certificate isn't there at the start: no evidence yet, and the image says so; it comes, and there is some
+	if b := ask("GET", "/v1/attestation?nonce="+strings.Repeat("ab", 32), "", 503); !bytes.Contains(b, []byte("ask again")) {
+		t.Errorf("before the certificate: %s", b)
+	}
+	m.arrive()
 
 	exp := g.expect()
 	exp.Manifest, exp.ImageDigests, exp.ConfigSHA256, exp.MachineID = manifest, must(ImageDigestsFile(efi)), hexSHA(cfg), "12/us-test1-a/34"

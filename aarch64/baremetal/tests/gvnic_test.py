@@ -103,7 +103,7 @@ NAMES = {1: "GQI-RDA", 2: "GQI-QPL", 3: "DQO-RDA", 4: "DQO-QPL"}      # CONFIGUR
 OPTION = {1: 2, 2: 3, 3: 4, 4: 7}                                      # format -> option id
 PREFERENCE = [2, 1, 4, 3]
 (F_NOITS, F_NOMSIX, F_REFUSE_GQI, F_HOSTRESET, F_STALE, F_FORCE, F_NODEV, F_BADOPTS, F_REFUSE_ALL, F_BADDB,
- F_EXTRAOPTS, F_BIGMSIX, F_RETRY, F_STALE2) = (1 << i for i in range(14))
+ F_EXTRAOPTS, F_BIGMSIX, F_RETRY, F_STALE2, F_NOSIZE) = (1 << i for i in range(15))
 # name: options offered, TX ring, RX ring, flags -- the table `modes` of gvnic_mock.s
 MODES = {
     "gqi-qpl": (0x08, 1024, 1024, 0), "none": (0x00, 256, 512, 0), "gqi-rda": (0x04, 1024, 1024, F_EXTRAOPTS),
@@ -114,7 +114,7 @@ MODES = {
     "reset-dqo": (0x10, 512, 256, F_HOSTRESET), "stale": (0x08, 256, 256, F_STALE), "stale2": (0x10, 512, 512, F_STALE2),
     "noits": (0x10, 512, 512, F_NOITS), "nomsix": (0x10, 512, 512, F_NOMSIX), "bigmsix": (0x10, 512, 512, F_BIGMSIX), "badopts": (0x08, 256, 256, F_BADOPTS),
     "nodev": (0x08, 256, 256, F_NODEV), "refused": (0x9C, 256, 256, F_REFUSE_ALL), "badring": (0x08, 1000, 256, 0),
-    "baddb": (0x08, 256, 256, F_BADDB),
+    "baddb": (0x08, 256, 256, F_BADDB), "nosize": (0x10, 256, 256, F_NOSIZE), "nosize-db": (0x08, 256, 256, F_BADDB | F_NOSIZE),
 }
 
 

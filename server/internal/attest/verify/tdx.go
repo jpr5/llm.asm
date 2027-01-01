@@ -32,6 +32,7 @@ import (
 	tdxverify "github.com/google/go-tdx-guest/verify"
 	"github.com/google/go-tdx-guest/verify/trust"
 	"llm-asm/server/internal/attest"
+	"llm-asm/server/internal/once"
 )
 
 // tdqeSigner is MRSIGNER of Intel's quoting enclave for TDs, and tdqeProduct
@@ -172,12 +173,15 @@ func verifyTDX(r *Result, ev *attest.Evidence, bare bool, exp Expect) {
 		return
 	}
 	rd := td.GetReportData()
-	qd, what := exp.signed()
-	r.add(bytes.HasPrefix(rd, qd), "quote is %s: REPORT_DATA starts with %s", exp.fresh(), what)
+	if len(rd) == 64 {
+		checkSigned(r, rd[:32], ev, exp, "quote is "+exp.fresh()+": REPORT_DATA starts with %s")
+	}
 	r.add(len(rd) == 64 && bytes.Equal(rd[32:], value), "REPORT_DATA covers the measurements")
 
 	if bare {
 		verifyTDXBoot(r, ev, td.GetRtmrs(), exp)
+	} else {
+		checkSystem(r, ev, exp, nil)
 	}
 
 	// 3. What was measured against what the client expects.
@@ -251,10 +255,12 @@ func verifyTDQuote(r *Result, p *attest.Platform, boot bool, exp Expect) tdBody 
 	}
 
 	if o := td.GetMrOwner(); len(o) > 0 && !zero(o) {
-		if p.Type == attest.PlatformTDX { // Azure's names the VM in the runtime data
+		// Azure's names the VM in the runtime data.  Whoever runs the host fills this field in.  So it says something only where the rest holds
+		// the machine to Google's firmware and to one image (boot), which keeps its key to itself: else another host's machine could say it too
+		if p.Type == attest.PlatformTDX && boot {
 			r.machine = hex.EncodeToString(o)
 		}
-		r.note("info", "MR_OWNER %x (Google Cloud: SHA-384 over the VM's instance id, project number and zone)", o)
+		r.note("info", "MR_OWNER %x (Google Cloud: SHA-384 over the VM's instance id, project number and zone; the host sets it)", o)
 	}
 	return td
 }
@@ -289,15 +295,18 @@ func (u *used) signedDates() (issued, until time.Time, err error) {
 			continue
 		}
 		var parts map[string]json.RawMessage // names as they are, as go-tdx-guest reads them
-		if err := json.Unmarshal(b, &parts); err != nil {
+		if err := once.Unmarshal(b, &parts); err != nil {
 			return issued, until, err
 		}
 		for _, name := range []string{"tcbInfo", "enclaveIdentity"} {
 			if parts[name] == nil {
 				continue
 			}
-			var d struct{ IssueDate, NextUpdate time.Time }
-			if err := json.Unmarshal(parts[name], &d); err != nil {
+			var d struct {
+				IssueDate  time.Time `json:"issueDate"`
+				NextUpdate time.Time `json:"nextUpdate"`
+			}
+			if err := once.Unmarshal(parts[name], &d); err != nil {
 				return issued, until, err
 			}
 			first(&issued, d.IssueDate)

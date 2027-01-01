@@ -3,7 +3,7 @@ package main
 // Real Llama 3.x, Qwen2 / Qwen2.5 and Phi-4-mini GGUF files through the
 // server and the ARM64 engine. Skipped unless ASMLLM_ARCH_GGUF names the files (separated
 // by blanks); engine and runner as for TestIntegrationEngine (ASMLLM_ENGINE,
-// ENGINE_RUN). Under emulation each request takes minutes.
+// TIE_ENGINE_RUN). Under emulation each request takes minutes.
 //
 //   make test-server-arch-a64 ARCH_GGUF="Llama-3.2-1B-Instruct-Q8_0.gguf qwen2.5-0.5b-instruct-q8_0.gguf"
 
@@ -132,12 +132,11 @@ func archFile(t *testing.T, e itEnv) {
 	sup.Stop()
 
 	// with slots (batched decoding, as the server runs by default), streaming,
-	// with a stop naming the model's end of turn
+	// with stop texts that aren't in the answer
 	sup, ts = startArch(t, e, 2)
-	stop, _ := json.Marshal(sup.Info().Arch.EndTexts())
 	r, err = http.Post(ts.URL+"/v1/chat/completions", "application/json", strings.NewReader(
 		`{"messages":[{"role":"user","content":"`+q+`"}],"max_tokens":`+strconv.Itoa(n)+
-			`,"stream":true,"stream_options":{"include_usage":true},"stop":`+string(stop)+`}`))
+			`,"stream":true,"stream_options":{"include_usage":true},"stop":["<|im_end|>","<|eot_id|>"]}`))
 	if err != nil {
 		t.Fatal(err)
 	}

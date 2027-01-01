@@ -17,9 +17,9 @@ var rawRow = map[string]float64{"Q8_0": 34.0 / 32, "Q4_K": 18.0 / 32, "MXFP4": 1
 var rawGroup = map[string]string{"attn_q": "qkv", "attn_k": "qkv", "attn_v": "qkv", "attn_qkv": "qkv", "ffn_gate": "gu", "ffn_up": "gu",
 	"ffn_gate_exps": "xgu", "ffn_up_exps": "xgu"}
 
-const rawCtx = 2048 // LLM.CFG's ctx= when it has none
+const rawCtx = 2048 // LLM.CFG's ctx_len= when it has none
 
-var layerTensor = regexp.MustCompile(`^blk\.(\d+)\.(.+)\.(?:weight|bias)$`)
+var layerTensor = regexp.MustCompile(`^blk\.(0|[1-9]\d*)\.(.+)\.(?:weight|bias)$`)
 
 type layerPart struct {
 	name  string
@@ -41,7 +41,12 @@ func rawMemory(arch string, heads, kvHeads, headDim, dim int64, loop []int64, te
 	keepsQ6 := !slices.Contains([]string{"phi3", "gemma4", "muse-glimmer", "gpt-oss", "inkling2_loop"}, arch) && !q35 // Q6_K rows beside the Q8_0 ones
 	nemotron := strings.HasPrefix(arch, "nemotron_h")
 	byLayer, top := map[uint64][]layerPart{}, 0.0
+	table := 0.0 // of n-gram rows, whole in memory as the file has it
 	for _, t := range tensors {
+		if t.Name == tableName && tabled[arch] {
+			table += tensorBytes(t)
+			continue
+		}
 		n := 1.0
 		for _, d := range t.Dims {
 			n *= float64(d)
@@ -182,18 +187,45 @@ func rawMemory(arch string, heads, kvHeads, headDim, dim int64, loop []int64, te
 	if loop != nil {
 		visits += (float64(loop[1]) - float64(loop[0])) * (float64(loop[2]) - 1)
 	}
+	if arch == "deepseek41" { // its rows are the file's own, or no wider than Q8_0; one row for keys and values, in 32 bits
+		size = 0
+		for _, t := range tensors {
+			if t.Name != tableName {
+				size += max(tensorBytes(t), 0)
+			}
+		}
+	}
 	cache := visits * 2 * float64(kvHeads) * float64(headDim) * 4 * rawCtx
 	// KV caches: four slots, or on ARM four sequences of a prompt chunk; one where neither is there
 	batched := slices.Contains([]string{"qwen3", "llama", "qwen2", "granite", "phi3"}, arch) && allQ8
 	slots, fixed := 4.0, 330e6
-	if q35 || arch == "gemma4" || arch == "muse-glimmer" || arch == "gpt-oss" || arch == "inkling2_loop" || machine == "amd64" && !batched {
+	if q35 || arch == "gemma4" || arch == "muse-glimmer" || arch == "gpt-oss" || arch == "inkling2_loop" || arch == "deepseek41" || machine == "amd64" && !batched {
 		slots = 1
 	}
 	if machine == "amd64" {
 		fixed = 110e6
 	}
 	// each product rounded on its own: a fused one differs in the last bit
-	return whole(float64(size*1.04) + float64(cache*slots) + fixed)
+	return whole(float64(size*1.04) + table + float64(cache*slots) + fixed)
+}
+
+// tensorBytes: what a tensor takes in the file
+func tensorBytes(t Tensor) float64 {
+	n := 1.0
+	for _, d := range t.Dims {
+		n *= float64(d)
+	}
+	return n * map[string]float64{"F32": 4, "F16": 2, "BF16": 2, "Q8_0": 34. / 32, "E4M3": 33. / 32, "IQ4_NL": 18. / 32, "MXFP4": 17. / 32}[t.Type]
+}
+
+// EngineBuild is which of the CPU engine's builds runs the model: "qwen35", or "qwen3" for all others and for what is no GGUF file.
+func EngineBuild(path string) string {
+	if g, err := ReadGGUF(path); err == nil {
+		if arch, _ := g.get("general.architecture").([]byte); archBuild[decode(arch)] != "" {
+			return archBuild[decode(arch)]
+		}
+	}
+	return "qwen3"
 }
 
 // RawGiB is the memory of a machine for the file's bare-metal image; the firmware keeps
@@ -228,12 +260,25 @@ func (g *GGUF) RawGiB(machine string) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
+	if m, _ := g.get("tokenizer.ggml.model").([]byte); string(m) == "llama" || string(m) == "gemma4" {
+		state += spmScratch
+	}
 	return (rawMemory(arch, n[0], n[1], n[2], n[3], loop, g.Tensors, machine) + state + 384<<20 + 1<<30 - 1) >> 30, nil
 }
 
+// spmScratch is what a SentencePiece vocabulary's tokenizer keeps for one text: 67 bytes for each byte of the largest
+// request, which is 1 MiB up to a context of 65,536 tokens (tok_room_at of both CPUs; shared/limits.inc). A longer context
+// takes far more for its KV cache, which isn't in this sum either.
+const spmScratch = 67 * (1 << 20)
+
+// guessCopies: what guess-ahead takes beside a running state is less than so many more of them (shared/limits.inc DN_ROOM), whatever
+// the slots
+const guessCopies = 2
+
 // rawState is what the recurrent layers (Mamba-2, DeltaNet) keep between two tokens, a
 // float32 for each of the inner size times the state size: the engines take it at the
-// start (gh_setup, ctx_alloc_arena). 64 MiB of it are in rawMemory's measured rest.
+// start (gh_setup, ctx_alloc_arena), and what guess-ahead keeps for Qwen3.5 and Qwen4 with the first guess.
+// 64 MiB of it are in rawMemory's measured rest.
 func (g *GGUF) rawState(arch string) (int64, error) {
 	layers := 0.0
 	for _, t := range g.Tensors {
@@ -248,6 +293,9 @@ func (g *GGUF) rawState(arch string) (int64, error) {
 	n, err := g.num(arch + ".ssm.state_size")
 	if err != nil {
 		return 0, err
+	}
+	if archBuild[arch] == "qwen35" {
+		layers *= 1 + guessCopies
 	}
 	return whole(max(0, float64(4*layers*float64(inner)*float64(n))-64<<20)), nil
 }

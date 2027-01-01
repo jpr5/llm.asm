@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 )
 
 // fakeAWS stands in for the aws program: it writes down how it is called, and answers as AWS
@@ -29,11 +30,22 @@ case "$1 $2 $*" in
 esac
 `
 
+// An aws that takes its time: the hour that until says is over by the clock, however few looks fit into it.
+func TestUntilByTheClock(t *testing.T) {
+	defer func(p, w time.Duration) { amiPoll, amiWait = p, w }(amiPoll, amiWait)
+	amiPoll, amiWait = time.Millisecond, 100*time.Millisecond
+	looks := 0
+	err := new(amazon).until("the snapshot", func() (bool, error) { looks++; time.Sleep(60 * time.Millisecond); return false, nil })
+	if err == nil || !strings.Contains(err.Error(), "the snapshot: not done after 100ms") || looks > 2 {
+		t.Errorf("%d looks: %v", looks, err)
+	}
+}
+
 func TestMachineImage(t *testing.T) {
 	dir := t.TempDir()
-	was := amiPoll
+	poll := amiPoll
 	amiPoll = 0
-	defer func() { amiPoll = was }()
+	defer func() { amiPoll = poll }()
 	calls, there := filepath.Join(dir, "calls"), filepath.Join(dir, "there")
 	if err := os.WriteFile(filepath.Join(dir, "aws"), []byte(fakeAWS), 0o755); err != nil {
 		t.Fatal(err)
@@ -42,11 +54,11 @@ func TestMachineImage(t *testing.T) {
 	t.Setenv("AWS_CALLS", calls)
 	t.Setenv("AWS_THERE", there)
 	t.Setenv("AWS_REGION", "eu-west-1")
-	t.Setenv("BUCKET", "")
-	if _, err := newAmazon(); err == nil || !strings.Contains(err.Error(), "needs BUCKET") {
+	t.Setenv("TIE_BUCKET", "")
+	if _, err := newAmazon(); err == nil || !strings.Contains(err.Error(), "needs TIE_BUCKET") {
 		t.Fatal(err)
 	}
-	t.Setenv("BUCKET", "mine")
+	t.Setenv("TIE_BUCKET", "mine")
 	a, err := newAmazon()
 	if err != nil {
 		t.Fatal(err)
@@ -64,7 +76,7 @@ func TestMachineImage(t *testing.T) {
 	all := sha256.Sum256(sums)
 	t.Setenv("AWS_SUM", base64.StdEncoding.EncodeToString(all[:])+"-3")
 	b := &Build{Name: "m", Say: func(string, ...any) {}, report: &Report{Quant: "q4_k_m"}, names: names{project: "tie"}}
-	sum := strings.Repeat("ab", 32)
+	sum := fmt.Sprintf("%x", sha256.Sum256([]byte("0123456789")))
 	make := func(exists, imported string) (string, string, error) {
 		os.WriteFile(there, []byte(exists), 0o644)
 		os.WriteFile(calls, nil, 0o644)
@@ -112,6 +124,13 @@ func TestMachineImage(t *testing.T) {
 			}
 		})
 	}
+	// another disk by now under the path of the one that was built: S3 has what the path has, and it's not what the build says
+	was := sum
+	sum = strings.Repeat("ab", 32)
+	if _, said, err := make("None\n", "completed\tsnap-9\tNone"); err == nil || !strings.Contains(err.Error(), "no longer the disk that was built") || strings.Contains(said, "import-snapshot") {
+		t.Errorf("%v\n%s", err, said)
+	}
+	sum = was
 	whole := sha256.Sum256([]byte("0123456789"))
 	t.Run("in one piece", func(t *testing.T) {
 		t.Setenv("AWS_SUM", base64.StdEncoding.EncodeToString(whole[:]))
@@ -120,12 +139,17 @@ func TestMachineImage(t *testing.T) {
 		}
 	})
 	// the same disk again: taken up, and nothing is uploaded
-	if id, said, err := make("ami-7\ttie, raw image sha256 "+sum+"\n", ""); err != nil || id != "ami-7" || strings.Contains(said, "s3 cp") || strings.Contains(said, "register") {
+	if id, said, err := make("ami-0123\ttie, raw image sha256 "+sum+"\n", ""); err != nil || id != "ami-0123" || strings.Contains(said, "s3 cp") || strings.Contains(said, "register") {
 		t.Errorf("%q, %v\n%s", id, err, said)
 	}
-	if _, said, err := make("ami-7\ttie, raw image sha256 00\n", ""); err == nil || !strings.Contains(err.Error(), "of another disk") || strings.Contains(said, "s3 cp") {
-		t.Errorf("%v\n%s", err, said)
+	// another one of that name, also one that says it's of this disk; and this one, when the disk is another by now
+	for _, c := range []struct{ id, now string }{{"ami-7", was}, {"ami-0123", strings.Repeat("cd", 32)}} {
+		sum = c.now
+		if _, said, err := make(c.id+"\ttie, raw image sha256 "+sum+"\n", ""); err == nil || !strings.Contains(err.Error(), "nothing here shows that it was made of this disk") || strings.Contains(said, "s3 cp") {
+			t.Errorf("%s: %v\n%s", c.id, err, said)
+		}
 	}
+	sum = was
 	// an import that fails leaves nothing in the bucket, and no image
 	if _, said, err := make("None\n", "deleted\tNone\tClientError: bad disk"); err == nil || !strings.Contains(fmt.Sprint(err), "bad disk") ||
 		!strings.Contains(said, "s3 rm") || strings.Contains(said, "register-image") {

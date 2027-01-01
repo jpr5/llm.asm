@@ -121,8 +121,8 @@ la_msrs:
     ret
 
 ; ----------------------------------------------------------------------------
-; la_start(rdi = argc, rsi = argv): build the Linux process stack
-; (argc, argv, NULL, envp NULL, auxv) and the SYSCALL entry. -> rax = 0 or -1
+; la_start(rdi = argc, rsi = argv, rdx = "NAME=VALUE" for the environment, or 0): build the Linux process stack
+; (argc, argv, NULL, that, NULL, auxv) and the SYSCALL entry. -> rax = 0 or -1
 ; ----------------------------------------------------------------------------
 la_start:
     push    rbx
@@ -130,6 +130,7 @@ la_start:
     push    r13
     mov     r12, rsi
     mov     r13, rdi
+    mov     [rel g_la_env], rdx
     mov     eax, 1
     cpuid                               ; (clobbers rbx)
     shr     ecx, 27                     ; OSXSAVE
@@ -146,8 +147,8 @@ la_start:
     test    rax, rax
     jz      .fail
     lea     r13, [rax + GUEST_STACK]
-    ; words: argc + argv[argc] + NULL + NULL + 2 auxv pairs, an even count
-    lea     rax, [rbx + 3 + 4 + 1]
+    ; words: argc + argv[argc] + NULL + that + NULL + 2 auxv pairs, an even count
+    lea     rax, [rbx + 4 + 4 + 1]
     and     rax, -2
     shl     rax, 3
     sub     r13, rax
@@ -166,6 +167,12 @@ la_start:
 .argv_end:
     xor     eax, eax
     mov     [rdi], rax                  ; argv end
+    mov     rcx, [rel g_la_env]
+    test    rcx, rcx
+    jz      .env_end
+    mov     [rdi + 8], rcx
+    add     rdi, 8
+.env_end:
     mov     [rdi + 8], rax              ; envp end
     mov     qword [rdi + 16], 6         ; AT_PAGESZ
     mov     qword [rdi + 24], 4096
@@ -173,6 +180,8 @@ la_start:
     mov     [rdi + 40], rax
     mov     [rel g_la_guest_sp], r13
     mov     qword [rel g_la_fresh], 1
+    mov     rax, [gs:CPU_SELF]
+    mov     [rel g_la_cpu], rax
     call    la_msrs
     xor     eax, eax
     jmp     .r
@@ -349,6 +358,8 @@ la_syscall:
 .zero:
     xor     eax, eax
 .ret:
+    cmp     qword [rel g_la_ends], 0
+    jne     .ends
     ; rax = result; everything else as the guest left it
     mov     rcx, [rbx + S_RCX]
     mov     rdx, [rbx + S_RDX]
@@ -382,6 +393,8 @@ la_syscall:
     mov     rax, -EAGAIN
     jmp     .ret
 .wait:
+    cmp     qword [rel g_la_ends], 0    ; (after the number: no lost wake here either)
+    jne     .ends
     mov     edi, eax
     call    plat_event_wait
     jmp     .zero
@@ -441,10 +454,14 @@ la_syscall:
     call    fp_restore
     mov     rax, [rbx + S_RDX]
     jmp     .ret
-.write_con:                             ; fd 2 (and others): the console
+.write_con:                             ; fd 2 (and others): the console, one thread at a time
+    call    con_take
+    cmp     qword [rel g_la_ends], 0    ; nothing after the line that says why the program ends
+    jne     .con_ends
     mov     rdi, [rbx + S_RSI]
     mov     rsi, [rbx + S_RDX]
     call    kwrite
+    mov     dword [rel g_la_con], 0
     mov     rax, [rbx + S_RDX]
     jmp     .ret
 
@@ -686,17 +703,39 @@ la_syscall:
     add     rax, 1000                   ; thread id
     jmp     .ret
 
+.con_ends:
+    mov     dword [rel g_la_con], 0
+    jmp     .ends
+
 .exit:                                  ; this thread only
     jmp     plat_cpu_park
 
 .exit_group:
     mov     rax, [rbx + S_RDI]
     mov     [rel g_la_exit_code], rax
+    mov     qword [rel g_la_ends], 1
+    call    plat_event_wake
+.ends:                                  ; any thread can end the program: each of them stops at its next call, and
+    mov     rax, [gs:CPU_SELF]          ; the platform goes on on its own core, where la_resume was called
+    cmp     rax, [rel g_la_cpu]
+    jne     .exit
+    call    con_take                    ; (a line that is being written is written to its end)
+    mov     dword [rel g_la_con], 0
     mov     qword [rel g_la_dead], 1
     mov     edi, 1
     call    la_yield
     lea     rdi, [rel s_resumed]
     call    plat_fatal
+
+; con_take(): the console is this thread's, until it stores 0 in g_la_con. Clobbers rax
+con_take:
+    mov     eax, 1
+    xchg    [rel g_la_con], eax
+    test    eax, eax
+    jz      .r
+    pause
+    jmp     con_take
+.r: ret
 
 ; fd_slot() -> rax = the g_la_fds record of the fd in the frame's rdi, or 0
 fd_slot:
@@ -762,11 +801,10 @@ s_meminfo:      db "/proc/meminfo", 0
 
 section .bss
 alignb 16
-g_la_clone_frame: resb S_SIZE
 g_la_files:     resb LA_MAX_FILES * 24  ; name, data, length
 g_la_fds:       resb LA_MAX_FDS * 32    ; data, length, position
 g_la_nfiles:    resq 1
-g_la_mem_told:  resq 1                  ; 1: the guest finds /proc/meminfo (the adapter's: ctx= says nothing)
+g_la_mem_told:  resq 1                  ; 1: the guest finds /proc/meminfo (the adapter's: ctx_len= says nothing)
 g_la_mem_file:  resq 3                  ; as g_la_files
 g_la_mem_text:  resb 13                 ; "MemAvailable:", and
 g_la_mem_digits: resb 21                ; the number, a line feed
@@ -774,9 +812,18 @@ alignb 8
 g_la_xsave:     resq 1                  ; XSAVE area (4 KiB aligned)
 g_la_xsave_ok:  resq 1
 g_la_plat_sp:   resq 1
+g_la_env:       resq 1                  ; la_start's third
 g_la_guest_sp:  resq 1                  ; initial stack of the guest
 g_la_guest_ksp: resq 1                  ; where la_yield left the guest
 g_la_exit_code: resq 1
 g_la_fresh:     resq 1
 g_la_dead:      resq 1
+g_la_con:       resq 1                  ; a thread writes to the console
+g_la_ends:      resq 1                  ; a thread has asked for the program's end (exit_group)
+g_la_cpu:       resq 1                  ; the core that the platform and the guest's first thread run on
 g_la_clone_busy: resq 1
+
+; what says which function runs next: in front of every buffer (link.ld)
+section .bss.front nobits alloc noexec write align=64
+alignb 64
+g_la_clone_frame: resb S_SIZE

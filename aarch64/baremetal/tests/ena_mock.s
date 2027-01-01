@@ -19,6 +19,8 @@
 //            llq       it does (answers as a c7g.xlarge did)
 //            llq256    LLQ, but TX queues under 256 entries are refused
 //            llqhost   LLQ offered, every LLQ queue refused: host memory
+//            farN      a place outside the card's memory: 1 the TX doorbell, 2 the LLQ's entries, 3 the RX doorbell
+//            again     the card writes other numbers over its answers while the driver works with them
 //            depthN    every completion queue is made with N entries, whatever was asked for
 // ============================================================================
 
@@ -41,12 +43,14 @@
         .equ    DB_TX,          0x200
         .equ    DB_RX,          0x204
         .equ    LLQ_OFFSET,     0x1000
+        .equ    REGS_SIZE,      0x2000          // of its two BARs
+        .equ    MEM_SIZE,       LLQ_OFFSET + 32 * 128
 
         .text
         .global _start
         .global ena_rd32, ena_wr32, ena_llq_put, g_ena_regs, g_ena_mem
         .global plat_alloc, plat_clock_ns, plat_ncpus, kputs, kputx, kputu, kputc, g_nic_trace
-        .global pci_find, pci_bdf, pci_enable, pci_bar_fix, smmu_bypass
+        .global pci_find, pci_bdf, pci_enable, pci_bar_fix, pci_bar_size, smmu_bypass
 
 // ---- log ---------------------------------------------------------------------
 // rec(w0 = type, x1 = bytes, x2 = length). Clobbers x9-x12.
@@ -90,7 +94,14 @@ plat_ncpus:
         mov     x0, #4
         ret
         .ltorg
-kputs:  mov     x9, x0                          // console -> stderr
+kputs:  LDG     x9, m_again
+        cbz     x9, 0f
+        LDG     x9, m_aq + 8                    // the depth that a queue's answer names, in both slots
+        cbz     x9, 0f
+        mov     w10, #0xFFFF
+        strh    w10, [x9, #10]
+        strh    w10, [x9, #64 + 10]
+0:      mov     x9, x0                          // console -> stderr
         mov     x2, #0
 1:      ldrb    w10, [x9, x2]
         cbz     w10, 2f
@@ -136,6 +147,7 @@ pci_find:
 pci_bdf:
 pci_enable:
 pci_bar_fix:
+pci_bar_size:
 smmu_bypass:
         ret
 
@@ -394,9 +406,16 @@ ena_wr32:
 162:    STG     x11, m_txsq
         STG     x12, m_txn
         STG     x10, m_txpol
+        LDG     x10, m_far
         mov     w9, #DB_TX
+        mov     w11, #REGS_SIZE - 2
+        cmp     x10, #1
+        csel    w9, w11, w9, eq
         str     w9, [x25, #12]
         mov     w9, #LLQ_OFFSET
+        mov     w11, #LLQ_OFFSET + 128
+        cmp     x10, #2
+        csel    w9, w11, w9, eq
         str     w9, [x25, #16]
         b       19f
 17:     cmp     w9, #0x40
@@ -411,6 +430,10 @@ ena_wr32:
         mov     w9, #1
         strh    w9, [x25, #8]
         mov     w9, #DB_RX
+        LDG     x10, m_far
+        mov     w11, #REGS_SIZE
+        cmp     x10, #3
+        csel    w9, w11, w9, eq
         str     w9, [x25, #12]
         b       19f
 .Lrefuse:
@@ -512,7 +535,17 @@ _start: ldr     x19, [sp]                       // argc
         b       01b
 03:     STG     x10, m_depth
         b       1f
-02:     cmp     w9, #'l'
+02:     cmp     w9, #'a'
+        cset    x10, eq
+        STG     x10, m_again, x11
+        cmp     w9, #'f'                        // farN: offers an LLQ
+        b.ne    04f
+        ldrb    w10, [x20, #3]
+        sub     w10, w10, #'0'
+        STG     x10, m_far, x11
+        mov     x21, #1
+        b       1f
+04:     cmp     w9, #'l'
         cset    x21, eq
         ldrb    w9, [x20, #3]                   // llq256 / llqhost
         cmp     w9, #'2'
@@ -528,7 +561,12 @@ _start: ldr     x19, [sp]                       // argc
         mov     x0, #0x10000
         ADRL    x1, m_devmem
         mov     x2, #0x0500
-        bl      ena_start
+        mov     x3, #REGS_SIZE
+        mov     x4, #MEM_SIZE
+        LDG     x9, m_mode
+        tbz     x9, #2, 11f
+        mov     x4, #LLQ_OFFSET + 256 * 128     // llq256
+11:     bl      ena_start
         mov     x22, x0
         mov     w0, #REC_RESULT
         mov     w1, #1                          // 1: ena_start
@@ -662,6 +700,8 @@ g_ena_regs:     .quad 0
 g_ena_mem:      .quad 0
 g_nic_trace:    .quad 0
 m_logp:         .quad 0
+m_far:          .quad 0                         // farN
+m_again:        .quad 0
 m_heap:         .quad 0
 m_clock:        .quad 0
 m_mode:         .quad 0                         // bit 0 LLQ offered, 1 hold TX completions, 2 LLQ needs 256 entries, 3 LLQ refused

@@ -53,8 +53,11 @@
 ; EFI memory types that are RAM: loader code / data, boot services code /
 ; data, runtime services code / data, conventional, ACPI reclaim, ACPI NVS,
 ; persistent memory
+%define PTE_ADDR        0x000FFFFFFFFFF000
 %define RAM_TYPES ((1 << 1) | (1 << 2) | (1 << 3) | (1 << 4) | (1 << 5) | (1 << 6) | (1 << 7) | (1 << 9) | (1 << 10) | (1 << 14))
 
+extern map_range, g_addr_end                 ; kernel.asm
+extern fw_regs                               ; acpi.asm
 extern plat_alloc, plat_alloc_low, plat_free, g_mmap_buf, g_mmap_size, g_mmap_desc_size
 extern g_ncpus, g_tramp_page, _image_base, _text, _etext, _erodata, _end
 %ifdef BM_SELFTEST
@@ -62,6 +65,8 @@ extern g_cfg, k_streq
 section .rodata
 s_st_nonx:      db "no_nx", 0
 s_st_nopt:      db "no_page_tables", 0
+s_st_la57:      db "la57", 0
+extern la57_on
 %endif
 
 section .text
@@ -70,8 +75,11 @@ global plat_stack_alloc, plat_stack_free, plat_in_stack_arena, pt_set, mmu_fw_ex
 global g_arena, g_arena_end
 %ifdef BM_CVM
 extern g_tdx, g_sev, tdx_map_mmio, g_private, plat_fatal
-global g_pml5
 %endif
+%ifdef BM_PAGER
+extern g_pg_on
+%endif
+global g_pml5
 
 ; mmu_init() -> rax = 0 (own tables in CR3), or 1 (the firmware's kept)
 mmu_init:
@@ -82,6 +90,15 @@ mmu_init:
     push    r15
     ; no-execute: EFER.NXE on this core, bit 63 in every page that is not code
 %ifdef BM_SELFTEST
+    mov     rdi, [rel g_cfg + CFG_SELFTEST] ; selftest=la57: as if the firmware had left it on
+    test    rdi, rdi
+    jz      .st_la
+    lea     rsi, [rel s_st_la57]
+    call    k_streq
+    test    rax, rax
+    jz      .st_la
+    call    la57_on
+.st_la:
     mov     rdi, [rel g_cfg + CFG_SELFTEST] ; selftest=no_nx: as if the CPU had none
     test    rdi, rdi
     jz      .st_nx
@@ -156,11 +173,21 @@ mmu_init:
     mov     edx, RAM_TYPES | (1 << 11) | (1 << 12)
     bt      edx, eax
     jnc     .tn
-    mov     rax, [rsi + 24]
-    shl     rax, 12
-    add     rax, [rsi + 8]
-    cmp     rax, r12
-    cmova   r12, rax
+    call    map_range
+%ifdef BM_CVM
+    jnc     .there                      ; one that can't be is left out, but in a confidential VM the host has
+    mov     rax, [rel g_tdx]            ; written the map: then nothing in it is worth going on with
+    or      rax, [rel g_sev]
+    jz      .tn
+    cmp     qword [rsi + 24], 0
+    jne     .too_high
+    jmp     .tn
+.there:
+%else
+    jc      .tn
+%endif
+    cmp     rdx, r12
+    cmova   r12, rdx
 .tn:
     add     rsi, r9
     jmp     .top
@@ -173,6 +200,14 @@ mmu_init:
     cmp     r12, rax
     ja      .too_high
 .top_ok:
+%endif
+%ifdef BM_PAGER
+    cmp     qword [rel g_pg_on], 0      ; nor where a model is that is not all in memory (pager.asm)
+    je      .no_pager
+    mov     rax, PG_BASE
+    cmp     r12, rax
+    ja      .keep
+.no_pager:
 %endif
     add     r12, (1 << 30) - 1
     shr     r12, 30                     ; r12 = page directories (1 GiB each)
@@ -241,12 +276,8 @@ mmu_init:
     mov     edx, RAM_TYPES
     bt      edx, eax
     jnc     .rn
-    mov     rcx, [rsi + 8]              ; start
-    mov     rdx, [rsi + 24]
-    test    rdx, rdx
-    jz      .rn
-    shl     rdx, 12
-    add     rdx, rcx
+    call    map_range
+    jc      .rn
     dec     rdx                         ; last byte
     shr     rcx, 21
     shr     rdx, 21
@@ -306,22 +337,26 @@ mmu_init:
     test    rax, rax
     jnz     .keep
 .cr3:
+    mov     rcx, cr4                    ; the firmware may have left this core in 5-level paging, which
+    bt      rcx, 12                     ; cannot be left from here: one more table on top (LA57)
+    jc      .five
 %ifdef BM_CVM
-    cmp     qword [rel g_tdx], 0        ; a TDX guest: the firmware may have left this
-    je      .lvl4                       ; core or the others in 5-level paging, which
-    mov     edi, 4096                   ; cannot be left from here: one more table on top
+    cmp     qword [rel g_tdx], 0        ; a TDX guest: or the others
+    jne     .five
+%endif
+    jmp     .own
+.five:
+    mov     edi, 4096
     call    plat_alloc_low
     test    rax, rax
     jz      .keep
     lea     rcx, [rbx + (PTE_P | PTE_RW)]
     mov     [rax], rcx
     mov     [rel g_pml5], rax
-    mov     rcx, cr4
-    bt      rcx, 12                     ; LA57
-    cmovc   rbx, rax
-.lvl4:
-%endif
-    mov     cr3, rbx
+.own:
+    mov     rax, rbx
+    mov     rdx, [rel g_pml5]
+    call    root_load
     mov     qword [rel g_mmu_live], 1
     xor     eax, eax
     jmp     .ret
@@ -336,6 +371,13 @@ __SECT__
 .keep:
     mov     rax, cr3
     and     rax, ~0xFFF
+    mov     rcx, cr4
+    bt      rcx, 12                     ; LA57: below the top table is what covers the first 256 TiB
+    jnc     .kept
+    mov     rax, [rax]
+    mov     rcx, PTE_ADDR
+    and     rax, rcx
+.kept:
     mov     [rel g_pml4], rax
     xor     eax, eax
     mov     [rel g_arena], rax          ; no arena without our own map
@@ -350,9 +392,23 @@ __SECT__
     pop     rbx
     ret
 
+; root_load(rax = a PML4, rdx = a page for the table above it): this core uses these tables from now on, in the
+; paging that it is in, of 4 levels or 5. Clobbers rax, rcx
+root_load:
+    mov     rcx, cr4
+    bt      rcx, 12                     ; LA57
+    jnc     .go
+    or      rax, PTE_P | PTE_RW
+    mov     [rdx], rax
+    mov     rax, rdx
+.go:
+    mov     cr3, rax
+    ret
+
 ; ----------------------------------------------------------------------------
 ; plat_map_mmio(rdi = address, rsi = bytes) -> rax = 0, or -1 if there was no
-; memory for a table. Device registers: every 1 GiB slot the range touches
+; memory for a table, the range goes where no address can be (g_addr_end, 128 TiB at most, where the PML4's lower half
+; ends) or it is in memory (fw_regs): the address is what a device, a table or whoever plays them says. Device registers: every 1 GiB slot the range touches
 ; that the identity map does not have yet gets a page directory of
 ; uncacheable 2 MiB pages (and a PDPT for a slot past 512 GiB). Ranges
 ; inside the map are left as mmu_init made them (uncacheable unless RAM).
@@ -370,6 +426,18 @@ plat_map_mmio:
     push    r15
     test    rsi, rsi
     jz      .ok
+    mov     rax, [rel g_addr_end]
+    sub     rax, rdi
+    jbe     .fail
+    cmp     rax, rsi
+    jb      .fail
+    mov     r12, rdi
+    mov     r13, rsi
+    call    fw_regs
+    test    eax, eax
+    jz      .fail
+    mov     rdi, r12
+    mov     rsi, r13
 %ifdef BM_CVM
     cmp     qword [rel g_sev], 0        ; an AMD SEV guest: not where its shared memory goes
     je      .apart
@@ -381,6 +449,18 @@ plat_map_mmio:
     cmp     rdi, rax
     jb      .fail
 .apart:
+%endif
+%ifdef BM_PAGER
+    cmp     qword [rel g_pg_on], 0      ; a model that is not all in memory: not where that is (pager.asm)
+    je      .free
+    mov     rax, PG_BASE
+    lea     rcx, [rdi + rsi]
+    cmp     rcx, rax
+    jbe     .free
+    mov     rcx, PG_BASE + PG_ROOM
+    cmp     rdi, rcx
+    jb      .fail
+.free:
 %endif
     mov     r12, rdi
     shr     r12, 30                     ; first slot
@@ -456,7 +536,6 @@ plat_map_mmio:
 ; its attributes. The calling core's TLB is flushed; the other cores never
 ; touch device memory.
 ; ----------------------------------------------------------------------------
-%define PTE_ADDR        0x000FFFFFFFFFF000
 plat_map_wc:
     push    rbx
     push    r12
@@ -871,10 +950,11 @@ mmu_fw_exec:
     ja      .flush
     cmp     dword [rbx], 5              ; EfiRuntimeServicesCode
     jne     .dn
-    mov     r14, [rbx + 8]              ; start
-    mov     r15, [rbx + 24]
-    shl     r15, 12
-    add     r15, r14                    ; end
+    mov     rsi, rbx
+    call    map_range
+    jc      .dn                         ; no address can be there: it would come back to another page
+    mov     r14, rcx                    ; start
+    mov     r15, rdx                    ; end
 .p: cmp     r14, r15
     jae     .dn
     mov     rdi, r14
@@ -933,10 +1013,11 @@ mmu_fw_enter:
     ja      .load
     cmp     dword [rbx], 5              ; EfiRuntimeServicesCode
     jne     .dn
-    mov     r14, [rbx + 8]              ; address
-    mov     r11, [rbx + 24]
-    shl     r11, 12
-    add     r11, r14                    ; end
+    mov     rsi, rbx
+    call    map_range
+    jc      .dn                         ; (as in mmu_fw_exec)
+    mov     r14, rcx                    ; address
+    mov     r11, rdx                    ; end
 .p: cmp     r14, r11
     jae     .dn
     mov     r8, r15                     ; the table of this level: a copy
@@ -990,7 +1071,8 @@ mmu_fw_enter:
     jmp     .d
 .load:
     mov     rax, r15
-    mov     cr3, rax
+    lea     rdx, [rel fw_top]
+    call    root_load
 .ok:
     xor     eax, eax
 .r: pop     r15
@@ -1004,12 +1086,13 @@ mmu_fw_enter:
     mov     rax, -1
     jmp     .r
 
-; mmu_fw_leave(): back to the tables that every core has. Clobbers rax.
+; mmu_fw_leave(): back to the tables that every core has. Clobbers rax, rcx, rdx.
 mmu_fw_leave:
     cmp     qword [rel g_mmu_live], 0
     je      .r
     mov     rax, [rel g_pml4]
-    mov     cr3, rax
+    mov     rdx, [rel g_pml5]
+    call    root_load
 .r: ret
 
 ; pt_leaf(rdi = address) -> rax = the entry that maps it (PDE of a 2 MiB
@@ -1060,9 +1143,7 @@ pt_leaf:
 section .bss
 alignb 8
 g_pml4:         resq 1
-%ifdef BM_CVM
-g_pml5:         resq 1                  ; the table above g_pml4, for a core in 5-level paging
-%endif
+g_pml5:         resq 1                  ; the table above g_pml4, for a core in 5-level paging; 0: none is
 g_map_top:      resq 1                  ; end of the identity map
 g_nx:           resq 1                  ; 1 << 63 if the CPU has NX, else 0
 g_mmu_live:     resq 1                  ; 1: these tables are in CR3
@@ -1074,3 +1155,4 @@ g_arena_free:   resq FREE_SLOTS * 2     ; freed stacks: address, bytes
 alignb 4096
 fw_tables:      resb 16 * 4096          ; mmu_fw_enter's copies: the first is the PML4
 fw_tables_end:
+fw_top:         resb 4096               ; and the table above it, for a core in 5-level paging

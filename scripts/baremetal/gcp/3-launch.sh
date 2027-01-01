@@ -1,15 +1,15 @@
 #!/bin/sh
 # 3-launch.sh TYPE -- start one instance of TYPE (e.g. c4a-standard-4,
-# n4a-standard-4, t2a-standard-4; with ARCH=x86_64 n2-standard-2,
+# n4a-standard-4, t2a-standard-4; with TIE_ARCH=x86_64 n2-standard-2,
 # c3-standard-4, c4-standard-4) from the image. No SSH key, no service
 # account: the image has neither SSH nor a use for credentials. Secure Boot
 # stays off (the image is not signed).
 # The instance has no external address; its HTTP port is reached through IAP
 # TCP forwarding (5-http-test.sh opens the tunnel), and the firewall rule
-# admits IAP's range only. EXTERNAL_IP=1 gives it an external address
+# admits IAP's range only. TIE_EXTERNAL_IP=1 gives it an external address
 # instead and opens the port to this machine's public address only.
-# User data: USERDATA=file passes that file as the user-data attribute;
-# otherwise an image built with TOKEN_FROM=metadata gets TIE_TOKEN=<the run's
+# User data: TIE_USERDATA=file passes that file as the user-data attribute;
+# otherwise an image built with TIE_TOKEN_FROM=metadata gets TIE_API_KEY=<the run's
 # token> there.
 . "$(dirname "$0")/config.sh"
 need image 1-prebuilt.sh
@@ -36,7 +36,7 @@ set --
 if [ -n "${USERDATA:-}" ]; then
 	set -- --metadata-from-file "user-data=$USERDATA"
 elif [ "$(get token-from)" = metadata ]; then
-	printf 'TIE_TOKEN=%s\n' "$(get token)" > "$OUT/userdata.txt"
+	printf 'TIE_API_KEY=%s\n' "$(get token)" > "$OUT/userdata.txt"
 	set -- --metadata-from-file "user-data=$OUT/userdata.txt"
 fi
 # 10 GB, the least a boot disk may have, or the image's own size (whole GiB)

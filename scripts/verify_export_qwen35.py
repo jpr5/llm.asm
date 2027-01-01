@@ -120,7 +120,7 @@ def rec(cls, **kw):
     s["n"] += 1
     for k in ("max_abs", "max_steps", "rel"):
         if k in kw:
-            s[k] = max(s[k], kw[k])
+            s[k] = float(np.maximum(s[k], kw[k]))        # (max() drops a value that isn't a number)
     if "exact" in kw:
         s["exact"] &= kw["exact"]
 
@@ -153,11 +153,11 @@ def q8_compare(cls, off, mats_fn, M, K, name, q4=False):
         block_error = err.max(-1)
         check(np.all(block_error[~ok] <= amax[~ok]), f"{name}: tiny-block absolute error exceeds amax")
         tiny[0] += int(((amax > 0) & ~ok).sum())
-        mx_abs = max(mx_abs, float(block_error.max()))
+        mx_abs = float(np.maximum(mx_abs, block_error.max()))
         if ok.all():
-            mx_steps = max(mx_steps, float((block_error / step).max()))
+            mx_steps = float(np.maximum(mx_steps, (block_error / step).max()))
         elif ok.any():
-            mx_steps = max(mx_steps, float((block_error[ok] / step[ok]).max()))
+            mx_steps = float(np.maximum(mx_steps, (block_error[ok] / step[ok]).max()))
             err, w = err[ok], w[ok]
         else:
             continue
@@ -173,7 +173,7 @@ def q4_compare(cls, off, mats_fn, M, K, name):
         deq = dequantize_q4_0_rows(bytes(mm[off + r0 * rowb4(K): off + r1 * rowb4(K)]), r1 - r0, K)
         w = mats_fn(r0, r1).reshape(r1 - r0, K)
         err = absolute_error(deq, w)
-        mx_abs = max(mx_abs, float(err.max()))
+        mx_abs = float(np.maximum(mx_abs, err.max()))
         num += float((err.astype(np.float64) ** 2).sum()); den += float((w.astype(np.float64) ** 2).sum())
     rec(cls, max_abs=mx_abs, rel=(num / max(den, 1e-30)) ** 0.5)
 

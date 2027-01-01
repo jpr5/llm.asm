@@ -8,6 +8,7 @@
 // one is are known before anything is read. Above efi_file_read (efi.s) the
 // parts are one file: one offset space, one size, one check file.
 //
+//   file_open(x0 = name)      every file that the image reads: with its length, or that it isn't there, or can't be read
 //   parts_one(x0 = file)      the payload is this one file
 //   parts_open(x0 = bytes of the whole file, x1 = P, x2 = bytes of the first
 //              part) -> x0 = 0, or -1 with the message in g_vf_msg: a part is
@@ -25,7 +26,7 @@
         .equ    NAME_CUT,       120             // as efi_open
 
         .text
-        .global parts_one, parts_open, parts_extra, parts_close, part_name
+        .global file_open, parts_one, parts_open, parts_extra, parts_close, part_name
         .global g_part_file, g_part_size, g_part_n
 
         .type parts_one, %function
@@ -48,25 +49,70 @@ part_name:
         cbz     w12, 2f
         strb    w12, [x10, x11]
         add     x11, x11, #1
-        cmp     x11, #NAME_CUT - 4
+        cmp     x11, #NAME_CUT - 5
         b.lo    1b
 2:      add     x11, x10, x11
         cmp     x0, #1
         b.ls    4f
         mov     w12, #'.'
         strb    w12, [x11], #1
-        mov     x13, #10
-        udiv    x14, x0, x13
-        msub    x15, x14, x13, x0
-        cbz     x14, 3f
-        add     w14, w14, #'0'
-        strb    w14, [x11], #1
-3:      add     w15, w15, #'0'
+        mov     x13, #100                       // up to three digits (PARTS_MAX), without zeros in front
+        mov     x14, #10
+        mov     x16, #0
+3:      udiv    x15, x0, x13
+        msub    x0, x15, x13, x0
+        orr     x16, x16, x15
+        cmp     x13, #1
+        ccmp    x16, #0, #0, ne
+        b.eq    5f
+        add     w15, w15, #'0'
         strb    w15, [x11], #1
+5:      udiv    x13, x13, x14
+        cbnz    x13, 3b
 4:      strb    wzr, [x11]
         mov     x0, x10
         ret
         .size part_name, . - part_name
+
+// file_open(x0 = name) -> x0 = the file, at its start, and x1 = its bytes; x0 = 0: there is no such file; x0 = -1: it is there,
+// and cannot be opened, or does not say how long it is
+        .type file_open, %function
+file_open:
+        stp     x29, x30, [sp, #-32]!
+        mov     x29, sp
+        str     x19, [sp, #16]
+        bl      efi_open
+        mov     x19, x0
+        cbnz    x0, 1f
+        LDG     x9, g_open_err
+        cbz     x9, 4f
+        b       3f
+1:      mov     x1, #-1                         // to the end, which says how long it is, and back
+        ldr     x9, [x19, #F_SETPOS]
+        blr     x9
+        tbnz    x0, #63, 2f
+        mov     x0, x19
+        add     x1, x29, #24
+        ldr     x9, [x19, #F_GETPOS]
+        blr     x9
+        tbnz    x0, #63, 2f
+        mov     x0, x19
+        mov     x1, #0
+        ldr     x9, [x19, #F_SETPOS]
+        blr     x9
+        tbnz    x0, #63, 2f
+        mov     x0, x19
+        ldr     x1, [x29, #24]
+        b       5f
+2:      mov     x0, x19
+        ldr     x9, [x19, #F_CLOSE]
+        blr     x9
+3:      mov     x0, #-1
+4:      mov     x1, #0
+5:      ldr     x19, [sp, #16]
+        ldp     x29, x30, [sp], #32
+        ret
+        .size file_open, . - file_open
 
         .type parts_extra, %function
 parts_extra:
@@ -74,10 +120,14 @@ parts_extra:
         mov     x29, sp
         bl      part_name
         bl      efi_open
-        cbz     x0, 1f
+        cbz     x0, 2f
         ldr     x9, [x0, #F_CLOSE]
         blr     x9
         mov     x0, #1
+        b       1f
+2:      LDG     x9, g_open_err                  // none, or one that can't be opened: that is there
+        cmp     x9, #0
+        cset    x0, ne
 1:      ldp     x29, x30, [sp], #16
         ret
         .size parts_extra, . - parts_extra
@@ -97,21 +147,13 @@ parts_open:
         b       2f
 1:      mov     x0, x23
         bl      part_name
-        bl      efi_open
+        bl      file_open
         cbz     x0, .Lpo_missing
+        tbnz    x0, #63, .Lpo_unread
+        mov     x21, x1
         sub     x9, x23, #1
         str     x0, [x24, x9, lsl #3]
         STG     x23, g_part_n
-        mov     x25, x0                         // size: seek to the end, read the position
-        mov     x1, #-1
-        ldr     x9, [x25, #F_SETPOS]
-        blr     x9
-        str     xzr, [x29, #96]
-        mov     x0, x25
-        add     x1, x29, #96
-        ldr     x9, [x25, #F_GETPOS]
-        blr     x9
-        ldr     x21, [x29, #96]
 2:      sub     x9, x23, #1
         msub    x26, x9, x20, x19               // what is left of the file from here
         cmp     x26, x20
@@ -138,6 +180,10 @@ parts_open:
 .Lpo_missing:                                   // "MODEL.BIN.2 is missing: MODEL.CRC expects MODEL.BIN in 3 parts"
         bl      msg_part
         ADRL    x0, s_missing
+        b       .Lpo_expects
+.Lpo_unread:                                    // "MODEL.BIN.2 cannot be read: MODEL.CRC expects MODEL.BIN in 3 parts"
+        bl      msg_part
+        ADRL    x0, s_unread
         b       .Lpo_expects
 .Lpo_extra:
         bl      msg_part
@@ -223,6 +269,7 @@ s_open:         .asciz " ("
 s_parts_c:      .asciz " parts)"
 s_err:          .asciz "error: "
 s_missing:      .asciz " is missing: "
+s_unread:       .asciz " cannot be read: "
 s_there:        .asciz " is there, but "
 s_expects:      .asciz " expects "
 s_in:           .asciz " in "
@@ -237,5 +284,9 @@ s_place:        .asciz ": the part is cut short or not in its place\n"
         .balign 8
 g_part_n:       .quad 0                         // parts opened (1: one file)
 g_part_size:    .quad 0                         // bytes of every part but the last
-g_part_file:    .skip 8 * PARTS_MAX
 g_part_name:    .skip 128
+
+// what says which function runs next: in front of every buffer (link.ld)
+        .section .bss.front, "aw", %nobits
+        .balign 64
+g_part_file:    .skip 8 * PARTS_MAX

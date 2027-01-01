@@ -83,6 +83,7 @@ C8G = [(E, 0, 0, 0), (E, 0, 1, 0x23), (E, 0, 0x24, 0x2A)]
 NONE = "none in front of requester id"
 # name, the table, {(base, segment): functions}, IORT, the card's (base, bdf), its id, bridge, BAR 0, BAR 2, what smmu.s says; extra
 S = 0x60000000
+MEM = 0xC0000000        # memory, for pci_scan.s's fw_regs; nothing is there, so a look at it is a fault
 CASES = [
     ("AWS c7g: one entry, buses 0 to 255, the card on bus 0", mcfg((E, 0, 0, 255)), {(E, 0): {"00:00.0": HOST, "00:04.0": NVME, "00:05.0": ENA1}},
      iort((0, 0)), (E, "00:05.0"), 0x28, 0, 0x80110000, 0x80000000, NONE),
@@ -106,6 +107,15 @@ CASES = [
     ("no card", mcfg(*C8G), {(E, 0): {k: v for k, v in c8g().items() if k != "27:00.0"}}, iort((0, 0)), None, 0, 0, 0, 0, None),
     ("more entries than there is room for: no fault", mcfg(*[(E, 0, b, b) for b in range(40)]), {(E, 0): {"00:00.0": HOST, "1f:00.0": ENA1, "27:00.0": ENA0}},
      iort((0, 0)), (E, "1f:00.0"), 0x1F00, 0, 0x80110000, 0x80000000, NONE),
+    ("a table's entry that names memory is left out", mcfg((MEM, 0, 0, 0x23), (E, 0, 0x24, 0x2A)), {(E, 0): {k: v for k, v in c8g().items() if k >= "24"}},
+     iort((0, 0)), (E, "27:00.0"), 0x2700, (E, "26:00.0"), 0x88700000, 0x400022000000, NONE),
+    ("a BAR that names memory is none", mcfg((E, 0, 0, 0)), {(E, 0): {"00:00.0": HOST, "00:05.0": fn(0x1D0F, 0xEC20, bars=[MEM + 0x110000, 0, 0x8000000C, 0])}},
+     iort((0, 0)), (E, "00:05.0"), 0x28, 0, 0, 0x80000000, NONE),
+    ("a bridge whose window names memory places none", mcfg((E, 0, 0, 1)),
+     {(E, 0): {"00:01.0": fn(0x1D0F, BR, bus=(0, 1, 1), mem=MEM, pref=0x400000000000), "01:00.0": ENA0}},
+     iort((0, 0)), (E, "01:00.0"), 0x100, (E, "00:01.0"), 0, 0x400000000000, NONE),
+    ("an SMMU that is said to be in memory is left alone", mcfg((E, 0, 0, 0)), {(E, 0): {"00:05.0": ENA1}},
+     iort((0, MEM)), (E, "00:05.0"), 0x28, 0, 0x80110000, 0x80000000, "that is memory, left alone"),
     ("no MCFG table", None, {}, None, None, 0, 0, 0, 0, None),
 ]
 
@@ -118,7 +128,7 @@ def run(args, table, spaces, io):
     b, seen = b"", set()
     if table:
         for base, seg, lo, hi in [struct.unpack_from("<QHBB", table, o) for o in range(44, len(table) - 15, 16)]:
-            for bus in range(lo, hi + 1) if base else ():
+            for bus in range(lo, hi + 1) if base and base != MEM else ():
                 if (base, bus) not in seen:
                     seen.add((base, bus))
                     b += rec(base + (bus << 20), 1 << 20, 0)

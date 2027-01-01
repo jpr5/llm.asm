@@ -35,6 +35,9 @@ import (
 	"path/filepath"
 	"runtime"
 	"sync"
+
+	"llm-asm/server/internal/access"
+	"llm-asm/server/internal/onefile"
 )
 
 const (
@@ -44,7 +47,7 @@ const (
 	DefaultBlock = 64 << 10
 	MinBlock     = 4 << 10
 	MaxBlock     = 8 << 20
-	MaxParts     = 99 // files a model may be stored in on a bare-metal volume
+	MaxParts     = 255 // files a model may be stored in on a bare-metal volume
 	// Suffix is appended to the model file's name: model.asmbin.crc. The
 	// bare-metal volume names it after the model file with the extension
 	// replaced: MODEL.BIN -> MODEL.CRC.
@@ -206,7 +209,7 @@ func Replace(path string, b []byte) error {
 	}
 	_, err = f.Write(b)
 	if err == nil {
-		err = f.Chmod(0o644)
+		err = access.Like(f, path)
 	}
 	if e := f.Close(); err == nil {
 		err = e
@@ -305,23 +308,25 @@ const (
 // there is no check file; an error when the check file is damaged or does
 // not match the model file.
 func CheckFile(path string) (Result, error) {
-	st, err := os.Stat(path + Suffix)
+	f, _, err := onefile.Open(path + Suffix)
 	if errors.Is(err, os.ErrNotExist) {
 		return Unverified, nil
 	}
-	if err != nil {
+	not := fmt.Errorf("%s is not a check file of %s", path+Suffix, path)
+	if errors.Is(err, onefile.ErrNoFile) {
+		return "", not
+	} else if err != nil {
 		return "", err
 	}
+	defer f.Close()
 	m, err := os.Stat(path)
 	if err != nil {
 		return "", err
 	}
-	// (four bytes a block: never larger than the model)
-	if !st.Mode().IsRegular() || st.Size() > m.Size()+HeaderBytes+4 {
-		return "", fmt.Errorf("%s is not a check file of %s", path+Suffix, path)
-	}
-	b, err := os.ReadFile(path + Suffix)
-	if err != nil {
+	b, err := onefile.All(f, m.Size()+HeaderBytes+4) // (four bytes a block: never larger than the model)
+	if errors.Is(err, onefile.ErrLarge) {
+		return "", not
+	} else if err != nil {
 		return "", err
 	}
 	s, err := Parse(b)

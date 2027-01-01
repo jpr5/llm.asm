@@ -13,7 +13,7 @@
 
         .text
         .global pci_find, pci_bar, pci_enable, pci_bdf, pci_bridge_of, pci_dump
-        .global pci_bar_fix, pci_bar_size
+        .global pci_bar_fix, pci_bar_size, pci_quiet
 
         .equ    PCI_WINDOWS,    32              // entries that are looked at
         .equ    W_START,        0               // its first bus's configuration space
@@ -22,7 +22,7 @@
         .equ    W_SIZE,         24
 
 // pci_windows() -> x9 = the first window, x10 = the end of them (0: there are
-// none). Reads the MCFG table once. Clobbers x0, x9-x17.
+// none). Reads the MCFG table once; a window in memory is none (fw_regs). Clobbers x0, x9-x17.
 pci_windows:
         LDG     x9, g_pci_win_end
         cbnz    x9, 3f
@@ -50,6 +50,17 @@ pci_windows:
         cbz     x0, 1b
         cmp     w17, w16
         b.lo    1b
+        stp     x29, x30, [sp, #-32]!
+        stp     x0, x1, [sp, #16]
+        sub     x1, x17, x16
+        add     x1, x1, #1
+        lsl     x1, x1, #20
+        add     x0, x0, x16, lsl #20
+        bl      fw_regs
+        mov     x9, x0
+        ldp     x0, x1, [sp, #16]
+        ldp     x29, x30, [sp], #32
+        cbz     x9, 1b
         add     x9, x0, x16, lsl #20
         str     x9, [x13, #W_START]
         add     x17, x17, #1
@@ -197,7 +208,7 @@ pci_bridge_of:
         .size pci_bridge_of, . - pci_bridge_of
 
 // pci_bar(x0 = configuration space, w1 = BAR number) -> x0 = memory address
-// (0 for an I/O or unassigned BAR). Clobbers x9-x11.
+// (0 for an I/O or unassigned BAR, and for one that names memory). Clobbers x9-x11.
         .type pci_bar, %function
 pci_bar:
         add     x9, x0, #0x10
@@ -208,9 +219,18 @@ pci_bar:
         and     x0, x10, #0xFFFFFFF0
         ubfx    w11, w10, #1, #2
         cmp     w11, #2                         // 64-bit
-        b.ne    1f
+        b.ne    2f
         ldr     w11, [x9, #4]
         orr     x0, x0, x11, lsl #32
+2:      cbz     x0, 1f
+        stp     x29, x30, [sp, #-32]!
+        stp     x0, x1, [sp, #16]
+        mov     x1, #4096
+        bl      fw_regs
+        cmp     x0, #0
+        ldp     x0, x1, [sp, #16]
+        ldp     x29, x30, [sp], #32
+        csel    x0, x0, xzr, ne
 1:      ret
         .size pci_bar, . - pci_bar
 
@@ -295,6 +315,10 @@ pci_bar_fix:
         ldr     w9, [x24, #0x28]
         orr     x25, x25, x9, lsl #32
 2:      cbz     x25, 8f
+        mov     x0, x25                         // (what the bridge says)
+        mov     x1, #4096
+        bl      fw_regs
+        cbz     x0, 8f
         str     w25, [x22]
         ubfx    w9, w23, #1, #2
         cmp     w9, #2
@@ -316,6 +340,28 @@ pci_enable:
         strh    w9, [x0, #4]
         ret
         .size pci_enable, . - pci_enable
+
+// pci_quiet(): no device reaches this machine's memory any more (Bus Master off in all but the bridges), before a reset
+// (kernel.s): a network card can still be at its last work, and not every reset takes it along. What starts next turns
+// on what it uses
+        .type pci_quiet, %function
+pci_quiet:
+        stp     x29, x30, [sp, #-16]!
+        mov     x0, #0
+1:      bl      pci_next
+        cbz     x0, 2f
+        ldrb    w9, [x0, #0x0E]                 // header type 1: a bridge
+        and     w9, w9, #0x7F
+        cmp     w9, #1
+        b.eq    1b
+        ldrh    w9, [x0, #4]
+        and     w9, w9, #~4
+        strh    w9, [x0, #4]
+        b       1b
+2:      dsb     sy
+        ldp     x29, x30, [sp], #16
+        ret
+        .size pci_quiet, . - pci_quiet
 
 // pci_dump(): one console line per ECAM window and per function (bring-up trace)
         .type pci_dump, %function

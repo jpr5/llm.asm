@@ -7,7 +7,7 @@
 ;      System), so no disk driver is needed
 ;   3. find the ACPI RSDP and the cores (MADT)
 ;   4. the payload file LLM.CFG names: engine_load reads the byte ranges it
-;      asks for (efi_file_read) into memory it asks for (efi_load_alloc); if
+;      asks for (verify.asm vf_read) into memory it asks for (efi_load_alloc); if
 ;      the engine leaves the file alone, read all of it into memory. A model
 ;      over FAT32's 4 GiB is stored in parts and read as one file (parts.asm).
 ;      A GPU image on AWS reads the bytes after ExitBootServices (late.asm)
@@ -42,6 +42,7 @@
 %define F_READ          32
 %define F_GETPOS        48
 %define F_SETPOS        56
+%define EFI_NOT_FOUND   0x800000000000000E
 %define READ_CHUNK      0x800000        ; 8 MiB per Read call
 %define MMAP_BUF_SIZE   65536
 %define STALL_US        20000           ; TSC against Stall(): 20 ms
@@ -50,20 +51,21 @@ extern _image_base, _rela, _erela
 extern cfg_parse, cfg_defaults, cfg_check, g_cfg, g_rsdp
 extern cpu_discover, plat_ncpus, env_fill, engine_load
 extern boot_mark, g_boot_t0, g_boot_load_tsc, kernel_main
-extern g_tsc_stall_hz, g_tramp_page, wd_efi
+extern g_tsc_stall_hz, g_tramp_page, wd_efi, efi_time_to_unix
 
 section .text
 global efi_entry, efi_file_read, efi_load_alloc, efi_load_free
 global g_efi_image, g_efi_systab, g_payload, g_payload_len, g_epoch_base, g_epoch_tsc
 global g_mmap_buf, g_mmap_size, g_mmap_desc_size, g_load, g_efi_volume, g_efi_model, g_tmp2
+extern st_load                          ; steer.asm
 %ifdef BM_PAGER
 extern pg_load                          ; pager.asm: a model larger than the memory for it
 extern ple_load                         ; ple.asm: a second file
 extern late_file, g_late                ; late.asm: read after ExitBootServices
 %endif
-global efi_puts, efi_open, efi_pages_alloc, efi_pages_free, efi_slurp
-extern vf_begin, vf_absent, vf_end, vf_failed, vf_feed, g_vf_ticks
-extern parts_one, parts_close, g_part_file, g_part_size, g_part_n
+global efi_cfg, g_open_err, efi_puts, efi_open, efi_pages_alloc, efi_pages_free, efi_slurp
+extern vf_begin, vf_absent, vf_end, vf_failed, vf_read, vf_feed, g_vf_ticks
+extern file_open, parts_one, parts_close, g_part_file, g_part_size, g_part_n
 %ifdef BM_CVMPROBE
 global efi_puthex, efi_putu
 extern cvm_probe_efi
@@ -71,9 +73,9 @@ extern cvm_probe_efi
 %ifdef BM_ATTEST
 global efi_puthex, efi_putu
 extern attest_efi_cfg, attest_efi_files
+%endif
 %ifdef BM_TLS
 extern tls_key
-%endif
 %endif
 %ifdef BM_NITRO_CPU
 extern attest_will, g_att_fail, vf_again
@@ -166,36 +168,11 @@ efi_entry:
     call    tdx_sim_efi
 %endif
     ; ---- configuration file (optional) ----
-    lea     rdi, [rel s_cfg_name]
-    call    efi_open
-    test    rax, rax
-    jz      .cfg_done
-    mov     r13, rax
-    mov     qword [rel g_tmp], CFG_BUF_SIZE - 1
-    mov     rcx, r13
-    lea     rdx, [rel g_tmp]
-    lea     r8, [rel g_cfg_buf]
-    call    [r13 + F_READ]
-    mov     r14, [rel g_tmp]
-    test    rax, rax
-    jns     .cfg_read
-    xor     r14d, r14d
-.cfg_read:
-    mov     rcx, r13
-    call    [r13 + F_CLOSE]
-%ifdef BM_ATTEST
-    lea     rdi, [rel g_cfg_buf]        ; measured as read (cfg_parse changes it)
-    mov     rsi, r14
-    call    attest_efi_cfg
-%endif
-    lea     rdi, [rel g_cfg_buf]
-    mov     rsi, r14
-    call    cfg_parse
+    call    efi_cfg
 %ifdef BM_CVM
     cmp     qword [rel g_cfg + CFG_TOKEN], 0 ; LLM.CFG is measured: the token
     jne     .cvm_token                  ; comes from the user data instead
 %endif
-.cfg_done:
     call    cfg_defaults
 
     ; ---- ACPI RSDP from the configuration tables (2.0, else 1.0) ----
@@ -211,12 +188,18 @@ efi_entry:
     call    tdx_sim_acpi
 %endif
     call    cpu_discover                ; core count, for the engine's load step
-    call    cfg_check                   ; a number that is none: nothing is loaded or served
+    mov     rax, [rel g_cfg_err]        ; LLM.CFG not read, or not all of it,
+    test    rax, rax
+    jnz     .cfg_bad
+    call    cfg_check                   ; or a key or a number that is none: nothing is loaded or served
+    test    rax, rax
+    jnz     .cfg_bad
+    call    st_load                     ; steer=
     test    rax, rax
     jnz     .cfg_bad
 
     ; ---- payload file: the engine's load step reads what it needs through
-    ; efi_file_read; an engine that does not gets the whole file in memory ----
+    ; vf_read; an engine that does not gets the whole file in memory ----
 %ifdef BM_PAGER
     call    env_fill                    ; a Qwen4 model's table comes first: it has to stay
     mov     r13, rax                    ; in memory (ple.asm)
@@ -233,10 +216,12 @@ efi_entry:
     call    efi_puts
     mov     rdi, r13
     call    efi_puts
-    xor     r14d, r14d                  ; size
     mov     rdi, r13
-    call    efi_open
+    call    file_open
     mov     r15, rax                    ; file
+    mov     r14, rdx                    ; size
+    cmp     rax, -1                     ; it is there, and cannot be read
+    je      .no_model
     mov     [rel g_efi_model], rax
     test    rax, rax
     jnz     .size
@@ -246,16 +231,6 @@ efi_entry:
 .size:
     mov     rdi, r15
     call    parts_one
-    mov     rcx, r15                    ; seek to the end, read the position, seek back
-    mov     rdx, -1
-    call    [r15 + F_SETPOS]
-    mov     rcx, r15
-    lea     rdx, [rel g_tmp]
-    call    [r15 + F_GETPOS]
-    mov     r14, [rel g_tmp]
-    mov     rcx, r15
-    xor     edx, edx
-    call    [r15 + F_SETPOS]
     test    r14, r14
     jz      .no_model
 .have_size:
@@ -267,7 +242,7 @@ efi_entry:
     call    env_fill                    ; main.asm: what LLM.CFG says
     mov     r13, rax                    ; env
     mov     [r13 + ENV_FILE_SIZE], r14
-    lea     rax, [rel efi_file_read]
+    lea     rax, [rel vf_read]
     mov     [r13 + ENV_READ], rax
     lea     rax, [rel efi_load_alloc]
     mov     [r13 + ENV_ALLOC], rax
@@ -332,7 +307,7 @@ efi_entry:
     mov     [rel g_payload_len], rax
     mov     [rel g_load + LOAD_WANT], rax
     mov     [r13 + ENV_ERRMSG], rax
-    lea     rax, [rel efi_file_read]
+    lea     rax, [rel vf_read]
     mov     [r13 + ENV_READ], rax
     call    vf_again                    ; the model check starts again, too
 .no_copy:
@@ -400,7 +375,7 @@ efi_entry:
     xor     edi, edi
     mov     rsi, r14
     mov     rdx, [rel g_tmp]
-    call    efi_file_read
+    call    vf_read
     test    rax, rax
     jz      .whole_ok
     call    vf_failed
@@ -522,6 +497,8 @@ efi_entry:
     js      .no_time
     lea     rdi, [rel g_efi_time]
     call    efi_time_to_unix
+    test    rax, rax
+    jz      .no_time
     mov     [rel g_epoch_base], rax
     rdtsc
     shl     rdx, 32
@@ -621,6 +598,100 @@ efi_entry:
     pop     rbp
     ret
 
+; efi_read_on(rdi = file, rsi = destination, rdx = most) -> rax = bytes read, up to the file's end or `most` of them, however
+; few the firmware gives at a time; -1: a read failed
+efi_read_on:
+    push    rbx
+    push    r12
+    push    r13
+    push    r14
+    sub     rsp, 40
+    mov     rbx, rdi
+    mov     r12, rsi
+    mov     r13, rdx
+    xor     r14d, r14d
+.l: mov     rax, r13
+    sub     rax, r14
+    jz      .all
+    mov     [rsp + 32], rax
+    mov     rcx, rbx
+    lea     rdx, [rsp + 32]
+    lea     r8, [r12 + r14]
+    call    [rbx + F_READ]
+    test    rax, rax
+    js      .bad
+    mov     rax, [rsp + 32]
+    test    rax, rax
+    jz      .all
+    mov     rcx, r13
+    sub     rcx, r14
+    cmp     rax, rcx
+    ja      .bad
+    add     r14, rax
+    jmp     .l
+.all:
+    mov     rax, r14
+    jmp     .r
+.bad:
+    mov     rax, -1
+.r: add     rsp, 40
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbx
+    ret
+
+; ----------------------------------------------------------------------------
+; efi_cfg(): \LLM.CFG into g_cfg, or g_cfg_err = why not. Only a file that is not there
+; leaves the defaults: with one that cannot be read, or not all of it, the line that asks for a
+; token could be missing without a word
+; ----------------------------------------------------------------------------
+efi_cfg:
+    push    rbx
+    push    r12
+    sub     rsp, 40
+    lea     rdi, [rel s_cfg_name]
+    call    efi_open
+    mov     rbx, rax
+    test    rax, rax
+    jnz     .open
+    cmp     qword [rel g_open_err], 0
+    je      .r
+    lea     rax, [rel s_cfg_unread]
+    mov     [rel g_cfg_err], rax
+    jmp     .r
+.open:
+    mov     rdi, rbx
+    lea     rsi, [rel g_cfg_buf]
+    mov     edx, CFG_BUF_SIZE           ; one byte more than it may have
+    call    efi_read_on
+    mov     r12, rax
+    test    rax, rax
+    jns     .read
+    lea     rax, [rel s_cfg_unread]
+    mov     [rel g_cfg_err], rax
+    xor     r12d, r12d
+.read:
+    cmp     r12, CFG_BUF_SIZE
+    jb      .fits
+    lea     rax, [rel s_cfg_long]
+    mov     [rel g_cfg_err], rax
+.fits:
+    mov     rcx, rbx
+    call    [rbx + F_CLOSE]
+%ifdef BM_ATTEST
+    lea     rdi, [rel g_cfg_buf]        ; measured as read (cfg_parse changes it)
+    mov     rsi, r12
+    call    attest_efi_cfg
+%endif
+    lea     rdi, [rel g_cfg_buf]
+    mov     rsi, r12
+    call    cfg_parse
+.r: add     rsp, 40
+    pop     r12
+    pop     rbx
+    ret
+
 ; ----------------------------------------------------------------------------
 ; efi_config_table(rdi = GUID) -> rax = the table's pointer, or 0
 ; ----------------------------------------------------------------------------
@@ -651,7 +722,7 @@ efi_config_table:
 ; firmware's file protocol, and memory that stays the engine's after
 ; ExitBootServices (EfiLoaderData). Valid during engine_load. A file stored
 ; in parts (parts.asm) is one file here: a read may cross from one part to
-; the next.
+; the next. Everybody but the model check reads through vf_read (verify.asm).
 ;
 ; efi_file_read(rdi = offset, rsi = length, rdx = destination) -> 0, or -1
 ; ----------------------------------------------------------------------------
@@ -705,6 +776,7 @@ efi_file_read:
     cmp     rax, [rsp + 64]
     cmova   rax, [rsp + 64]
     mov     [rel g_rd_len], rax
+    mov     [rsp + 32], rax             ; (shadow space ends before it)
     mov     rcx, rbx
     lea     rdx, [rel g_rd_len]
     mov     r8, r13
@@ -714,6 +786,8 @@ efi_file_read:
     mov     rax, [rel g_rd_len]
     test    rax, rax
     jz      .fail                       ; the file ends early
+    cmp     rax, [rsp + 32]
+    ja      .fail                       ; more than it was asked for
     mov     rdi, [rsp + 40]             ; the model check, while the bytes are fresh
     mov     rsi, r13
     mov     rdx, rax
@@ -785,7 +859,7 @@ efi_copy_read:
 ; efi_pages_alloc(rdi = bytes) -> rax = memory or 0
 ; efi_pages_free(rdi = block, rsi = bytes)
 ; efi_slurp(rdi = ASCII name) -> rax = memory holding the file, rdx = bytes;
-; rax = 0: no such file; rax = -1: unreadable, empty, or over 64 MiB
+;   rax = 0, rdx = 0: no such file; rax = -1: unreadable, empty, or over 64 MiB
 ; ----------------------------------------------------------------------------
 efi_pages_alloc:
     sub     rsp, 56
@@ -820,39 +894,25 @@ efi_slurp:
     push    r12
     push    r13
     sub     rsp, 48
-    call    efi_open
+    call    file_open
     test    rax, rax
-    jz      .r                          ; no such file
+    jle     .r                          ; no such file, or one that cannot be read
     mov     rbx, rax
-    mov     rcx, rbx                    ; size: seek to the end, read the position
-    mov     rdx, -1
-    call    [rbx + F_SETPOS]
-    mov     rcx, rbx
-    lea     rdx, [rsp + 40]
-    call    [rbx + F_GETPOS]
-    test    rax, rax
-    js      .close
-    mov     r12, [rsp + 40]
+    mov     r12, rdx
     test    r12, r12
     jz      .close
     cmp     r12, 0x4000000
     ja      .close
-    mov     rcx, rbx
-    xor     edx, edx
-    call    [rbx + F_SETPOS]
     mov     rdi, r12
     call    efi_pages_alloc
     test    rax, rax
     jz      .close
     mov     r13, rax
-    mov     [rsp + 40], r12
-    mov     rcx, rbx
-    lea     rdx, [rsp + 40]
-    mov     r8, r13
-    call    [rbx + F_READ]
-    test    rax, rax
-    js      .free
-    cmp     [rsp + 40], r12
+    mov     rdi, rbx
+    mov     rsi, r13
+    mov     rdx, r12
+    call    efi_read_on
+    cmp     rax, r12
     jne     .free
     mov     rcx, rbx
     call    [rbx + F_CLOSE]
@@ -970,6 +1030,8 @@ efi_load_alloc:
     sub     rsp, 56
     mov     r12, rsi
     lea     rbx, [rdi + 0xFFF]
+    cmp     rbx, rdi                    ; (a size close to 2^64)
+    jb      .wraps
     shr     rbx, 12                     ; pages
     mov     rdi, rbx
     call    efi_alloc_high
@@ -1004,6 +1066,9 @@ efi_load_alloc:
     rep     stosq
     mov     rax, r12
     jmp     .r
+.wraps:
+    mov     rbx, -1
+    shr     rbx, 12
 .no:
     shl     rbx, 12
     mov     [rel g_load + LOAD_WANT], rbx
@@ -1132,7 +1197,8 @@ efi_has:
     add     rsp, 56
     ret
 
-; efi_open(rdi = ASCII file name in the volume root) -> rax = file or 0
+; efi_open(rdi = ASCII file name in the volume root) -> rax = file or 0; then
+; g_open_err = 0: no such file, else what the firmware says is wrong with it
 efi_open:
     sub     rsp, 312                    ; 32 shadow + args + 8 handle + 256 name
     lea     rdx, [rsp + 48]             ; UTF-16 "\name"
@@ -1161,6 +1227,9 @@ efi_open:
     mov     rax, [rsp + 40]
     jmp     .r
 .no:
+    mov     rcx, EFI_NOT_FOUND
+    sub     rax, rcx
+    mov     [rel g_open_err], rax
     xor     eax, eax
 .r: add     rsp, 312
     ret
@@ -1235,57 +1304,6 @@ efi_acpi_report:
 
 extern acpi_find
 
-; ----------------------------------------------------------------------------
-; efi_time_to_unix(rdi = EFI_TIME*) -> rax = seconds since 1970 (UTC assumed
-; when the time zone is unspecified). Days-from-civil algorithm.
-; ----------------------------------------------------------------------------
-efi_time_to_unix:
-    movzx   eax, word [rdi]             ; year
-    movzx   ecx, byte [rdi + 2]         ; month
-    movzx   r8d, byte [rdi + 3]         ; day
-    cmp     ecx, 2
-    ja      .y
-    dec     eax                         ; y -= (m <= 2)
-.y: xor     edx, edx
-    mov     r9d, 400
-    div     r9d                         ; eax = era, edx = yoe
-    mov     r10d, eax
-    mov     r11d, edx
-    lea     eax, [rcx + 9]
-    cmp     ecx, 2
-    jbe     .m
-    lea     eax, [rcx - 3]
-.m: imul    eax, eax, 153
-    add     eax, 2
-    xor     edx, edx
-    mov     r9d, 5
-    div     r9d
-    lea     r8d, [rax + r8 - 1]         ; doy
-    imul    eax, r11d, 365
-    mov     ecx, r11d
-    shr     ecx, 2
-    add     eax, ecx
-    mov     ecx, eax
-    mov     eax, r11d
-    xor     edx, edx
-    mov     r9d, 100
-    div     r9d
-    sub     ecx, eax
-    add     ecx, r8d                    ; doe
-    imul    rax, r10, 146097
-    add     rax, rcx
-    sub     rax, 719468                 ; days since 1970-01-01
-    imul    rax, rax, 86400
-    movzx   ecx, byte [rdi + 4]
-    imul    ecx, ecx, 3600
-    add     rax, rcx
-    movzx   ecx, byte [rdi + 5]
-    imul    ecx, ecx, 60
-    add     rax, rcx
-    movzx   ecx, byte [rdi + 6]
-    add     rax, rcx
-    ret
-
 ; An empty writable section at the head of the constants' output section
 ; (link.ld): it makes that section writable as far as ld's -z text check is
 ; concerned, since the constants carry R_X86_64_RELATIVE relocations that
@@ -1320,6 +1338,11 @@ guid_tcp4_sb:                           ; EFI_TCP4_SERVICE_BINDING_PROTOCOL
     db      0xBA, 0xF7, 0xD3, 0xC3, 0x3A, 0x1C, 0x7C, 0xC9
 s_banner:       db 10, "llm.asm bare metal (UEFI, x86-64)", 10, 0
 s_cfg_name:     db "LLM.CFG", 0
+s_cfg_unread:   db "error: LLM.CFG cannot be read", 10, 0
+s_cfg_long:     db "error: LLM.CFG has more than 4095 bytes", 10, 0
+%if CFG_BUF_SIZE != 4096
+%error "s_cfg_long"
+%endif
 s_loading:      db "loading ", 0
 s_dot:          db ".", 0
 s_no_payload:   db ": not found", 10, 0
@@ -1347,16 +1370,13 @@ s_no_copy:      db `\nattest: no room to measure the model in memory first: this
 s_err_map:      db "error: ExitBootServices failed", 10, 0
 %ifdef BM_CVM
 s_err_sev:      db "error: AMD SEV-ES or SEV-SNP without a paravisor: this image runs with plain SEV only", 10, 0
-s_err_token:    db "error: token= in LLM.CFG; LLM.CFG is measured, so this image takes the token only as TIE_TOKEN in the user data", 10, 0
+s_err_token:    db "error: api_key= in LLM.CFG; LLM.CFG is measured, so this image takes the token only as TIE_API_KEY in the user data", 10, 0
 %endif
 
 section .bss
 alignb 16
 g_efi_image:    resq 1
 g_efi_volume:   resq 1                  ; the handle of the volume the image was started from
-g_efi_systab:   resq 1
-g_efi_root:     resq 1
-g_efi_model:    resq 1                  ; payload file, while it is open
 g_payload:      resq 1
 g_payload_len:  resq 1
 %ifdef BM_COPY
@@ -1368,10 +1388,19 @@ g_epoch_base:   resq 1
 g_epoch_tsc:    resq 1
 g_mmap_size:    resq 1
 g_mmap_desc_size: resq 1
-g_tmp:          resq 1
 g_tmp2:         resq 1
 g_rd_len:       resq 1
 g_efi_time:     resb 16
-g_cfg_buf:      resb CFG_BUF_SIZE
+g_cfg_err:      resq 1                  ; LLM.CFG was not read: why
+g_open_err:     resq 1                  ; efi_open
+g_cfg_buf:      resb CFG_BUF_SIZE + 1
 alignb 16
 g_mmap_buf:     resb MMAP_BUF_SIZE
+
+; what says which function runs next: in front of every buffer (link.ld)
+section .bss.front nobits alloc noexec write align=64
+alignb 64
+g_efi_systab:   resq 1
+g_efi_root:     resq 1
+g_efi_model:    resq 1                  ; payload file, while it is open
+g_tmp:          resq 1

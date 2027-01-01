@@ -135,7 +135,8 @@ def main():
     def key():
         """The key of this start of the image. The serial log can still be that of the start before: the newest key
         there has to be the one that answers."""
-        for _ in range(40):
+        end = time.monotonic() + 200
+        while time.monotonic() < end:
             k = rig.console_key(az("vm", "boot-diagnostics", "get-boot-log", check=False)) if args.url.startswith("https:") else ""
             try:
                 if k or not args.url.startswith("https:"):

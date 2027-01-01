@@ -97,7 +97,7 @@ SECTIONS
         .data : { *(.data .data.*) *(.got .got.plt) }
         . = ALIGN(0x1000);
         _edata = .;
-        .bss : { *(.bss .bss.*) *(COMMON) }
+        .bss : { *(.bss.front) . = ALIGN(16); __start_request = .; *(request) __stop_request = .; . = ALIGN(16); __start_pass = .; *(pass) __stop_pass = .; *(.bss .bss.*) *(COMMON) }  /* .bss.front: what says which function runs next, in front of every buffer */
         . = ALIGN(0x1000);
         _end = .;
         /DISCARD/ : { *(.note .note.*) *(.comment) *(.eh_frame) *(.interp) }

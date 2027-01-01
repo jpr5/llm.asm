@@ -3,10 +3,13 @@
 ;
 ; The x86-64 side of aarch64/baremetal/platform/verify.s, same behaviour and
 ; messages: MODEL.CRC beside MODEL.BIN holds one CRC32C per block of the
-; payload (server/internal/modelcrc's format); every byte range the firmware
-; reads (efi_file_read) goes through vf_feed right after the Read call; a
-; block is compared once its bytes have arrived in order; blocks that came
-; out of order, or not whole, are read again after the load step (vf_end).
+; payload (server/internal/modelcrc's format). What the engine asks for goes
+; through vf_read: the firmware reads whole blocks, vf_feed compares each right
+; after the Read call, and only then the engine gets it. The bytes that it keeps
+; are the ones that were compared, also where it reads a place twice; a block
+; that it wants a part of is read into a block of our own, which the next read
+; may go on from. Blocks that nobody asked for are read after the load step
+; (vf_end), so that all of the file has been compared.
 ; A mismatch stops the boot like any other load error; no check file boots
 ; "unverified"; verify=0 in LLM.CFG skips the check ("off"). A model stored
 ; in parts (parts.asm) is one file here, opened by vf_begin; it does not
@@ -15,6 +18,7 @@
 ;   vf_begin(rdi = payload bytes, rsi = plat_env)  before the load step; sets
 ;                                  ENV_FILE_SIZE for a file in parts
 ;   vf_absent(rdi = plat_env)      no payload file: -1 if a later part is there
+;   vf_read(rdi = file offset, rsi = length, rdx = destination)  the engine's reads
 ;   vf_feed(rdi = file offset, rsi = bytes, rdx = length)  efi_file_read
 ;   vf_end(rdi = plat_env)                         after it, file still open
 ;   vf_json / vf_print                             /v1/internal/boot, console
@@ -36,9 +40,8 @@
 %define MIN_SHIFT       12
 %define MAX_SHIFT       23
 %define H_PART          24              ; u32: bytes of a part, 0 for one file
-%define ST_DONE         63              ; block state: bit 63 checked, bit 62 read out
-%define ST_DIRTY        62              ; of order, bits 32..55 bytes hashed in order,
-                                        ; bits 0..31 the running CRC
+%define ST_DONE         63              ; block state: bit 63 checked, bits 32..55 bytes
+                                        ; hashed so far, bits 0..31 the running CRC
 %define STREAM          1024
 %define NAME_MAX        128
 %define MSG_MAX         320
@@ -48,10 +51,10 @@ extern ob_s, ob_u, kputs, kputu, clock_ms
 extern parts_open, parts_extra, part_name, g_part_n, g_part_size
 
 section .text
-global vf_begin, vf_again, vf_feed, vf_end, vf_failed, vf_json, vf_print, g_vf_state, g_vf_ticks, g_vf_check
+global vf_begin, vf_again, vf_read, vf_feed, vf_end, vf_failed, vf_json, vf_print, g_vf_state, g_vf_ticks, g_vf_check
 global vf_absent, msg_reset, msg_cat, msg_dec, msg_model, g_vf_msg, g_vf_cname ; parts.asm
 %ifdef BM_PAGER
-global vf_late_end, g_vf_ctx             ; late.asm
+global vf_late_end, vf_moved, g_vf_ctx   ; late.asm
 %endif
 
 ; ----------------------------------------------------------------------------
@@ -169,13 +172,11 @@ vf_feed:
     mov     rbp, [r11 + r14 * 8]
     bt      rbp, ST_DONE
     jc      .next
-    bt      rbp, ST_DIRTY
-    jc      .next
     mov     rax, rbp
     shr     rax, 32
     and     eax, 0xFFFFFF               ; bytes hashed in order
     cmp     r8, rax
-    ja      .dirty
+    ja      .bad                        ; (cannot be: a gap before this piece)
     lea     rcx, [r8 + r15]
     cmp     rcx, rax
     jbe     .next                       ; all of it hashed before
@@ -204,9 +205,6 @@ vf_feed:
     mov     r11, [rel g_vf_st]
     mov     [r11 + r14 * 8], rbp
     jmp     .next
-.dirty:
-    bts     rbp, ST_DIRTY
-    mov     [r11 + r14 * 8], rbp
 .next:
     add     rbx, r15
     add     r12, r15
@@ -237,6 +235,138 @@ vf_feed:
     pop     rbx
     ret
 
+; ----------------------------------------------------------------------------
+; vf_read(rdi = file offset, rsi = length, rdx = destination) -> rax = 0, or -1:
+; efi_file_read for everybody but the check itself. While a check file is at hand
+; every byte that comes back has been compared in this reading
+; ----------------------------------------------------------------------------
+vf_read:
+    mov     rax, [rel g_vf_state]
+    cmp     rax, VF_ON
+    je      .go
+    cmp     rax, VF_FAILED
+    jne     efi_file_read
+    mov     rax, -1                     ; nothing more of a file that did not match
+    ret
+.go:
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    sub     rsp, 8
+    mov     r12, rdi                    ; offset
+    mov     r13, rsi                    ; left
+    mov     r14, rdx                    ; destination
+.next:
+    test    r13, r13
+    jz      .ok
+    mov     r15, [rel g_vf_size]
+    sub     r15, r12                    ; bytes to the file's end
+    jbe     .no
+    mov     rcx, [rel g_vf_shift]
+    mov     eax, 1
+    shl     rax, cl
+    lea     rbp, [rax - 1]
+    and     rbp, r12                    ; where in its block
+    jnz     .part
+    mov     rbx, r13                    ; all the rest of the file, or as many whole blocks
+    cmp     r13, r15
+    ja      .no
+    je      .whole
+    neg     rax
+    and     rbx, rax
+    jz      .part
+.whole:
+    mov     rdi, r12
+    mov     rsi, rbx
+    call    vf_fresh
+    mov     rdi, r12
+    mov     rsi, rbx
+    mov     rdx, r14
+    call    efi_file_read
+    test    rax, rax
+    jnz     .no
+    jmp     .on
+.part:                                  ; a block of our own, unless it is there from the last time
+    mov     rbx, r12
+    sub     rbx, rbp
+    cmp     rbx, [rel g_vf_held]
+    je      .held
+    mov     qword [rel g_vf_held], -1
+    mov     rdi, rbx
+    call    vf_len
+    mov     rsi, rax
+    mov     rdi, rbx
+    call    vf_fresh
+    mov     rdi, rbx
+    call    vf_len
+    mov     rsi, rax
+    mov     rdi, rbx
+    mov     rdx, [rel g_vf_hold]
+    call    efi_file_read
+    test    rax, rax
+    jnz     .no
+    mov     [rel g_vf_held], rbx
+.held:
+    mov     rdi, rbx
+    call    vf_len
+    sub     rax, rbp                    ; bytes of the block from here on
+    cmp     rax, r13
+    cmova   rax, r13
+    mov     rbx, rax
+    mov     rsi, [rel g_vf_hold]
+    add     rsi, rbp
+    mov     rdi, r14
+    mov     rcx, rbx
+    rep     movsb
+.on:
+    add     r12, rbx
+    add     r14, rbx
+    sub     r13, rbx
+    jmp     .next
+.ok:
+    xor     eax, eax
+    jmp     .r
+.no:
+    mov     rax, -1
+.r: add     rsp, 8
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
+    ret
+
+; vf_len(rdi = a block's first byte, inside the file) -> rax = its bytes. Clobbers rcx
+vf_len:
+    mov     rcx, [rel g_vf_shift]
+    mov     eax, 1
+    shl     rax, cl
+    mov     rcx, [rel g_vf_size]
+    sub     rcx, rdi
+    cmp     rax, rcx
+    cmova   rax, rcx
+    ret
+
+; vf_fresh(rdi = a block's first byte, rsi = bytes): these blocks are about to be read:
+; nothing hashed, CRC ~0. Clobbers rax, rcx, rdi, rsi
+vf_fresh:
+    mov     rcx, [rel g_vf_shift]
+    shr     rdi, cl
+    mov     eax, 1
+    shl     rax, cl
+    lea     rsi, [rsi + rax - 1]
+    shr     rsi, cl
+    mov     rcx, [rel g_vf_st]
+    lea     rdi, [rcx + rdi * 8]
+    mov     rcx, rsi
+    mov     eax, 0xFFFFFFFF
+    rep     stosq
+    ret
+
 ; vf_failed() -> rax = 1 if a block did not match
 vf_failed:
     xor     eax, eax
@@ -253,6 +383,7 @@ vf_again:
     mov     rcx, [rel g_vf_nblk]
     mov     eax, 0xFFFFFFFF
     rep     stosq
+    mov     qword [rel g_vf_held], -1
 .r: ret
 
 ; ----------------------------------------------------------------------------
@@ -391,6 +522,13 @@ vf_begin:
     cmp     r15, r12
     jne     .other
 .sized:
+    mov     rcx, [rel g_vf_shift]
+    mov     edi, 1
+    shl     rdi, cl
+    call    efi_pages_alloc             ; a block of our own (vf_read)
+    test    rax, rax
+    jz      .nomem
+    mov     [rel g_vf_hold], rax
     lea     rax, [rbx + HDR]
     mov     [rel g_vf_tab], rax
     mov     qword [rel g_vf_state], VF_ON
@@ -584,9 +722,9 @@ vf_absent:
 
 ; ----------------------------------------------------------------------------
 ; vf_end(rdi = plat_env) -> rax = 0, or -1 with ENV_ERRMSG set. After the load
-; step, with the payload file still open: blocks not yet complete in order
-; are read again (efi_file_read, which feeds them) and checked. Also where a
-; mismatch found during the load step gets its message.
+; step, with the payload file still open: blocks that nobody has asked for are
+; read and checked. Also where a mismatch found during the load step gets its
+; message.
 ; ----------------------------------------------------------------------------
 vf_end:
     push    rbx
@@ -609,13 +747,7 @@ vf_end:
     mov     [rsp + 8], rax              ; hashing so far
     mov     r14, [rel g_load + LOAD_READ]   ; LOAD_READ, LOAD_TICKS: the engine's reads only
     mov     r15, [rel g_load + LOAD_TICKS]
-    mov     rcx, [rel g_vf_shift]
-    mov     edi, 1
-    shl     rdi, cl
-    call    efi_pages_alloc
-    test    rax, rax
-    jz      .nomem
-    mov     r12, rax                    ; a block's worth of scratch
+    mov     qword [rel g_vf_held], -1
     xor     ebx, ebx                    ; next block to look at
 .next:
     mov     rdi, rbx
@@ -625,23 +757,21 @@ vf_end:
     lea     rbx, [rax + 1]
     mov     rdi, rdx
     mov     rsi, rcx
-    mov     rdx, r12
-    call    efi_file_read
+    mov     rdx, [rel g_vf_hold]
+    call    vf_read
     test    rax, rax
     jz      .next
     call    vf_failed
     test    rax, rax
-    jnz     .mismatch_free
+    jnz     .mismatch
     call    msg_reset                   ; the firmware read failed
     lea     rdi, [rel s_err_read]
     call    msg_cat
     call    msg_model
     lea     rdi, [rel s_nl]
     call    msg_cat
-    call    free_scratch
     jmp     .fail
 .swept:
-    call    free_scratch
     mov     rax, [rel g_load + LOAD_READ]
     sub     rax, r14
     mov     [rel g_vf_reread], rax
@@ -665,13 +795,6 @@ vf_end:
 .ret0:
     xor     eax, eax
     jmp     .ret
-.nomem:
-    call    msg_reset
-    lea     rdi, [rel s_err_mem]
-    call    msg_cat
-    jmp     .fail
-.mismatch_free:
-    call    free_scratch
 .mismatch:
     call    vf_mismatch_msg
 .fail:
@@ -691,6 +814,15 @@ vf_end:
     ret
 
 %ifdef BM_PAGER
+; vf_moved(): this file's check belongs to late.asm's record now: what is given back from here on, or
+; asked for its state, is another file's
+vf_moved:
+    xor     eax, eax
+    mov     [rel g_vf_buf], rax
+    mov     [rel g_vf_st], rax
+    mov     [rel g_vf_state], rax       ; VF_NONE
+    jmp     vf_release                  ; (the block of our own)
+
 ; vf_late_end(rdi = plat_env) -> rax = 0, or -1 with ENV_ERRMSG set: vf_end for a file that
 ; was read after ExitBootServices (late.asm), from its first byte to its last, so that every
 ; block has been compared. The firmware's memory is not given back any more
@@ -731,17 +863,6 @@ vf_late_end:
     pop     rbx
     ret
 %endif
-
-; free_scratch(): vf_end's scratch block (r12 of vf_end)
-free_scratch:
-    sub     rsp, 8
-    mov     rcx, [rel g_vf_shift]
-    mov     esi, 1
-    shl     rsi, cl
-    mov     rdi, r12
-    call    efi_pages_free
-    add     rsp, 8
-    ret
 
 ; vf_mismatch_msg(): "error: MODEL.BIN is damaged: the block at offset N does not match MODEL.CRC\n";
 ; of a model in parts the part, and N in the whole model: "error: MODEL.BIN.2 is damaged or not in
@@ -784,8 +905,7 @@ vf_mismatch_msg:
     ret
 
 ; vf_pending(rdi = first block to look at) -> rax = the next block not yet
-; checked (or -1), rdx = file offset and rcx = length to read for it. A block
-; read out of order starts again from its first byte.
+; checked (or -1), rdx = file offset and rcx = length to read for it
 vf_pending:
     mov     r8, [rel g_vf_st]
     mov     rcx, [rel g_vf_shift]
@@ -801,27 +921,17 @@ vf_pending:
     shl     rdx, cl                     ; block start
     mov     r10d, 1
     shl     r10, cl
-    mov     r11, [rel g_vf_size]
-    sub     r11, rdx
-    cmp     r11, r10
-    cmova   r11, r10                    ; block length
-    bt      r9, ST_DIRTY
-    jnc     .st
-    mov     r9d, 0xFFFFFFFF
-    mov     [r8 + rdi * 8], r9
-.st:
-    shr     r9, 32
-    and     r9d, 0xFFFFFF
-    add     rdx, r9
-    mov     rcx, r11
-    sub     rcx, r9
+    mov     rcx, [rel g_vf_size]
+    sub     rcx, rdx
+    cmp     rcx, r10
+    cmova   rcx, r10                    ; block length
     mov     rax, rdi
     ret
 .none:
     mov     rax, -1
     ret
 
-; vf_release(): give the check file and the block states back
+; vf_release(): give the check file, the block states and our own block back
 vf_release:
     sub     rsp, 8
     mov     rdi, [rel g_vf_buf]
@@ -834,6 +944,15 @@ vf_release:
     mov     rdi, [rel g_vf_st]
     mov     rsi, [rel g_vf_stlen]
     mov     qword [rel g_vf_st], 0
+    test    rdi, rdi
+    jz      .hold
+    call    efi_pages_free
+.hold:
+    mov     rdi, [rel g_vf_hold]
+    mov     rcx, [rel g_vf_shift]
+    mov     esi, 1
+    shl     rsi, cl
+    mov     qword [rel g_vf_hold], 0
     test    rdi, rdi
     jz      .r
     call    efi_pages_free
@@ -1038,6 +1157,8 @@ g_vf_ticks:     resq 1                  ; TSC ticks spent on the check
 g_vf_clmul:     resq 1
 g_vf_mlen:      resq 1
 g_vf_reread:    resq 1
+g_vf_hold:      resq 1                  ; vf_read: memory for one block, before ExitBootServices
+g_vf_held:      resq 1                  ; the first byte of the block in it, or -1
 g_vf_ctx:                               ; one file's check, VF_CTX_SIZE bytes: late.asm has two under way
 g_vf_state:     resq 1
 g_vf_check:     resq 1                  ; u32 the check file's own CRC (receipt.asm)

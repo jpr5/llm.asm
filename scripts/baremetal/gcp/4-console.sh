@@ -7,15 +7,14 @@ need instance 3-launch.sh
 INST=$(get instance)
 MIN=${1:-10}
 F="$OUT/console-$INST.txt"
-i=0
-while [ "$i" -lt $((MIN * 6)) ]; do
+within $((MIN * 60))
+while :; do
 	gcloud compute instances get-serial-port-output "$INST" --zone "$ZONE" --port 1 > "$F.new" 2>/dev/null || true
 	[ -s "$F.new" ] && mv "$F.new" "$F"
 	if [ -f "$F" ] && grep -aqE 'http: listening|serial console|\[exit [0-9]+\]|\*\*\* ' "$F"; then
 		break
 	fi
-	i=$((i + 1))
-	sleep 10
+	again 10 || break
 done
 rm -f "$F.new"
 echo "---- $F"

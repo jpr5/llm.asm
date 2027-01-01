@@ -5,7 +5,6 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -33,19 +32,19 @@ func findBoot(parts *Parts, disk, arch string) (*Part, error) {
 var bootName = map[string]string{"arm64": "BOOTAA64.EFI", "amd64": "BOOTX64.EFI"}
 
 // rawFiles are the files of the disk, but for the licences.
-func rawFiles(boot string, efi, cfg []byte, model string, side *modelcrc.Sidecar) []diskFile {
+func rawFiles(boot string, efi, cfg []byte, model, sum string, side *modelcrc.Sidecar) []diskFile {
 	l := []diskFile{diskBytes("EFI/BOOT", boot, efi), diskBytes("", "LLM.CFG", cfg)}
-	return append(append(l, pieces("MODEL.BIN", model, side)...), diskBytes("", "MODEL.CRC", side.Marshal()))
+	return append(append(l, pieces("MODEL.BIN", model, sum, side)...), diskBytes("", "MODEL.CRC", side.Marshal()))
 }
 
 // diskPort is where the image of this boot file listens: 8443 with HTTPS, where tie start looks for it, 8080
-// without. HTTP_PORT changes only the second.
+// without. TIE_HTTP_PORT changes only the second.
 func diskPort(efi []byte) (string, error) {
 	if !verify.HasHTTPS(efi) {
-		return env("HTTP_PORT", "8080"), nil
+		return setting("TIE_HTTP_PORT", "8080"), nil
 	}
-	if p := env("HTTP_PORT", "8443"); p != "8443" {
-		return "", refuse("HTTP_PORT=%s: this image has HTTPS, and tie start looks for it at port 8443", p)
+	if p := setting("TIE_HTTP_PORT", "8443"); p != "8443" {
+		return "", refuse("TIE_HTTP_PORT=%s: this image has HTTPS, and tie start looks for it at port 8443", p)
 	}
 	return "8443", nil
 }
@@ -57,7 +56,7 @@ func (b *Build) rawConfig(machine, port, modelSHA string, side *modelcrc.Sidecar
 	if machine == "arm64" {
 		engine = "--fast"
 	}
-	return []byte(fmt.Sprintf("mode=server\nmodel=MODEL.BIN\nport=%s\nname=%s\nengine=%s\n"+
+	return []byte(fmt.Sprintf("mode=server\nmodel_path=MODEL.BIN\nport=%s\nmodel_name=%s\nengine_args=%s\n"+
 		// what a replay receipt says of the image (docs/RECEIPTS.md, "The model's fingerprint")
 		"model_sha256=%s\nmodel_crc=%s\nengine_version=%s\nengine_commit=%s\n",
 		port, b.Name, engine, modelSHA, crcWord(side.Marshal()), parts.version(), parts.Revision))
@@ -65,7 +64,7 @@ func (b *Build) rawConfig(machine, port, modelSHA string, side *modelcrc.Sidecar
 
 // raw writes the image, and beside it IMAGE.sha256, IMAGE.json and IMAGE.expect.json (what it has to prove where
 // it can: on AWS with NitroTPM, and the one for confidential VMs in those), and gives the image's path.
-func (b *Build) raw(disk, out, model, modelSHA string, side modelcrc.Sidecar, manifest []byte, parts *Parts, when time.Time) (path, sum string, err error) {
+func (b *Build) raw(disk, out, model, modelSHA string, side modelcrc.Sidecar, manifest []byte, parts *Parts, when time.Time, steering *steered) (path, sum string, err error) {
 	machine := strings.TrimSuffix(disk, forCVM)
 	part, err := findBoot(parts, disk, archBuild[b.report.Arch])
 	if err != nil {
@@ -84,13 +83,17 @@ func (b *Build) raw(disk, out, model, modelSHA string, side modelcrc.Sidecar, ma
 	if err != nil {
 		return "", "", err
 	}
-	cfg := b.rawConfig(machine, port, modelSHA, &side, parts)
+	steerFiles, steerCfg := steering.disk()
+	cfg := append(b.rawConfig(machine, port, modelSHA, &side, parts), steerCfg...)
 	expect, err := expectation(efi, cfg, manifest)
 	if err != nil {
 		return "", "", err
 	}
-	files := rawFiles(bootName[machine], efi, cfg, model, &side)
+	files := append(rawFiles(bootName[machine], efi, cfg, model, modelSHA, &side), steerFiles...)
 	bytes := int64(len(efi)) + side.Size + int64(len(side.Marshal()))
+	if steering != nil {
+		bytes += int64(len(steering.image))
+	}
 	id := sha256.New()
 	fmt.Fprintf(id, "%s %s ", part.SHA256, modelSHA)
 	id.Write(manifest)
@@ -109,11 +112,7 @@ func (b *Build) raw(disk, out, model, modelSHA string, side modelcrc.Sidecar, ma
 		return "", "", err
 	}
 	sum = hex.EncodeToString(h.Sum(nil))
-	st, err := os.Stat(path)
-	if err != nil {
-		return "", "", err
-	}
-	about := (&Object{}).Set("file", name).Set("bytes", st.Size()).Set("sha256", sum).Set("arch", machine).Set("boot", "uefi").
+	about := (&Object{}).Set("file", name).Set("bytes", d.length()).Set("sha256", sum).Set("arch", machine).Set("boot", "uefi").
 		Set("row", b.Name).Set("model", b.Name).Set("quant", b.report.Quant).Set("model_file", "MODEL.BIN").Set("model_check_file", "MODEL.CRC").
 		Set("model_format", "gguf").Set("model_bytes", side.Size).Set("model_sha256", modelSHA).Set("upstream", b.base).
 		Set("upstream_revision", b.baseRev).Set("extra_upstream", "").Set("version", parts.version()).Set("revision", parts.Revision).

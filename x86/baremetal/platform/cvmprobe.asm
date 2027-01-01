@@ -600,6 +600,7 @@ cvm_probe_late:
     mov     edi, CRB_BASE
     mov     esi, 0x1000
     call    plat_map_mmio
+    test    rax, rax                    ; (below 4 GiB: in the map already)
     mov     r12d, CRB_BASE
     xor     ebx, ebx
 .cr:
@@ -824,10 +825,13 @@ g_rsp:          resb RSP_MAX
 g_cap:          resb 64
 g_cpuid:        resd 4
 g_hex:          resb 160
-g_tcg2:         resq 1
 g_log_loc:      resq 1
 g_log_last:     resq 1
 g_log_trunc:    resq 1
 g_hbuf:         resq 1
 g_sub_status:   resq 1
 g_banks:        resq 1
+
+; what says which function runs next: in front of every buffer (link.ld)
+section .bss.front nobits alloc noexec write align=64
+g_tcg2:         resq 1

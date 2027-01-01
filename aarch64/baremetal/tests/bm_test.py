@@ -41,6 +41,7 @@ import json
 import os
 import random
 import re
+import resource
 import shlex
 import shutil
 import socket
@@ -51,6 +52,13 @@ import tempfile
 import threading
 import time
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "scripts"))
+from qemu_file import qemu_file  # noqa: E402
+sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "scripts"))
+from own_port import FROM, free_port           # noqa: E402
+sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "tests", "gate"))
+import refusal                                  # noqa: E402
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 MKIMAGE = os.path.join(HERE, "..", "mkimage.sh")
 FIRMWARE = ["/usr/share/qemu-efi-aarch64/QEMU_EFI.fd", "/usr/share/AAVMF/AAVMF_CODE.fd",
@@ -60,6 +68,11 @@ FIRMWARE_X86 = ["/usr/share/OVMF/OVMF_CODE_4M.fd", "/usr/share/OVMF/OVMF_CODE.fd
 # without mkfs.fat (a Mac with Homebrew's QEMU): the volume is a directory QEMU
 # presents as a FAT disk (vvfat) instead of a GPT image from mkimage.sh
 VVFAT = shutil.which("mkfs.fat") is None
+# QEMU keeps the socket of a connection that has ended for 10 s: with the usual 1,024 files it takes no more connections after
+# a thousand of them, for all images and clients, and the image looks as if it stood still
+MOST_FILES = resource.getrlimit(resource.RLIMIT_NOFILE)
+if MOST_FILES[0] != resource.RLIM_INFINITY and MOST_FILES[0] < 65536:
+    resource.setrlimit(resource.RLIMIT_NOFILE, (65536 if MOST_FILES[1] == resource.RLIM_INFINITY else min(65536, MOST_FILES[1]), MOST_FILES[1]))
 
 
 def firmware():
@@ -95,27 +108,9 @@ def fix_arch_args(args):
         args.fw = firmware_x86()
 
 
-def free_port():
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    p = s.getsockname()[1]
-    s.close()
-    return p
-
-
 def apart_ports(n):
     """Free ports for at_once, of those that the system gives to nobody by itself: none is taken before QEMU has it."""
-    ps = []
-    for p in random.sample(range(10000, 20000), 1000):
-        with socket.socket() as s:
-            try:
-                s.bind(("127.0.0.1", p))
-                ps.append(p)
-            except OSError:
-                pass
-        if len(ps) == n:
-            break
-    return ps
+    return [free_port() for _ in range(n)]
 
 
 def at_once(ports, ask):
@@ -125,10 +120,10 @@ def at_once(ports, ask):
     connect at once, this machine's kernel resets some of them or lets them wait. The image never sees those, so a
     client that is reset here was reset by the image. To the image all of them come from 10.0.2.2 and the number
     that they have here: so these are numbers that the system gives to nobody by itself, no two the same."""
-    res, first = [None] * len(ports), random.randrange(20000, 28000)
+    res, first = [None] * len(ports), random.choice(FROM[:-4000])
 
     def one(i):
-        for n in range(first + i, 32000, len(ports)):
+        for n in range(first + i, FROM.stop, len(ports)):
             try:
                 res[i] = ask(ports[i], ("127.0.0.1", n))
             except Exception as e:      # noqa: BLE001
@@ -201,13 +196,13 @@ class Machine:
                 vf = os.path.join(os.path.dirname(fw), "edk2-i386-vars.fd")
             shutil.copy(vf, vars_fd)
             boot = ["-M", "q35" + (",x-oem-id=" + args.oem if getattr(args, "oem", None) else "")] + ([] if reboot else ["-no-reboot"]) + [
-                    "-drive", "if=pflash,format=raw,readonly=on,file=" + fw,
-                    "-drive", "if=pflash,format=raw,file=" + vars_fd]
+                    "-drive", "if=pflash,format=raw,readonly=on,file=" + qemu_file(fw),
+                    "-drive", "if=pflash,format=raw,file=" + qemu_file(vars_fd)]
         else:
             boot = ["-M", machine, "-bios", firmware()]
         q = shlex.split(args.qemu) + boot + ["-cpu", cpu, "-smp", str(smp), "-m", args.mem,
                                   "-display", "none", "-monitor", "none",
-                                  "-drive", "if=none,id=d0," + (drive(self.img) if drive else "file=%s,format=raw" % self.img),
+                                  "-drive", "if=none,id=d0," + (drive(self.img) if drive else "file=%s,format=raw" % qemu_file(self.img)),
                                   "-device", "nvme,drive=d0,serial=bm0,bootindex=0",
                                   "-serial", serial or "file:" + self.log, *more]
         if netdev:          # the card on a backend of the caller's (tcp_test.py)
@@ -227,8 +222,11 @@ class Machine:
             self.qmp = os.path.join(self.dir, "qmp.sock")
             q += ["-qmp", "unix:%s,server=on,wait=off" % self.qmp]
         self.timeout = max(timeout, args.timeout)
-        self.proc = subprocess.Popen(q, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                     stderr=subprocess.PIPE)
+        q += ["-trace", "qemu_system_shutdown_request"]     # whether the guest switched itself off (reason=6) or restarted (7)
+        self.ports, self.quiet = net_port, bool(serial)     # (quiet: the console goes elsewhere)
+        self.began, self.words, self.room = time.time(), os.path.join(self.dir, "qemu.err"), self.free()
+        with open(self.words, "wb") as err:
+            self.proc = subprocess.Popen(q, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=err)
 
     def tweak(self, files):
         """Change the finished volume: (name, file to put there, or None to delete it)."""
@@ -259,8 +257,9 @@ class Machine:
             if self.proc.poll() is not None or b"*** " in s:
                 break
             time.sleep(0.1)
-        raise RuntimeError("serial console never showed %r:\n%s" %
-                           (marker, self.serial().decode("latin1")[-2000:]))
+        self.started()
+        raise RuntimeError("serial console never showed %r: %s\n%s" %
+                           (marker, self.how(), self.serial().decode("latin1")[-2000:]))
 
     def powerdown(self):
         """Press the power button (QMP system_powerdown)."""
@@ -284,12 +283,35 @@ class Machine:
             return None
         return time.time() - self.asked
 
+    def started(self):
+        """A console without a byte, not the firmware's either: say what there is to know about QEMU, since nothing else tells
+        why (a port that somebody has, a processor that reset, a machine too busy to get there)."""
+        if self.quiet or self.serial():
+            return
+        raise RuntimeError("not a byte on the console: " + self.how())
+
+    def free(self):
+        """MB of the disk that are free: on a full one the console stays empty, and memory in a file ends QEMU with a signal."""
+        s = os.statvfs(self.dir)
+        return s.f_bavail * s.f_frsize >> 20
+
+    def how(self):
+        end = self.proc.poll()
+        with open(self.words, "rb") as f:
+            words = f.read().decode("latin1").strip()
+        words = words if len(words) < 900 else words[:300] + " .. " + words[-600:]      # (KVM's last words begin with why)
+        return "QEMU %s after %.1f s, port %s, load %s, %d MB of the disk free (%d at the start), its words: %s" % (
+            "still runs" if end is None else "ended with %d" % end, time.time() - self.began, self.ports,
+            " ".join("%.0f" % x for x in os.getloadavg()), self.free(), self.room, words or "none")
+
     def wait_exit(self):
         try:
             self.proc.wait(self.timeout)
         except subprocess.TimeoutExpired:
+            s, how = self.serial(), self.how()
             self.close()
-            raise RuntimeError("machine did not power off:\n" + self.serial().decode("latin1")[-2000:])
+            raise RuntimeError("machine did not power off: %s\n%s" % (how, s.decode("latin1")[-2000:]))
+        self.started()
         return self.serial()
 
     def close(self):
@@ -346,9 +368,9 @@ def cmd_console(args):
             for machine in args.machine:
                 for prompt, n in CONSOLE_PROMPTS[:args.prompts]:
                   for opts in (args.engine_opts or [""]):
-                    cfg = "mode=console\nmodel=model.bin\nthreads=%d\nprompt=%s\nmax_tokens=%d\n" % (smp, prompt, n)
+                    cfg = "mode=console\nmodel_path=model.bin\nthreads=%d\nprompt=%s\ndefault_max_tokens=%d\n" % (smp, prompt, n)
                     if opts:
-                        cfg += "engine=%s\n" % opts
+                        cfg += "engine_args=%s\n" % opts
                     m = Machine(args, cfg, smp, model, machine)
                     try:
                         s = m.wait_exit()
@@ -371,7 +393,7 @@ def cmd_console(args):
     # no threads= line: the engine's own count, every core (64 at most)
     smp = args.smp[-1]
     prompt, n = CONSOLE_PROMPTS[0]
-    m = Machine(args, "mode=console\nmodel=model.bin\nprompt=%s\nmax_tokens=%d\n" % (prompt, n),
+    m = Machine(args, "mode=console\nmodel_path=model.bin\nprompt=%s\ndefault_max_tokens=%d\n" % (prompt, n),
                 smp, args.model[0], args.machine[0])
     try:
         s = m.wait_exit()
@@ -387,7 +409,7 @@ def cmd_console(args):
         return fails
     # the 16550 console code, on a QEMU pci-serial card (virt's PCI I/O window is at 0x3eff0000)
     prompt, n = CONSOLE_PROMPTS[0]
-    cfg = ("mode=console\nmodel=model.bin\nthreads=1\nprompt=%s\nmax_tokens=%d\n"
+    cfg = ("mode=console\nmodel_path=model.bin\nthreads=1\nprompt=%s\ndefault_max_tokens=%d\n"
            "uart=pciserial:0x3eff0000\n" % (prompt, n))
     m = Machine(args, cfg, 1, args.model[0], "virt", pci_serial=True)
     try:
@@ -415,7 +437,7 @@ LOAD_KERNELS = ["", "--kernel il16sdot --q4-kernel q4il", "--kernel il8mmla --q4
                 "--kernel r1legacy --q4-kernel q4il --no-pretok"]
 
 
-X86_LOAD_MODES = ["", "--fast-prompt", "--fast-native"]
+X86_LOAD_MODES = ["", "--fast", "--fast-prompt", "--fast-native"]
 
 
 def cmd_load(args):
@@ -425,15 +447,53 @@ def cmd_load(args):
     line; what the load step leaves to the engine still arrives whole."""
     x86 = args.arch == "x86"
     fails = 0
+
+    def refused(name, model, extra, want_line, want_exit, whole, mem=None):
+        cfg = "mode=console\nmodel_path=model.bin\nthreads=1\nprompt=hello\ndefault_max_tokens=4\n" + extra
+        m = Machine(argparse.Namespace(**{**vars(args), "mem": mem or args.mem}), cfg, 1, model)
+        try:
+            s = m.wait_exit()
+        finally:
+            m.close()
+        k = re.search(rb"payload (\d+) bytes", s)
+        ok = (want_line in s.replace(b"\r\n", b"\n") and want_exit in s and b"[generate]" not in s
+              and k is not None and (int(k.group(1)) > 0) == whole)
+        print("%s %s" % ("ok  " if ok else "FAIL", name))
+        if not ok:
+            print(s.decode("latin1")[-1500:])
+        return 0 if ok else 1
+
+    def refused_each():
+        with open(args.bad) as f:
+            bad = json.load(f)["bad"]
+        n = 0
+        for name, line in sorted(bad.items()):
+            if x86 and name.startswith("bad35") != ("qwen35" in args.efi):         # the other build's
+                continue
+            file = os.path.join(os.path.dirname(args.bad), name)
+            if line.startswith("gate:"):        # the gate's refusal of that kind, and the image's words are the Linux binary's
+                r = subprocess.run(shlex.split(args.run) + [args.linux, "-m", file, "-p", "hello", "-n", "4"],
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=600)
+                said = r.stderr.decode(errors="replace").strip().split("\n")[-1]
+                if r.returncode != 2 or not refusal.is_(said, line):
+                    print("FAIL %s: the Linux binary said %r (exit %d), not %s" % (name, said, r.returncode, line))
+                    n += 1
+                    continue
+                line = said
+            n += refused("%s: %s" % (name, line), file, "", line.encode() + b"\nengine_load failed\n", b"[exit 2]", False)
+        return n
+
+    if args.bad_only:
+        return refused_each()
     # (a prompt the pre-tokenizer cuts differently, so the last entry's --no-pretok shows)
     prompt, n = "Write a short poem about the sea.", 10
     smp = args.smp[-1]
     for model in args.model:
         size = os.path.getsize(model)
         for opts in (args.engine_opts or (X86_LOAD_MODES if x86 else LOAD_KERNELS)):
-            cfg = "mode=console\nmodel=model.bin\nthreads=%d\nprompt=%s\nmax_tokens=%d\n" % (smp, prompt, n)
+            cfg = "mode=console\nmodel_path=model.bin\nthreads=%d\nprompt=%s\ndefault_max_tokens=%d\n" % (smp, prompt, n)
             if opts:
-                cfg += "engine=%s\n" % opts
+                cfg += "engine_args=%s\n" % opts
             m = Machine(args, cfg, smp, model)
             try:
                 s = m.wait_exit()
@@ -461,21 +521,6 @@ def cmd_load(args):
     if args.models_only:
         return fails
 
-    def refused(name, model, extra, want_line, want_exit, whole, mem=None):
-        cfg = "mode=console\nmodel=model.bin\nthreads=1\nprompt=hello\nmax_tokens=4\n" + extra
-        m = Machine(argparse.Namespace(**{**vars(args), "mem": mem or args.mem}), cfg, 1, model)
-        try:
-            s = m.wait_exit()
-        finally:
-            m.close()
-        k = re.search(rb"payload (\d+) bytes", s)
-        ok = (want_line in s.replace(b"\r\n", b"\n") and want_exit in s and b"[generate]" not in s
-              and k is not None and (int(k.group(1)) > 0) == whole)
-        print("%s %s" % ("ok  " if ok else "FAIL", name))
-        if not ok:
-            print(s.decode("latin1")[-1500:])
-        return 0 if ok else 1
-
     # a model file cut short: the Linux binary's error line, from the load step
     first = args.model[0]
     tmp = tempfile.mkdtemp(prefix="bm-load-")
@@ -499,13 +544,7 @@ def cmd_load(args):
                          b"engine_init" if x86 else b"engine_load"), b"[exit 2]", x86)
         # the GGUF files the engine must refuse (gen_gguf.py), each with its line
         if args.bad:
-            with open(args.bad) as f:
-                bad = json.load(f)["bad"]
-            for name, line in sorted(bad.items()):
-                if x86 and name.startswith("bad35") != ("qwen35" in args.efi):     # the other build's
-                    continue
-                fails += refused("%s: %s" % (name, line), os.path.join(os.path.dirname(args.bad), name), "",
-                                 line.encode() + b"\nengine_load failed\n", b"[exit 2]", False)
+            fails += refused_each()
         # too little memory for the weights, then for the KV cache of a context that is asked for
         gguf = [m for m in args.model if m.endswith(".gguf")]
         if x86 and gguf:
@@ -519,14 +558,45 @@ def cmd_load(args):
             long = os.path.join(tmp, "long.gguf")
             with open(long, "wb") as g:
                 g.write(data)
-            fails += refused("no room for the KV cache: said, with the figures", long, "ctx=1000000\n", short,
+            fails += refused("no room for the KV cache: said, with the figures", long, "ctx_len=1000000\n", short,
                              b"engine_init failed", False, "256M")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     # a kernel name the engine does not know: the load step leaves the file to the engine,
     # which gets it whole and refuses the name itself (x86: the image does not depend on it)
-    fails += refused("unknown kernel name: left to the engine", first, "engine=--kernel nosuch\n",
+    fails += refused("unknown kernel name: left to the engine", first, "engine_args=--kernel nosuch\n",
                      b"unknown --kernel", b"engine_init failed", not x86)
+    return fails
+
+
+def cmd_formats(args):
+    """Every tensor format of every family: a small file of each, exact mode and the default one, and the image's text is the Linux
+    binary's.  The load step runs before the engine's main program, so what that sets for a CPU has to be set here too, and an
+    instruction set that only some CPUs have changes how a format's rows are laid out: the guest needs i8mm (neoverse-n2).
+    --no-think: the image's console thinks where the model's template does, the Linux binary's -p does not."""
+    smp, fails, n = args.smp[-1], 0, 0
+    prompt = "Write a short poem about the sea."
+    for model in args.model:
+        for opts in (args.engine_opts or ["--exact --no-think", "--no-think"]):
+            cmd = shlex.split(args.run) + [args.linux, "-m", model, "-p", prompt, "-n", "12", "-t", str(smp)] + opts.split()
+            r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=600)
+            m = Machine(args, "mode=console\nmodel_path=model.bin\nthreads=%d\nprompt=%s\ndefault_max_tokens=12\n%s" % (smp, prompt, "engine_args=%s\n" % opts), smp, model)
+            try:
+                s = m.wait_exit()
+            finally:
+                m.close()
+            a, b = s.find(b"[generate]\r\n"), s.rfind(b"\r\n[done status=0 ")
+            name = "%s [%s]" % (os.path.basename(model), opts)
+            line = r.stderr.strip().split(b"\n")[-1]
+            n += 1
+            if r.returncode and a < 0 and line and line in s.replace(b"\r\n", b"\n"):      # (both refuse the file, with the same line)
+                print("ok   %s: refused: %s" % (name, line.decode("utf-8", "replace")))
+            elif r.returncode or a < 0 or b < 0 or s[a + 12:b] != r.stdout[:-1]:
+                print("FAIL %s:\n  bare metal %r\n  linux      %r (status %d) %s" % (name, s[a + 12:b] if a >= 0 and b >= 0 else s[-400:], r.stdout[:-1], r.returncode, line.decode("utf-8", "replace")))
+                fails += 1
+            else:
+                print("ok   %s (%d bytes)" % (name, b - a - 12))
+    print("formats: %d runs, %s" % (n, "%d FAILED" % fails if fails else "all passed"))
     return fails
 
 
@@ -552,7 +622,7 @@ def cmd_verify(args):
     tmp = tempfile.mkdtemp(prefix="bm-verify-")
 
     def boot(model, crc, extra=""):
-        cfg = "mode=console\nmodel=model.bin\nthreads=%d\nprompt=%s\nmax_tokens=%d\n%s" % (smp, prompt, n, extra)
+        cfg = "mode=console\nmodel_path=model.bin\nthreads=%d\nprompt=%s\ndefault_max_tokens=%d\n%s" % (smp, prompt, n, extra)
         m = Machine(args, cfg, smp, model, crc=crc)
         try:
             return m.wait_exit().replace(b"\r\n", b"\n")
@@ -579,7 +649,7 @@ def cmd_verify(args):
             crc = os.path.join(tmp, "m.crc")
             make_crc(args, model, crc)
             want = linux_cli(args, model, prompt, n, smp)[:-1]
-            for opts in ([""] if args.arch == "x86" else ["", "engine=--kernel il16sdot --q4-kernel q4il\n"]):
+            for opts in ([""] if args.arch == "x86" else ["", "engine_args=--kernel il16sdot --q4-kernel q4il\n"]):
                 s = boot(model, crc, opts)
                 if opts:
                     want_o = linux_cli(args, model, prompt, n, smp, opts.split("=", 1)[1].strip())[:-1]
@@ -665,7 +735,7 @@ def cmd_verify(args):
         # server mode: the state in /v1/internal/boot and on the console
         for crcf, extra, state in ((crc, "", "verified"), (None, "", "unverified"), (crc, "verify=0\n", "off")):
             port = free_port()
-            m = Machine(args, "mode=server\nmodel=model.bin\nthreads=%d\nport=8080\n%s" % (smp, extra), smp, model,
+            m = Machine(args, "mode=server\nmodel_path=model.bin\nthreads=%d\nport=8080\n%s" % (smp, extra), smp, model,
                         net_port=port, crc=crcf)
             try:
                 s = m.wait_for(b"http: listening")
@@ -699,7 +769,7 @@ def cmd_parts(args):
     crc = os.path.join(tmp, "m.crc")
 
     def boot(model, crcf, extra="", tweak=()):
-        cfg = "mode=console\nmodel=model.bin\nthreads=%d\nprompt=%s\nmax_tokens=%d\n%s" % (smp, prompt, n, extra)
+        cfg = "mode=console\nmodel_path=model.bin\nthreads=%d\nprompt=%s\ndefault_max_tokens=%d\n%s" % (smp, prompt, n, extra)
         m = Machine(args, cfg, smp, model, crc=crcf, tweak=tweak)
         try:
             return m.wait_exit().replace(b"\r\n", b"\n")
@@ -729,12 +799,12 @@ def cmd_parts(args):
         return p
 
     try:
-        # 2 and 3 parts, 20 of 1 MiB; the first one's ends fall in the middle of tensors and of
+        # 2 and 3 parts, 20 of 1 MiB, and more than 100, whose names have three digits; the first one's ends fall in the middle of tensors and of
         # the firmware's 8 MiB reads. A GGUF file through its own load path
         model = args.model[0]
         size = os.path.getsize(model)
         third = (size // 3 // 65536 + 1) * 65536
-        for mod, psize in [(model, size // 65536 * 3 // 4 * 65536), (model, 1 << 20)] + \
+        for mod, psize in [(model, size // 65536 * 3 // 4 * 65536), (model, 1 << 20), (model, (size // 65536 + 129) // 130 * 65536)] + \
                 [(x, (os.path.getsize(x) // 3 // 65536 + 1) * 65536) for x in args.model[::-1]]:
             make_crc(args, mod, crc, part=psize)
             np = -(-os.path.getsize(mod) // psize)
@@ -789,7 +859,7 @@ def cmd_parts(args):
             own = int.from_bytes(f.read(32)[28:], "little")
         sha = hashlib.sha256(orig).hexdigest()
         port = free_port()
-        m = Machine(args, "mode=server\nmodel=model.bin\nthreads=%d\nport=8080\nengine=--exact\nmodel_sha256=%s\nmodel_crc=%08x\n"
+        m = Machine(args, "mode=server\nmodel_path=model.bin\nthreads=%d\nport=8080\nengine_args=--exact\nmodel_sha256=%s\nmodel_crc=%08x\n"
                     "engine_version=0\nengine_commit=0\n" % (smp, sha, own), smp, model, net_port=port, crc=crc)
         s = b""
         try:
@@ -839,7 +909,7 @@ def cmd_bigfile(args):
             (PART + at) // 65536 * 65536)
         for name, tweak in (("verified, same bytes as Linux on the small file", ()),
                             ("a byte changed in the second part: refused", [("model.bin.2", changed)])):
-            m = Machine(args, "mode=console\nmodel=model.bin\nthreads=%d\nprompt=%s\nmax_tokens=%d\n" % (smp, prompt, n),
+            m = Machine(args, "mode=console\nmodel_path=model.bin\nthreads=%d\nprompt=%s\ndefault_max_tokens=%d\n" % (smp, prompt, n),
                         smp, big, crc=crc, tweak=tweak)
             try:
                 s = m.wait_exit().replace(b"\r\n", b"\n")
@@ -883,12 +953,26 @@ def post(port, path, body, headers=None, method="POST", timeout=None, source=Non
     return r.status, dict((k.lower(), v) for k, v in r.getheaders()), data
 
 
+TOOL_NOTES = "tie-tools-notes"
+
+
+def calls_of(calls):
+    """calls without their ids, which are random, but for whether there is one"""
+    return [dict(c, id=bool(c.get("id"))) for c in calls]
+
+
+def used(u):
+    """An answer's usage without cached_tokens: the image keeps prompts and the server beside it doesn't (start_go).
+    How many are kept, and that the answers are the same: multi_test.py kept."""
+    return {k: v for k, v in u.items() if k != "prompt_tokens_details"}
+
+
 def digest(status, hdrs, data, stream):
     """What must be equal between the two servers for one answer."""
     if status != 200:
         try:
             e = json.loads(data)["error"]
-            if (e.get("param") or "").startswith("response_format"):    # the schema's messages too
+            if (e.get("param") or "").startswith(("response_format", "tools", "tool_choice")):    # the schema's messages too
                 return (status, e.get("type"), e.get("code"), e.get("param"), e.get("message"))
             return (status, e.get("type"), e.get("code"), e.get("param"))
         except Exception:
@@ -897,8 +981,9 @@ def digest(status, hdrs, data, stream):
         j = json.loads(data)
         ch = j["choices"][0]
         return (status, j["object"], j["model"], ch["index"], ch["message"]["role"],
-                ch["message"]["content"], ch["finish_reason"], j["usage"])
-    text, finish, usage, done, role = "", None, None, False, None
+                ch["message"]["content"], ch["finish_reason"], used(j["usage"]), ch.get("logprobs"), ch["message"].get("reasoning_content"),
+                calls_of(ch["message"].get("tool_calls", [])), hdrs.get(TOOL_NOTES))
+    text, finish, usage, done, role, lps, calls = "", None, None, False, None, [], []
     for ev in data.decode("utf-8").split("\n\n"):
         if not ev:
             continue
@@ -911,13 +996,17 @@ def digest(status, hdrs, data, stream):
             return (status, "stream-error", j["error"].get("code"))
         assert j["object"] == "chat.completion.chunk"
         if j.get("usage"):
-            usage = j["usage"]
+            usage = used(j["usage"])
         for ch in j["choices"]:
             d = ch["delta"]
             role = d.get("role", role)
-            text += d.get("content", "")
+            text += d.get("content") or ""
+            if "tool_calls" in d or "reasoning_content" in d:
+                calls.append((calls_of(d.get("tool_calls", [])), d.get("reasoning_content")))
             finish = ch["finish_reason"] or finish
-    return (status, "sse", hdrs.get("content-type"), role, text, finish, usage, done)
+            if "logprobs" in ch:            # which of them come with which text
+                lps.append((d["content"], ch["logprobs"]))
+    return (status, "sse", hdrs.get("content-type"), role, text, finish, usage, done, lps, calls, hdrs.get(TOOL_NOTES))
 
 
 def U(text):
@@ -938,6 +1027,101 @@ RF_INVOICE = RF({"type": "object", "properties": {
         "sku": {"type": "string", "pattern": "^[A-Z]{2}-\\d{3}$"}, "qty": {"type": "integer", "minimum": 1}},
         "required": ["sku", "qty"]}}},
     "required": ["invoice_number", "total", "currency"], "additionalProperties": False})
+
+def stop_compare(bport, gport):
+    """Stop texts out of an answer that the model really gives: both servers end it in front of them, and at once."""
+    fails, body = 0, {"messages": [U("hello world")], "max_tokens": 24}
+    text = json.loads(post(gport, "/v1/chat/completions", body)[2])["choices"][0]["message"]["content"]
+    middle = [text[i:i + 3] for i in range(len(text) // 3, len(text) - 3) if "\ufffd" not in text[i:i + 3]]
+    assert middle, "no text to stop at in %r" % text
+    word = middle[0]
+    for name, stop, cut in (
+            ("a stop text", word, text.index(word)),
+            ("four, one of them there", ["\u4e2d\u6587 no", word + "zz", "zz" + word, word], text.index(word)),
+            ("the first letter", [text[0]] if text[0] != "\ufffd" else [word], 0 if text[0] != "\ufffd" else text.index(word)),
+            ("one that isn't there", ["\u4e2d\u6587 no"], len(text))):
+        for stream in (False, True):
+            b = dict(body, stop=stop, stream=stream)
+            if stream:
+                b["stream_options"], b["logprobs"] = {"include_usage": True}, True
+            a = [digest(*post(p, "/v1/chat/completions", b), stream) for p in (bport, gport)]
+            got = a[1][4] if stream else a[1][5]
+            ok = a[0] == a[1] and got == text[:cut]
+            print("%s %-40s %s" % ("ok  " if ok else "FAIL", "stop: %s%s" % (name, ", stream" if stream else ""), str(a[0])[:110]))
+            if not ok:
+                print("  go + linux %s, want %r" % (a[1], text[:cut]))
+            fails += not ok
+    return fails
+
+
+# with nothing in one field after the other: null, 0, false, an empty text, list and object
+WITH_NOTHING = [
+    ("/v1/chat/completions", {"model": "qwen3", "messages": [{"role": "system", "content": "s"}, U("a b")], "max_tokens": 1, "max_completion_tokens": 1, "temperature": 0.5, "top_p": 0.9,
+                              "top_k": 5, "seed": 3, "stop": ["zz"], "logit_bias": {"300": 1.5}, "logprobs": True, "top_logprobs": 2, "stream": True, "stream_options": {"include_usage": True},
+                              "think": True, "n": 1, "presence_penalty": 0.5, "frequency_penalty": 0.5, "min_p": 0.1, "user": "u", "chat_template_kwargs": {"enable_thinking": True}}),
+    ("/v1/chat/completions", {"messages": [U("a"), {"role": "assistant", "content": "c", "tool_calls": [{"id": "x1", "type": "function", "function": {"name": "f", "arguments": "{}"}}]},
+                                           {"role": "tool", "tool_call_id": "x1", "content": "r"}], "max_tokens": 1, "tool_choice": "auto", "parallel_tool_calls": True,
+                              "tools": [{"type": "function", "function": {"name": "f", "description": "d", "strict": False, "parameters": {"type": "object", "properties": {"q": {"type": "string"}}, "required": ["q"]}}}]}),
+    ("/v1/chat/completions", {"messages": [{"role": "user", "content": [{"type": "text", "text": "a"}]}], "max_tokens": 1, "response_format": {
+        "type": "json_schema", "json_schema": {"name": "x", "strict": True, "schema": {"type": "object", "properties": {"q": {"type": "integer", "minimum": 1}}, "required": ["q"], "additionalProperties": False}}}}),
+    ("/v1/embeddings", {"model": "qwen3", "input": ["a", "b"], "encoding_format": "float", "dimensions": 4, "user": "u"}),
+    ("/v1/rerank", {"model": "qwen3", "query": "q", "documents": ["a", {"text": "b"}], "top_n": 1, "return_documents": True, "instruction": "i"}),
+    ("/v1/decide", {"model": "qwen3", "input": "a", "questions": [{"id": "k", "prompt": "p", "type": "choice", "options": ["a", "b"]}, {"type": "bool"}]}),
+    ("/v1/decide", {"messages": [U("a")], "questions": [{"type": "bool"}]}),
+]
+
+
+def nothing_compare(bport, gport):
+    """0, false, an empty text or list and null in each field of each kind of request: the image takes them for what the server does."""
+    asked = []
+
+    def fields(v, path=()):
+        for k, x in v.items() if isinstance(v, dict) else enumerate(v) if isinstance(v, list) else ():
+            yield path + (k,)
+            yield from fields(x, path + (k,))
+    for path, body in WITH_NOTHING:
+        asked.append((path, "as it is", body))
+        for at in fields(body):
+            for nothing in (None, 0, False, "", [], {}):
+                if at[-1] == "seed" and nothing is None:
+                    continue                        # (each of them draws one)
+                b = json.loads(json.dumps(body))
+                x = b
+                for k in at[:-1]:
+                    x = x[k]
+                x[at[-1]] = nothing
+                asked.append((path, "%s: %s" % (".".join(map(str, at)), json.dumps(nothing)), b))
+    said = [None] * len(asked)
+
+    def ask(some):
+        for i in some:
+            path, _, b = asked[i]
+            said[i] = [post(p, path, b) for p in (bport, gport)]
+    turn = iter(range(len(asked)))
+    people = [threading.Thread(target=ask, args=(turn,)) for _ in range(4)]
+    for t in people:
+        t.start()
+    for t in people:
+        t.join()
+    fails = taken = 0
+    for (path, name, b), both in zip(asked, said):
+        if both is None:
+            ok, what = False, ["no answer"]
+        elif path.startswith("/v1/chat"):
+            what = [digest(*x, b.get("stream") is True) for x in both]
+        else:
+            what = [(x[0], DECIDE_OWN.sub(b"", x[2])) if x[0] == 200 else digest(*x, False) for x in both]
+        ok = both is not None and what[0] == what[1]
+        taken += ok and both[0][0] == 200
+        if not ok or name == "as it is":
+            print("%s %s, %s: %s" % ("ok  " if ok else "FAIL", path, name, str(what[0])[:110 if ok else 600]))
+        if not ok:
+            print("  go + linux %s" % str(what[-1])[:600])
+            fails += 1
+    ok = not fails and taken >= 100
+    print("%s nothing in a field: %d requests, %d taken, %d answered in another way" % ("ok  " if ok else "FAIL", len(asked), taken, fails))
+    return fails + (not ok and not fails)
+
 
 LONG = " ".join("word%d and more," % i for i in range(12))
 REQUESTS = [
@@ -970,6 +1154,20 @@ REQUESTS = [
                       "stream_options": {"include_usage": True}}),
     ("stream sampling", {"messages": [U("pick")], "max_tokens": 30, "stream": True, "temperature": 1.0, "seed": 99}),
     ("to the context limit", {"messages": [U("go on")], "max_tokens": 2000}),
+    ("logprobs", {"messages": [U("hello world")], "max_tokens": 12, "logprobs": True}),
+    ("top_logprobs", {"messages": [U("hello world")], "max_tokens": 12, "logprobs": True, "top_logprobs": 20}),
+    ("logprobs, stream, sampling", {"messages": [U("pick something")], "max_tokens": 12, "logprobs": True, "top_logprobs": 3,
+                                    "stream": True, "temperature": 0.8, "seed": 7}),
+    ("logprobs of a schema's answer", {"messages": [U("the invoice")], "max_tokens": 12, "logprobs": True, "top_logprobs": 2,
+                                       "response_format": RF_INVOICE}),
+    ("logit_bias", {"messages": [U("hello world")], "max_tokens": 12, "logprobs": True, "top_logprobs": 3,
+                    "logit_bias": {"%d" % i: 100 - i % 7 for i in range(300, 330)}}),
+    ("logit_bias, stream, sampling", {"messages": [U("pick something")], "max_tokens": 12, "stream": True, "temperature": 0.8, "seed": 7,
+                                      "logit_bias": {"300": 12.5, "301": 11.75, "5": -100}}),
+    ("logit_bias of no token", {"messages": [U("a")], "logit_bias": {"99999999": 1}}),
+    ("logit_bias 101", {"messages": [U("a")], "logit_bias": {"5": 101}}),
+    ("top_logprobs alone", {"messages": [U("a")], "top_logprobs": 2}),
+    ("top_logprobs 21", {"messages": [U("a")], "logprobs": True, "top_logprobs": 21}),
     ("model name", {"model": "qwen3", "messages": [U("hello")], "max_tokens": 5}),
     # refused requests: status and error type / code / param must match
     ("bad json", '{"messages": [}'),
@@ -985,7 +1183,9 @@ REQUESTS = [
     ("content missing", {"messages": [{"role": "user"}]}),
     ("content a number", {"messages": [U("a"), {"role": "user", "content": 5}]}),
     ("n = 2", {"messages": [U("a")], "n": 2}),
-    ("stop", {"messages": [U("a")], "stop": ["x"]}),
+    ("five stop texts", {"messages": [U("a")], "stop": list("abcde")}),
+    ("a stop text of 257 bytes", {"messages": [U("a")], "stop": "a" * 257}),
+    ("a stop text that is no text", {"messages": [U("a")], "stop": ["a", 5]}),
     ("max_tokens 0", {"messages": [U("a")], "max_tokens": 0}),
     ("max_tokens too large", {"messages": [U("a")], "max_tokens": 100000}),
     ("temperature 3", {"messages": [U("a")], "temperature": 3}),
@@ -1005,6 +1205,9 @@ REQUESTS = [
      '"response_format":{"type":"json_schema","json_schema":{"name":"n","strict":true,"schema":\n'
      '{ "type" : "object", "properties" : { "caf\\u00e9" : {"type":"string","pattern":"^\\\\d+$"},'
      ' "q\\"" : {"enum" : ["a b", "\\u4e2d"]} } , "required" : ["caf\\u00e9"] }}}}'),
+    ("json_schema, a definition's name", '{"messages":[{"role":"user","content":"x"}],"max_tokens":8,'
+     '"response_format":{"type":"json_schema","json_schema":{"name":"n","strict":true,"schema":'
+     '{"$ref":"#\\/$defs\\/a~1%62","$defs":{"a~1%62":{"const":"no"},"a~1b":{"const":"not"},"a\\/b":{"const":"yes"}}}}}}'),
     ("text format", {"messages": [U("hello")], "max_tokens": 8, "response_format": {"type": "text"}}),
     ("response_format []", {"messages": [U("hello")], "max_tokens": 8, "response_format": []}),
     ("json_object, json_schema ignored", {"messages": [U("hello")], "max_tokens": 8,
@@ -1036,7 +1239,8 @@ REQUESTS = [
                                                                   "json_schema": {"name": "x"}}}),
     ("schema null", {"messages": [U("a")], "response_format": {"type": "json_schema",
                                                                "json_schema": {"schema": None}}}),
-    ("schema too large", {"messages": [U("a")], "response_format": RF({"type": "object", "description": "x" * 17000})}),
+    ("schema too large", {"messages": [U("a")], "response_format": RF({"type": "object", "description": "x" * 131072})}),
+    ("schema of 17,000 bytes", {"messages": [U("a")], "max_tokens": 4, "response_format": RF({"type": "object", "description": "x" * 17000})}),
     ("reasoning_effort", {"messages": [U("a")], "reasoning_effort": "low"}),
     ("reasoning_effort empty", {"messages": [U("a")], "reasoning_effort": ""}),
     ("reasoning_effort a number", {"messages": [U("a")], "reasoning_effort": 1}),
@@ -1048,6 +1252,12 @@ REQUESTS = [
 # every chat template (shared/chat_rules.inc): the prompt's length and the greedy answer are the Go front end's
 SYS = {"role": "system", "content": "  You are terse.\n"}
 ASST = {"role": "assistant", "content": "<think>\nhm\n</think>\n\n first answer "}
+TOOLS = [{"type": "function", "function": {"name": "weather", "description": "The weather of a \"city\", <now>.", "parameters": {
+             "type": "object", "properties": {"city": {"type": "string", "description": "its name", "contentEncoding": "base64"}, "days": {"type": "integer", "enum": [1, 2.5e3, 7]}},
+             "required": ["city"], "additionalProperties": False}}},
+         {"type": "function", "function": {"name": "now", "parameters": {"type": "object", "properties": {}}}}]
+CALLED = {"role": "assistant", "content": None, "tool_calls": [{"id": "c1", "type": "function",
+                                                                 "function": {"name": "weather", "arguments": "{\"city\": \"Paris\", \"days\": 7}"}}]}
 CHAT_REQUESTS = [
     ("one message", {"messages": [U("hello world")], "max_tokens": 8}),
     ("system", {"messages": [SYS, U("hello world ")], "max_tokens": 8}),
@@ -1064,43 +1274,70 @@ CHAT_REQUESTS = [
     ("template kwargs off, think on", {"messages": [U("hello world")], "max_tokens": 8, "think": True,
                                        "chat_template_kwargs": {"enable_thinking": False}}),
     ("json_object", {"messages": [U("an object")], "max_tokens": 8, "response_format": {"type": "json_object"}}),
+    ("tools", {"messages": [SYS, U("the weather in Paris?")], "max_tokens": 12, "tools": TOOLS}),
+    ("tools, a call", {"messages": [U("the weather in Paris?")], "max_tokens": 48, "tools": TOOLS, "tool_choice": "required"}),
+    ("tools, a call to one, stream", {"messages": [U("the time?")], "max_tokens": 48, "tools": TOOLS, "stream": True,
+                                      "tool_choice": {"type": "function", "function": {"name": "now"}}}),
+    ("tools, none, think", {"messages": [U("hello")], "max_tokens": 8, "tools": TOOLS, "tool_choice": "none", "think": True}),
+    ("tools, a result", {"messages": [U("the weather in Paris?"), CALLED, {"role": "tool", "tool_call_id": "c1", "content": "21 degrees"}],
+                         "max_tokens": 12, "tools": TOOLS, "stream": True}),
+    ("tools, a small one", {"messages": [U("?")], "max_tokens": 24, "tools": TOOLS[1:], "tool_choice": "required"}),
+    ("tools, a name that Muse Glimmer keeps for itself", {"messages": [U("?")], "max_tokens": 4, "tools": [{"type": "function", "function": {"name": "self"}}]}),
+    ("tools, a name twice", {"messages": [U("hello")], "max_tokens": 8, "tools": TOOLS + TOOLS[:1]}),
 ]
+REQUESTS += [r for r in CHAT_REQUESTS if r[0].startswith("tools")]
 
 
 def cmd_chat(args):
-    """Each --model behind the image's API and behind the Go front end: CHAT_REQUESTS answered alike."""
+    """Each --model behind the image's API and behind the Go front end: CHAT_REQUESTS answered alike, and a call that comes."""
+    sys.path.insert(0, os.path.join(HERE, "..", "..", "tests"))
+    import gen_tools
     fails = 0
     for model in args.model:
         smp, bport, gport = args.smp[-1], free_port(), free_port()
         name = os.path.basename(model)
-        m = Machine(args, "mode=server\nmodel=model.bin\nthreads=%d\nport=8080\n" % smp, smp, model, args.machine[0], net_port=bport)
+        tmp = tempfile.mkdtemp(prefix="bm-chat-")
+        more, second, ple = second_file(args, model + ".ple" if os.path.exists(model + ".ple") else None, tmp)
+        m = Machine(args, "mode=server\nmodel_path=model.bin\nthreads=%d\nport=8080\n" % smp + more, smp, model, args.machine[0], net_port=bport, tweak=second)
         go = None
         try:
             m.wait_for(b"http: listening")
             family = json.loads(post(bport, "/v1/models", None, method="GET")[2])["data"][0]["id"]
-            go = start_go(args, model, smp, gport, ("-model-name", family))
-            bad = 0
-            for what, body in CHAT_REQUESTS:
+            go = start_go(args, model, smp, gport, ("-model-name", family) + ple)
+            bad, called, refused = 0, 0, []
+            at_once = ("tools, a call at once", {"messages": [U("the time?")], "max_tokens": 64, "tools": TOOLS, "tool_choice": "required",
+                                                 "logit_bias": gen_tools.to_a_call(model)})
+            for what, body in CHAT_REQUESTS + [at_once]:
                 stream = body.get("stream", False)
-                a, b = (digest(*post(p, "/v1/chat/completions", body)[:3], stream) for p in (bport, gport))
+                a, b = (post(p, "/v1/chat/completions", body)[:3] for p in (bport, gport))
+                called += b'"tool_calls":[{' in a[2]
+                refused += [what] if a[0] != 200 else []
+                if what == at_once[0] and name != "synth-ll31.gguf" and b'"tool_calls":[{' not in a[2]:     # (two refusals are alike, too)
+                    print("FAIL %s: no call: %d %r" % (name, a[0], a[2][:400]))
+                    bad += 1
+                a, b = (digest(*x, stream) for x in (a, b))
                 if family == "inkling-2" and "reasoning_effort" in body:    # (none is a level there, and the image takes no levels)
                     b = (400, "invalid_request_error", "unsupported_parameter", "reasoning_effort")
                 if a != b:
                     print("FAIL %s, %s\n  bare metal %s\n  go + linux %s" % (name, what, a, b))
                     bad += 1
-            a, b = (digest(*post(p, "/v1/rerank", {"query": "q", "documents": ["a"]})[:3], False) if family != "qwen3" else 0
-                    for p in (bport, gport))
+            a, b = (post(p, "/v1/rerank", {"query": "q", "documents": ["a"]})[:3] if family != "qwen3" else (0, 0, 0) for p in (bport, gport))
+            a, b = (x[0] if x[0] in (0, 200) else digest(*x, False) for x in (a, b))    # (200: a Qwen3 file by another name)
             if a != b:
                 print("FAIL %s, rerank\n  bare metal %s\n  go + linux %s" % (name, a, b))
+                bad += 1
+            if name == "synth-ll31.gguf" and b"doesn't have the known text for them (25 bytes there)" not in m.serial():    # (its template has words of ours)
+                print("FAIL %s: the console doesn't say that the template has other words for functions" % name)
                 bad += 1
             if b"*** " in m.serial():
                 print("FAIL %s: the machine reported a fault\n%s" % (name, m.serial().decode("latin1")[-1500:]))
                 bad += 1
             if not bad:
-                print("ok   %-28s %-12s %d requests as the Go front end" % (name, family, len(CHAT_REQUESTS)))
+                print("ok   %-28s %-12s %d requests as the Go front end, %d answers with calls, refused: %s" % (name, family, len(CHAT_REQUESTS) + 1, called, refused))
             fails += bad
         finally:
             m.close()
+            shutil.rmtree(tmp)
             if go:
                 go.terminate()
                 go.wait()
@@ -1108,13 +1345,13 @@ def cmd_chat(args):
 
 
 def start_go(args, model, threads, port, extra=()):
-    # -exact: the image runs the engine's default mode (no engine= line), so the front end
+    # -exact: the image runs the engine's default mode (no engine_args= line), so the front end
     # must not add --fast-prompt by itself on a host CPU that has AMX or AMD AVX-512 VNNI
     cmd = [args.go_server, "--listen", "127.0.0.1:%d" % port, "--engine", args.linux,
            "--engine-run", args.run, "--model", model, "--model-name", "qwen3", "--threads", str(threads),
-           "-exact", "-no-api-key"] + list(extra)
-    # (PROMPT_CACHE=off: the image keeps no prompt for the next request, and its usage has no cached_tokens)
-    p = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=dict(os.environ, PROMPT_CACHE="off"))
+           *(["-engine-args", "--fast"] if getattr(args, "fast", False) else ["-exact"]), "-no-api-key"] + list(extra)
+    # (TIE_PROMPT_CACHE=off: every prompt of the reference is read whole)
+    p = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=dict(os.environ, TIE_PROMPT_CACHE="off"))
     end = time.time() + 120
     while time.time() < end:
         try:
@@ -1132,7 +1369,7 @@ def cmd_server(args):
     model = args.model[0]
     smp = args.smp[-1]
     bport, gport, apart = free_port(), free_port(), apart_ports(6)
-    cfg = "mode=server\nmodel=model.bin\nthreads=%d\nport=8080\nname=qwen3\n" % smp
+    cfg = "mode=server\nmodel_path=model.bin\nthreads=%d\nport=8080\nmodel_name=qwen3\n" % smp
     m = Machine(args, cfg, smp, model, args.machine[0], net_port=(bport, *apart))
     go = None
     try:
@@ -1149,7 +1386,8 @@ def cmd_server(args):
         b = json.loads(post(gport, "/v1/models", None, method="GET")[2])
         for j in (a, b):
             j["data"][0]["created"] = 0
-        ok = a == b
+        kept = a["data"][0].pop("prompt_cache", None)   # (the containers don't say it)
+        ok = a == b and kept == "client"
         print("%s GET /v1/models -> %s" % ("ok  " if ok else "FAIL", a))
         fails += not ok
         for path, method in (("/nope", "GET"), ("/v1/chat/completions", "GET"), ("/v1/nope", "POST")):
@@ -1171,20 +1409,15 @@ def cmd_server(args):
             else:
                 print("FAIL %s\n  bare metal %s\n  go + linux %s" % (name, da, db))
                 fails += 1
+        plain = json.loads(post(bport, "/v1/chat/completions", dict(REQUESTS[0][1]))[2])["choices"][0]["message"]["content"]
+        moved = json.loads(post(bport, "/v1/chat/completions", dict(REQUESTS[0][1], logit_bias={"300": 100}))[2])["choices"][0]["message"]["content"]
+        print("%s a logit_bias changes the answer" % ("ok  " if plain != moved else "FAIL"))
+        fails += plain == moved
+        fails += stop_compare(bport, gport)
         fails += vec_compare(args, bport, gport)
+        fails += nothing_compare(bport, gport)
         if args.vec_only:
             return fails
-        # what the Go front end answers and the image refuses: logprobs, and calls of functions (docs/TOOLS.md)
-        f = [{"type": "function", "function": {"name": "now"}}]
-        for name, body, code, param in (
-                ("logprobs", {"messages": [U("a")], "logprobs": True}, "unsupported_parameter", "logprobs"),
-                ("tools", {"messages": [U("a")], "tools": f}, "unsupported_parameter", "tools"),
-                ("a function's result", {"messages": [U("a"), {"role": "tool", "tool_call_id": "1", "content": "x"}]}, "invalid_value", "messages[1].role")):
-            a = post(bport, "/v1/chat/completions", body)
-            da = digest(a[0], a[1], a[2], False)
-            ok = da == (400, "invalid_request_error", code, param)
-            print("%s %-40s %s" % ("ok  " if ok else "FAIL", name + " refused by the image", da))
-            fails += not ok
         fails += server_only(args, bport, apart)
         # curl, as a client we did not write (sends Expect: 100-continue for large bodies)
         if shutil.which("curl"):
@@ -1250,6 +1483,10 @@ VEC_REQUESTS = [
     ("/v1/embeddings", "encoding_format hex", {"input": "x", "encoding_format": "hex"}),
     ("/v1/embeddings", "another model", {"input": "x", "model": "nope"}),
     ("/v1/embeddings", "2049 strings", {"input": ["a"] * 2049}),
+    # longer than the context (512 tokens) together, and by itself
+    ("/v1/embeddings", "five inputs of 200 ids", {"input": [[i + 1] * 200 for i in range(5)]}),
+    ("/v1/embeddings", "one of its inputs is too long", {"input": [[1], [2] * 600]}),
+    ("/v1/rerank", "nine documents of 100 letters", {"query": "q", "documents": [c * 100 for c in "abcdefghi"]}),
     ("/v1/rerank", "two documents", {"query": "capital of France", "documents": ["Paris is the capital of France.", "Berlin is in Germany."]}),
     ("/v1/rerank", "top_n, return_documents, objects", {"query": "q", "documents": [{"text": "one"}, "two <&> \u2028", {"text": "three", "id": 3}], "top_n": 2, "return_documents": True}),
     ("/v1/rerank", "instruction, top_n over", {"query": "fruit", "documents": ["apple", "car", "banana"], "instruction": "Find fruit", "top_n": 10}),
@@ -1270,11 +1507,25 @@ VEC_REQUESTS = [
     ("/v1/rerank", "a letter after a document's text", '{"query":"q","documents":[{"text":"a"x,"b","b"}]}'),
     ("/v1/rerank", "a bad escape in a document", '{"query":"q","documents":[{"text":"a","\\q,"b","b"}]}'),
     ("/v1/embeddings", "a letter after an input", '{"input":["a"x,"b"]}'),
+    # decide.s: the engine's scores, and what they make of the options
+    ("/v1/decide", "a yes/no question", {"input": "Win a free phone now!", "questions": [{"id": "spam", "prompt": "Is this spam?", "type": "bool"}]}),
+    ("/v1/decide", "options of many tokens, model named", {"model": "qwen3", "input": "caf\u00e9 \"quoted\" \n",
+     "questions": [{"prompt": "Where?", "options": ["New York City", "Rome", "a \u4e2d\u6587 caf\u00e9", "<&>"]}]}),
+    ("/v1/decide", "four questions", {"messages": [U("hello world"), {"role": "assistant", "content": "hi"}, U("pick something")], "questions": [
+        {"type": "bool"}, {"id": "b", "options": ["b", "a", "ab", "B"]}, {"prompt": "Which one is it?", "options": ["one", "two three"], "type": "choice"}, {"prompt": "Good?", "type": "bool"}]}),
+    ("/v1/decide", "a system message, 64 options", {"messages": [{"role": "system", "content": "Be brief."}, U("the invoice")], "questions": [{"options": ["o%d" % i for i in range(64)]}]}),
+    ("/v1/decide", "no questions", {"input": "a"}),
+    ("/v1/decide", "input and messages", {"input": "a", "messages": [U("a")], "questions": [{"type": "bool"}]}),
+    ("/v1/decide", "an option twice", {"input": "a", "questions": [{"type": "bool"}, {"options": ["a", "b", "a"]}]}),
+    ("/v1/decide", "another model", {"model": "nope", "input": "a", "questions": [{"type": "bool"}]}),
+    ("/v1/decide", "options a text", {"input": "a", "questions": [{"options": "ab"}]}),
 ]
 # messages that differ by design: the image's own text for an unknown model,
 # and Go's decoder's text for a value of the wrong type
 VEC_OWN_MESSAGE = ("another model", "documents not a list", "a letter after a document's text", "a bad escape in a document",
-                   "a letter after an input")
+                   "a letter after an input", "options a text", "one of its inputs is too long")
+# of a decision's answer its own: when, how long, which
+DECIDE_OWN = re.compile(rb'"created":\d+|"id":"decide-[0-9a-f]{24}"|"[a-z_]*ms":[-+.0-9e]+')
 # more than one engine frame: 600 inputs (512 a frame) and 300 documents (292 a frame)
 VEC_SPLIT = [
     ("/v1/embeddings", "600 inputs (two frames)", {"input": [[i % 50 + 1] for i in range(600)]}),
@@ -1295,6 +1546,64 @@ RECEIPT_REQUESTS = [
 ]
 
 
+def second_file(args, path, tmp):
+    """a Qwen4 model's table of n-gram rows, on the disk in the same parts (x86/baremetal/platform/ple.asm): LLM.CFG's
+    lines, the disk's files, the server's arguments"""
+    if not path:
+        return "", (), ()
+    second, pcrc = (), os.path.join(tmp, "p.crc")
+    make_crc(args, path, pcrc, part=args.part)
+    with open(path, "rb") as f:
+        table = f.read()
+    step = args.part or len(table)
+    for i in range(0, len(table), step):
+        with open(os.path.join(tmp, "ple.%d" % (i // step)), "wb") as f:
+            f.write(table[i:i + step])
+        second += (("PLE.GGUF" + (".%d" % (i // step + 1) if i else ""), f.name),)
+    with open(pcrc, "rb") as f:
+        cfg = "ple_path=PLE.GGUF\nple_sha256=%s\nple_crc=%s\n" % (hashlib.sha256(table).hexdigest(), f.read()[31:27:-1].hex())
+    os.environ["EXTRA_BYTES"] = str(len(table) + (1 << 20))
+    return cfg, second + (("PLE.CRC", pcrc),), ("-ple", path)
+
+
+# what somebody asks for who wants a module that the image hasn't: path, body (None: a GET), status, what the answer says
+WITHOUT = {
+    "receipts": (("/v1/chat/completions", {"messages": [U("hello")], "max_tokens": 4, "receipt": True}, 400, b"receipt_unavailable"),
+                 ("/v1/decide", {"input": "a", "questions": [{"type": "bool"}], "receipt": True}, 400, b"receipt_unavailable")),
+    "attestation": (("/v1/attestation", None, 404, b""), ("/v1/attestation?nonce=00", None, 404, b"")),
+    # (the whole one says the same: nobody gave it a file.  steer= in LLM.CFG stops the start of one without: tests/steer/image_test.py)
+    "steering": (("/v1/chat/completions", {"messages": [U("hello")], "max_tokens": 4, "steering": "calm"}, 400, b"has no steering files"),),
+}
+
+
+def cmd_without(args):
+    """An image built without a module gives the answers of the whole one, byte for byte, and says so to whoever wants the module."""
+    fails, model, smp = 0, args.model[0], args.smp[-1]
+    asks = [(n, json.dumps({k: v for k, v in b.items() if k != "receipt"}), b.get("stream", False)) for n, b in RECEIPT_REQUESTS
+            if isinstance(b, dict) and not ("response_format" in b and args.module == "structured")]
+    said, wants = [], []
+    for efi in (args.whole, args.efi):
+        args.efi, port = efi, free_port()
+        m = Machine(args, "mode=server\nmodel_path=model.bin\nthreads=%d\nport=8080\nmodel_name=qwen3\napi_key=sesame\nengine_args=--exact\n" % smp, smp, model, args.machine[0], net_port=port)
+        key = {"Authorization": "Bearer sesame"}
+        try:
+            m.wait_for(b"http: listening")
+            said.append([(n, digest(*post(port, "/v1/chat/completions", b, key), stream)) for n, b, stream in asks])
+            wants = [post(port, path, b"" if body is None else body, key, method="POST" if body else "GET") for path, body, _, _ in WITHOUT.get(args.module, ())]
+            serial = m.serial()
+        finally:
+            m.close()
+    for (n, a), (_, b) in zip(*said):
+        ok = a == b and a[0] == 200
+        fails += not ok
+        print("%s %-32s %s" % ("ok  " if ok else "FAIL", n, "the same without %s" % args.module if ok else "%r\n  %r" % (a, b)))
+    for (path, _, status, word), got in zip(WITHOUT.get(args.module, ()), wants):
+        ok = got[0] == status and word in got[2] and (args.module == "steering" or b"built without " + args.module.encode() in got[2] + serial) and b"*** " not in serial
+        fails += not ok
+        print("%s %-32s %d %s" % ("ok  " if ok else "FAIL", path, got[0], got[2][:160]))
+    return fails
+
+
 def cmd_receipt(args):
     """Replay receipts (docs/RECEIPTS.md): the image's receipt has the bytes of the Go front
     end's for the same request, but for "created"; tie replay of one of them on the image; no
@@ -1313,26 +1622,12 @@ def cmd_receipt(args):
         sha = hashlib.sha256(f.read()).hexdigest()
     with open(os.path.join(tmp, "BUILD.JSON"), "w") as f:
         json.dump({"engine": {"version": "1.2.3", "revision": "abc-dirty"}}, f)
-    cfg = ("mode=server\nmodel=model.bin\nthreads=%d\nport=8080\nname=qwen3\nmodel_sha256=%s\nengine_version=1.2.3\n"
+    cfg = ("mode=server\nmodel_path=model.bin\nthreads=%d\nport=8080\nmodel_name=qwen3\nmodel_sha256=%s\nengine_version=1.2.3\n"
            "engine_commit=abc-dirty\n" % (smp, sha))
     if args.oem:                # (no metadata service here, and on a cloud no answers without a token otherwise)
         cfg += "metadata=off\n"
-    second, ple = (), ()
-    if args.ple:                # a Qwen4 model's second file, on the disk in the same parts (x86/baremetal/platform/ple.asm)
-        pcrc = os.path.join(tmp, "p.crc")
-        make_crc(args, args.ple, pcrc, part=args.part)
-        with open(args.ple, "rb") as f:
-            table = f.read()
-        step = args.part or len(table)
-        for i in range(0, len(table), step):
-            with open(os.path.join(tmp, "ple.%d" % (i // step)), "wb") as f:
-                f.write(table[i:i + step])
-            second += (("PLE.GGUF" + (".%d" % (i // step + 1) if i else ""), f.name),)
-        with open(pcrc, "rb") as f:
-            cfg += "ple=PLE.GGUF\nple_sha256=%s\nple_crc=%s\n" % (hashlib.sha256(table).hexdigest(), f.read()[31:27:-1].hex())
-        second += (("PLE.CRC", pcrc),)
-        ple = ("-ple", args.ple)
-        os.environ["EXTRA_BYTES"] = str(len(table) + (1 << 20))
+    more, second, ple = second_file(args, args.ple, tmp)
+    cfg += more
     created = re.compile(rb'"created":[0-9]+')
 
     def receipt(r):
@@ -1345,10 +1640,12 @@ def cmd_receipt(args):
         fails += not ok
 
     bport, gport = free_port(), free_port()
-    m = Machine(args, cfg + "engine=--exact\nmodel_crc=%s\n" % check, smp, model, args.machine[0], net_port=bport, crc=crc, tweak=second)
+    m = Machine(args, cfg + "engine_args=--exact\nmodel_crc=%s\n" % check, smp, model, args.machine[0], net_port=bport, crc=crc, tweak=second)
     go = None
     try:
         m.wait_for(b"http: listening")
+        if args.paged:
+            result(b" MiB will be read from the disk again" in m.serial(), "the model is larger than the memory for it")
         if args.oem == "AMAZON":
             result(m.serial().count(b"model: read, compared and hashed in ") == 1 and m.serial().count(b"model check: verified against ") == (2 if ple else 1),
                    "read after ExitBootServices")
@@ -1376,9 +1673,25 @@ def cmd_receipt(args):
                                capture_output=True, text=True)
             says = (r.stdout + r.stderr).strip()
             result(r.returncode == 0, "tie replay, the %s's receipt" % ("server" if made == gport else "image"), says[:100])
+        # /v1/decide: the same receipt, and it replays both ways
+        ask = json.dumps({"input": "My card was charged twice.", "questions": [{"prompt": "A complaint?", "type": "bool"},
+                                                                               {"options": ["billing", "a long one", "<b>"]}], "receipt": True}).encode()
+        a, b = (post(p, "/v1/decide", ask) for p in (bport, gport))
+        da, db = (digest(*r, False) if r[0] != 200 else None for r in (a, b))
+        small = da is not None and da == db and da[0] == 400 and da[2] == "context_length_exceeded"     # (a test model of so few tokens; the server's message says how many)
+        result(small or a[0] == b[0] == 200 and DECIDE_OWN.sub(b"", a[2]) == DECIDE_OWN.sub(b"", b[2]) and b'"receipt":{' in a[2], "/v1/decide",
+               "%d, %r" % (a[0], (receipt(a) or a[2])[-120:]))
+        for made, on in () if small else ((b, bport), (a, gport)):
+            for n, body in (("req", ask), ("ans", made[2])):
+                with open(os.path.join(tmp, n), "wb") as f:
+                    f.write(body)
+            r = subprocess.run([os.path.join(HERE, "..", "..", "..", "build", "tie"), "replay", os.path.join(tmp, "ans"), os.path.join(tmp, "req"),
+                                "--url", "http://127.0.0.1:%d" % on], capture_output=True, text=True)
+            says = (r.stdout + r.stderr).strip()
+            result(r.returncode == 0 and "and the answer has the same" in says, "tie replay of it, the %s's" % ("server" if made is b else "image"), says[:100])
         dated = b'"prompt_date"' in d                           # (gpt-oss, Muse Glimmer)
         for name, more in (("another day", {"prompt_date": "2024-02-29"}), ("no such day", {"prompt_date": "2023-02-29"}), ("no date", {"prompt_date": "soon"}),
-                           ("the prompt's own effort", {"reasoning_effort": "xhigh" if b'"xhigh"' in d else "medium"})) if dated else (("a date", {"prompt_date": "2024-02-29"}),) if args.arch == "x86" else ():
+                           ("the prompt's own effort", {"reasoning_effort": "xhigh" if b'"xhigh"' in d else "medium"})) if dated else (("a date", {"prompt_date": "2024-02-29"}),):
             a, b = (post(p, "/v1/chat/completions", {"messages": [U("hello")], "max_tokens": 4, "seed": 5, "receipt": True, **more}) for p in (bport, gport))
             ra, rb = receipt(a), receipt(b)
             result(a[0] == b[0] < 500 and ra == rb and (ra is not None) == (a[0] == 200), name, "%d, %s" % (a[0], (ra or a[2])[-170:] if ra else a[2][:120]))
@@ -1391,13 +1704,35 @@ def cmd_receipt(args):
         if go:
             go.terminate()
             go.wait()
-    for name, extra, want in (("fast mode", "engine=--fast\nmodel_crc=%s\n" % check, b"engine=--exact"),
-                              ("another check file", "engine=--exact\nmodel_crc=00000000\n", b"model_crc=")):
+    # the mode and the cache's format are the engine's own: a word that another option takes says nothing about them
+    words = () if gpu else tuple((name, "engine_args=--fast -p %s\nmodel_crc=%s\n" % (word, check), b"engine_args=--exact")
+                                 for name, word in (("fast mode, beside a word like exact's", "--example"),) +
+                                 ((("fast mode, beside exact's as a prompt", "--exact"),) if args.arch == "x86" and not model.endswith(".gguf") else ()))    # (a file that is laid out for a mode, a GGUF one or on ARM64 any: below)
+    for name, engine, want in () if gpu else (("exact, a cache of another name", "--exact -p --kv --pretok", b'"kv":"f32"'), ("exact, -p's word is like fast's", "--exact -p --fastidious", b'"kv":"f32"'),
+                                              ("exact, in 16 bits", "--exact --kv f16", b'"kv":"f16"')):
+        m = Machine(args, cfg + "engine_args=%s\nmodel_crc=%s\n" % (engine, check), smp, model, args.machine[0], net_port=bport, crc=crc, tweak=second)
+        try:
+            m.wait_for(b"http: listening")
+            a = post(bport, "/v1/chat/completions", {"messages": [U("hello")], "max_tokens": 4, "seed": 5, "receipt": True})
+            result(a[0] == 200 and want in (receipt(a) or b"").replace(b" ", b"") and b'"mode":"exact"' in a[2], name, (receipt(a) or a[2])[-200:])
+        finally:
+            m.close()
+    if args.gguf:               # laid out in memory for one mode, before the engine has read its options
+        m = Machine(args, "mode=server\nmodel_path=model.bin\nthreads=%d\nport=8080\nengine_args=--fast -p --exact\n" % smp, smp, args.gguf, args.machine[0], net_port=bport)
+        try:
+            m.wait_for(b"stands where another option's value is" if args.arch == "x86" else b"loaded for another kernel or mode than the one selected", False)
+            result(True, "a GGUF file: a mode that stands for another option's value stops the start")
+        finally:
+            m.close()
+    for name, extra, want in words + (("fast mode", "engine_args=--fast\nmodel_crc=%s\n" % check, b"engine_args=--exact"),
+                              ("another check file", "engine_args=--exact\nmodel_crc=00000000\n", b"model_crc=")):
         m = Machine(args, cfg + extra, smp, model, args.machine[0], net_port=bport, crc=crc, tweak=second)
         try:
             m.wait_for(b"http: listening")
             a = post(bport, "/v1/chat/completions", RECEIPT_REQUESTS[0][1])
             result(a[0] == 400 and b"receipt_unavailable" in a[2] and want in a[2], name + ": refused", a[2].decode().strip()[:120])
+            b = post(bport, "/v1/decide", {"input": "a", "questions": [{"type": "bool"}], "receipt": True})
+            result(b[0] == 400 and b[2] == a[2], name + ": refused by /v1/decide too")
         finally:
             m.close()
     shutil.rmtree(tmp)
@@ -1411,7 +1746,8 @@ def vec_compare(args, bport, gport):
         a = post(bport, path, body)
         b = post(gport, path, body)
         if a[0] == 200 or b[0] == 200:
-            ok = a[0] == b[0] and a[2] == b[2] and a[1].get("content-type") == b[1].get("content-type")
+            own = DECIDE_OWN if path == "/v1/decide" else re.compile(b"$^")
+            ok = a[0] == b[0] and own.sub(b"", a[2]) == own.sub(b"", b[2]) and a[1].get("content-type") == b[1].get("content-type")
             info = "%d bytes" % len(a[2])
         else:
             da, db = digest(a[0], a[1], a[2], False), digest(b[0], b[1], b[2], False)
@@ -1526,7 +1862,7 @@ def server_only(args, port, apart):
 def token_test(args, model):
     fails = 0
     port = free_port()
-    cfg = "mode=server\nmodel=model.bin\nthreads=1\nport=8080\ntoken=s3cret-token\nname=my-model\nmax_tokens=7\nip=10.0.2.15/24\ngw=10.0.2.2\n"
+    cfg = "mode=server\nmodel_path=model.bin\nthreads=1\nport=8080\napi_key=s3cret-token\nmodel_name=my-model\ndefault_max_tokens=7\nip=10.0.2.15/24\ngw=10.0.2.2\n"
     m = Machine(args, cfg, 1, model, args.machine[0], net_port=port)
     try:
         m.wait_for(b"http: listening")
@@ -1558,11 +1894,11 @@ def cfg_numbers(args):
     """A number in LLM.CFG that is none ("8k" isn't 8): the console names the line, before and after
     the firmware is left, nothing is served and the machine ends. "auto" and plain digits serve."""
     fails = 0
-    base = "mode=server\nport=8080\nmodel=LLM.CFG\n" + NET
-    for lines, line in (("ctx=8k\n", "ctx=8k"), ("slots=4\nctx=\n", "ctx="), ("threads=-1\n", "threads=-1"), ("slots=two\n", "slots=two"), ("ctx=autos\n", "ctx=autos"),
-                        ("queue=auto\n", "queue=auto"), ("port=80 80\n", "port=80 80"), ("max_tokens=1e3\n", "max_tokens=1e3"), ("stop_ms=2s\n", "stop_ms=2s"),
-                        ("ctx=9999999999999999999\n", "ctx=9999999999999999999"), ("ctx=" + "x" * 300 + "\n", "ctx=" + "x" * 40),
-                        ("ctx=auto\nthreads=auto\nslots=auto\nmax_tokens=auto\n", None), ("ctx=4096\nthreads=0\nslots=2\nmax_tokens=007\nqueue=0\nstop_ms=500\n", None)):
+    base = "mode=server\nport=8080\nmodel_path=LLM.CFG\n" + NET
+    for lines, line in (("ctx_len=8k\n", "ctx_len=8k"), ("slots=4\nctx_len=\n", "ctx_len="), ("threads=-1\n", "threads=-1"), ("slots=two\n", "slots=two"), ("ctx_len=autos\n", "ctx_len=autos"),
+                        ("queue_size=auto\n", "queue_size=auto"), ("port=80 80\n", "port=80 80"), ("default_max_tokens=1e3\n", "default_max_tokens=1e3"), ("stop_ms=2s\n", "stop_ms=2s"),
+                        ("ctx_len=9999999999999999999\n", "ctx_len=9999999999999999999"), ("ctx_len=" + "x" * 300 + "\n", "ctx_len=" + "x" * 40),
+                        ("ctx_len=auto\nthreads=auto\nslots=auto\ndefault_max_tokens=auto\n", None), ("ctx_len=4096\nthreads=0\nslots=2\ndefault_max_tokens=007\nqueue_size=0\nstop_ms=500\n", None)):
         port = free_port()
         m = Machine(args, base + lines, 1, None, args.machine[0], net_port=port)
         try:
@@ -1579,6 +1915,33 @@ def cfg_numbers(args):
             fails += not ok
         finally:
             m.close()
+    # a key that no image has, a misspelled api_key= above all: nothing is served, and its value isn't said
+    for lines, key in (("slots=2\nslot=the-value\nthread=the-value\n", "slot"), ("api_kye=the-value\n", "api_kye"), ("token=the-value\n", "token"), ("Api_key=the-value\n", "Api_key"), (" api_key=the-value\n", " api_key"),
+                       ("k" * 300 + "=the-value\n", "k" * 64)):
+        m = Machine(args, base + lines, 1, None, args.machine[0], net_port=free_port())
+        try:
+            s = m.wait_exit()
+            ok = s.count(('error: this image doesn\'t know this key of LLM.CFG: "%s"' % key).encode()) >= 2 and b"http: listening" not in s and b"the-value" not in s and b"*** " not in s
+            print("%s LLM.CFG with %.20s=, which no image knows: refused, without its value" % ("ok  " if ok else "FAIL", key))
+            if not ok:
+                print(s.decode("latin1")[-1500:])
+            fails += not ok
+        finally:
+            m.close()
+    on = base + "steering=1\n"
+    for name, cfg, want in (("a steer= line behind its 4,095th byte", on + "#" * 4096 + "\nsteer=STEER.BIN\n", b"error: LLM.CFG has more than 4095 bytes"),
+                            ("a steer= line that the 4,095th byte cuts", on + "#" * (4095 - len(on) - 8) + "\nsteer=STEER.BIN\n", b"error: LLM.CFG has more than 4095 bytes"),
+                            ("a steer= line as its last one, and no such file", on + "#" * (4095 - len(on) - 17) + "\nsteer=STEER.BIN\n", b"error: steer= in LLM.CFG: the file isn't there or can't be read")):
+        m = Machine(args, cfg, 1, None, args.machine[0], net_port=free_port(), tcp_peer_conns=None)
+        try:
+            s = m.wait_exit()
+            ok = s.count(want) >= 2 and b"http: listening" not in s and b"*** " not in s and (len(cfg) > 4095) == (b"more than 4095" in s)
+            print("%s LLM.CFG of %d bytes, %s: refused" % ("ok  " if ok else "FAIL", len(cfg), name))
+            if not ok:
+                print(s.decode("latin1")[-1500:])
+            fails += not ok
+        finally:
+            m.close()
     return fails
 
 
@@ -1586,7 +1949,7 @@ def cmd_echo(args):
     fails = cfg_numbers(args)
     port = free_port()
     smp = args.smp[-1]
-    m = Machine(args, "mode=server\nport=8080\nmodel=LLM.CFG\n", smp, None, args.machine[0], net_port=port)
+    m = Machine(args, "mode=server\nport=8080\nmodel_path=LLM.CFG\n", smp, None, args.machine[0], net_port=port)
     try:
         s = m.wait_for(b"http: listening")
         print(s[s.find(b"platform:"):].decode("latin1").replace("\r", ""), end="")
@@ -1623,8 +1986,46 @@ def cmd_echo(args):
             fails += 1
     finally:
         m.close()
+    fails += echo_receipts(args) + echo_no_tables(args)
     if args.arch == "x86":
         fails += echo_server(args)
+    return fails
+
+
+def echo_receipts(args):
+    """The echo engine makes its token ids up, and says so to the receipt: the same for the same request, however many run
+    at a time, and as many of the prompt as the usage has."""
+    tmp = tempfile.mkdtemp(prefix="bm-echo-")
+    model, crc = os.path.join(tmp, "model.bin"), os.path.join(tmp, "m.crc")
+    with open(model, "wb") as f:
+        f.write(b"no model\n" * 1000)
+    make_crc(args, model, crc)
+    with open(crc, "rb") as f:
+        check = f.read()[31:27:-1].hex()
+    with open(model, "rb") as f:
+        sha = hashlib.sha256(f.read()).hexdigest()
+    port, apart, fails = free_port(), apart_ports(4), 0
+    m = Machine(args, "mode=server\nport=8080\nmodel_path=model.bin\nengine_args=--exact\nmodel_crc=%s\nmodel_sha256=%s\nengine_version=1.2.3\nengine_commit=abc\n"
+                % (check, sha), args.smp[-1], model, args.machine[0], net_port=(port, *apart), crc=crc)
+
+    def ids(l):
+        return hashlib.sha256(struct.pack("<%dI" % len(l), *l)).hexdigest()
+    try:
+        m.wait_for(b"http: listening on 10.0.2.15:8080")
+        for text in ("one piece", "a prompt of more ids than go to the receipt at once, " * 5):
+            body = {"messages": [U(text)], "max_tokens": 1000, "receipt": True}
+            got = at_once([port, *apart], lambda p, src: post(p, "/v1/chat/completions", body, source=src))
+            said, want = [], {"prompt": (len(text), ids(text.upper().encode())), "output": ((len(text) + 15) // 16, ids(range((len(text) + 15) // 16)))}
+            for st, _, data in got:
+                j = json.loads(data)
+                r = j.get("receipt", {})
+                said.append((st, {k: (r.get(k, {}).get("tokens"), r.get(k, {}).get("sha256")) for k in want}, j.get("usage", {}).get("prompt_tokens")))
+            ok = all(x == (200, want, len(text)) for x in said)
+            print("%s echo engine's receipts, %d at a time, %d bytes%s" % ("ok  " if ok else "FAIL", len(got), len(text), "" if ok else ": %s, not %s" % (said, want)))
+            fails += not ok
+    finally:
+        m.close()
+        shutil.rmtree(tmp, ignore_errors=True)
     return fails
 
 
@@ -1648,6 +2049,25 @@ def raw_exchange(port, data, pause=0.0, piece=0):
     return head, body
 
 
+def echo_no_tables(args):
+    """A machine whose firmware gives no ACPI tables: x86-64 serves on it, with one core and its devices found through the
+    ports; ARM64 says why it can't, and gives the machine back to the firmware."""
+    port = free_port()
+    m = Machine(args, "mode=server\nport=8080\nmodel_path=LLM.CFG\n", args.smp[-1], None, args.machine[0], net_port=port, more=("-machine", "acpi=off"))
+    try:
+        if args.arch == "x86":
+            m.wait_for(b"http: listening")
+            st, _, data = post(port, "/v1/chat/completions", {"messages": [U("no tables")], "max_tokens": 12})
+            ok = st == 200 and json.loads(data)["choices"][0]["message"]["content"] == "NO TABLES"
+        else:
+            s = m.wait_for(b"gives no ACPI tables")
+            ok = b"leaving boot services" not in s
+    finally:
+        m.close()
+    print("%s a machine without ACPI tables" % ("ok  " if ok else "FAIL"))
+    return not ok
+
+
 def echo_server(args):
     """The HTTP server alone, with the echo engine (the x86 image before its model engine):
     token, static address, large / slow / parallel requests, boot JSON, the poweroff route."""
@@ -1660,7 +2080,7 @@ def echo_server(args):
 
     port, apart = free_port(), apart_ports(6)
     tok = "s3cret-token"
-    cfg = ("mode=server\nport=8080\nmodel=LLM.CFG\ntoken=%s\nname=my-model\nmax_tokens=7\n"
+    cfg = ("mode=server\nport=8080\nmodel_path=LLM.CFG\napi_key=%s\nmodel_name=my-model\ndefault_max_tokens=7\n"
            "ip=10.0.2.15/24\ngw=10.0.2.2\n" % tok)
     m = Machine(args, cfg, args.smp[-1], None, args.machine[0], net_port=(port, *apart), qmp=True)
     auth = {"Authorization": "Bearer " + tok}
@@ -1687,14 +2107,15 @@ def echo_server(args):
         st, _, data = post(port, "/v1/models", None, headers=auth, method="GET")
         check("/v1/models with the token", st == 200 and json.loads(data)["data"][0]["id"] == "my-model")
         ref = digest(*post(port, "/v1/chat/completions", hello, headers=auth)[:3], False)
-        check("max_tokens= of LLM.CFG is the default", json.loads(post(port, "/v1/chat/completions",
+        check("default_max_tokens= of LLM.CFG is the default", json.loads(post(port, "/v1/chat/completions",
               {"messages": [U("x" * 400)]}, headers=auth)[2])["usage"]["completion_tokens"] == 7)
         # 200 kB body: many TCP segments, more than one receive window of data
         filler = [{"role": "system", "content": "x" * 1000} for _ in range(190)]
         st, _, data = post(port, "/v1/chat/completions", {"messages": filler + [U("hi")], "max_tokens": 4}, headers=auth)
         check("200 kB request body is read", st == 200 and json.loads(data)["choices"][0]["message"]["content"] == "HI",
               "-> %d" % st)
-        st, _, _ = post(port, "/v1/chat/completions", b"x" * 1200000, headers=auth)
+        # 16 bytes for each token of this engine's context, 262,144, and 65,536 for the JSON around the text and the head
+        st, _, _ = post(port, "/v1/chat/completions", b"", headers=dict(auth, **{"Content-Length": "4259840"}))
         check("body over the limit", st == 413, "-> %d" % st)
         st, _, _ = post(port, "/v1/chat/completions", b"", headers=dict(auth, **{"Transfer-Encoding": "chunked"}))
         check("chunked request body refused", st == 400, "-> %d" % st)
@@ -1775,7 +2196,7 @@ def echo_server(args):
         m.close()
     # no token: the power routes are closed
     port = free_port()
-    m = Machine(args, "mode=server\nport=8080\nmodel=LLM.CFG\n", 1, None, args.machine[0], net_port=port)
+    m = Machine(args, "mode=server\nport=8080\nmodel_path=LLM.CFG\n", 1, None, args.machine[0], net_port=port)
     try:
         m.wait_for(b"http: listening")
         st = post(port, "/v1/internal/poweroff", None)[0]
@@ -1797,7 +2218,8 @@ NET = "ip=10.0.2.15/24\ngw=10.0.2.2\n"
 
 def cmd_vocab(args):
     """A model file whose vocabulary has no usable token: the text of the one id it can generate is longer than a frame
-    between the engine and the platform, and no answer in JSON can start with it. The requests end with an error, in one
+    between the engine and the platform, and no answer in JSON can start with it. That text is made of empty frames and the
+    head of a long one at its end: read as frames, what the engine says next would be lost in it. The requests end with an error, in one
     slot and beside another, and the machine goes on."""
     with open(args.model[0], "rb") as f:
         b = bytearray(f.read())
@@ -1807,6 +2229,9 @@ def cmd_vocab(args):
     end = next(x for x in o if x > 200000)
     struct.pack_into("<%dI" % (vocab + 1), b, offs, 0, *[max(x, end) for x in o[1:]])
     struct.pack_into("<I", b, 212, 1)               # the sampling limit: id 0
+    text = tok + struct.unpack_from("<Q", b, tok + 16)[0]
+    b[text:text + end] = bytes(end)
+    struct.pack_into("<IBBH", b, text + (end - 8 & ~7), 60000, 1, 0x82, 0)
     fails = 0
     with tempfile.NamedTemporaryFile(suffix=".asmbin") as f:
         f.write(b)
@@ -1882,7 +2307,7 @@ def power_events(args, base):
              ("virt", None, "/v1/internal/poweroff", {"source": "ged"}, "HTTP", "poweroff")]
     for mach, opt, how, src, request, action in cases:
         port = free_port()
-        cfg = base + "token=tok\n" + ("power=" + opt if opt else "")
+        cfg = base + "api_key=tok\n" + ("power=" + opt if opt else "")
         m = Machine(args, cfg, 1, None, mach, net_port=port, qmp=True)
         name = "%s%s, %s" % (mach, " power=" + opt.replace("\n", " ").strip() if opt else "", how)
         try:
@@ -1925,7 +2350,7 @@ def power_events(args, base):
             m.close()
     # sleep_button=ignore: the pin is not watched;  a third waiter is turned away
     port = free_port()
-    m = Machine(args, base + "token=tok\npower=pl061:0x9030000,5,3\nsleep_button=ignore\n", 1, None, "virt-4.1",
+    m = Machine(args, base + "api_key=tok\npower=pl061:0x9030000,5,3\nsleep_button=ignore\n", 1, None, "virt-4.1",
                 net_port=port, qmp=True)
     try:
         m.wait_for(b"http: listening")
@@ -1952,7 +2377,7 @@ def power_events(args, base):
 def cmd_power_x86(args):
     """The x86 image: QEMU's system_powerdown is q35's ACPI fixed power button (PM1)."""
     fails = 0
-    base = "mode=server\nport=8080\nmodel=LLM.CFG\n" + NET
+    base = "mode=server\nport=8080\nmodel_path=LLM.CFG\n" + NET
     tok = {"Authorization": "Bearer tok"}
     for smp in (1, 2):
         port = free_port()
@@ -1972,13 +2397,13 @@ def cmd_power_x86(args):
     try:
         m.wait_for(b"http: listening")
         st = post(port, "/v1/internal/poweroff", {})[0]
-        print("%s poweroff route without token= -> %d" % ("ok  " if st == 403 else "FAIL", st))
+        print("%s poweroff route without api_key= -> %d" % ("ok  " if st == 403 else "FAIL", st))
         fails += st != 403
         fails += stays_up("the machine stays up", m, 3)
     finally:
         m.close()
     port = free_port()
-    m = Machine(args, base + "token=tok\nonexit=halt\n", 1, None, net_port=port)
+    m = Machine(args, base + "api_key=tok\nonexit=halt\n", 1, None, net_port=port)
     try:
         m.wait_for(b"http: listening")
         for name, meth, h, want in [("wrong token", "POST", {"Authorization": "Bearer tik"}, 401),
@@ -1997,7 +2422,7 @@ def cmd_power_x86(args):
                                       (None, "/v1/internal/reboot", "HTTP", "reset"),
                                       (None, "/v1/internal/poweroff", "HTTP", "poweroff")):
         port = free_port()
-        cfg = base + "token=tok\n" + ("power=%s\n" % opt if opt else "")
+        cfg = base + "api_key=tok\n" + ("power=%s\n" % opt if opt else "")
         m = Machine(args, cfg, 1, None, net_port=port, qmp=True, reboot=action == "reset")
         name = "%s%s" % ("power=%s, " % opt if opt else "", how)
         try:
@@ -2040,7 +2465,7 @@ def cmd_power_x86(args):
             m.close()
     # a third waiter is turned away; the event route needs the token
     port = free_port()
-    m = Machine(args, base + "token=tok\n", 1, None, net_port=port, qmp=True)
+    m = Machine(args, base + "api_key=tok\n", 1, None, net_port=port, qmp=True)
     try:
         m.wait_for(b"http: listening")
         evs = [{}, {}]
@@ -2076,7 +2501,7 @@ def cmd_power_x86(args):
     finally:
         m.close()
     # the console prompt
-    m = Machine(args, "mode=console\nmodel=LLM.CFG\n", 1, None, qmp=True)
+    m = Machine(args, "mode=console\nmodel_path=LLM.CFG\n", 1, None, qmp=True)
     try:
         m.wait_for(b"> ", whole_line=False)
         m.powerdown()
@@ -2117,7 +2542,7 @@ def failed_start(args):
             with open(f, "wb") as g:
                 g.write(os.urandom(n))
         for name, mach in (("failed start", "virt"), ("failed start, Google's ACPI OEM id", "virt,x-oem-id=Google")):
-            m = Machine(args, "mode=console\nmodel=model.bin\nprompt=hello\n", 1, model, mach, crc=crc)
+            m = Machine(args, "mode=console\nmodel_path=model.bin\nprompt=hello\n", 1, model, mach, crc=crc)
             try:
                 m.wait_for(b"[exit 2]")
                 m.asked = time.time()
@@ -2141,7 +2566,7 @@ def cmd_power(args):
     if args.arch == "x86":
         return cmd_power_x86(args)
     fails = failed_start(args)
-    base = "mode=server\nport=8080\nmodel=LLM.CFG\n" + NET
+    base = "mode=server\nport=8080\nmodel_path=LLM.CFG\n" + NET
     for mach in POWER_MACHINES:
         port = free_port()
         m = Machine(args, base, 2, None, mach, net_port=port, qmp=True)
@@ -2160,13 +2585,13 @@ def cmd_power(args):
     try:
         m.wait_for(b"http: listening")
         st = post(port, "/v1/internal/poweroff", {})[0]
-        print("%s poweroff route without token= -> %d" % ("ok  " if st == 403 else "FAIL", st))
+        print("%s poweroff route without api_key= -> %d" % ("ok  " if st == 403 else "FAIL", st))
         fails += st != 403
         fails += stays_up("the machine stays up", m, 3)
     finally:
         m.close()
     port = free_port()
-    m = Machine(args, base + "token=tok\nonexit=halt\n", 1, None, "virt", net_port=port)
+    m = Machine(args, base + "api_key=tok\nonexit=halt\n", 1, None, "virt", net_port=port)
     try:
         m.wait_for(b"http: listening")
         good = {"Authorization": "Bearer tok"}
@@ -2200,7 +2625,7 @@ def cmd_power(args):
         m.close()
     # the console prompt
     for mach in ("virt", "virt-4.1"):
-        m = Machine(args, "mode=console\nmodel=LLM.CFG\n", 1, None, mach, qmp=True)
+        m = Machine(args, "mode=console\nmodel_path=LLM.CFG\n", 1, None, mach, qmp=True)
         try:
             m.wait_for(b"> ", whole_line=False)
             m.powerdown()
@@ -2246,7 +2671,7 @@ def power_cut(args):
     long one it runs to its end. Either way the machine powers off right after it. A short
     stop_ms is at most an eighth of the uncut answer, so a fast machine (KVM) still cuts it."""
     fails = 0
-    cfg = "mode=server\nmodel=model.bin\nthreads=2\nport=8080\nstop_ms=%d\n" + NET
+    cfg = "mode=server\nmodel_path=model.bin\nthreads=2\nport=8080\nstop_ms=%d\n" + NET
     full = None
     for mach, stream, stop_ms in (("virt", False, 60000), ("virt", False, 300), ("virt-4.1", True, 300),
                                   ("virt,virtualization=on", True, 0)):
@@ -2313,12 +2738,13 @@ def power_cut(args):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("cmd", choices=["console", "chat", "server", "echo", "power", "load", "verify", "parts", "bigfile", "receipt", "vocab"])
+    ap.add_argument("cmd", choices=["console", "chat", "server", "echo", "power", "load", "verify", "parts", "bigfile", "receipt", "vocab", "formats", "without"])
     ap.add_argument("--efi", required=True, help="BOOTAA64.EFI")
     ap.add_argument("--model-efi", help="power: image with the real engine for the mid-answer cases")
     ap.add_argument("--linux", help="Linux asm-llm binary of the same build mode")
     ap.add_argument("--run", help="runner prefix for the Linux binary (default qemu-aarch64 -cpu max; none with --arch x86)")
     ap.add_argument("--model", action="append", default=[], help=".asmbin (repeatable)")
+    ap.add_argument("--share", metavar="I/N", help="every Nth of the models, from the Ith (CI runs the parts side by side)")
     ap.add_argument("--smp", default="1,4", help="core counts, comma separated")
     ap.add_argument("--machine", default="virt", help="QEMU machines, ';' separated")
     ap.add_argument("--mem", default="1G")
@@ -2327,16 +2753,22 @@ def main():
     ap.add_argument("--prompts", type=int, default=3, help="console: how many of the built-in prompts")
     ap.add_argument("--qemu", help="default qemu-system-aarch64, or qemu-system-x86_64 with --arch x86")
     ap.add_argument("--go-server", default="build/server/server")
+    ap.add_argument("--gguf", help="receipt: a GGUF model too")
+    ap.add_argument("--whole", help="without: the image with the module that --efi was built without")
+    ap.add_argument("--module", help="without: its name (server/internal/modules/modules.tsv)")
     ap.add_argument("--tie-crc", help="verify, parts: the Go tool that writes check files (default: scripts/tiecrc.py)")
+    ap.add_argument("--fast", action="store_true", help="chat: the server's engine in fast mode, as the GPU images are by themselves")
     ap.add_argument("--ple", help="receipt: a Qwen4 model's PLE table, the image's second file")
     ap.add_argument("--oem", help="receipt: the machine's ACPI tables are of this maker. AMAZON: a GPU image reads the model after "
                     "ExitBootServices (x86/baremetal/platform/late.asm), which is checked too")
+    ap.add_argument("--paged", action="store_true", help="receipt, x86: the image has to say that it reads the model again (pager.asm); one that has it whole fails")
     ap.add_argument("--part", type=int, default=0, help="receipt: the model in parts of this many bytes (whole 64 KiB blocks)")
     ap.add_argument("--vec-split", action="store_true", help="server, x86: the embeddings / rerank requests of more than one frame too")
     ap.add_argument("--vec-only", action="store_true",
                     help="server: only the checks before the chat requests and the embeddings / rerank ones (a real"
                          " Qwen3-Embedding or Qwen3-Reranker model)")
-    ap.add_argument("--engine-opts", action="append", help="load, console: engine= words to run (repeatable; load's default: the kernel set)")
+    ap.add_argument("--engine-opts", action="append", help="load, console: engine_args= words to run (repeatable; load's default: the kernel set)")
+    ap.add_argument("--bad-only", action="store_true", help="load: those files and nothing else")
     ap.add_argument("--bad", help="load: gen_gguf.py's gguf.json: the files it lists as bad are refused with their lines")
     ap.add_argument("--models-only", action="store_true",
                     help="load: the models only, not the refused files and kernel names (a one-mode image refuses --kernel)")
@@ -2345,9 +2777,14 @@ def main():
     fix_arch_args(args)
     args.smp = [int(x) for x in args.smp.split(",")]
     args.machine = args.machine.split(";")
+    if args.share:
+        i, n = (int(x) for x in args.share.split("/"))
+        if not 1 <= i <= n or not args.model[i - 1::n]:
+            sys.exit("bm_test.py: no share %s of %d models" % (args.share, len(args.model)))
+        args.model = args.model[i - 1::n]
     fails = {"console": cmd_console, "chat": cmd_chat, "server": cmd_server, "echo": cmd_echo, "power": cmd_power,
-             "load": cmd_load, "verify": cmd_verify, "parts": cmd_parts, "bigfile": cmd_bigfile, "receipt": cmd_receipt,
-             "vocab": cmd_vocab}[args.cmd](args)
+             "load": cmd_load, "formats": cmd_formats, "verify": cmd_verify, "parts": cmd_parts, "bigfile": cmd_bigfile, "receipt": cmd_receipt,
+             "vocab": cmd_vocab, "without": cmd_without}[args.cmd](args)
     print("%s: %s" % (args.cmd, "all passed" if not fails else "%d FAILED" % fails))
     sys.exit(1 if fails else 0)
 

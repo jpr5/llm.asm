@@ -76,19 +76,21 @@ func TestCheck(t *testing.T) {
 }
 
 // Without a proof nothing but the digest says which image it is.
-func TestNoProofWantsDigest(t *testing.T) {
-	s := &Server{Name: "tie-a", Kind: GPULinux, Image: "ghcr.io/x/y:1"}
-	if err := s.Check(); err == nil || !strings.Contains(err.Error(), "@sha256:") {
-		t.Error(err)
-	}
-	if s.Image += "@sha256:" + strings.Repeat("0a", 32); s.Check() != nil {
-		t.Error(s.Check())
+func TestContainerWantsDigest(t *testing.T) {
+	for _, kind := range []string{Container, GPULinux} {
+		s := &Server{Name: "tie-a", Kind: kind, Image: "ghcr.io/x/y:1"}
+		if err := s.Named(); err == nil || !strings.Contains(err.Error(), "@sha256:") {
+			t.Error(err)
+		}
+		if s.Image += "@sha256:" + strings.Repeat("0a", 32); s.Named() != nil || s.Check() != nil {
+			t.Error(s.Named(), s.Check())
+		}
 	}
 }
 
 // The images without an operating system, too, show their evidence before they get the token.
 func TestUserData(t *testing.T) {
-	for kind, want := range map[string]string{NoOS: "TIE_TOKEN=x\nTIE_ATTEST_OPEN=1\n", GPU: "TIE_TOKEN=x\nTIE_EXACT=1\nTIE_ATTEST_OPEN=1\n"} {
+	for kind, want := range map[string]string{NoOS: "TIE_API_KEY=x\nTIE_ATTEST_OPEN=1\n", GPU: "TIE_API_KEY=x\nTIE_EXACT=1\nTIE_ATTEST_OPEN=1\n"} {
 		if _, b, err := (&Server{Kind: kind, Token: "x"}).UserData(); err != nil || string(b) != want {
 			t.Errorf("%v: %q, %v", kind, b, err)
 		}
@@ -97,7 +99,7 @@ func TestUserData(t *testing.T) {
 
 func TestCloudInit(t *testing.T) {
 	for cloud, device := range map[string]string{"azure": "/dev/tpmrm0", "google": "/dev/sev-guest", "aws": "/dev/sev-guest"} {
-		b, err := CloudInit(&Server{Cloud: cloud, Token: "secret", Secret: "machine-secret", Image: "ghcr.io/x/y:1", Model: "m\nExecStart=/bin/sh"})
+		b, err := cloudInit(&Server{Cloud: cloud, Token: "secret", Secret: "machine-secret", Image: "ghcr.io/x/y:1", Model: "m\nExecStart=/bin/sh"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -113,7 +115,7 @@ func TestCloudInit(t *testing.T) {
 		if !strings.Contains(unit, "--device "+device+" ") || strings.Count(unit, "ExecStart=") != 1 || strings.Contains(unit, "secret") {
 			t.Errorf("%s:\n%s", cloud, unit)
 		}
-		if strings.Count(string(b), "machine-secret") != 1 || !strings.Contains(unit, " -e ATTEST_OPEN=1 ") || !strings.Contains(unit, "/run/tie/machine ") {
+		if strings.Count(string(b), "machine-secret") != 1 || !strings.Contains(unit, " -e TIE_ATTEST_OPEN=1 ") || !strings.Contains(unit, "/run/tie/machine ") {
 			t.Errorf("%s: the machine's secret:\n%s", cloud, b)
 		}
 		// systemd would give the files back to root
@@ -238,7 +240,7 @@ func TestCards(t *testing.T) {
 }
 
 func TestGPUCloudInit(t *testing.T) {
-	name, b, err := (&Server{Cloud: "aws", Kind: GPULinux, Token: "secret", Image: "ghcr.io/x/y:1"}).UserData()
+	name, b, err := (&Server{Cloud: "aws", Kind: GPULinux, Token: "secret", Image: "ghcr.io/x/y:1@sha256:" + strings.Repeat("0a", 32)}).UserData()
 	if err != nil || name != "cloud-init.yaml" || len(b) > 16<<10 {
 		t.Fatalf("%s, %d bytes, %v", name, len(b), err)
 	}
@@ -255,7 +257,7 @@ func TestGPUCloudInit(t *testing.T) {
 	}
 	at := -1 // in this order: the driver, the TLS key, whose it is on the console, the container
 	for _, w := range []string{"ExecStartPre=/usr/local/sbin/tie-gpu\n", "/usr/bin/openssl req", "cp /etc/tie/token /run/tie/", "ExecStartPre=/usr/local/sbin/tie-tls-key\n",
-		"ExecStart=/usr/bin/docker run", "--device /dev/nvidiactl --device /dev/nvidia-uvm --device /dev/nvidia0", "TLS_CERT=/run/tie/tls.crt", " ghcr.io/x/y:1\n"} {
+		"ExecStart=/usr/bin/docker run", "--device /dev/nvidiactl --device /dev/nvidia-uvm --device /dev/nvidia0", "TIE_TLS_CERT=/run/tie/tls.crt", " ghcr.io/x/y:1@sha256:" + strings.Repeat("0a", 32) + "\n"} {
 		i := strings.Index(unit, w)
 		if i <= at {
 			t.Errorf("%q is not there, or too early:\n%s", w, unit)
@@ -288,7 +290,7 @@ func TestOffAfterUserData(t *testing.T) {
 		want        string
 	}{{"aws", Container, "nOnBootSec=90min"}, {"aws", GPULinux, "nOnBootSec=90min"}, {"aws", GPU, "\nTIE_OFF_AFTER=90\n"}, {"google", GPU, ""}, {"google", Container, ""}, {"google", NoOS, ""}, {"azure", Container, ""}} {
 		for _, off := range []int{90, 0} {
-			_, b, err := (&Server{Cloud: c.cloud, Kind: c.kind, OffAfter: off, Image: "x/y:1"}).UserData()
+			_, b, err := (&Server{Cloud: c.cloud, Kind: c.kind, OffAfter: off, Image: "x/y:1@sha256:" + strings.Repeat("0a", 32)}).UserData()
 			if err != nil {
 				t.Fatal(err)
 			}

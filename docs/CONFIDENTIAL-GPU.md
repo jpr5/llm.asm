@@ -73,7 +73,7 @@ If one of these fails, `tie` sends neither the token nor a question, and deletes
 ```bash
 S=~/.tie/tie-proof
 URL=https://$(jq -r .address $S/server.json):8443
-export TIE_TOKEN=$(jq -r .token $S/server.json)
+export TIE_API_KEY=$(jq -r .token $S/server.json)
 
 echo '{"messages":[{"role":"user","content":"Name three rivers."}],"max_tokens":60,"receipt":true}' > request.json
 curl -s -K $S/curl.conf $URL/v1/chat/completions --data-binary @request.json > answer.json
@@ -89,7 +89,7 @@ tie verify --attest $URL --insecure-tls --attest-platform google-vtpm --fetch-ce
 
 ## 4. Several people at once
 
-The image answers one request at a time.  Sixteen more wait, in the order they came, and whoever comes after that gets status 503 with `Retry-After: 1`.  `queue=N` in `LLM.CFG` changes the sixteen, and the image holds 32 connections in all.  One address gets 16 of them, also when many people share it, such as an office: the next one waits until one of them ends.  The last four are for addresses that have none yet.  An image of your own can change that, with `EXTRA_CFG="tcp_peer_conns=32"`.  A client that goes away while it waits frees its place.  A request for evidence holds up the others while the GPU and the TPM sign.
+The image answers one request at a time.  Sixteen more wait, in the order they came, and whoever comes after that gets status 503 with `Retry-After: 1`.  `queue_size=N` in `LLM.CFG` changes the sixteen, and the image holds 32 connections in all.  One address gets 16 of them, also when many people share it, such as an office: the next one waits until one of them ends.  The last four are for addresses that have none yet.  An image of your own can change that, with `EXTRA_CFG="tcp_peer_conns=32"`.  A client that goes away while it waits frees its place.  A request for evidence holds up the others while the GPU and the TPM sign.
 
 ## 5. Stop it
 
@@ -106,10 +106,13 @@ It asks, deletes the machine with its disk, and the network that it was in, look
 On x86-64 Linux, in a checkout ([what a build needs](build-your-own.md)):
 
 ```bash
-sh scripts/dist/fetch-weights.sh qwen3-4b-q4_k_m     # says where the model file is: WEIGHTS below
+sh scripts/dist/fetch-weights.sh qwen3-4b-q4_k_m     # says where the model file is: TIE_WEIGHTS below
 make tie
-WEIGHTS=FILE build/tie build --row qwen3-4b-q4_k_m --form gpu --gpu nvidia-gb20x-cc
+export TIE_PROJECT=tie TIE_OWNER=me TIE_COPYRIGHT_NOTICE='Copyright (c) 2026 NAME'     # for the image's name and its licence notice; no default
+TIE_WEIGHTS=FILE build/tie build --row qwen3-4b-q4_k_m --form gpu --gpu nvidia-gb20x-cc
 ```
+
+It runs the engine once in Docker for a reference answer; `--skip-reference` does without both.
 
 The image is in `build/dist/qwen3-4b-q4_k_m/gpu/`, with `IMAGE.img.expect.json` beside it.  It has NVIDIA's firmware 595.112.07 in it, unmodified, under NVIDIA's licence.  Make it an image in your project, and start that:
 

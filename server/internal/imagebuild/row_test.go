@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"llm-asm/server/internal/cards"
 )
 
 // A checkout whose scripts write down how they were called, and a docker whose engine answers.
@@ -31,7 +33,7 @@ func fakeCheckout(t *testing.T) (calls func() string, run func(change func(*Row)
 			t.Fatal(err)
 		}
 	}
-	const note = "#!/bin/sh\necho \"$(basename \"$0\") $*|$WEIGHTS|$ATTEST|$RAW_ARCH|$MODEL_URL|$PLE_URL|$PLE|$VERSION\" >> \"$CALLS\"\n[ -z \"$LABELS_FILE\" ] || cat \"$LABELS_FILE\" >> \"$CALLS\"\n"
+	const note = "#!/bin/sh\necho \"$(basename \"$0\") $*|$WEIGHTS|$ATTEST|$RAW_ARCH|$TIE_MODEL_URL|$TIE_PLE_URL|$PLE|$VERSION|$TIE_MTP_URL\" >> \"$CALLS\"\n[ -z \"$LABELS_FILE\" ] || cat \"$LABELS_FILE\" >> \"$CALLS\"\n"
 	for _, s := range []string{"dist/build-push.sh", "dist/raw-image.sh", "dist/licenses.sh", "gpu/image.sh"} {
 		put(filepath.Join(co, "scripts", s), note, 0o755)
 	}
@@ -42,7 +44,8 @@ func fakeCheckout(t *testing.T) (calls func() string, run func(change func(*Row)
 	put(co+"/"+releasedAt, "row\tmodel\tquant\tkind\tarch\tupstream\trevision\textra_upstream\tplatforms\tforms\tship\n"+
 		"ours-q8_0\tours\tq8_0\texport\tqwen3\to/ours\tc1\t-\tlinux/amd64\tserver,eval,raw\tyes\n"+
 		"far-q4\tfar\tq4_k_m\tfetch\tqwen3\to/far\tunpinned\to/far-GGUF\tlinux/amd64\tserver,gpu-nvidia-ga10x\tyes\n", 0o644)
-	put(co+"/scripts/dist/pins/far-q4.tsv", "# x\no/far-GGUF\tc2\tdir/far.gguf\t"+strings.Repeat("ab", 32)+"\t1000\no/far-PLE\tc3\tple.gguf\t"+strings.Repeat("cd", 32)+"\t2000\tple\n", 0o644)
+	put(co+"/scripts/dist/pins/far-q4.tsv", "# x\no/far-GGUF\tc2\tdir/far.gguf\t"+strings.Repeat("ab", 32)+"\t1000\no/far-PLE\tc3\tple.gguf\t"+strings.Repeat("cd", 32)+"\t2000\tple\n"+
+		"o/far-MTP\tc4\tmtp-far.gguf\t"+strings.Repeat("ef", 32)+"\t300\tmtp-cpu\n", 0o644)
 	put(dir+"/bin/docker", `#!/bin/sh
 case "$1" in
 version) echo amd64 ;;
@@ -56,8 +59,8 @@ esac
 	if out, err := git.CombinedOutput(); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	for k, v := range map[string]string{"PATH": dir + "/bin:" + os.Getenv("PATH"), "CALLS": log, "WEIGHTS": "", "PLE": "", "VERSION": "1.2.3", "RAW_ARCH": "", "LABELS_FILE": "",
-		"DRY_RUN": "", "LOCAL_REGISTRY": "", "MODEL_URL": "", "PLE_URL": "", "ATTEST": "", "GITHUB_ENV": ""} {
+	for k, v := range map[string]string{"PATH": dir + "/bin:" + os.Getenv("PATH"), "CALLS": log, "TIE_WEIGHTS": "", "TIE_PLE_PATH": "", "TIE_VERSION": "1.2.3", "TIE_RAW_ARCH": "", "LABELS_FILE": "",
+		"TIE_DRY_RUN": "", "TIE_LOCAL_REGISTRY": "", "TIE_MODEL_URL": "", "TIE_PLE_URL": "", "ATTEST": "", "GITHUB_ENV": ""} {
 		t.Setenv(k, v)
 	}
 	t.Chdir(filepath.Join(co, "scripts")) // any folder of the checkout
@@ -86,14 +89,14 @@ func TestRow(t *testing.T) {
 	weights := filepath.Join(t.TempDir(), "ours.asmbin")
 	os.WriteFile(weights, []byte("ASML\x03\x00\x00\x00rest"), 0o644)
 
-	if err := run(func(*Row) {}); err == nil || !strings.Contains(err.Error(), "set WEIGHTS to the model file of row ours-q8_0") {
+	if err := run(func(*Row) {}); err == nil || !strings.Contains(err.Error(), "set TIE_WEIGHTS to the model file of row ours-q8_0") {
 		t.Error(err)
 	}
-	t.Setenv("WEIGHTS", weights)
+	t.Setenv("TIE_WEIGHTS", weights)
 	if err := run(func(r *Row) { r.Attest, r.Push = true, true }); err != nil {
 		t.Fatal(err)
 	}
-	if want := "build-push.sh --push ours-q8_0 server|" + weights + "|1|||||1.2.3\n"; calls() != want {
+	if want := "build-push.sh --push ours-q8_0 server|" + weights + "|1|||||1.2.3|\n"; calls() != want {
 		t.Errorf("%q, want %q", calls(), want)
 	}
 	m := rowManifest(t, "ours-q8_0/BUILD-server.json")
@@ -106,7 +109,7 @@ func TestRow(t *testing.T) {
 	if m := rowManifest(t, "ours-q8_0/BUILD-raw-amd64-attest.json"); m["form"] != "raw" || m["attest"] != true {
 		t.Error(m)
 	}
-	t.Setenv("WEIGHTS", "")
+	t.Setenv("TIE_WEIGHTS", "")
 	if err := run(func(r *Row) { r.Name = "far-q4" }); err != nil {
 		t.Fatal(err)
 	}
@@ -125,7 +128,7 @@ func TestRow(t *testing.T) {
 		"--push is for":                            func(r *Row) { r.Form, r.Push = "raw", true },
 		"--gpu takes nvidia-ga10x, nvidia-ad10x, nvidia-gb20x, nvidia-gb20x-cc with --form gpu": func(r *Row) { r.Form, r.GPU = "gpu", []string{GPULinux} },
 		"row far-q4 has no form gpu-nvidia-ad10x in scripts/dist/models.tsv":                    func(r *Row) { r.Name, r.Form, r.GPU = "far-q4", "gpu", []string{"nvidia-ad10x"} },
-		"set WEIGHTS to the model file of row far-q4: this image carries it (FETC":              func(r *Row) { r.Name, r.Form, r.GPU = "far-q4", "gpu", []string{"nvidia-ga10x"} },
+		"set TIE_WEIGHTS to the model file of row far-q4: this image carries it (FETC":          func(r *Row) { r.Name, r.Form, r.GPU = "far-q4", "gpu", []string{"nvidia-ga10x"} },
 	} {
 		if err := run(change); err == nil || !strings.Contains(err.Error(), want) || calls() != "" {
 			t.Errorf("%v, want %q; calls %q", err, want, calls())
@@ -149,8 +152,8 @@ func TestRowGPUContainer(t *testing.T) {
 	}))
 	defer s.Close()
 	t.Setenv("HF_ENDPOINT", s.URL)
-	t.Setenv("LOCAL_REGISTRY", "127.0.0.1:5000")
-	t.Setenv("OWNER", "me")
+	t.Setenv("TIE_LOCAL_REGISTRY", "127.0.0.1:5000")
+	t.Setenv("TIE_OWNER", "me")
 	container := func(r *Row) { r.Name, r.Form, r.GPU = "far-q4", "container", []string{GPULinux} }
 	if err := run(container); err == nil || calls() != "" { // no model file
 		t.Errorf("%v %q", err, calls())
@@ -158,7 +161,7 @@ func TestRowGPUContainer(t *testing.T) {
 	if want := "/o/far-GGUF/resolve/c2/dir/far.gguf bytes=0-999\n"; asked != want {
 		t.Errorf("asked for %q", asked)
 	}
-	t.Setenv("LOCAL_REGISTRY", "ghcr.io")
+	t.Setenv("TIE_LOCAL_REGISTRY", "ghcr.io")
 	if err := run(func(r *Row) { container(r); r.DryRun = true }); err != nil { // nothing is built
 		t.Error(err)
 	}
@@ -170,12 +173,24 @@ func TestRowGPUContainer(t *testing.T) {
 	if err := r.gpuContainer(GPULinux, m, "e", nil); err == nil || !strings.Contains(err.Error(), "not ghcr.io") {
 		t.Error(err)
 	}
-	t.Setenv("LOCAL_REGISTRY", "127.0.0.1:5000")
+	t.Setenv("TIE_LOCAL_REGISTRY", "127.0.0.1:5000")
 	if err := r.gpuContainer(GPULinux, m, "e", nil); err != nil {
 		t.Fatal(err)
 	}
 	for _, want := range []string{"container.sh nvidia-linux 127.0.0.1:5000/me/tie:gpu-far-q4-v1.2.3|", "|" + r.pin.url() + "|" + r.plePin.url() + "|",
 		"io.github.jpr5.tie.model.ple.bytes=2000\n", "org.opencontainers.image.licenses=MIT AND Apache-2.0 AND BSD-3-Clause\n", "io.github.jpr5.tie.model.upstream.extra=o/far-GGUF@c2\n"} {
+		if !strings.Contains(calls(), want) {
+			t.Errorf("no %q in\n%s", want, calls())
+		}
+	}
+	if strings.Contains(calls(), "model.mtp") { // mtp-cpu: not for a GPU container
+		t.Errorf("a guessing layer for the CPU engines alone:\n%s", calls())
+	}
+	r.mtpGPU = true
+	if err := r.gpuContainer(GPULinux, m, "e", nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"io.github.jpr5.tie.model.mtp.sha256=" + r.mtpPin.sha256 + "\n", "io.github.jpr5.tie.model.mtp.url=" + r.mtpPin.url() + "\n", "|" + r.mtpPin.url() + "\n"} {
 		if !strings.Contains(calls(), want) {
 			t.Errorf("no %q in\n%s", want, calls())
 		}
@@ -209,14 +224,38 @@ func TestContainersFromCheckout(t *testing.T) {
 	if b, _ := os.ReadFile(filepath.Join(out, "models.tsv")); !strings.HasSuffix(string(b), "\nm\tm\tq4_k_m\tuser\tqwen3\to/r\tunpinned\t-\tlinux/amd64\traw,gpu-amd-v710,gpu-nvidia-ga10x\tyes\n") {
 		t.Errorf("the scripts' table: %q", b)
 	}
+	// a DGX Spark's, whose engine has programs for fewer families, and says which of them a Spark has run
+	said := ""
+	b.Say = func(f string, a ...any) { said += fmt.Sprintf(f, a...) + "\n" }
+	made, err = b.fromCheckout([]string{gpuARM}, out, "/w/m.gguf", m, "e", &shape{arch: "qwen3", types: []string{"Q4_K"}})
+	if err != nil || fmt.Sprint(made) != "[  GPU container (nvidia-linux-arm64): localhost/m:gpu-nvidia-linux-arm64-m-v1.2.3]" || !strings.Contains(said, "on a DGX Spark") {
+		t.Errorf("%q, %v, %q", made, err, said)
+	}
+	if l := calls(); !strings.Contains(l, "vfio.sh nvidia-linux-arm64|") || !strings.Contains(l, "container.sh nvidia-linux-arm64 localhost/m:gpu-nvidia-linux-arm64-m-v1.2.3|") {
+		t.Errorf("%q", l)
+	}
+	if b, _ := os.ReadFile(filepath.Join(out, "models.tsv")); !strings.Contains(string(b), "\tlinux/amd64,linux/arm64\traw,gpu-nvidia-linux-arm64\t") {
+		t.Errorf("the scripts' table: %q", b)
+	}
+	for arch, want := range map[string]string{"qwen3": "", "nemotron_h": "", "llama": "on a GPU for nvidia-linux-arm64 images yet (a DGX Spark)"} {
+		if err := (&shape{arch: arch, types: []string{"Q4_K"}}).startsIn(gpuARM, cards.Start); want == "" && err != nil || want != "" && (err == nil || !strings.Contains(err.Error(), want)) {
+			t.Errorf("%s: %v", arch, err)
+		}
+	}
+	for heads, want := range map[int64]string{8: "", 12: "", 6: "on a GPU for amd-v710 images yet (a Radeon PRO V710)"} { // (its own column of the table)
+		s := &shape{arch: "qwen35", mtp: 1, heads: heads, kvHeads: 2, dim: 4096, vocab: 248320, types: []string{"Q4_K", "Q6_K"}}
+		if err := s.startsIn(gpuAMD, cards.Start); want == "" && err != nil || want != "" && (err == nil || !strings.Contains(err.Error(), want)) {
+			t.Errorf("%d query heads: %v", heads, err)
+		}
+	}
 	t.Chdir(t.TempDir())
 	if _, err := b.fromCheckout([]string{gpuAMD}, out, "/w/m.gguf", m, "e", nil); err == nil || !strings.Contains(err.Error(), "Run this in a checkout") {
 		t.Error(err)
 	}
 }
 
-// Nemotron 3.5 Lightning comes to a GPU from our own row alone, as a disk and as a container.
-func TestRowsOnlyOnGPU(t *testing.T) {
+// Nemotron 3.5 Lightning as a disk and as a container.
+func TestRowOnGPU(t *testing.T) {
 	light := func() *shape { return &shape{arch: "nemotron_h_moe", types: []string{"F32", "Q4_0"}} }
 	disk := &Row{Form: "gpu", GPU: []string{"nvidia-ga10x", "nvidia-ad10x"}}
 	for _, c := range []struct {
@@ -224,17 +263,14 @@ func TestRowsOnlyOnGPU(t *testing.T) {
 		size int64
 		more string
 		want string
-	}{{disk, 1, "", ""}, {&Row{Form: "container", GPU: []string{GPULinux}}, gpuDiskMax + 1, "", ""}, {disk, gpuDiskMax + 1, "", "at most"}, {disk, 1, "Q5_K", "type Q5_K"}} {
+	}{{disk, 1, "", ""}, {&Row{Form: "container", GPU: []string{GPULinux}}, gpuDiskMax + 1, "", ""}, {disk, gpuDiskMax + 1, "", "at most"}, {disk, 1, "Q5_K", "types Q4_0 Q5_K"}} {
 		s := light()
 		if c.more != "" {
 			s.types = append(s.types, c.more)
 		}
-		engine, err := c.row.gpuCheck(nil, s, nil, c.size)
+		engine, err := c.row.gpuCheck(s, c.size)
 		if c.want == "" && (err != nil || !strings.Contains(engine, "nemotronmoe.asm")) || c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)) {
 			t.Errorf("%s, %d bytes, %q: %q, %v", c.row.Form, c.size, c.more, engine, err)
 		}
-	}
-	if _, err := light().gpuCheck(); err == nil {
-		t.Error("a file of the user's own was taken")
 	}
 }

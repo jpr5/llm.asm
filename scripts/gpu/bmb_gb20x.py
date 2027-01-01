@@ -12,6 +12,8 @@ context buffers behind the window (1 MiB, 256 pages). No address changes.
 
   --sim-96g  the simulated card has an RTX PRO 6000's memory regions, for the
              test (scripts/gpu/test_gb20x.sh)
+Its firmware is the release of gpu/firmware.pins, which RELEASES has under "610".
+
   --cc       a card in confidential mode (docs/GPU-CC.md, "Without NVIDIA's
              driver"; being built): the first stage and the signature for that
              mode, the session before the first message, sealed messages, and
@@ -170,15 +172,22 @@ RELEASES = {
 }
 
 
-def release(r):
-    """-> what to change in the driver, by file, and in bmb_blobs.py"""
-    files = {
-        "bmb_version.inc": [
-            ("%define FW_NAME '610.43.02'\n", "%%define FW_NAME '%s'\n" % r["name"]),
+def firmware(r):
+    """-> what to change in bmb_version.inc, and in bmb_blobs.py, for another release's GSP-RM"""
+    return [("%define FW_NAME '610.43.02'\n", "%%define FW_NAME '%s'\n" % r["name"]),
             ('"610.43.02",0', '"%s",0' % r["name"]),
             ("%define FW_VERSION_BYTES 10 ", "%%define FW_VERSION_BYTES %d " % (len(r["name"]) + 1)),
             ("%define GSP_ELF_BYTES 84277400\n", "%%define GSP_ELF_BYTES %d\n" % r["gsp"][0]),
-            ("%define FWIMAGE_BYTES 84226048 ", "%%define FWIMAGE_BYTES %d " % r["fwimage"]),
+            ("%define FWIMAGE_BYTES 84226048 ", "%%define FWIMAGE_BYTES %d " % r["fwimage"])], [
+            ('84277400, "00da3fd9b41db8afd661c9dcec2a32a31d3c14b93e6d7112d4fb3f46876525ce"', '%d, "%s"' % r["gsp"]),
+            ('b"610.43.02\\x00"', 'b"%s\\x00"' % r["name"])]
+
+
+def release(r):
+    """-> what to change in the driver, by file, and in bmb_blobs.py"""
+    version, blobs = firmware(r)
+    files = {
+        "bmb_version.inc": version + [
             ("%define FMC_BYTES 287304\n", "%define FMC_BYTES 257096\n"),
             ("%define RMBOOT_BYTES 290816\n", "%define RMBOOT_BYTES 503808            ; the second stage for this mode\n"),
             ("%define GSP_FW_HEAP 0x8700000 ", "%define GSP_FW_HEAP 0x8400000 "),   # the card doesn't tell its size here: NVIDIA's sum without it
@@ -188,12 +197,10 @@ def release(r):
         files.setdefault(name, []).extend(
             (r"(?m)^%%define %s %s\b" % (n, old), "%%define %s %s" % (n, new), re) for n, (old, new) in numbers.items())
     image, digest, signature = r["fmc"]
-    blobs = [('287304, "17a15ce8f0e697f83d6d59ee48dc7beb9f8574ad6206d6956564c33fe5584ce0"', '257096, "%s"' % image),
+    blobs += [('287304, "17a15ce8f0e697f83d6d59ee48dc7beb9f8574ad6206d6956564c33fe5584ce0"', '257096, "%s"' % image),
              ('"80f2ccdfef58a6f574eb919e89d3258bafb559c50b104f61b075e1c2d791ca0b"', '"%s"' % digest),
              ('"9d66bb3cc07227fe429d034bd1fea71fadaeef7d61dc87ec645a351fb740efd8"', '"%s"' % signature),
-             ('290816, "146a49168cae2b385d8ae7a79fd11c503004c070550dbca651967bddee0ed0c2"', '503808, "%s"' % r["boot"]),
-             ('84277400, "00da3fd9b41db8afd661c9dcec2a32a31d3c14b93e6d7112d4fb3f46876525ce"', '%d, "%s"' % r["gsp"]),
-             ('b"610.43.02\\x00"', 'b"%s\\x00"' % r["name"])]
+             ('290816, "146a49168cae2b385d8ae7a79fd11c503004c070550dbca651967bddee0ed0c2"', '503808, "%s"' % r["boot"])]
     return files, blobs
 
 
@@ -239,3 +246,7 @@ if __name__ == "__main__":
             for name, pairs in part.items():
                 edit(os.path.join(sys.argv[1], name), pairs)
         edit(args[2], list(CC_BLOBS) + blobs)
+    else:                                   # NVIDIA's source has the same FMC and second stage for GB202 in both releases
+        version, blobs = firmware(RELEASES["610"])
+        edit(os.path.join(sys.argv[1], "bmb_version.inc"), version)
+        edit(os.path.join(sys.argv[1], "../../tests/bmb_blobs.py"), blobs)

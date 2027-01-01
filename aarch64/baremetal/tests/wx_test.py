@@ -88,12 +88,13 @@ def judge(arch, case, log):
 # (name, selftest= case or None, LLM.CFG lines, user data or None (no metadata
 #  lookup: console mode), served, x86 only, QEMU -cpu (None: the arch's, bm_test.Machine))
 PROT_CASES = [
-    ("protected", None, "", b"TIE_TOKEN=t0k3n-1\n", True, False, None),
+    ("protected", None, "", b"TIE_API_KEY=t0k3n-1\n", True, False, None),
     ("refuse_no_page_tables", "no_page_tables", "", None, False, False, None),
     ("allow_no_page_tables_cfg", "no_page_tables", "allow_unprotected_memory=1\n", None, True, False, None),
-    ("allow_no_page_tables_userdata", "no_page_tables", "", b"TIE_TOKEN=t0k3n-1\nTIE_ALLOW_UNPROTECTED_MEMORY=1 \r\n", True, False, None),
-    ("refuse_no_page_tables_userdata", "no_page_tables", "", b"TIE_TOKEN=t0k3n-1\n", False, False, None),
+    ("allow_no_page_tables_userdata", "no_page_tables", "", b"TIE_API_KEY=t0k3n-1\nTIE_ALLOW_UNPROTECTED_MEMORY=1 \r\n", True, False, None),
+    ("refuse_no_page_tables_userdata", "no_page_tables", "", b"TIE_API_KEY=t0k3n-1\n", False, False, None),
     ("refuse_userdata_wins", "no_page_tables", "allow_unprotected_memory=1\n", b"TIE_ALLOW_UNPROTECTED_MEMORY=yes\n", False, False, None),
+    ("firmware_left_5_level_paging", "la57", "", b"TIE_API_KEY=t0k3n-1\n", True, True, "max"),
     ("refuse_no_nx", "no_nx", "", None, False, True, "max"),
     ("allow_no_nx_userdata", "no_nx", "", b"TIE_ALLOW_UNPROTECTED_MEMORY=1\n", True, True, "max"),
     ("refuse_cpu_without_nx", None, "", None, False, True, "max,-nx"),
@@ -116,7 +117,7 @@ def run_prot(args, mport, case):
     """-> (ok, what was seen)"""
     name, st, extra, userdata, served, _, cpu = case
     missing = {"no_page_tables": b"no page tables", "no_nx": b"no NX"}.get(st, b"no NX" if "-nx" in (cpu or "") else None)
-    cfg = "onexit=poweroff\nmodel=LLM.CFG\n" + extra + ("selftest=%s\n" % st if st else "")
+    cfg = "onexit=poweroff\nmodel_path=LLM.CFG\n" + extra + ("selftest=%s\n" % st if st else "")
     port = None
     if userdata is None:
         cfg = "mode=console\nprompt=hi\n" + cfg
@@ -124,7 +125,9 @@ def run_prot(args, mport, case):
         md_test.Meta.cloud, md_test.Meta.userdata, md_test.Meta.asked = "aws", userdata, []
         port = bm_test.free_port()
         cfg = "mode=server\nport=8080\nmetadata=aws\nmetadata_addr=10.0.2.2:%d\n" % mport + cfg
-    m = bm_test.Machine(args, cfg, 1, None, "virt", net_port=port, cpu=cpu)
+    if st == "la57" and "kvm" in args.qemu and not re.search(r"\bla57\b", open("/proc/cpuinfo").read()):
+        args = argparse.Namespace(**{**vars(args), "qemu": re.sub(r"-accel kvm\S*|-enable-kvm", "-accel tcg", args.qemu)})   # KVM can't give what the CPU hasn't
+    m = bm_test.Machine(args, cfg, 4 if st == "la57" else 1, None, "virt", net_port=port, cpu=cpu)     # (the other cores start in 4-level paging)
     try:
         if served and port:
             log = m.wait_for(b"http: listening")
@@ -196,6 +199,17 @@ def main():
             print("%s %s: %s" % ("ok  " if ok else "FAIL", c[0], seen))
             fails += not ok
         srv.shutdown()
+    if args.arch != "x86" and not args.cases:
+        m = bm_test.Machine(args, "mode=console\nprompt=hi\nonexit=poweroff\nselftest=no_clock\n", args.smp, timeout=args.timeout)
+        try:
+            log = m.wait_for(b"CNTFRQ_EL0 is 0")
+            ok, seen = b"\nloading " not in log.replace(b"\r", b"") and b"leaving boot services" not in log, "says so and loads nothing"
+        except RuntimeError as e:
+            ok, seen = False, str(e)[-600:]
+        finally:
+            m.close()
+        print("%s no_clock: %s" % ("ok  " if ok else "FAIL", seen))
+        fails += not ok
     print("all passed" if not fails else "%d FAILED" % fails)
     sys.exit(1 if fails else 0)
 

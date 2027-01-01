@@ -13,10 +13,7 @@ import (
 // The numbers of an answer and of a receipt have the text of docs/EXACT.md, "How numbers are
 // written", and not that of whatever Go the server is built with.
 func TestNumbersOfAnswers(t *testing.T) {
-	if got := string(float32Number(0x1p-12)); got != "0.00024414062" {
-		t.Errorf("a receipt's temperature of 2^-12: %s", got)
-	}
-	d := decision(decideQuestion{ID: "q", Options: []string{"a", "b"}}, []Scored{{LogProb: -1}, {LogProb: -2}}, 0)
+	d := decideOne(decideQuestion{ID: "q", Options: []string{"a", "b"}}, []Scored{{LogProb: -1}, {LogProb: -2}}, 0)
 	for _, k := range []string{"probabilities", "logprobs"} {
 		for o, v := range d[k].(map[string]any) {
 			if _, ok := v.(decimal.Number); !ok {

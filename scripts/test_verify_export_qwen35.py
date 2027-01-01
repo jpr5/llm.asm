@@ -7,6 +7,7 @@ test_verify_export_qwen35.py -- scripts/verify_export_qwen35.py on tiny fabricat
   2. the same file with one lm_head row overwritten: FAIL on lm_head
   3. the same file checked against a config that says tie_word_embeddings true: FAIL on the tied flag
   4. tied, Hk == Hv (the Qwen3.5-2B layout): PASS
+  5. files 1 and 4 with one block scale that isn't a number, in the embedding and in lm_head: FAIL
 
 Usage: test_verify_export_qwen35.py --work DIR
 """
@@ -126,6 +127,13 @@ def main():
     make(tied, 2, 2, tied=True)
     export(tied, ft)
     verify("tied, Hk == Hv", tied, ft, True)
+
+    for name, model, src, field in (("embedding", tied, ft, 72), ("lm_head", untied, f, 112)):
+        shutil.copy(src, bad)
+        with open(bad, "r+b") as fh:
+            fh.seek(struct.unpack_from("<Q", fh.read(120), field)[0] + D)       # the first row's first scale
+            fh.write(struct.pack("<e", float("nan")))
+        verify(f"a scale of the {name} that isn't a number", model, bad, False, "FAIL: ")
 
     print("PASS" if not fails else f"FAIL ({len(fails)})")
     sys.exit(1 if fails else 0)

@@ -6,12 +6,13 @@
 ;   none, write_text, write_rodata, exec_data, exec_heap, exec_stack,
 ;   stack_overflow, stack_overflow_cpu, siphash, no_page_tables, plus
 ;   no_nx: mmu_init acts as if the CPU had no NX (mmu.asm)
+;   la57:  mmu_init finds 5-level paging on, as a firmware may leave it (la57.inc)
 ; Each prints "selftest: NAME at ADDRESS" first; the fault's report follows.
 ; ============================================================================
 
 %include "bm.inc"
 
-extern kputs, kputu, kputx, plat_exit, plat_alloc, plat_cpu_start, k_streq, siphash24
+extern kputs, kputu, kputx, plat_exit, plat_alloc_low, plat_alloc, plat_cpu_start, k_streq, siphash24
 
 section .text
 global selftest_run
@@ -65,6 +66,9 @@ st_say:
 
 st_nothing:
     ret
+
+global la57_on
+%include "../tests/la57.inc"
 
 st_none:
     sub     rsp, 24
@@ -205,6 +209,7 @@ n_overflow_cpu: db "stack_overflow_cpu", 0
 n_siphash:      db "siphash", 0
 n_nopt:         db "no_page_tables", 0
 n_nonx:         db "no_nx", 0
+n_la57:         db "la57", 0
 align 8
 st_sipkey:
 %assign i 0
@@ -233,6 +238,7 @@ st_table:
     dq      n_siphash, st_siphash
     dq      n_nopt, st_nothing
     dq      n_nonx, st_nothing
+    dq      n_la57, st_nothing
     dq      0, 0
 
 section .bss

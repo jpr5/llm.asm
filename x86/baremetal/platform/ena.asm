@@ -106,7 +106,8 @@
 %define E_TX_N          216
 %define E_TX_IDS        224             ; TX_MAX bytes
 %define E_RX_IDS        480             ; RX_COUNT * 2 bytes
-%define E_SIZE          736
+%define E_DONE          736             ; the last admin completion, out of the card's reach
+%define E_SIZE          800
 
 extern ena_rd32, ena_wr32, ena_llq_put, g_ena_regs, g_ena_mem
 extern pci_find, pci_bdf, pci_enable, pci_bar_fix, pci_bar_size, plat_map_mmio, plat_map_wc
@@ -219,6 +220,7 @@ ena_probe:
     TRACE   "memory BAR size", r15
     test    r13, r13
     jnz     .regs
+.nobar:
     lea     rdi, [rel s_nobar]
     xor     esi, esi
     call    ena_say
@@ -228,6 +230,8 @@ ena_probe:
     mov     rdi, r13
     mov     rsi, r14
     call    plat_map_mmio
+    test    rax, rax
+    jnz     .nobar
     test    rbx, rbx
     jz      .start
     test    r15, r15
@@ -235,17 +239,21 @@ ena_probe:
     mov     rdi, rbx
     mov     rsi, r15
     call    plat_map_mmio
+    test    rax, rax
+    jnz     .nomem_bar
     mov     rdi, rbx
     mov     rsi, r15
     call    plat_map_wc
     TRACE   "memory BAR write-combining (0 = yes)", rax
     jmp     .start
 .nomem_bar:
-    xor     ebx, ebx                    ; no size: no LLQ
+    xor     ebx, ebx                    ; no size, or nowhere: no LLQ
 .start:
     mov     rdi, r13
     mov     rsi, rbx
     mov     rdx, r12
+    mov     rcx, r14
+    mov     r8, r15
     call    ena_start
     test    rax, rax
     jz      .ret
@@ -289,7 +297,7 @@ ena_cmd_new:
     mov     [rbx + E_AQ_PROD], rcx
     ret
 
-; ena_cmd_run(rdi = command) -> rax = completion, or 0 (reason printed)
+; ena_cmd_run(rdi = command) -> rax = completion (until the next command), or 0 (reason printed)
 ena_cmd_run:
     push    r12
     push    r13
@@ -330,6 +338,14 @@ ena_cmd_run:
     xor     eax, eax
     jmp     .ret
 .got:
+    lea     rcx, [rbx + E_DONE]         ; a copy: the card can write to its queue at any time, and what
+%assign o 0                             ; has been checked has to stay as it was
+%rep 8
+    mov     rax, [r13 + o]
+    mov     [rcx + o], rax
+%assign o o + 8
+%endrep
+    mov     r13, rcx
     mov     rax, [rbx + E_ACQ_CONS]
     inc     rax
     mov     [rbx + E_ACQ_CONS], rax
@@ -448,7 +464,7 @@ ena_wait_reset:
 %define ena_page plat_alloc
 
 ; ----------------------------------------------------------------------------
-; ena_start(rdi = register BAR, rsi = memory BAR or 0, rdx = PCI bus/dev/fn)
+; ena_start(rdi = register BAR, rsi = memory BAR or 0, rdx = PCI bus/dev/fn, rcx = the first one's bytes, r8 = the second's)
 ;   -> rax = 0 when the card can send and receive, 1 otherwise (reason printed)
 ;
 ; rbx = g_ena, r13 = memory BAR; locals: [rsp] bus/dev/fn, [rsp + 8] TX rung,
@@ -469,6 +485,8 @@ ena_start:
     mov     r12, rdi
     mov     r13, rsi
     mov     [rsp + L_BDF], rdx
+    mov     [rel g_ena_regs_size], rcx
+    mov     [rel g_ena_mem_size], r8
     mov     rdi, rbx
     xor     esi, esi
     mov     edx, E_SIZE
@@ -776,12 +794,20 @@ ena_start:
     jmp     .rung
 .tx_made:
     mov     ecx, [rax + 12]             ; sq_doorbell_offset
+    lea     rdx, [rcx + 4]
+    cmp     rdx, [rel g_ena_regs_size]
+    ja      .far
     mov     [rbx + E_TX_DB], rcx
     mov     [rbx + E_TX_N], r14
     mov     [rsp + L_LLQ], r15          ; what is in use
     test    r15, r15
     jz      .tx_ids
     mov     ecx, [rax + 16]             ; llq_descriptors_offset
+    mov     rdx, r14
+    shl     rdx, 7                      ; LLQ_ENTRY each
+    add     rdx, rcx
+    cmp     rdx, [rel g_ena_mem_size]
+    ja      .far
     add     rcx, r13
     mov     [rbx + E_LLQ], rcx
 .tx_ids:
@@ -836,6 +862,9 @@ ena_start:
     FAIL    "FAILED: create RX queue", 0
 .rx_sq:
     mov     ecx, [rax + 12]
+    lea     rdx, [rcx + 4]
+    cmp     rdx, [rel g_ena_regs_size]
+    ja      .far
     mov     [rbx + E_RX_DB], rcx
     mov     edi, RX_COUNT * BUF_SIZE
     call    ena_page
@@ -866,6 +895,8 @@ ena_start:
     call    ena_say
     xor     eax, eax
     jmp     .ret
+.far:
+    FAIL    "FAILED: the card names a place outside its memory:", rcx
 .nomem:
     lea     rdi, [rel s_nomem]
     xor     esi, esi
@@ -1252,3 +1283,5 @@ section .bss
 alignb 16
 ena_mac:        resb 8
 g_ena:          resb E_SIZE
+g_ena_regs_size: resq 1                ; bytes of the register BAR and of the memory BAR
+g_ena_mem_size: resq 1

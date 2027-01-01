@@ -121,7 +121,13 @@ smmu_bypass:
         ldr     x27, [x26, #16]                 // SMMU register base
         SAY     "SMMUv3 registers at", x27
         SAY     "stream id", x25
-        ldr     w9, [x27, #SMMU_CR0]
+        mov     x0, x27
+        mov     x1, #0x20000
+        bl      fw_regs
+        cbnz    x0, 21f
+        SAY     "that is memory, left alone", x27
+        b       .Lret
+21:     ldr     w9, [x27, #SMMU_CR0]
         tbnz    w9, #0, 3f
         SAY     "not enabled, nothing to do; CR0", x9
         b       .Lret

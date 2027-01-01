@@ -60,18 +60,18 @@ gscp "gs://$BUCKET/$MODEL_OBJECT" model.asmbin
 echo "$MODEL_SHA256  model.asmbin" | sha256sum -c -      # (if not: delete that object, then 1-upload-source.sh again)
 rm -rf src && mkdir -p src && tar -xzf src.tgz -C src && cd src
 
-make baremetal-a64 inference-a64-fast
+make baremetal-a64 inference-a64
 make test-ena-a64 test-gvnic-a64 || echo "a driver test failed (continuing; see log)"
 
 # what the same engine answers under Linux, for 5-http-test.sh
-build/a64/fast/asm-llm -m ../model.asmbin -p "$PROMPT" -n "$MAX_TOKENS" > ../expected.txt 2> ../expected.err
+build/a64/dual/asm-llm -m ../model.asmbin -p "$PROMPT" -n "$MAX_TOKENS" > ../expected.txt 2> ../expected.err
 gscp ../expected.txt "$GS/expected.txt"
 gscp ../expected.err "$GS/expected.err"
 
 make baremetal-image-a64 MODEL=../model.asmbin BM_CFG=../llm.cfg
-IMG=build/a64/bm/asmllm-fast/disk.img
-ls -l $IMG build/a64/bm/asmllm-fast/BOOTAA64.EFI
-sha256sum $IMG build/a64/bm/asmllm-fast/BOOTAA64.EFI
+IMG=build/a64/bm/asmllm-dual/disk.img
+ls -l $IMG build/a64/bm/asmllm-dual/BOOTAA64.EFI
+sha256sum $IMG build/a64/bm/asmllm-dual/BOOTAA64.EFI
 echo image-built > $W/status && gscp $W/status "$GS/status"
 
 # Compute Engine imports a file named disk.raw, a whole number of GiB long,

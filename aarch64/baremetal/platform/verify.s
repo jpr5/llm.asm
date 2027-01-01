@@ -3,15 +3,14 @@
 //
 // The check file (MODEL.CRC beside MODEL.BIN: the model's name with the
 // extension replaced) holds one CRC32C per block of the payload file; its
-// format is server/internal/modelcrc's. Every byte range the firmware reads
-// for the engine (efi_file_read) goes through vf_feed right after the Read
-// call: a block's CRC grows while its bytes arrive in order, and is compared
-// when the block is complete. A block whose bytes arrive out of order, or
-// that the engine never reads whole, is read again after the load step
-// (vf_end) and checked then, so a check is never skipped; the engine reads
-// its tensors mostly in file order, so this re-read is a small part of the
-// file. A mismatch stops the boot like any other load error, naming the
-// file and the offset.
+// format is server/internal/modelcrc's. What the engine asks for goes through
+// vf_read: the firmware reads whole blocks, vf_feed compares each right after
+// the Read call, and only then the engine gets it. The bytes that it keeps are
+// the ones that were compared, also where it reads a place twice; a block that
+// it wants a part of is read into a block of our own, which the next read may
+// go on from. Blocks that nobody asked for are read after the load step
+// (vf_end), so that all of the file has been compared. A mismatch stops the
+// boot like any other load error, naming the file and the offset.
 //
 // A model stored in parts (parts.s: MODEL.BIN, MODEL.BIN.2 ..) is one file
 // here: the check file holds the length of a part and covers all of them,
@@ -22,6 +21,7 @@
 //   vf_begin(x0 = payload bytes, x1 = plat_env)  before the load step; sets
 //                                   ENV_FILE_SIZE for a file in parts
 //   vf_absent(x0 = plat_env)        no payload file: -1 if a later part is there
+//   vf_read(x0 = file offset, x1 = length, x2 = destination)  the engine's reads
 //   vf_feed(x0 = file offset, x1 = bytes, x2 = length)  efi_file_read
 //   vf_end(x0 = plat_env)                        after it, file still open
 //   vf_json / vf_print                           /v1/internal/boot, console
@@ -50,10 +50,8 @@
         .equ    MIN_SHIFT,      12              // blocks of 4 KiB ..
         .equ    MAX_SHIFT,      23              //   .. 8 MiB
         .equ    H_PART,         24              // u32: bytes of a part, 0 for one file
-        .equ    MAX_FILE,       0x4000000       // a check file is read whole: 64 MiB at most
-        .equ    ST_DONE,        63              // block state: bit 63 checked,
-        .equ    ST_DIRTY,       62              // bit 62 read out of order, bits 32..55 bytes
-                                                // hashed in order, bits 0..31 the running CRC
+        .equ    ST_DONE,        63              // block state: bit 63 checked, bits 32..55 bytes
+                                                // hashed so far, bits 0..31 the running CRC
         .equ    STREAM,         1024            // three-stream CRC: bytes per stream and step
         // g_vf
         .equ    VF_ST,          0               // block states (8 bytes each)
@@ -66,12 +64,14 @@
         .equ    VF_STLEN,       56
         .equ    VF_BAD,         64              // offset of the block that did not match
         .equ    VF_REREAD,      72
-        .equ    VF_END,         80
+        .equ    VF_HOLD,        80              // vf_read: memory for one block,
+        .equ    VF_HELD,        88              //   the first byte of the block in it, or -1
+        .equ    VF_END,         96
         .equ    VF_NAME_MAX,    128
         .equ    VF_MSG_MAX,     320
 
         .text
-        .global vf_begin, vf_again, vf_feed, vf_end, vf_failed, vf_json, vf_print, g_vf_state, g_vf_ticks, g_vf_check
+        .global vf_begin, vf_again, vf_read, vf_feed, vf_end, vf_failed, vf_json, vf_print, g_vf_state, g_vf_ticks, g_vf_check
         .global vf_absent, msg_reset, msg_cat, msg_dec, msg_model, g_vf_msg, g_vf_cname     // parts.s
 
 // ----------------------------------------------------------------------------
@@ -176,10 +176,9 @@ vf_feed:
         str     x14, [x29, #96]
         ldr     x15, [x23, x28, lsl #3]
         tbnz    x15, #ST_DONE, .Lfd_next
-        tbnz    x15, #ST_DIRTY, .Lfd_next
         ubfx    x16, x15, #32, #24              // bytes hashed in order
         cmp     x11, x16
-        b.hi    .Lfd_dirty                      // a gap before this piece
+        b.hi    .Lfd_bad                        // (cannot be: a gap before this piece)
         add     x17, x11, x14
         cmp     x17, x16
         b.ls    .Lfd_next                       // all of it hashed before
@@ -208,9 +207,6 @@ vf_feed:
         orr     x15, x15, x17, lsl #32
 3:      str     x15, [x23, x28, lsl #3]
         b       .Lfd_next
-.Lfd_dirty:
-        orr     x15, x15, #1 << ST_DIRTY
-        str     x15, [x23, x28, lsl #3]
 .Lfd_next:
         ldr     x14, [x29, #96]
         add     x19, x19, x14
@@ -245,10 +241,112 @@ vf_again:
         ADRL    x12, g_vf
         ldr     x9, [x12, #VF_ST]
         ldr     x10, [x12, #VF_NBLK]
+        mov     x11, #-1
+        str     x11, [x12, #VF_HELD]
         mov     x11, #0xFFFFFFFF
 1:      cbz     x10, 2f
         str     x11, [x9], #8
         sub     x10, x10, #1
+        b       1b
+2:      ret
+
+// ----------------------------------------------------------------------------
+// vf_read(x0 = file offset, x1 = length, x2 = destination) -> x0 = 0, or -1:
+// efi_file_read for everybody but the check itself. While a check file is at
+// hand every byte that comes back has been compared in this reading
+// ----------------------------------------------------------------------------
+        .type vf_read, %function
+vf_read:
+        LDG     x9, g_vf_state
+        cmp     x9, #VF_ON
+        b.eq    1f
+        cmp     x9, #VF_FAILED
+        b.eq    10f
+        b       efi_file_read
+10:     mov     x0, #-1                         // nothing more of a file that did not match
+        ret
+1:      ENTER
+        mov     x19, x0
+        mov     x20, x1                         // left
+        mov     x21, x2
+        ADRL    x22, g_vf
+        ldp     x23, x24, [x22, #VF_ST]         // block states, block shift
+        ldr     x25, [x22, #VF_SIZE]
+        mov     x9, #1
+        lsl     x26, x9, x24                    // bytes of a block
+2:      cbz     x20, 8f
+        subs    x27, x25, x19                   // bytes to the file's end
+        b.ls    9f
+        sub     x9, x26, #1
+        ands    x10, x19, x9                    // where in its block
+        b.ne    4f
+        cmp     x20, x27                        // all the rest of the file, or as many whole blocks
+        b.hi    9f
+        mov     x28, x20
+        b.eq    3f
+        bics    x28, x20, x9
+        b.eq    4f
+3:      mov     x0, x19
+        mov     x1, x28
+        bl      vf_fresh
+        mov     x0, x19
+        mov     x1, x28
+        mov     x2, x21
+        bl      efi_file_read
+        cbnz    x0, 9f
+        b       7f
+4:      sub     x28, x19, x10                   // a block of our own, unless it is there from the last time
+        ldr     x9, [x22, #VF_HELD]
+        cmp     x9, x28
+        b.eq    5f
+        mov     x9, #-1
+        str     x9, [x22, #VF_HELD]
+        mov     x0, x28
+        sub     x1, x25, x28
+        cmp     x1, x26
+        csel    x1, x1, x26, lo                 // its bytes
+        mov     x27, x1
+        bl      vf_fresh
+        mov     x0, x28
+        mov     x1, x27
+        ldr     x2, [x22, #VF_HOLD]
+        bl      efi_file_read
+        cbnz    x0, 9f
+        str     x28, [x22, #VF_HELD]
+5:      sub     x9, x25, x28
+        cmp     x9, x26
+        csel    x9, x9, x26, lo
+        sub     x10, x19, x28
+        sub     x9, x9, x10                     // bytes of the block from here on
+        ldr     x1, [x22, #VF_HOLD]
+        add     x1, x1, x10
+        cmp     x9, x20
+        csel    x28, x9, x20, lo
+        mov     x0, x21
+        mov     x2, x28
+        bl      k_memcpy
+7:      add     x19, x19, x28
+        add     x21, x21, x28
+        sub     x20, x20, x28
+        b       2b
+8:      mov     x0, #0
+        LEAVE
+9:      mov     x0, #-1
+        LEAVE
+        .size vf_read, . - vf_read
+
+// vf_fresh(x0 = a block's first byte, x1 = bytes), of vf_read (x23, x24, x26): these
+// blocks are about to be read: nothing hashed, CRC ~0. Clobbers x0, x1, x9
+vf_fresh:
+        lsr     x0, x0, x24
+        add     x0, x23, x0, lsl #3
+        add     x1, x1, x26
+        sub     x1, x1, #1
+        lsr     x1, x1, x24
+        mov     x9, #0xFFFFFFFF
+1:      cbz     x1, 2f
+        str     x9, [x0], #8
+        sub     x1, x1, #1
         b       1b
 2:      ret
 
@@ -388,7 +486,12 @@ vf_begin:
         cbnz    x0, .Lvb_extra
         cmp     x25, x19
         b.ne    .Lvb_other
-7:
+7:      mov     x9, #1
+        ldr     x10, [x22, #VF_SHIFT]
+        lsl     x0, x9, x10
+        bl      efi_pages_alloc                 // a block of our own (vf_read)
+        cbz     x0, .Lvb_nomem
+        str     x0, [x22, #VF_HOLD]
         add     x9, x23, #HDR
         str     x9, [x22, #VF_TAB]
         mov     x9, #VF_ON
@@ -576,9 +679,9 @@ vf_absent:
 
 // ----------------------------------------------------------------------------
 // vf_end(x0 = plat_env) -> x0 = 0, or -1 with ENV_ERRMSG set. After the load
-// step, with the payload file still open: blocks not yet complete in order
-// are read again (efi_file_read, which feeds them) and checked. Also the
-// place a mismatch found during the load step is turned into its message.
+// step, with the payload file still open: blocks that nobody has asked for
+// are read and checked. Also the place a mismatch found during the load step
+// is turned into its message.
 // ----------------------------------------------------------------------------
         .type vf_end, %function
 vf_end:
@@ -594,12 +697,8 @@ vf_end:
         LDG     x26, g_vf_ticks                 // hashing so far; the re-read is timed whole
         ADRL    x21, g_load
         ldp     x24, x25, [x21, #LOAD_READ]     // LOAD_READ, LOAD_TICKS: the engine's reads only
-        mov     x9, #1
-        ldr     x10, [x22, #VF_SHIFT]
-        lsl     x0, x9, x10
-        bl      efi_pages_alloc
-        cbz     x0, .Lve_nomem
-        mov     x23, x0                         // a block's worth of scratch
+        mov     x9, #-1
+        str     x9, [x22, #VF_HELD]
         mov     x19, #0                         // next block to look at
 1:      mov     x0, x19
         bl      vf_pending
@@ -607,25 +706,20 @@ vf_end:
         add     x19, x0, #1
         mov     x0, x1
         mov     x1, x2
-        mov     x2, x23
-        bl      efi_file_read
+        ldr     x2, [x22, #VF_HOLD]
+        bl      vf_read
         cbnz    x0, 3f
         b       1b
 3:      bl      vf_failed
-        cbnz    x0, .Lve_mismatch_free
+        cbnz    x0, .Lve_mismatch
         bl      msg_reset                       // the firmware read failed
         ADRL    x0, s_err_read
         bl      msg_cat
         bl      msg_model
         ADRL    x0, s_nl
         bl      msg_cat
-        b       .Lve_fail_free
-2:      mov     x0, x23
-        mov     x9, #1
-        ldr     x10, [x22, #VF_SHIFT]
-        lsl     x1, x9, x10
-        bl      efi_pages_free
-        ldp     x9, x10, [x21, #LOAD_READ]
+        b       .Lve_fail
+2:      ldp     x9, x10, [x21, #LOAD_READ]
         sub     x9, x9, x24
         str     x9, [x22, #VF_REREAD]
         stp     x24, x25, [x21, #LOAD_READ]
@@ -652,26 +746,8 @@ vf_end:
 .Lve_ret0:
         mov     x0, #0
         LEAVE
-.Lve_nomem:
-        bl      msg_reset
-        ADRL    x0, s_err_mem
-        bl      msg_cat
-        b       .Lve_fail
-.Lve_mismatch_free:
-        mov     x0, x23
-        mov     x9, #1
-        ldr     x10, [x22, #VF_SHIFT]
-        lsl     x1, x9, x10
-        bl      efi_pages_free
 .Lve_mismatch:
         bl      vf_mismatch_msg
-        b       .Lve_fail
-.Lve_fail_free:
-        mov     x0, x23
-        mov     x9, #1
-        ldr     x10, [x22, #VF_SHIFT]
-        lsl     x1, x9, x10
-        bl      efi_pages_free
 .Lve_fail:
         bl      vf_release
         mov     x9, #VF_FAILED
@@ -725,8 +801,7 @@ vf_mismatch_msg:
         ret
 
 // vf_pending(x0 = first block to look at) -> x0 = the next block not yet
-// checked (or -1), x1 = file offset and x2 = length to read for it. A block
-// read out of order starts again from its first byte.
+// checked (or -1), x1 = file offset and x2 = length to read for it
 vf_pending:
         ADRL    x9, g_vf
         ldp     x10, x11, [x9, #VF_ST]          // states, shift
@@ -743,18 +818,12 @@ vf_pending:
         lsl     x15, x15, x11
         sub     x16, x13, x1
         cmp     x16, x15
-        csel    x16, x16, x15, lo               // block length
-        tbz     x14, #ST_DIRTY, 3f
-        mov     x14, #0xFFFFFFFF
-        str     x14, [x10, x0, lsl #3]
-3:      ubfx    x15, x14, #32, #24
-        add     x1, x1, x15
-        sub     x2, x16, x15
+        csel    x2, x16, x15, lo                // block length
         ret
 9:      mov     x0, #-1
         ret
 
-// vf_release(): give the check file and the block states back
+// vf_release(): give the check file, the block states and our own block back
 vf_release:
         stp     x29, x30, [sp, #-32]!
         mov     x29, sp
@@ -769,7 +838,14 @@ vf_release:
         str     xzr, [x19, #VF_ST]
         cbz     x0, 2f
         bl      efi_pages_free
-2:      ldr     x19, [sp, #16]
+2:      ldr     x0, [x19, #VF_HOLD]
+        mov     x9, #1
+        ldr     x10, [x19, #VF_SHIFT]
+        lsl     x1, x9, x10
+        str     xzr, [x19, #VF_HOLD]
+        cbz     x0, 3f
+        bl      efi_pages_free
+3:      ldr     x19, [sp, #16]
         ldp     x29, x30, [sp], #32
         ret
 

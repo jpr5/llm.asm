@@ -22,7 +22,6 @@
         .include "chat.inc"
 
         .equ    W_MAX_PAYLOAD,  65536           // a frame from the engine
-        .equ    W_MAX_REQUEST,  1048576         // a frame to it (GENERATE), as the engines read
         .equ    WT_GENERATE,    0x01
         .equ    WT_CANCEL,      0x02
         .equ    WT_READY,       0x81
@@ -32,8 +31,16 @@
         .equ    WF_RESET,       1
         .equ    WF_THINK,       2
         .equ    WF_SEED,        4
+        .equ    WF_LOGPROBS,    8
+        .equ    WF_BIAS,        16
         .equ    WF_GRAMMAR,     32
         .equ    WF_PROMPT,      64
+        .equ    WF_STEER,       512             // in front of them, or at the end: a steering file and strengths (steer.s)
+        .equ    WF_OWNER,       128             // the last 32 bytes say whose prompt it is
+        .equ    FEAT_KEEPS,     1               // bit of READY's feature word: it is kept for them
+        .equ    WF_KEYED,       256             // and that they are a prompt_cache_key's
+        .equ    FEAT_KEYED,     5
+        .equ    FEAT_STEER,     3               // and a request may pick a steering file
         .equ    WE_SCHEMA,      14
         .equ    SEG_TOKENS,     1
         .equ    SEG_TEXT,       2
@@ -41,23 +48,25 @@
         .equ    WE_NOT_FINITE,  15
         .equ    WE_FAILED,      16
         .equ    RX_SIZE,        W_MAX_PAYLOAD + 4096
-        .equ    MAX_ARGS,       32
-        .equ    DEF_SLOTS,      4               // slots= absent (server/'s SLOTS default)
+        .equ    MAX_ARGS,       34
+        .equ    DEF_SLOTS,      4               // slots= absent (server/'s TIE_SLOTS default)
 
         .equ    READY_ARCH,     64              // READY payload with a file's template: kind, ids
         .equ    READY_V3,       76              // READY payload of a v3 model
 
         .text
         .global engine_load, engine_init, engine_info, engine_generate
-        .global guest_stdin, guest_stdout, guest_poll
+        .global guest_stdin, guest_stdout, guest_poll, engine_open
 
 // ----------------------------------------------------------------------------
 // build_argv(x0 = plat_env): the engine's command line, once:
-// asm-llm -m NAME [-t N] [-c N] --worker [engine= words]. g_argc = its length.
+// asm-llm -m NAME [-t N] [-c N] --worker [engine_args= words]. g_argc = its length.
 // ----------------------------------------------------------------------------
         .type build_argv, %function
 build_argv:
         ENTER
+        ADRL    x9, rule_template               // (before the file is read: a text of the model's maker that the rules for tools need)
+        STG     x9, g_tpl_seen
         mov     x19, x0
         LDG     x9, g_argc
         cbnz    x9, 6f
@@ -106,16 +115,20 @@ build_argv:
         cmp     x0, #0
         mov     x9, #DEF_SLOTS
         csel    x0, x9, x0, eq
-        STG     x0, g_want_slots
-        cmp     x0, #2
-        b.lo    21f
+        STG     x0, g_want_slots                // (1 too: READY says then whether prompts are kept)
         ADRL    x1, g_num_s
         bl      fmt_u
         ADRL    x9, s_slots
         ARG     x9
         ADRL    x9, g_num_s
         ARG     x9
-21:     // engine= words are appended as further arguments (split in place)
+        LDG     x9, g_st_pack                   // steer=: the list in it
+        cbz     x9, 21f
+        ADRL    x9, s_steer
+        ARG     x9
+        ADRL    x9, s_steer_file
+        ARG     x9
+21:     // engine_args= words are appended as further arguments (split in place)
         ldr     x22, [x19, #ENV_OPTIONS]
         cbz     x22, 5f
 3:      ldrb    w9, [x22]
@@ -124,7 +137,7 @@ build_argv:
         b.ne    31f
         add     x22, x22, #1
         b       3b
-31:     cmp     x21, #MAX_ARGS - 5              // room for the kernel names of engine_init
+31:     cmp     x21, #MAX_ARGS - 7              // room for the table (la_table) and the kernel names of engine_init
         b.hs    5f
         ARG     x22
 4:      ldrb    w9, [x22]
@@ -146,7 +159,7 @@ build_argv:
 //
 // The model goes straight from the file into the layouts of the kernels the
 // engine will run (aarch64/loader.s), so they are chosen here, the way
-// main.s does: --kernel / --q4-kernel among the engine= words, or the
+// main.s does: --kernel / --q4-kernel among the engine_args= words, or the
 // selection table for this CPU and thread count. engine_init then names the
 // same kernels on the engine's command line. Whatever the engine itself must
 // refuse (an unknown kernel name, a kernel this CPU cannot run) is left to
@@ -183,7 +196,7 @@ engine_load:
         b       1b
 3:      mov     x27, #-1                        // --exact / --fast / --fast-prompt /
         mov     x24, #1                         // --fast-native / --exact-q6 among the
-30:     cmp     x24, x21                        // engine= words (the last wins, as in
+30:     cmp     x24, x21                        // engine_args= words (the last wins, as in
         b.hs    34f                             // main.s): the mode before q8_rt_init
         ldr     x0, [x20, x24, lsl #3]          // and the load
         ADRL    x1, s_exact
@@ -210,7 +223,13 @@ engine_load:
         bl      str_eq
         cbz     x0, 33f
         mov     x27, #4
-33:     add     x24, x24, #1
+33:     ldr     x0, [x20, x24, lsl #3]
+        ADRL    x1, s_anyw                      // (a test's: the loader takes a file with an infinity or a NaN, too)
+        bl      str_eq
+        cbz     x0, 331f
+        ADRL    x9, g_any_weights
+        str     w0, [x9]
+331:    add     x24, x24, #1
         b       30b
 34:     mov     x0, x27                         // main.s's mode_settle: the same layout
         bl      mode_settle                     // (Q6_K rows) the engine then expects
@@ -263,6 +282,9 @@ engine_load:
         cbnz    x0, .Lel_whole
         bl      q8_sel_hold                     // the engine's startup line names
                                                 // this choice, not its own --kernel
+        bl      la_hwcap2                       // the layout of rows in groups of 16 (q40.inc): main.s sets
+        ubfx    x9, x0, #13, #1                 // it from HWCAP2_I8MM too, but only when the file is read,
+        STG     x9, g_q40_mm                    // and would then take these rows for others
         add     x0, x19, #ENV_READ              // read, alloc, free: the loader's three
         ldr     x1, [x19, #ENV_FILE_SIZE]
         mov     x2, #0                          // nothing can be mapped here
@@ -275,7 +297,14 @@ engine_load:
 7:      str     x9, [x19, #ENV_ERRMSG]
         mov     x0, #-1
         b       9f
-8:      mov     w9, #1
+8:      bl      gg_table
+        cbz     x0, 1f                          // no table in the model's file
+        mov     x0, x19
+        bl      la_table
+        mov     x9, x0
+        cbnz    x9, 7b
+1:
+        mov     w9, #1
         STG     w9, g_preloaded
         mov     x0, #LOAD_DONE
         b       9f
@@ -283,6 +312,77 @@ engine_load:
         mov     x0, #LOAD_WHOLE
 9:      LEAVE
         .size engine_load, . - engine_load
+
+// la_table(x0 = plat_env) -> x0 = 0, or the error line: the table of n-gram rows that the model's file has
+// (Qwen4, DeepSeek V4.1), into memory behind a GGUF header of its own: the engine's --ple. The payload is one
+// file, so its check and its hash are the table's too. Before the platform leaves the firmware.
+        .type la_table, %function
+la_table:
+        ENTER
+        mov     x19, x0
+        bl      gg_table
+        cbz     x0, 9f
+        mov     x20, x0                         // where it is in the file
+        mov     x21, x1                         // its record: type at 8, values of a row at 16, rows at 24
+        ldr     x0, [x21, #16]
+        ldr     w1, [x21, #8]
+        bl      ple_rows
+        ldr     x9, [x21, #24]
+        umulh   x10, x0, x9
+        mul     x22, x0, x9
+        ADRL    x0, s_table_err
+        cbnz    x10, 9f
+        cbz     x22, 9f                         // (a type that no table has)
+        ldr     x10, [x19, #ENV_FILE_SIZE]
+        cmp     x20, x10
+        b.hi    9f
+        sub     x10, x10, x20
+        cmp     x22, x10
+        b.hi    9f
+        add     x0, x22, #TABLE_HEAD
+        mov     x1, #0
+        ldr     x9, [x19, #ENV_ALLOC]
+        blr     x9
+        mov     x23, x0
+        ADRL    x0, s_table_mem
+        cbz     x23, 9f
+        ADRL    x9, table_head
+        mov     x10, #0
+1:      ldr     x11, [x9, x10]
+        str     x11, [x23, x10]
+        add     x10, x10, #8
+        cmp     x10, #TABLE_HEAD
+        b.lo    1b
+        ldp     x9, x10, [x21, #16]
+        ldr     w11, [x21, #8]
+        add     x12, x23, #63
+        str     x9, [x12]
+        str     x10, [x12, #8]
+        str     w11, [x12, #16]
+        mov     x0, x20
+        mov     x1, x22
+        add     x2, x23, #TABLE_HEAD
+        ldr     x9, [x19, #ENV_READ]
+        blr     x9
+        mov     x9, x0
+        ADRL    x0, s_load_err
+        cbnz    x9, 9f
+        ADRL    x0, s_table
+        mov     x1, x23
+        add     x2, x22, #TABLE_HEAD
+        bl      la_add_file
+        ADRL    x9, g_argv
+        LDG     x10, g_argc
+        add     x9, x9, x10, lsl #3
+        ADRL    x11, s_ple
+        ADRL    x12, s_table
+        stp     x11, x12, [x9]
+        add     x10, x10, #2
+        STG     x10, g_argc
+        str     xzr, [x21, #32]                 // (TN_SEEN) it's the file's no longer: --ple and one in the file are refused (ple_open)
+        mov     x0, #0
+9:      LEAVE
+        .size la_table, . - la_table
 
 // ----------------------------------------------------------------------------
 // engine_init(x0 = plat_env) -> x0 = 0, or negative
@@ -295,7 +395,13 @@ engine_init:
         cbz     x1, 1f                          // engine_load took the file
         ldr     x0, [x19, #ENV_NAME]
         bl      la_add_file
-1:      mov     x0, x19
+1:      LDG     x9, g_st_pack
+        cbz     x9, 11f
+        ADRL    x0, s_steer_file
+        ldp     x1, x2, [x9, #24]               // SK_LIST, SK_LIST_LEN (shared/steer_rules.inc)
+        add     x1, x1, x9
+        bl      la_add_file
+11:     mov     x0, x19
         bl      build_argv
         ADRL    x20, g_argv
         LDG     x21, g_argc
@@ -314,13 +420,31 @@ engine_init:
         STG     x9, g_nslots
         mov     x0, x21
         mov     x1, x20
+        ADRL    x2, s_prove                     // the watchdog has restarted the machine: the engine shows first that it
+        LDG     x9, g_wd_count                  // computes (aarch64/prove.inc), and if it doesn't, the machine stops here
+        cmp     x9, #0
+        csel    x2, xzr, x2, eq
         bl      la_start
         tbnz    x0, #63, 9f
-        bl      la_resume                       // loads the model, sends READY
+51:     bl      la_resume                       // loads the model, sends READY
+        cmp     x0, #2                          // (between two steps of the known prompt, which comes before READY)
+        b.eq    51b
         STG     x0, g_gstate
         cbnz    x0, 8f
         LDG     w9, g_have_ready
         cbz     w9, 8f
+        ADRL    x9, g_ready                     // the context: room for the largest request that the engine takes with it
+        ldr     w0, [x9, #8]
+        mov     x1, #0
+        bl      req_room
+        STG     x0, g_tx_room
+        add     x0, x0, #(8 + 8 * MAX_SLOTS + 64)
+        bl      plat_alloc
+        STG     x0, g_tx
+        cbz     x0, 8f
+        LDG     x9, g_features                  // it has taken the steering files
+        ubfx    x9, x9, #FEAT_STEER, #1
+        STG     x9, g_st_taken
         // the chat template (chat.inc): Qwen3's, or what READY says: a file's own (kind,
         // ids), or Qwen3's layout with a v3 model's ids
         ADRL    x9, qwen3_tmpl
@@ -348,6 +472,10 @@ engine_init:
         ldur    q1, [x20, #52]
         stp     q0, q1, [x9]
         ldr     w10, [x20, #72]
+        STG     w10, g_class
+        mov     w11, #2                         // 5 and 6, Qwen3-Coder's: Qwen3-Next's
+        cmp     w10, #5
+        csel    w10, w11, w10, hs
         mov     x11, #CRF_OPENS
         mov     x12, #CRF_NOBLOCK
         cmp     w10, #1
@@ -390,7 +518,7 @@ fmt_u:
 engine_info:
         mov     x12, x0
         mov     x13, x30
-        LDG     x0, g_kind                      // the family's name (name= in LLM.CFG: another)
+        LDG     x0, g_kind                      // the family's name (model_name= in LLM.CFG: another)
         bl      chat_name
         mov     x30, x13
         ADRL    x9, s_model_id
@@ -400,7 +528,9 @@ engine_info:
         LDG     x10, g_ready_len
         cmp     x10, #READY_V3
         b.lo    1f
-        ADRL    x9, s_model_id_v3
+        ADRL    x9, s_model_ids_v3              // which of Qwen3's and after it: 16 bytes a name
+        LDG     w10, g_class
+        add     x9, x9, x10, lsl #4
         mov     x11, #-1                        // (its ids are not Qwen3's)
 1:      mov     x0, x12
         str     x9, [x0, #EI_NAME]
@@ -410,16 +540,6 @@ engine_info:
         bl      chat_thinks
         mov     x30, x13
         mov     w9, w0
-        LDG     x0, g_kind
-        cmp     x0, #13                         // gpt-oss, Muse Glimmer, Inkling 2: levels of effort, and
-        ccmp    x0, #21, #4, ne                 // they always reason
-        ccmp    x0, #22, #4, ne
-        b.ne    1f
-        orr     w9, w9, #24
-1:      cmp     x0, #20                         // Qwen3.8: levels of effort
-        b.ne    1f
-        orr     w9, w9, #8
-1:
         mov     x0, x12
         str     x9, [x0, #EI_THINK]
         ADRL    x10, g_ready                    // READY payload
@@ -440,32 +560,16 @@ engine_info:
         cmp     x9, #2
         csinc   x11, x11, xzr, hs
         str     x11, [x0, #EI_VEC_SLOT]
-        // exact mode (q8_exact, set by the engine's mode_settle): the KV
-        // cache's number format, --kv among the engine= words or f32
-        str     xzr, [x0, #EI_EXACT]
+        // exact mode (q8_exact) and the KV cache's number format in it (g_kv_f16, 0 to
+        // 2: model_init), as the engine has settled them itself
         LDG     x9, q8_exact
-        cbz     x9, 5f
-        stp     x29, x30, [sp, #-48]!
-        mov     x29, sp
-        stp     x19, x20, [sp, #16]
-        str     x21, [sp, #32]
-        mov     x19, x0
-        ADRL    x20, g_argv
-        ADRL    x21, s_f32
-2:      ldr     x0, [x20], #8
-        cbz     x0, 4f
-        ADRL    x1, s_kv
-        bl      str_eq
-        cbz     x0, 2b
-        ldr     x9, [x20]
+        LDG     x10, g_kv_f16
+        ADRL    x11, s_kv_names
+        add     x11, x11, x10, lsl #2
         cmp     x9, #0
-        csel    x21, x21, x9, eq
-        b       2b
-4:      str     x21, [x19, #EI_EXACT]
-        ldp     x19, x20, [sp, #16]
-        ldr     x21, [sp, #32]
-        ldp     x29, x30, [sp], #48
-5:      ret
+        csel    x11, x11, xzr, ne
+        str     x11, [x0, #EI_EXACT]
+        ret
         .size engine_info, . - engine_info
 
 // engine_slots() -> x0 = requests engine_start can run at once (the engine's
@@ -477,6 +581,15 @@ engine_slots:
         ret
         .size engine_slots, . - engine_slots
 
+// engine_keeps() -> x0 = 1: a prompt's start is kept for its owner (GR_OWNER)
+        .global engine_keeps
+        .type engine_keeps, %function
+engine_keeps:
+        LDG     x0, g_features
+        ubfx    x0, x0, #FEAT_KEEPS, #1
+        ret
+        .size engine_keeps, . - engine_keeps
+
 // engine_beats() -> x0 = a number that moves while a step is under way: the
 // layers run (another core asks, watchdog.s; x0 and x16 only)
         .global engine_beats
@@ -485,6 +598,48 @@ engine_beats:
         LDG     x0, g_layers_run
         ret
         .size engine_beats, . - engine_beats
+
+// ----------------------------------------------------------------------------
+// engine_open(x0 = messages, x1 = how many, x2 = dst, x3 = end, w4 = the day that a template with a date
+// names) -> x0 = the end of their segments, in the
+// model's chat template with thinking off and the last message, a user's, left open; x1 = where what closes it
+// and starts the reply begins, x2 = the segments before, x3 = and of that part. x0 = 0: they do not fit;
+// -1: the template refuses them, x1 says why. For decide.s.
+// ----------------------------------------------------------------------------
+        .type engine_open, %function
+engine_open:
+        stp     x29, x30, [sp, #-32]!
+        mov     x29, sp
+        str     x19, [sp, #16]
+        ADRL    x19, g_chat
+        stp     x0, x1, [x19, #CR_MSGS]         // and CR_NMSG
+        stp     x2, x3, [x19, #CR_OUT]          // and CR_END
+        mov     w0, w4
+        ADRL    x1, g_date
+        bl      plat_date
+        LDG     x9, g_kind
+        LDG     x10, g_ids
+        stp     x9, x10, [x19, #CR_KIND]        // and CR_IDS
+        sub     x9, x9, #21                     // Muse Glimmer, Inkling 2: the answer's message is open
+        cmp     x9, #2                          // (server/archtmpl.go OpenPrompt)
+        mov     x9, #CRF_SPLIT
+        mov     x10, #CRF_SPLIT | CRF_ANSWER
+        csel    x9, x10, x9, lo
+        LDG     x10, g_crf
+        orr     x9, x9, x10
+        ADRL    x10, g_date
+        stp     x9, x10, [x19, #CR_FLAGS]       // and CR_DATE
+        mov     x0, x19
+        bl      chat_render
+        ldr     x1, [x19, #CR_WHY]
+        tbnz    x0, #63, 1f
+        ldp     x1, x2, [x19, #CR_SPLIT]        // and CR_SPLITN
+        ldr     x3, [x19, #CR_SEGS]
+        sub     x3, x3, x2
+1:      ldr     x19, [sp, #16]
+        ldp     x29, x30, [sp], #32
+        ret
+        .size engine_open, . - engine_open
 
 // ----------------------------------------------------------------------------
 // build_generate(x0 = gen_req, x1 = slot) -> x0 = 0 and the GENERATE frame in g_tx
@@ -497,13 +652,17 @@ build_generate:
         ENTER
         mov     x19, x0
         mov     x22, x1
-        ADRL    x24, g_tx
-        add     x21, x24, #8
-        add     x21, x21, #W_MAX_REQUEST
+        LDG     x24, g_tx
+        LDG     x21, g_tx_room
+        add     x21, x21, x24
+        add     x21, x21, #8
         bl      plat_unix_time                  // today, for a template that says it
         mov     x9, #0x5180                     // 86400
         movk    x9, #1, lsl #16
         udiv    x25, x0, x9
+        ldr     w9, [x19, #GR_DAY]              // or the day the request names
+        cmp     w9, #0
+        csel    w25, w25, w9, eq
         mov     w0, w25
         ADRL    x1, g_date
         bl      plat_date
@@ -522,7 +681,9 @@ build_generate:
         stp     w9, w10, [x11]                  // CF_KIND, CF_THINK
         str     xzr, [x11, #CF_STATE]
         ldr     w9, [x19, #GR_GKIND]            // structured output, where a reply is messages: the
-        cbz     w9, 1f                          // answer's is open
+        sub     w9, w9, #1                      // answer's is open
+        cmp     w9, #1
+        b.hi    1f
         orr     x10, x10, #CRF_ANSWER
         mov     w9, #0x102                      // (and CF_CHAN)
         strh    w9, [x11, #CF_STATE]
@@ -534,30 +695,85 @@ build_generate:
         stp     x10, x9, [x0, #CR_MSGS]         // and CR_NMSG
         add     x9, x24, #8 + 32
         stp     x9, x21, [x0, #CR_OUT]          // and CR_END
-        bl      chat_render
-        cbz     x0, .Ltoo_long
+        ldr     w9, [x19, #GR_GKIND]            // with tools: the rules' prompt, or the messages for this one's
+        cmp     w9, #3
+        b.ne    2f
+        ldr     x1, [x19, #GR_SCHEMA]
+        LDG     w2, g_class
+        bl      tools_render
+        cmp     x0, #1
+        b.ne    3f
+        ADRL    x0, g_chat
+2:      bl      chat_render
+3:      cbz     x0, .Ltoo_long
         tbnz    x0, #63, .Lgen_refused
         mov     x20, x0
         ADRL    x9, g_chat
         ldr     x23, [x9, #CR_SEGS]
-        ldr     w9, [x19, #GR_GKIND]            // structured output: the grammar block
+        ldr     w9, [x19, #GR_NBIAS]            // the bias block
+        cbz     w9, 63f
+        add     x10, x20, x9, lsl #3
+        add     x10, x10, #4
+        cmp     x10, x21
+        b.hi    .Ltoo_long
+        str     w9, [x20], #4
+        mov     x0, x20
+        mov     x20, x10
+        ldr     x1, [x19, #GR_BIAS]
+        lsl     x2, x9, #3
+        bl      k_memcpy
+63:     ldr     w9, [x19, #GR_GKIND]            // the grammar block: structured output, tools
         cbz     w9, 61f
         mov     w10, #0
+        ldr     x1, [x19, #GR_SCHEMA]
         cmp     w9, #2
-        b.ne    62f
+        b.lo    62f
         ldr     w10, [x19, #GR_SCHEMA_LEN]
+        b.eq    62f
+        bl      rule_program                    // (of the prompt just written)
+        cbz     x1, .Ltoo_long
+        mov     w10, w1
+        mov     x1, x0
+        mov     w9, #3
 62:     add     x11, x20, #8
         add     x11, x11, x10
         cmp     x11, x21
         b.hi    .Ltoo_long
         stp     w9, w10, [x20], #8
         mov     x0, x20
-        ldr     x1, [x19, #GR_SCHEMA]
         mov     x2, x10
         add     x20, x20, x10
         cbz     x2, 61f
         bl      k_memcpy
-61:     // frame header and the fixed part of the request
+61:     mov     x0, x19                         // its steering
+        bl      st_size
+        cbz     x0, 65f
+        add     x9, x20, x0
+        cmp     x9, x21
+        b.hi    .Ltoo_long
+        mov     x0, x20
+        mov     x1, x19
+        bl      st_block
+        mov     x20, x0
+65:     mov     w26, #0                         // whose prompt it is, where the engine keeps one
+.if KEPT
+        ldr     x9, [x19, #GR_OWNER]
+        LDG     x10, g_features
+        cbz     x9, 64f
+        tbz     x10, #FEAT_KEEPS, 64f
+        add     x10, x20, #32
+        cmp     x10, x21                        // (no room: it is read whole)
+        b.hi    64f
+        ldp     q0, q1, [x9]
+        stp     q0, q1, [x20], #32
+        mov     w26, #WF_OWNER
+        LDG     x10, g_features
+        tbz     x10, #FEAT_KEYED, 64f
+        ldr     x10, [x19, #GR_FLAGS]
+        tbz     x10, #3, 64f                    // GRF_KEYED
+        mov     w26, #(WF_OWNER | WF_KEYED)
+.endif
+64:     // frame header and the fixed part of the request
         sub     x9, x20, x24
         sub     x9, x9, #8
         str     w9, [x24]                       // payload length
@@ -565,16 +781,28 @@ build_generate:
         orr     w9, w9, w22, lsl #16
         str     w9, [x24, #4]
         mov     w9, #(WF_RESET | WF_SEED)
+        orr     w9, w9, w26
         ldr     x10, [x19, #GR_FLAGS]
         tbz     x10, #0, 7f
         orr     w9, w9, #WF_THINK
-7:      ldr     w10, [x19, #GR_GKIND]
+7:      ldr     w10, [x19, #GR_STEER]
+        cbz     w10, 75f
+        orr     w9, w9, #WF_STEER
+75:     ldr     w10, [x19, #GR_GKIND]
         cbz     w10, 71f
         orr     w9, w9, #WF_GRAMMAR
 71:     ldr     x10, [x19, #GR_FLAGS]
         tbz     x10, #1, 72f                    // GRF_PROMPT
         orr     w9, w9, #WF_PROMPT
-72:     str     w9, [x24, #8]
+72:     ldr     w10, [x19, #GR_NBIAS]
+        cbz     w10, 73f
+        orr     w9, w9, #WF_BIAS
+73:     ldr     w10, [x19, #GR_LP]
+        cbz     w10, 74f
+        orr     w9, w9, #WF_LOGPROBS
+        sub     w10, w10, #1
+74:     str     w10, [x24, #36]                 // top_n
+        str     w9, [x24, #8]
         ldr     x9, [x19, #GR_MAX_TOKENS]
         str     w9, [x24, #12]
         ldr     x9, [x19, #GR_TEMP]             // temperature, top_p
@@ -582,7 +810,6 @@ build_generate:
         ldr     x9, [x19, #GR_SEED]
         str     x9, [x24, #24]
         str     w23, [x24, #32]
-        str     wzr, [x24, #36]
         sub     x9, x20, x24
         STG     x9, g_tx_len
         STG     xzr, g_tx_pos
@@ -611,15 +838,27 @@ build_frame:
         stp     x19, x20, [sp, #16]
         mov     x19, x0
         mov     x20, x1
+        bl      st_size                         // its steering goes behind what GR_BUILD writes
+        mov     x9, x0
         ldr     x0, [x19, #GR_CTX]
-        ADRL    x1, g_tx
+        LDG     x1, g_tx
         add     x1, x1, #8
-        mov     x2, #W_MAX_REQUEST
+        LDG     x2, g_tx_room
         add     x2, x1, x2
+        sub     x2, x2, x9
         ldr     x9, [x19, #GR_BUILD]
         blr     x9
         cbz     x0, 8f
-        ADRL    x9, g_tx
+        ldr     w9, [x19, #GR_STEER]
+        cbz     w9, 1f
+        LDG     x9, g_tx
+        ldr     w10, [x9, #8]
+        orr     w10, w10, #WF_STEER
+        str     w10, [x9, #8]
+        mov     x1, x19
+        bl      st_block
+1:
+        LDG     x9, g_tx
         sub     x10, x0, x9
         sub     x11, x10, #8
         str     w11, [x9]                       // payload length
@@ -699,7 +938,7 @@ engine_cancel:
         mov     x10, #1
         str     x10, [x9, x0, lsl #3]
         LDG     x11, g_tx_len
-        ADRL    x12, g_tx
+        LDG     x12, g_tx
         movz    x13, #(1 | (WT_CANCEL << 8)), lsl #32   // length 0, version 1, CANCEL
         orr     x13, x13, x0, lsl #48           // the slot
         str     x13, [x12, x11]
@@ -752,6 +991,18 @@ engine_step:
 9:      ldp     x29, x30, [sp], #16
         ret
         .size engine_step, . - engine_step
+
+// engine_lost() -> x0 = 0, or LOST_ENDED: the guest has exited, and every
+// request gets an error (watchdog.s wd_lost)
+        .global engine_lost
+        .type engine_lost, %function
+engine_lost:
+        LDG     x9, g_dead
+        mov     x0, #LOST_ENDED
+        cmp     x9, #0
+        csel    x0, xzr, x0, eq
+        ret
+        .size engine_lost, . - engine_lost
 
 // engine_generate(x0 = gen_req) -> x0 = GEN_* status, negative if the engine
 // is gone: one request in slot 0, to its end (the console). GR_POLL is asked
@@ -807,7 +1058,7 @@ guest_stdin:
         csel    x19, x1, x11, lo
         add     x10, x9, x19
         STG     x10, g_tx_pos
-        ADRL    x1, g_tx
+        LDG     x1, g_tx
         add     x1, x1, x9
         mov     x2, x19
         bl      k_memcpy
@@ -932,8 +1183,11 @@ rx_part:
         b.eq    .Lresult
         cmp     w9, #WT_HIDDEN
         b.eq    .Lresult
-        cmp     w9, #WT_PROMPT
+        cmp     w9, #WT_LOGPROBS
         b.eq    .Lresult
+        sub     w10, w9, #WT_PROMPT
+        cmp     w10, #WT_NOTES - WT_PROMPT      // PROMPT, CALL, NOTES
+        b.ls    .Lresult
         cmp     w9, #WT_DONE
         b.eq    .Ldone
         cmp     w9, #WT_ERROR
@@ -949,10 +1203,7 @@ rx_part:
         bl      k_memcpy
         mov     w9, #1
         STG     w9, g_have_ready
-        LDG     x9, g_want_slots                // with --slots, the u32 after the
-        cmp     x9, #2                          // 36, 64 or 76 bytes: the slots
-        b.lo    1b
-        mov     x10, #36
+        mov     x10, #36                        // the u32 after the 36, 64 or 76 bytes: the slots
         cmp     x24, #68
         b.lo    11f
         mov     x10, #64
@@ -985,13 +1236,16 @@ rx_part:
         ldr     w3, [x25]                       // the token id
         LDG     x4, g_ids
         bl      chat_reply
+        ldr     w3, [x25]
+        add     x4, x25, #8                     // and as the model wrote it
+        ldr     w5, [x25, #4]
         ldr     x0, [x26, #GR_CTX]
         blr     x28
         cbz     x0, 1b
         mov     x0, x27                         // the receiver wants no more
         bl      engine_cancel
         b       1b
-.Lresult:                                       // SCORED, HIDDEN, PROMPT: to the request's receiver
+.Lresult:                                       // all that isn't a token or the end: to the request's receiver
         cbz     x26, 1b
         ldr     x10, [x26, #GR_RESULT]
         cbz     x10, 1b
@@ -1023,7 +1277,13 @@ rx_part:
         str     x9, [x26, #GR_PREFILL_NS]
         ldr     x9, [x25, #24]
         str     x9, [x26, #GR_DECODE_NS]
-        mov     w9, #GEN_OK
+.if KEPT
+        cmp     x24, #44                        // for a prompt with an owner: tokens that were kept
+        b.lo    21f
+        ldr     w9, [x25, #40]
+        str     x9, [x26, #GR_CACHED]
+.endif
+21:     mov     w9, #GEN_OK
         b       .Lended
 .Lerror:                                        // a refused request: its message, kept
         cbz     x26, 1b                         // per slot (a refused schema's after
@@ -1034,6 +1294,9 @@ rx_part:
         ldr     w10, [x25, #0]
         cmp     w10, #WE_SCHEMA
         b.ne    12f
+        ldr     w10, [x26, #GR_GKIND]
+        cmp     w10, #3                         // (a function's names the function)
+        b.eq    12f
         ADRL    x1, s_rf_prefix
         mov     x2, #17
         mov     x28, #17
@@ -1110,17 +1373,37 @@ s_kernel:       .asciz "--kernel"
 s_q4kernel:     .asciz "--q4-kernel"
 s_exact:        .asciz "--exact"
 s_kv:           .asciz "--kv"
-s_f32:          .asciz "f32"
+s_kv_names:     .ascii "f32\0f16\0q8\0\0"
 s_fast:         .asciz "--fast"
 s_fastp:        .asciz "--fast-prompt"
 s_fastn:        .asciz "--fast-native"
 s_exq6:         .asciz "--exact-q6"
 s_slots:        .asciz "--slots"
+s_steer:        .asciz "--steer"
+s_steer_file:   .asciz "STEERING"
+s_prove:        .asciz "TIE_PROVE=1"
+s_anyw:         .asciz "--any-weights"
 s_il8mmla:      .asciz "il8mmla"
 s_load_err:     .asciz "error: failed to load .asmbin model\n"
+s_table_err:    .asciz "error: the model's table of n-gram rows doesn't fit its file\n"
+s_table_mem:    .asciz "error: not enough memory for the model's table of n-gram rows\n"
+s_table:        .asciz "table.gguf"
+s_ple:          .asciz "--ple"
+        .equ    TABLE_HEAD,     96              // a GGUF file with one tensor: its rows begin here
+        .balign 8
+table_head:     .ascii "GGUF"
+                .word  3
+                .quad  1, 0, 27
+                .ascii "per_layer_token_embd.weight"
+                .4byte 2                        // dims: values of a row (at 63), rows; then the type, and 0
+                .skip  TABLE_HEAD - 63
 s_model_id:     .asciz "model"
-s_model_id_v3:  .asciz "qwen3.5"
-        .balign 4
+        .balign 16                              // READY's word 18: Qwen3-MoE, Qwen3.5 and 3.6, Qwen3-Next and 2507, Ornith,
+s_model_ids_v3:                                 // Qwen3.8, Qwen3-Coder-Next, -30B
+        .irp    n, qwen3, qwen3.5, qwen3, ornith-1.5, qwen3.8, qwen3, qwen3
+        .asciz  "\n"
+        .balign 16
+        .endr
 // <|im_start|>, <|im_end|>, <think>, </think>, "user", "assistant", "\n", "\n\n", "system"
 qwen3_tmpl:     .long 151644, 151645, 151667, 151668, 872, 77091, 198, 271, 8948
 
@@ -1136,6 +1419,7 @@ g_ready_len:    .quad 0
 g_tmpl:         .skip 40                        // a v3 model's ids
 g_ids:          .quad 0                         // -> the ids of the chat template
 g_kind:         .quad 0                         // READY's kind, 0: Qwen3's layout
+g_class:        .quad 0                         // READY's word 18: which template of Qwen3.5's and after it (rulevm.s TL_CLASS)
 g_crf:          .quad 0                         // CRF_OPENS, CRF_NOBLOCK
 g_chat:         .skip CR_SIZE
 g_date:         .skip 16                        // the prompt's date
@@ -1143,13 +1427,12 @@ g_sl_reply:     .skip MAX_SLOTS * CF_SIZE
 g_have_ready:   .quad 0
 g_num_s:        .skip 24
         .global g_want_slots                    // transformer.s (BM_KV): KV caches for these
-g_want_slots:   .quad 0                         // slots asked for (--slots when 2 or more)
+g_want_slots:   .quad 0                         // slots asked for (--slots)
 g_nslots:       .quad 0                         // slots the engine has (READY)
 g_features:     .quad 0                         // READY's feature word (bit 0: SCORE / POINT in a slot)
 g_gstate:       .quad 0                         // the guest: 0 waits for input, 2 between two steps
 g_pyield:       .quad 0                         // guest_poll has yielded once for this poll
 g_dead:         .quad 0                         // the guest has exited
-g_sl_req:       .skip 8 * MAX_SLOTS             // the request of each slot, or 0
 g_sl_cancel:    .skip 8 * MAX_SLOTS             // its CANCEL is queued
 g_tx_len:       .quad 0                         // frames for the guest: g_tx[pos, len)
 g_tx_pos:       .quad 0
@@ -1157,5 +1440,11 @@ g_rx_len:       .quad 0
 g_rx_skip:      .quad 0                         // bytes still to come of a frame that is passed over
 g_sl_big:       .skip MAX_SLOTS                 // 1: a frame of the slot's request was passed over
 g_errmsg:       .skip 256 * MAX_SLOTS
-g_tx:           .skip 8 + W_MAX_REQUEST + 8 * MAX_SLOTS + 64
+g_tx:           .quad 0                         // -> room for a frame, a CANCEL for each slot behind it
+g_tx_room:      .quad 0                         // bytes of the largest payload (req_room)
 g_rx:           .skip RX_SIZE
+
+// what says which function runs next: in front of every buffer (link.ld)
+        .section .bss.front, "aw", %nobits
+        .balign 64
+g_sl_req:       .skip 8 * MAX_SLOTS             // the request of each slot, or 0

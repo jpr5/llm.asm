@@ -37,14 +37,14 @@ var prepare = func(*cloudConfig) error { return nil }
 // GaveUp is on the console once the service has failed five times and is not tried again.
 const GaveUp = "tie-server-gave-up"
 
-// CloudInit is the user data for a container.
+// cloudInit is the user data for a container.
 //
 // RestartMode=direct: without it systemd starts OnFailure's unit after every failure, not
 // only after the last, and tie start would give up a server that comes up at the second try.
 //
 // The chown names the files and not /run/tie: systemd gives a runtime directory whose
 // owner has changed back to root, with everything in it, before each command.
-func CloudInit(s *Server) ([]byte, error) {
+func cloudInit(s *Server) ([]byte, error) {
 	device, driver := "/dev/sev-guest", "ExecStartPre=-/usr/sbin/modprobe sev-guest\n"
 	if s.Cloud == "azure" {
 		device, driver = "/dev/tpmrm0", "" // Azure's paravisor holds the vTPM, inside the hardware's protection
@@ -52,10 +52,10 @@ func CloudInit(s *Server) ([]byte, error) {
 	run := []string{"/usr/bin/docker", "run", "--rm", "--name", "tie", "--read-only", "--cap-drop=ALL",
 		"--security-opt=no-new-privileges", "--log-driver=none", "-p", fmt.Sprintf("%d:%d", s.Port(), s.Port()),
 		"-v", "/run/tie:/run/tie:ro", "--device", device,
-		"-e", "TIE_ATTEST=1", "-e", "TIE_EXACT=1", "-e", fmt.Sprintf("LISTEN=:%d", s.Port()),
-		"-e", "TLS_CERT=/run/tie/tls.crt", "-e", "TLS_KEY=/run/tie/tls.key", "-e", "API_KEY_FILE=/run/tie/token",
+		"-e", "TIE_ATTEST=1", "-e", "TIE_EXACT=1", "-e", fmt.Sprintf("TIE_LISTEN=:%d", s.Port()),
+		"-e", "TIE_TLS_CERT=/run/tie/tls.crt", "-e", "TIE_TLS_KEY=/run/tie/tls.key", "-e", "TIE_API_KEY_FILE=/run/tie/token",
 		// the evidence goes to whoever asks, so that tie sends the token only after it has checked it
-		"-e", "ATTEST_OPEN=1", "-e", "ATTEST_MACHINE_SECRET_FILE=/run/tie/machine", s.Image}
+		"-e", "TIE_ATTEST_OPEN=1", "-e", "TIE_ATTEST_MACHINE_SECRET_FILE=/run/tie/machine", s.Image}
 	c := config(service{
 		before: driver,
 		copied: "/etc/tie/token /etc/tie/machine",

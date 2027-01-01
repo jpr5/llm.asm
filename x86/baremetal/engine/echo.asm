@@ -3,17 +3,23 @@
 ; interface (docs/BAREMETAL.md), written directly against the platform
 ; services. It answers with the last message in upper case, 16 bytes per
 ; "token", one piece per engine_step for each of its slots= requests at
-; once. The conversion runs through plat_parallel_for, so booting this
+; once. The ids that a receipt is about are made up, and the same for the same
+; request: a prompt's are its bytes in upper case, an answer's its pieces' numbers.
+; The conversion runs through plat_parallel_for, so booting this
 ; engine exercises the platform and the core pool without any model.
-; Three messages are for the watchdog's test (watchdog.asm): "#hang" never
+; Four messages are for the watchdog's test (watchdog.asm): "#hang" never
 ; ends; "#busy" never ends either, but counts as an engine at work does; "#long"
-; is a step of LONG_NS that counts, and then an answer like any other.
+; is a step of LONG_NS that counts, and then an answer like any other. "#step" waits
+; while others run, and once it is alone makes STEPS steps of a second each.
+; With logprobs each piece has made-up ones: its own, by its number, and the alternatives
+; that are asked for, each the piece again.
 ; Same behaviour as aarch64/baremetal/engine/echo.s. Build with BM_ENGINE=echo.
 ; ============================================================================
 
 %include "bm.inc"
 
 %define PIECE           16
+%define IDS_AT_ONCE     64
 %define CHUNK           256             ; bytes per parallel-for index
 %define BUF_SIZE        262144
 %define CHECK_N         1000
@@ -21,6 +27,7 @@
 %define DEF_SLOTS       4
 %define LONG_NS         8000000000
 %define BEAT_NS         100000000
+%define STEPS           30
 ; a slot: its request, the upper-cased text, how much of it is out
 %define ES_REQ          0
 %define ES_LEN          8
@@ -41,7 +48,7 @@ s_fw:           db "GSP.DAT", 0
 
 section .text
 global engine_load, engine_init, engine_info, engine_generate
-global engine_slots, engine_start, engine_cancel, engine_step, engine_beats
+global engine_keeps, engine_slots, engine_start, engine_cancel, engine_step, engine_beats, engine_lost, engine_open
 
 ; engine_load(rdi = plat_env) -> LOAD_WHOLE: no model here; a payload file,
 ; if there is one, arrives whole in ENV_PAYLOAD as before.
@@ -140,7 +147,7 @@ engine_info:
     mov     [rbx + EI_THREADS], rax
     mov     rax, [rel g_nslots]
     mov     [rbx + EI_SLOTS], rax
-    mov     rdi, [rel g_cfg + CFG_ENGINE] ; engine=--exact: it gives receipts, as the real one
+    mov     rdi, [rel g_cfg + CFG_ENGINE] ; engine_args=--exact: it gives receipts, as the real one
     test    rdi, rdi                    ; (of token ids that it makes up)
     jz      .r
     lea     rsi, [rel s_exact]
@@ -155,6 +162,11 @@ engine_info:
 ; engine_slots() -> rax = requests at once (slots=, default 4)
 engine_slots:
     mov     rax, [rel g_nslots]
+    ret
+
+; engine_keeps() -> eax 1: the platform's part of it (keep.asm) is tested here; there is nothing to keep
+engine_keeps:
+    mov     eax, 1
     ret
 
 ; engine_start(rdi = gen_req, rsi = slot) -> 0, GEN_BAD_REQUEST,
@@ -200,6 +212,11 @@ engine_start:
     je      .busy
     cmp     eax, 'long'
     je      .long
+    cmp     eax, 'step'
+    je      .steps
+    cmp     eax, 'ends'
+    jne     .text
+    mov     dword [rel g_ended], LOST_ENDED ; the next step finds it
 .text:
     mov     [rel g_src], r12
     mov     [rel g_len], r13
@@ -224,6 +241,10 @@ engine_start:
     pop     rbx
     ret
 
+.steps:
+    mov     [rel g_step_slot], r14
+    mov     qword [rel g_steps], STEPS
+    jmp     .text
 .hang:
     pause
     jmp     .hang
@@ -258,6 +279,16 @@ engine_beats:
     mov     rax, [rel g_beats]
     ret
 
+; engine_lost() -> eax = 0, or LOST_ENDED after "#ends"
+engine_lost:
+    mov     eax, [rel g_ended]
+    ret
+
+; engine_open(..) -> rax = 0: no chat template here (EI_VOCAB 0: nobody asks)
+engine_open:
+    xor     eax, eax
+    ret
+
 ; engine_cancel(rdi = slot)
 engine_cancel:
     cmp     rdi, MAX_SLOTS
@@ -281,10 +312,36 @@ engine_step:
     lea     r14, [rel g_es]
     xor     r15d, r15d                  ; slot
     mov     qword [rsp], 0              ; still running
+    cmp     qword [rel g_steps], 0
+    je      .slot
+    mov     rax, r14                    ; "#step": is it alone?
+    mov     ecx, MAX_SLOTS
+.other:
+    cmp     rax, [rel g_step_slot]
+    je      .o2
+    cmp     qword [rax + ES_REQ], 0
+    jne     .slot
+.o2:add     rax, ES_SIZE
+    dec     ecx
+    jnz     .other
+    dec     qword [rel g_steps]
+    mov     r12d, 10
+.beats:
+    call    beat
+    dec     r12d
+    jnz     .beats
 .slot:
     mov     rbx, [r14 + ES_REQ]
     test    rbx, rbx
     jz      .next
+    cmp     qword [rel g_steps], 0
+    je      .runs
+    mov     qword [rsp], 1
+    cmp     r14, [rel g_step_slot]
+    je      .next                       ; it waits
+.runs:
+    cmp     dword [rel g_ended], 0
+    jne     .ended
     mov     r12, [r14 + ES_SENT]
     mov     rbp, [r14 + ES_PIECES]
     mov     r13, [r14 + ES_LEN]
@@ -297,6 +354,10 @@ engine_step:
     mov     eax, GS_LENGTH
     cmp     rbp, [rbx + GR_MAX_TOKENS]
     jae     .end
+    test    rbp, rbp
+    jnz     .piece
+    call    prompt_ids
+.piece:
     mov     rdx, r13
     sub     rdx, r12
     mov     eax, PIECE
@@ -304,14 +365,28 @@ engine_step:
     cmova   rdx, rax
     add     [r14 + ES_SENT], rdx
     inc     qword [r14 + ES_PIECES]
+    cmp     dword [rbx + GR_LP], 0
+    je      .send
+    push    rdx
+    push    rdx
+    call    piece_lp
+    pop     rdx
+    pop     rdx
+.send:
     mov     rdi, [rbx + GR_CTX]
     mov     rsi, [r14 + ES_BUF]
     add     rsi, r12
+    mov     ecx, ebp                    ; its id
+    mov     r8, rsi                     ; as the model wrote it: the same
+    mov     r9, rdx
     call    [rbx + GR_EMIT]
     test    rax, rax
     jnz     .cancelled
     mov     qword [rsp], 1
     jmp     .next
+.ended:                                 ; as asmllm.asm does when its guest has exited
+    mov     dword [rbx + GR_STATUS], -1
+    jmp     .over
 .cancelled:
     mov     rbp, [r14 + ES_PIECES]
     mov     eax, GS_CANCELLED
@@ -322,6 +397,7 @@ engine_step:
     mov     qword [rbx + GR_PREFILL_NS], 0
     mov     qword [rbx + GR_DECODE_NS], 0
     mov     dword [rbx + GR_STATUS], 0
+.over:
     mov     dword [rbx + GR_DONE], 1
     mov     qword [r14 + ES_REQ], 0
 .next:
@@ -337,6 +413,84 @@ engine_step:
     pop     r13
     pop     r12
     pop     rbx
+    ret
+
+; piece_lp(rbx = gen_req, r14 = its slot, r12 = where the piece is, rdx = its bytes, ebp = its number): the piece's
+; log-probabilities, a LOGPROBS frame: {f64 its own, u32 n, u32 0, n times {u32 id, u32 bytes, f64, the bytes}}
+piece_lp:
+    sub     rsp, 8
+    mov     r8, rdx
+    lea     rdx, [rel g_lpf]
+    mov     eax, ebp
+    and     eax, 15
+    inc     eax
+    cvtsi2sd xmm0, eax
+    mulsd   xmm0, [rel lp_step]
+    movsd   [rdx], xmm0
+    mov     r9d, [rbx + GR_LP]
+    dec     r9d
+    mov     [rdx + 8], r9d
+    mov     dword [rdx + 12], 0
+    lea     rdi, [rdx + 16]
+    xor     r10d, r10d
+.alt:
+    cmp     r10d, r9d
+    jae     .told
+    inc     r10d
+    cvtsi2sd xmm0, r10d
+    mulsd   xmm0, [rel lp_step]
+    mov     [rdi], r10d
+    mov     [rdi + 4], r8d
+    movsd   [rdi + 8], xmm0
+    add     rdi, 16
+    mov     rsi, [r14 + ES_BUF]
+    add     rsi, r12
+    mov     ecx, r8d
+    rep movsb
+    jmp     .alt
+.told:
+    mov     rcx, rdi
+    sub     rcx, rdx
+    mov     rdi, [rbx + GR_CTX]
+    mov     esi, WT_LOGPROBS
+    call    [rbx + GR_RESULT]
+    add     rsp, 8
+    ret
+
+; prompt_ids(rbx = gen_req, r14 = its slot): the prompt's ids, if the request wants them
+prompt_ids:
+    push    r12
+    push    r13
+    sub     rsp, IDS_AT_ONCE * 4 + 8
+    test    qword [rbx + GR_FLAGS], GRF_PROMPT
+    jz      .r
+    xor     r12d, r12d
+.some:
+    mov     r13, [r14 + ES_LEN]
+    sub     r13, r12
+    jz      .r
+    mov     eax, IDS_AT_ONCE
+    cmp     r13, rax
+    cmova   r13, rax
+    mov     rsi, [r14 + ES_BUF]
+    add     rsi, r12
+    xor     ecx, ecx
+.id:
+    movzx   eax, byte [rsi + rcx]
+    mov     [rsp + rcx * 4], eax
+    inc     ecx
+    cmp     ecx, r13d
+    jb      .id
+    add     r12, r13
+    mov     rdi, [rbx + GR_CTX]
+    mov     esi, WT_PROMPT
+    mov     rdx, rsp
+    shl     ecx, 2
+    call    [rbx + GR_RESULT]
+    jmp     .some
+.r: add     rsp, IDS_AT_ONCE * 4 + 8
+    pop     r13
+    pop     r12
     ret
 
 ; engine_generate(rdi = gen_req) -> GEN_*: one request in slot 0, to its end
@@ -394,6 +548,8 @@ section .rodata
 s_exact:        db "--exact", 0
 s_f32:          db "f32", 0
 s_name: db "echo", 0
+align 8, db 0
+lp_step:        dq -0.125
 
 section .bss
 alignb 8
@@ -407,4 +563,8 @@ g_src:  resq 1
 g_len:  resq 1
 g_nslots: resq 1
 g_beats: resq 1
+g_steps:        resq 1                  ; "#step": how many are left, and whose they are
+g_step_slot:    resq 1
+g_ended: resq 1                         ; "#ends": the engine is gone
 g_es:   resb MAX_SLOTS * ES_SIZE
+g_lpf:  resb 16 + 20 * (16 + PIECE)     ; piece_lp's: 20 alternatives at most (api.asm)

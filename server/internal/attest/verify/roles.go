@@ -76,9 +76,11 @@ func checkRoles(r *Result, ev *attest.Evidence, m measuredManifest, exp Expect) 
 				return
 			}
 			continue // compared, or failed; the PLE table comes after it
+		case attest.SteerEvent:
+			continue // it is the digest of what the evidence says of the steering, or that has failed (checkSteering); the key of HTTPS comes after it
 		case "ple":
 			return // compared, or failed
-		case "draft", "kev":
+		case "mtp", "draft", "kev":
 			if exp.FileSHA256[e.Name] != "" { // compared, or failed
 				return
 			}

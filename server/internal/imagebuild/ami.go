@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -16,16 +15,17 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"llm-asm/server/internal/once"
+	"llm-asm/server/internal/settings"
 )
 
 // --ami: a private machine image at AWS from each disk, in the account that the aws
 // program is signed in to, with the settings of scripts/dist/publish-aws.sh: the disk goes
 // through a bucket of that account into a snapshot, byte for byte.
 
-// amiPoll is how long to wait between two looks at something that AWS works on; the tests have less.
-var amiPoll = 15 * time.Second
-
-const amiTries = 240 // an hour
+// amiPoll is how long to wait between two looks at something that AWS works on, amiWait how long in all; the tests have less.
+var amiPoll, amiWait = 15 * time.Second, time.Hour
 
 var gpuCards = map[string]string{
 	"nvidia-ga10x": ", NVIDIA A10G (g5), with NVIDIA's GSP firmware under NVIDIA's licence",
@@ -37,12 +37,12 @@ type amazon struct{ region, bucket, tool string }
 
 // newAmazon is asked before anything is built.
 func newAmazon() (*amazon, error) {
-	a := &amazon{region: env("AWS_REGION", env("AWS_DEFAULT_REGION", "us-west-2")), bucket: os.Getenv("BUCKET")}
+	a := &amazon{region: env("AWS_REGION", env("AWS_DEFAULT_REGION", "us-west-2")), bucket: settings.Get("TIE_BUCKET")}
 	if a.bucket == "" {
-		return nil, refuse("--ami needs BUCKET: a bucket of yours in %s, which the disk passes through (docs/DISTRIBUTION.md, \"Your own AMI\")", a.region)
+		return nil, refuse("--ami needs TIE_BUCKET: a bucket of yours in %s, which the disk passes through (docs/DISTRIBUTION.md, \"Your own AMI\")", a.region)
 	}
 	if !plainName.MatchString(a.bucket) || strings.Contains(a.bucket, "/") {
-		return nil, refuse("BUCKET='%s' is no bucket's name", a.bucket)
+		return nil, refuse("TIE_BUCKET='%s' is no bucket's name", a.bucket)
 	}
 	if !plainName.MatchString(a.region) {
 		return nil, refuse("AWS_REGION='%s' is no region", a.region)
@@ -70,17 +70,18 @@ func (a *amazon) run(args ...string) (string, error) {
 
 // until asks again and again, until done says so.
 func (a *amazon) until(what string, done func() (bool, error)) error {
-	for range amiTries {
+	for end := time.Now().Add(amiWait); ; time.Sleep(amiPoll) {
 		if ok, err := done(); ok || err != nil {
 			return err
 		}
-		time.Sleep(amiPoll)
+		if !time.Now().Before(end) { // (what aws itself took counts)
+			return fmt.Errorf("%s: not done after %v", what, amiWait)
+		}
 	}
-	return fmt.Errorf("%s: not done after %v", what, amiTries*amiPoll)
 }
 
-// machineImage makes the disk at path (with this sha256) an AMI and gives its id. One of this name and
-// this disk that is there already is taken up.
+// machineImage makes the disk at path (with this sha256) an AMI and gives its id.  One that an earlier build made of this disk is taken up.
+// Which one that was stands beside the disk: an AMI's name and description are whatever its maker writes, and he can be somebody else.
 func (b *Build) machineImage(a *amazon, path, sum, machine, cards, version string) (string, error) {
 	name := strings.TrimSuffix(filepath.Base(path), ".img")
 	about := fmt.Sprintf("%s %s, %s %s, no operating system%s, raw image sha256 %s", b.names.project, version, b.Name, b.report.Quant, cards, sum)
@@ -90,13 +91,14 @@ func (b *Build) machineImage(a *amazon, path, sum, machine, cards, version strin
 		return "", err
 	}
 	id, _, _ := strings.Cut(there, "\t")
+	made := func(id string) string { return a.region + " " + id + " sha256 " + sum + "\n" }
 	if strings.HasPrefix(id, "ami-") {
-		if !strings.Contains(there, "raw image sha256 "+sum) {
-			return "", refuse("%s: %s exists as %s and is of another disk: deregister it first, or give another --name", a.region, name, id)
+		if was, err := os.ReadFile(path + ".ami"); err != nil || string(was) != made(id) {
+			return "", refuse("%s: %s exists as %s, and nothing here shows that it was made of this disk: deregister it first, or give another --name", a.region, name, id)
 		}
 		b.Say("# %s: %s exists, of this disk: %s", a.region, name, id)
 	} else {
-		snapshot, err := b.importDisk(a, path, name)
+		snapshot, err := b.importDisk(a, path, sum, name)
 		if err != nil {
 			return "", err
 		}
@@ -107,6 +109,9 @@ func (b *Build) machineImage(a *amazon, path, sum, machine, cards, version strin
 			"--imds-support", "v2.0", "--tpm-support", "v2.0", "--query", "ImageId", "--output", "text")
 		if err != nil {
 			return "", fmt.Errorf("%w (its snapshot %s stays)", err, snapshot)
+		}
+		if err := os.WriteFile(path+".ami", []byte(made(id)), 0o644); err != nil {
+			return "", fmt.Errorf("%s was made, and can't be written down beside the disk: %w", id, err)
 		}
 		b.Say("# %s: %s, of snapshot %s.  To remove them: aws ec2 deregister-image --image-id %s, then aws ec2 delete-snapshot --snapshot-id %s", a.region, id, snapshot, id, snapshot)
 	}
@@ -123,18 +128,20 @@ func (b *Build) machineImage(a *amazon, path, sum, machine, cards, version strin
 	return id, err
 }
 
-// staged asks S3 for the SHA-256 of the object, which has to be the file's, and gives when it was
+// staged asks S3 for the SHA-256 of the object, which has to be the file's (and that sum, as it was when the build wrote it), and gives when it was
 // written, with its ETag: the same answer twice means that nobody wrote it in between.  Of an upload
 // in parts S3's sum is one over the parts' own.
-func (a *amazon) staged(path, key string) (string, error) {
+func (a *amazon) staged(path, whole, key string) (string, error) {
 	type object struct {
-		ChecksumSHA256, LastModified, ETag string
-		ContentLength                      int64
+		ChecksumSHA256 string `json:"ChecksumSHA256"`
+		LastModified   string `json:"LastModified"`
+		ETag           string `json:"ETag"`
+		ContentLength  int64  `json:"ContentLength"`
 	}
 	head := func(more ...string) (o object, err error) {
 		s, err := a.run(append([]string{"s3api", "head-object", "--bucket", a.bucket, "--key", key, "--checksum-mode", "ENABLED", "--output", "json"}, more...)...)
 		if err == nil {
-			err = json.Unmarshal([]byte(s), &o)
+			err = once.AnySpelling([]byte(s), &o)
 		}
 		return o, err
 	}
@@ -163,9 +170,10 @@ func (a *amazon) staged(path, key string) (string, error) {
 	}
 	defer f.Close()
 	var sums []byte
+	is := sha256.New()
 	for {
 		h := sha256.New()
-		n, err := io.Copy(h, io.LimitReader(f, size))
+		n, err := io.Copy(io.MultiWriter(h, is), io.LimitReader(f, size))
 		if err != nil {
 			return "", err
 		}
@@ -175,6 +183,9 @@ func (a *amazon) staged(path, key string) (string, error) {
 		if n < size {
 			break
 		}
+	}
+	if hex.EncodeToString(is.Sum(nil)) != whole {
+		return "", fmt.Errorf("%s is no longer the disk that was built", path)
 	}
 	sum := base64.StdEncoding.EncodeToString(sums)
 	if parts {
@@ -188,7 +199,7 @@ func (a *amazon) staged(path, key string) (string, error) {
 }
 
 // importDisk brings the disk into a snapshot.
-func (b *Build) importDisk(a *amazon, path, name string) (snapshot string, err error) {
+func (b *Build) importDisk(a *amazon, path, sum, name string) (snapshot string, err error) {
 	// a key of this build's own: two builds, or two disks of one name, never share an object
 	var own [16]byte
 	if _, err := rand.Read(own[:]); err != nil {
@@ -201,12 +212,12 @@ func (b *Build) importDisk(a *amazon, path, name string) (snapshot string, err e
 	}
 	// AWS imports what the bucket has at that moment: the object has to be the disk now, and not
 	// written to since when the import is done.  One that somebody else wrote isn't ours to delete
-	was, err := a.staged(path, at)
+	was, err := a.staged(path, sum, at)
 	if err != nil {
 		return "", fmt.Errorf("nothing was imported: %w", err)
 	}
 	defer func() { // whatever comes of it
-		if now, e := a.staged(path, at); e != nil || now != was {
+		if now, e := a.staged(path, sum, at); e != nil || now != was {
 			if snapshot != "" {
 				e = errors.Join(e, fmt.Errorf("the snapshot %s may hold another disk: no image was made of it", snapshot))
 				snapshot = ""

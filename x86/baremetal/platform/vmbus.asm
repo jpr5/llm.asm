@@ -82,9 +82,10 @@ extern cvm_init, cvm_msr, cvm_hvcall, cvm_share, cvm_alias, g_cvm_on, g_cvm_low,
 section .text
 global hv_detect, hv_delay, vmbus_init, vmbus_find, vmbus_gpadl, vmbus_open
 global vmbus_write, vmbus_peek, vmbus_next
+global vmbus_late, vmbus_offer_at, vmbus_release
 global g_hv_on                          ; (tests/hv_mock.asm presets it)
 %ifdef BM_CVM
-global hv_alloc_shared, vmbus_late, vmbus_offer_at, vmbus_release
+global hv_alloc_shared
 
 ; hv_alloc_shared(rdi = bytes) -> rax = memory the host reads and writes,
 ; zeroed, or 0: cvm_share's shared alias in an isolated guest, else plat_alloc
@@ -1210,11 +1211,9 @@ vmbus_next:
     jne     vmbus_signal
 .r: ret
 
-%ifdef BM_CVM
 ; ----------------------------------------------------------------------------
-; After start (the confidential VM image only: hv_ic.asm keeps reading
-; channel messages there, since the host may take a channel back and offer
-; it again once the guest runs).
+; After start: hv_ic.asm keeps reading channel messages, since the host may
+; take a channel back and offer it again once the guest runs.
 ; ----------------------------------------------------------------------------
 
 ; vmbus_offer_at(edi = index) -> rax = that offer (OF_*), or 0 past the last
@@ -1267,11 +1266,27 @@ vmbus_late:
     ret
 
 ; vmbus_release(edi = child relid): the guest is done with a rescinded
-; channel. [linux] vmbus_release_relid: RELID_RELEASED {header 8,
-; u32 child_relid}. -> rax = hypervisor status
+; channel, and its offer's place is free for another. [linux]
+; vmbus_release_relid: RELID_RELEASED {header 8, u32 child_relid}.
+; -> rax = hypervisor status
 vmbus_release:
     push    rbx
     mov     ebx, edi
+    lea     rdi, [rel g_offers]
+    imul    rsi, [rel g_hv + HV_NOFFER], OF_SIZE
+    add     rsi, rdi                    ; their end
+.o: cmp     rdi, rsi
+    jae     .gone
+    cmp     [rdi + OF_RELID], ebx
+    je      .drop
+    add     rdi, OF_SIZE
+    jmp     .o
+.drop:
+    dec     qword [rel g_hv + HV_NOFFER]
+    sub     rsi, OF_SIZE                ; the last one takes its place
+    mov     ecx, OF_SIZE / 8
+    rep     movsq
+.gone:
     mov     rdi, [rel g_vm_out]
     xor     esi, esi
     mov     edx, MSG_BYTES
@@ -1283,7 +1298,6 @@ vmbus_release:
     call    hv_post
     pop     rbx
     ret
-%endif
 
 section .rodata
 align 4

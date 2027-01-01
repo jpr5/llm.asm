@@ -62,12 +62,12 @@ const TF_DEAD: u32 = 16; // reset, or given up
 struct Link {
     conn: *mut Conn,
     state: u64,
-    text: *mut u8, // TEXT bytes: the request, text_len of it so far
+    text: *mut u8, // room bytes: the request, text_len of it so far
     text_len: usize,
     pool: *mut u8,
     turns: u64,  // the turns its handshake has had, up to 2
     seen: usize, // rx_len after its last turn: only more is a reason for another
-    _r: u64,
+    room: usize, // TEXT, or that of a large buffer (tls_room)
 }
 const HELLO: u64 = 1; // in its handshake
 const OPEN: u64 = 2;
@@ -85,7 +85,7 @@ extern "C" {
     fn tls_guard(f: extern "C" fn(*mut c_void), a: *mut c_void);
     pub fn k_memset(p: *mut u8, byte: i32, n: usize); // not one that the compiler knows, and may leave out
     fn plat_alloc(n: usize) -> *mut u8;
-    fn plat_clock_ns() -> u64;
+    fn plat_client_ns() -> u64; // the clock of H_START and every other time that a client has; the plain one runs on in an engine's step
     fn plat_fatal(why: *const c_char) -> !;
     fn kputs(s: *const c_char);
     fn kputu(n: u64);
@@ -96,7 +96,8 @@ extern "C" {
 
 #[no_mangle] // (for tests/tls_image.c)
 static mut g_tls: [Link; CONNS] =
-    [Link { conn: null_mut(), state: 0, text: null_mut(), text_len: 0, pool: null_mut(), turns: 0, seen: 0, _r: 0 }; CONNS];
+    [Link { conn: null_mut(), state: 0, text: null_mut(), text_len: 0, pool: null_mut(), turns: 0, seen: 0, room: 0 }; CONNS];
+static mut OWN: [*mut u8; CONNS] = [null_mut(); CONNS]; // each Link.text as tls_init made it
 /// The public half of the server's key, as a SubjectPublicKeyInfo: what the image measures.
 #[no_mangle]
 static mut g_tls_info: [u8; 91] = [0; 91];
@@ -155,8 +156,9 @@ extern "C" fn tls_key() -> *const c_char {
 #[no_mangle]
 extern "C" fn tls_init() {
     unsafe {
-        for l in slice::from_raw_parts_mut(addr_of_mut!(g_tls).cast::<Link>(), CONNS) {
-            (l.text, l.pool) = (plat_alloc(TEXT), plat_alloc(tls_pool_size));
+        for (i, l) in slice::from_raw_parts_mut(addr_of_mut!(g_tls).cast::<Link>(), CONNS).iter_mut().enumerate() {
+            (l.text, l.pool, l.room) = (plat_alloc(TEXT), plat_alloc(tls_pool_size), TEXT);
+            *addr_of_mut!(OWN).cast::<*mut u8>().add(i) = l.text;
             if l.text.is_null() || l.pool.is_null() {
                 plat_fatal(c"tls: not enough memory\n".as_ptr());
             }
@@ -238,7 +240,7 @@ extern "C" fn tls_pump(t: *mut Tcb) -> isize {
             if l.turns >= 2 {
                 return idle;
             }
-            tcb.start = unsafe { plat_clock_ns() };
+            tcb.start = unsafe { plat_client_ns() };
             return 2;
         }
         l.turns = (l.turns + 1).min(2);
@@ -250,7 +252,7 @@ extern "C" fn tls_pump(t: *mut Tcb) -> isize {
     let step = guarded(|| unsafe {
         let received = slice::from_raw_parts_mut(tcb.rx, tcb.rx_len);
         let out = slice::from_raw_parts_mut(tcb.tx.add(tcb.tx_len), ANSWER);
-        (*l.conn).step(received, out, slice::from_raw_parts_mut(l.text.add(l.text_len), TEXT - l.text_len))
+        (*l.conn).step(received, out, slice::from_raw_parts_mut(l.text.add(l.text_len), l.room - l.text_len))
     });
     let Some(step) = step else { return reset(t) };
     // what it took leaves the front of the buffer
@@ -361,11 +363,25 @@ extern "C" fn tls_bye(t: *mut Tcb) {
     tls_forget(t);
 }
 
+/// The connection's request goes on in this buffer, which has more room (tcp.asm's big_take): until tls_forget.
+#[no_mangle]
+extern "C" fn tls_room(t: *mut Tcb, text: *mut u8, room: usize) {
+    let (_, _, l) = at(t);
+    if room < l.text_len || l.state == OVER {
+        return;
+    }
+    unsafe {
+        text.copy_from_nonoverlapping(l.text, l.text_len);
+        k_memset(l.text, 0, (l.text_len + RAW).min(l.room));
+    }
+    (l.text, l.room) = (text, room);
+}
+
 /// The connection is over, and HTTP is done with it (tls_bye, tcp_abort). Its keys and its request go now, not when
 /// somebody else takes the place. The request is in Link.text, and in Tcb.rx too, where it was decrypted in place.
 #[no_mangle]
 extern "C" fn tls_forget(t: *mut Tcb) {
-    let (_, tcb, l) = at(t);
+    let (i, tcb, l) = at(t);
     if l.state == 0 {
         return;
     }
@@ -374,7 +390,8 @@ extern "C" fn tls_forget(t: *mut Tcb) {
         pool::empty(l.pool, tls_pool_size);
         k_memset(tcb.rx, 0, RAW);
         // a call that ended in tls_abort may have written more than was counted, but no more than Tcb.rx holds
-        k_memset(l.text, 0, (l.text_len + RAW).min(TEXT));
+        k_memset(l.text, 0, (l.text_len + RAW).min(l.room));
+        (l.text, l.room) = (*addr_of!(OWN).cast::<*mut u8>().add(i), TEXT); // (a large buffer is somebody else's now)
     }
     l.text_len = 0;
 }

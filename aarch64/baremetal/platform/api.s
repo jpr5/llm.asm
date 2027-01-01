@@ -8,8 +8,9 @@
 //   stream_options.include_usage, think, chat_template_kwargs.enable_thinking (else as the
 //   model's template has it), reasoning_effort (none: thinking off; else refused),
 //   model, receipt, response_format (structured output: text, json_object or
-//   json_schema; the engine compiles the schema); n must be 1; stop, tools
-//   and logprobs are refused.
+//   json_schema; the engine compiles the schema), stop, logprobs,
+//   top_logprobs, logit_bias; n must be 1; tools, tool_choice,
+//   parallel_tool_calls and what stands of calls and results in the messages (tools.s).
 //
 // The request is parsed in place (strings are unescaped where they lie in the
 // body) and becomes a job of its connection (below), started in an engine
@@ -25,57 +26,63 @@
 // ============================================================================
 
         .arch   armv8.2-a
+        .set    REQ_MACROS, 1
         .include "bm.inc"
 
-        .equ    MAX_MESSAGES,   256
-        .equ    CONTENT_SIZE,   524288
+        .equ    BIAS_MAX,       1024            // entries of a logit_bias (shared/wproto.inc W_MAX_BIAS)
+        .equ    CKEY_MAX,       512             // a prompt_cache_key's bytes (server/keep.go)
         .equ    DEF_MAX_TOKENS, 4096
 
         .text
-        .global api_chat
+        .global api_read, c_ckey, c_users, g_api_slots, g_slot_job
 
-// if the key (x20, length x21) is \name, go to \label
-.macro  KEY name, label
-        .pushsection .rodata
-.Lkey\@: .ascii "\name"
-.Lkeyend\@:
-        .popsection
-        cmp     x21, #(.Lkeyend\@ - .Lkey\@)
-        b.ne    .Lnokey\@
-        mov     x0, x20
-        ADRL    x1, .Lkey\@
+// api_read(x0 = tcb, x1 = body, x2 = length, x3 = J_VKIND, x4 = 1: its prompt is to be read whole): a job now, or
+// answered (refused).  Nothing is left of the request before when it begins, and nothing of this one when it ends
+// but the connection's job
+        .type api_read, %function
+api_read:
+        ENTER
+        mov     x19, x0
+        mov     x20, x1
+        mov     x21, x2
+        mov     x22, x3
+        mov     x23, x4
+        mov     w1, #0
+        bl      request_clear
+        STG     x23, g_anew
+        mov     x0, x19
+        mov     x1, x20
         mov     x2, x21
-        bl      k_memeq
-        cbnz    x0, \label
-.Lnokey\@:
-.endm
+        mov     x3, x22
+        cbz     x22, 1f
+        cmp     x22, #VK_DECIDE
+        b.eq    2f
+        bl      api_vec
+        b       3f
+2:      bl      api_decide
+        b       3f
+1:      bl      api_chat
+3:      mov     x0, x19
+        bl      api_has_job
+        cbnz    x0, 4f
+        mov     x0, x19
+        bl      store_over
+4:      mov     w1, #OVER
+        bl      request_clear
+        LEAVE
+        .size api_read, . - api_read
 
-// answer 400 (or \status) with code / param / message and leave api_chat
-.macro  FAIL code, param, msg, status=400
-        .pushsection .rodata
-.Lfc\@: .asciz "\code"
-.Lfp\@: .asciz "\param"
-.Lfm\@: .asciz "\msg"
-        .popsection
-        mov     w0, #\status
-        ADRL    x2, .Lfc\@
-        ADRL    x3, .Lfp\@
-        ADRL    x4, .Lfm\@
-        b       .Lfail
-.endm
-
-.macro  WS
-        bl      js_ws
-.endm
-
-// next byte must be \ch
-.macro  EXPECT ch
-        cmp     x26, x27
-        b.hs    .Lbad_json
-        ldrb    w9, [x26], #1
-        cmp     w9, #\ch
-        b.ne    .Lbad_json
-.endm
+// request_clear(w1 = byte), pass_clear(w1 = byte): the variables of the section of that name, of every file (bm.inc)
+request_clear:
+        ADRL    x0, __start_request             // (the linker's)
+        ADRL    x2, __stop_request
+        sub     x2, x2, x0
+        b       k_memset
+pass_clear:
+        ADRL    x0, __start_pass
+        ADRL    x2, __stop_pass
+        sub     x2, x2, x0
+        b       k_memset
 
         .type api_chat, %function
 api_chat:
@@ -83,13 +90,12 @@ api_chat:
         mov     x19, x0
         mov     x26, x1
         add     x27, x1, x2
-        ADRL    x0, c_state
-        mov     w1, #0
-        mov     x2, #C_SIZE
-        bl      k_memset
         mov     x9, #-1
         STG     x9, c_think
         STG     x9, c_think_kw
+        mov     x9, #1
+        STG     x9, tl_req + TL_PARALLEL
+.if RECEIPTS
         ADRL    x0, c_sha                       // the body as received: the parser
         bl      sha256_init                     // unescapes strings where they lie
         ADRL    x0, c_sha
@@ -99,7 +105,20 @@ api_chat:
         ADRL    x0, c_sha
         ADRL    x1, c_input
         bl      sha256_final
+.endif
+        mov     x0, x26
+        sub     x1, x27, x26
+        mov     w2, #RF_CHAT
+        bl      unused_scan
 
+        mov     x0, x26
+        sub     x1, x27, x26
+        bl      utf8_ok
+        cbz     x0, .Lnot_utf8
+        mov     x0, x26
+        sub     x1, x27, x26
+        bl      json_ok
+        cbz     x0, .Lbad_json
         WS
         EXPECT  '{'
         WS
@@ -134,10 +153,21 @@ api_chat:
         KEY     "n", .Lk_n
         KEY     "stop", .Lk_stop
         KEY     "tools", .Lk_tools
+        KEY     "tool_choice", .Lk_choice
+        KEY     "parallel_tool_calls", .Lk_parallel
+        KEY     "functions", .Lk_functions
+        KEY     "function_call", .Lk_fcall
         KEY     "logprobs", .Lk_logprobs
+        KEY     "top_logprobs", .Lk_top
+        KEY     "logit_bias", .Lk_bias
         KEY     "model", .Lk_model
         KEY     "response_format", .Lk_rfmt
         KEY     "receipt", .Lk_receipt
+        KEY     "prompt_date", .Lk_date
+        KEY     "prompt_cache_key", .Lk_ckey
+        KEY     "user", .Lk_user
+        KEY     "safety_identifier", .Lk_safety
+        KEY     "steering", .Lk_steering
         bl      js_skip
         cbnz    x0, .Lbad_json
 .Lnext: WS
@@ -152,10 +182,17 @@ api_chat:
         WS
         cmp     x26, x27
         b.ne    .Lbad_json
+        ADRL    x9, un_twice
+        ldr     w9, [x9]
+        cbnz    w9, .Ltwice
         b       .Lcheck
 
+.Ltwice:
+        FAIL    "invalid_json", "", "a field is there twice in the request body"
 .Lbad_json:
         FAIL    "invalid_json", "", "invalid JSON body"
+.Lnot_utf8:
+        FAIL    "invalid_json", "", "the request body is not UTF-8"
 
         // ---- scalar fields ----
 .Lk_max_tokens:
@@ -218,6 +255,58 @@ api_chat:
         cbz     x1, .Lbad_json
         STG     x0, c_logprobs
         b       .Lnext
+.Lk_top:
+        bl      js_num
+        cmp     x1, #1
+        b.ne    .Lbad_json
+        STG     x0, c_top
+        mov     x9, #1
+        STG     x9, c_has_top
+        b       .Lnext
+.Lk_bias:                                       // {"token id": bias, ...}
+        STG     xzr, c_nbias
+        STG     xzr, c_bias_bad
+        EXPECT  '{'
+        WS
+        cmp     x26, x27
+        b.hs    .Lbad_json
+        ldrb    w9, [x26]
+        cmp     w9, #'}'
+        b.ne    1f
+        add     x26, x26, #1
+        b       .Lnext
+1:      WS
+        bl      js_str
+        cbz     x0, .Lbad_json
+        mov     x20, x0
+        mov     x21, x1
+        WS
+        EXPECT  ':'
+        WS
+        bl      js_null
+        cbnz    x0, 2f
+        bl      js_num
+        cbz     x1, .Lbad_json
+        fabs    d1, d0
+        ADRL    x9, d_100
+        ldr     d2, [x9]
+        fcmp    d1, d2
+        b.hi    2f
+        fcvt    s0, d0
+        bl      bias_put
+        b       3f
+2:      LDG     x9, c_bias_bad
+        orr     x9, x9, #2
+        STG     x9, c_bias_bad
+3:      WS
+        cmp     x26, x27
+        b.hs    .Lbad_json
+        ldrb    w9, [x26], #1
+        cmp     w9, #','
+        b.eq    1b
+        cmp     w9, #'}'
+        b.eq    .Lnext
+        b       .Lbad_json
 .Lk_n:  bl      js_num
         cmp     x1, #1
         b.ne    .Lbad_json
@@ -230,9 +319,62 @@ api_chat:
         STG     x0, c_model
         STG     x1, c_model_len
         b       .Lnext
-.Lk_stop:
-        ADRL    x22, c_stop_bad
+.Lk_steering:
+        bl      st_read
+        cbnz    x0, .Lbad_json
+        b       .Lnext
+.Lk_ckey:
+        bl      js_str
+        cbz     x0, .Lbad_json
+        ADRL    x9, c_ckey
+        stp     x0, x1, [x9]
+        b       .Lnext
+.Lk_user:                                       // names, of any kind: only told apart (keep.s)
+        ADRL    x22, c_users
         b       1f
+.Lk_safety:
+        ADRL    x22, c_users + 16
+1:      str     x26, [x22]
+        bl      js_skip
+        cbnz    x0, .Lbad_json
+        ldr     x9, [x22]
+        sub     x9, x26, x9
+        str     x9, [x22, #8]
+        b       .Lnext
+.Lk_stop:                                       // a text, or a list of them
+        STG     xzr, c_nstop
+        STG     xzr, c_stop_bad
+        cmp     x26, x27
+        b.hs    .Lbad_json
+        ldrb    w9, [x26]
+        cmp     w9, #'['
+        b.eq    1f
+        bl      stop_read
+        cbz     x0, .Lbad_json
+        cbnz    x1, .Lnext
+        STG     xzr, c_stop_bad                 // "": none
+        b       .Lnext
+1:      add     x26, x26, #1
+        WS
+        cmp     x26, x27
+        b.hs    .Lbad_json
+        ldrb    w9, [x26]
+        cmp     w9, #']'
+        b.ne    2f
+        add     x26, x26, #1
+        b       .Lnext
+2:      WS
+        bl      stop_read
+        cbz     x0, .Lbad_json
+        WS
+        cmp     x26, x27
+        b.hs    .Lbad_json
+        ldrb    w9, [x26], #1
+        cmp     w9, #','
+        b.eq    2b
+        cmp     w9, #']'
+        b.eq    .Lnext
+        b       .Lbad_json
 .Lk_effort:
         bl      js_str
         cbz     x0, .Lbad_json
@@ -246,23 +388,56 @@ api_chat:
         cset    x9, ne
         add     x9, x9, #1
 11:     STG     x9, c_effort
+        STG     xzr, c_level
+        cmp     x1, #8 // a level's name, for the one a prompt always has
+        b.hs    .Lnext
+        mov     x9, #0                          // its bytes as one number, the first one lowest
+12:     cbz     x1, 13f
+        sub     x1, x1, #1
+        ldrb    w10, [x0, x1]
+        orr     x9, x10, x9, lsl #8
+        b       12b
+13:     STG     x9, c_level
         b       .Lnext
+.Lk_date:                                       // the day that the prompt names (tie replay)
+        bl      js_str
+        cbz     x0, .Lbad_json
+        bl      day_of
+        STG     x0, c_day
+        mov     x9, #1
+        STG     x9, c_has_day
+        b       .Lnext
+.Lk_parallel:
+        bl      js_bool
+        cbz     x1, .Lbad_json
+        STG     x0, tl_req + TL_PARALLEL
+        b       .Lnext
+.Lk_choice:                                     // these as they are: tools.s reads them, when the whole request is known
+        ADRL    x22, tl_req + TL_CHOOSE
+        b       1f
+.Lk_functions:
+        ADRL    x22, tl_req + TL_FUNCTIONS
+        b       1f
+.Lk_fcall:
+        ADRL    x22, tl_req + TL_FCALL
+        b       1f
+.Lk_messages:
+        ADRL    x22, tl_req + TL_GIVEN
+        cmp     x26, x27
+        b.hs    .Lbad_json
+        ldrb    w9, [x26]
+        cmp     w9, #'n'                        // (null: none)
+        mov     w10, #'['
+        ccmp    w9, w10, #4, ne
+        b.ne    .Lbad_json
+        b       1f
 .Lk_tools:
-        ADRL    x22, c_tools_bad
-1:      mov     x23, x26                        // raw value: only [] and "" pass
-        bl      js_skip
+        ADRL    x22, tl_req + TL_TOOLS
+1:      mov     x23, x26
+        bl      js_raw
         cbnz    x0, .Lbad_json
         sub     x9, x26, x23
-        mov     x10, #1
-        cmp     x9, #2
-        b.ne    2f
-        ldrh    w11, [x23]
-        mov     w12, #0x5D5B                    // []
-        cmp     w11, w12
-        mov     w12, #0x2222                    // ""
-        ccmp    w11, w12, #4, ne
-        cset    x10, ne
-2:      str     x10, [x22]
+        stp     x23, x9, [x22]
         b       .Lnext
 .Lk_stream_opts:
         ADRL    x22, s_include_usage
@@ -373,9 +548,9 @@ api_chat:
         b.ne    .Lbad_json
         b       .Lnext
 .Lrf_type:
-        STG     xzr, c_rf_type
         bl      js_null
         cbnz    x0, .Lrf_next
+        STG     xzr, c_rf_type
         cmp     x26, x27
         b.hs    .Lbad_json
         ldrb    w9, [x26]
@@ -391,336 +566,42 @@ api_chat:
         STG     x0, c_rf_type
         STG     x1, c_rf_type_len
         b       .Lrf_next
-.Lrf_js:                                        // {"name": "...", "schema": {...}, "strict": b}
-        STG     xzr, c_rf_schema
-        STG     xzr, c_rf_js_ok
-        bl      js_null
-        cbnz    x0, .Lrf_next
-        cmp     x26, x27
-        b.hs    .Lbad_json
-        ldrb    w9, [x26]
-        cmp     w9, #'{'
-        b.eq    4f
-        bl      js_skip
-        cbnz    x0, .Lbad_json
-        b       .Lrf_next
-4:      mov     x9, #1
-        STG     x9, c_rf_js_ok
-        add     x26, x26, #1
-        WS
-        cmp     x26, x27
-        b.hs    .Lbad_json
-        ldrb    w9, [x26]
-        cmp     w9, #'}'
-        b.ne    .Ljs_key
-        add     x26, x26, #1
-        b       .Lrf_next
-.Ljs_key:
-        WS
-        bl      js_str
-        cbz     x0, .Lbad_json
-        mov     x20, x0
-        mov     x21, x1
-        WS
-        EXPECT  ':'
-        WS
-        bl      js_null
-        cbnz    x0, .Ljs_null
-        KEY     "name", .Ljs_name
-        KEY     "strict", .Ljs_strict
-        KEY     "schema", .Ljs_schema
-.Ljs_skip:
-        bl      js_skip
-        cbnz    x0, .Lbad_json
-.Ljs_next:
-        WS
-        cmp     x26, x27
-        b.hs    .Lbad_json
-        ldrb    w9, [x26], #1
-        cmp     w9, #','
-        b.eq    .Ljs_key
-        cmp     w9, #'}'
-        b.ne    .Lbad_json
-        b       .Lrf_next
-.Ljs_null:                                      // "schema": null is no schema
-        KEY     "schema", 5f
-        b       .Ljs_next
-5:      STG     xzr, c_rf_schema
-        b       .Ljs_next
-.Ljs_name:
-        cmp     x26, x27
-        b.hs    .Lbad_json
-        ldrb    w9, [x26]
-        cmp     w9, #'"'
-        b.eq    .Ljs_skip
-6:      STG     xzr, c_rf_js_ok
-        b       .Ljs_skip
-.Ljs_strict:
-        bl      js_bool
-        cbz     x1, 6b
-        b       .Ljs_next
-.Ljs_schema:                                    // kept as it is: escapes stay escaped
-        mov     x20, x26
-        bl      js_raw
-        cbnz    x0, .Lbad_json
-        STG     x20, c_rf_schema
-        sub     x9, x26, x20
-        STG     x9, c_rf_schema_len
-        b       .Ljs_next
-
-        // ---- messages: [ {"role":..,"content":..}, ... ] ----
-.Lk_messages:
-        EXPECT  '['
-        STG     xzr, c_nmsg
-        WS
-        cmp     x26, x27
-        b.hs    .Lbad_json
-        ldrb    w9, [x26]
-        cmp     w9, #']'
-        b.ne    .Lmsg
-        add     x26, x26, #1
-        b       .Lnext
-.Lmsg:  WS
-        EXPECT  '{'
-        mov     x22, #-1                        // role
-        mov     x23, #0                         // content
-        mov     x24, #0
-        WS
-        cmp     x26, x27
-        b.hs    .Lbad_json
-        ldrb    w9, [x26]
-        cmp     w9, #'}'
-        b.ne    .Lmkey
-        add     x26, x26, #1
-        b       .Lmsg_end
-.Lmkey: WS
-        bl      js_str
-        cbz     x0, .Lbad_json
-        mov     x20, x0
-        mov     x21, x1
-        WS
-        EXPECT  ':'
-        WS
-        KEY     "role", .Lm_role
-        KEY     "content", .Lm_content
-        bl      js_skip
-        cbnz    x0, .Lbad_json
-        b       .Lmnext
-.Lm_role:
-        bl      js_str
-        cbz     x0, .Lbad_json
-        mov     x20, x0
-        mov     x21, x1
-        mov     x22, #-2                        // present but unknown
-        KEY     "system", .Lr_sys
-        KEY     "developer", .Lr_sys
-        KEY     "user", .Lr_user
-        KEY     "assistant", .Lr_asst
-        b       .Lmnext
-.Lr_sys:
-        mov     x22, #ROLE_SYSTEM
-        b       .Lmnext
-.Lr_user:
-        mov     x22, #ROLE_USER
-        b       .Lmnext
-.Lr_asst:
-        mov     x22, #ROLE_ASSISTANT
-        b       .Lmnext
-.Lm_content:
-        bl      js_null
-        cbnz    x0, .Lmnext
-        cmp     x26, x27
-        b.hs    .Lbad_json
-        ldrb    w9, [x26]
-        cmp     w9, #'"'
-        b.ne    1f
-        bl      js_str
-        cbz     x0, .Lbad_json
-        mov     x23, x0
-        mov     x24, x1
-        b       .Lmnext
-1:      cmp     w9, #'['
-        b.ne    .Lbad_content
-        // array of text parts, joined in place
-        add     x26, x26, #1
-        mov     x23, x26                        // an empty array is ""
-        mov     x24, #0
-        mov     x25, #0                         // first part seen
-        WS
-        cmp     x26, x27
-        b.hs    .Lbad_json
-        ldrb    w9, [x26]
-        cmp     w9, #']'
-        b.ne    .Lpart
-        add     x26, x26, #1
-        b       .Lmnext
-.Lpart: WS
-        EXPECT  '{'
-        str     xzr, [x29, #96]                 // type is "text"
-        str     xzr, [x29, #104]                // text
-        WS
-        cmp     x26, x27
-        b.hs    .Lbad_json
-        ldrb    w9, [x26]
-        cmp     w9, #'}'
-        b.ne    .Lpkey
-        add     x26, x26, #1
-        b       .Lpart_end
-.Lpkey: WS
-        bl      js_str
-        cbz     x0, .Lbad_json
-        mov     x20, x0
-        mov     x21, x1
-        WS
-        EXPECT  ':'
-        WS
-        KEY     "type", .Lp_type
-        KEY     "text", .Lp_text
-        bl      js_skip
-        cbnz    x0, .Lbad_json
-        b       .Lpnext
-.Lp_type:
-        bl      js_str
-        cbz     x0, .Lbad_part
-        mov     x20, x0
-        mov     x21, x1
-        KEY     "text", 2f
-        b       .Lbad_part
-2:      mov     x9, #1
-        str     x9, [x29, #96]
-        b       .Lpnext
-.Lp_text:
-        bl      js_str
-        cbz     x0, .Lbad_part
-        stp     x0, x1, [x29, #104]
-.Lpnext:
-        WS
-        cmp     x26, x27
-        b.hs    .Lbad_json
-        ldrb    w9, [x26], #1
-        cmp     w9, #','
-        b.eq    .Lpkey
-        cmp     w9, #'}'
-        b.ne    .Lbad_json
-.Lpart_end:
-        ldr     x9, [x29, #96]
-        cbz     x9, .Lbad_part
-        ldp     x1, x2, [x29, #104]
-        cbz     x1, .Lbad_part
-        cbnz    x25, 3f
-        mov     x25, #1
-        mov     x23, x1
-        mov     x24, x2
-        b       4f
-3:      add     x0, x23, x24                    // append (always towards lower addresses)
-        add     x24, x24, x2
-        bl      k_memcpy
-4:      WS
-        cmp     x26, x27
-        b.hs    .Lbad_json
-        ldrb    w9, [x26], #1
-        cmp     w9, #','
-        b.eq    .Lpart
-        cmp     w9, #']'
-        b.ne    .Lbad_json
-.Lmnext:
-        WS
-        cmp     x26, x27
-        b.hs    .Lbad_json
-        ldrb    w9, [x26], #1
-        cmp     w9, #','
-        b.eq    .Lmkey
-        cmp     w9, #'}'
-        b.ne    .Lbad_json
-.Lmsg_end:
-        cmn     x22, #1
-        b.eq    .Lbad_role
-        cmn     x22, #2
-        b.eq    .Lbad_role
-        cbz     x23, .Lno_content
-        LDG     x9, c_nmsg
-        cmp     x9, #MAX_MESSAGES
-        b.hs    .Ltoo_many
-        ADRL    x10, c_msgs
-        mov     x11, #MSG_SIZE
-        madd    x10, x9, x11, x10
-        str     x22, [x10, #MSG_ROLE]
-        stp     x23, x24, [x10, #MSG_TEXT]
-        add     x9, x9, #1
-        STG     x9, c_nmsg
-        WS
-        cmp     x26, x27
-        b.hs    .Lbad_json
-        ldrb    w9, [x26], #1
-        cmp     w9, #','
-        b.eq    .Lmsg
-        cmp     w9, #']'
-        b.ne    .Lbad_json
-        b       .Lnext
-
-.Lbad_content:
-        ADRL    x4, s_m_content
-        b       1f
-.Lbad_part:
-        ADRL    x4, s_m_part
-        b       1f
-.Lno_content:
-        ADRL    x4, s_m_nocontent
-1:      ADRL    x0, s_sfx_content
-        b       2f
-.Lbad_role:
-        ADRL    x4, s_m_role
-        ADRL    x0, s_sfx_role
-2:      // param "messages[N].role" / "messages[N].content", N = messages read so far
-        mov     x20, x4
-        mov     x21, x0
-        LDG     x22, g_ob
-        ADRL    x9, c_param
-        STG     x9, g_ob
-        ADRL    x0, s_messages_idx
-        bl      ob_s
-        LDG     x0, c_nmsg
-        bl      ob_u
-        mov     x0, x21
-        bl      ob_s
-        mov     w0, #0
-        bl      ob_c
-        STG     x22, g_ob
-        mov     w0, #400
-        ADRL    x2, s_invalid_value
-        ADRL    x3, c_param
-        mov     x4, x20
-        b       .Lfail
-.Ltoo_many:
-        FAIL    "invalid_value", "messages", "at most 256 messages are allowed"
+        .set    AF_PART, 1
+        .include "rformat.inc"
 
         // ---- the request is read: check it as the Go front end does ----
 .Lcheck:
         ADRL    x28, g_engine_info
-        LDG     x20, c_model
-        cbz     x20, 1f
-        LDG     x21, c_model_len
-        cbz     x21, 1f
-        ldr     x0, [x28, #EI_NAME]
-        bl      k_strlen
-        cmp     x0, x21
-        b.ne    .Lno_model
-        ldr     x0, [x28, #EI_NAME]
-        mov     x1, x20
-        mov     x2, x21
-        bl      k_memeq
+        LDG     x0, c_model
+        LDG     x1, c_model_len
+        bl      model_is
         cbz     x0, .Lno_model
-1:      LDG     x9, c_nmsg
-        cbnz    x9, 2f
-        FAIL    "invalid_value", "messages", "messages must not be empty"
-2:      ADRL    x10, c_msgs
-        mov     x11, #MSG_SIZE
-        sub     x9, x9, #1
-        madd    x10, x9, x11, x10
-        ldr     x9, [x10, #MSG_ROLE]
-        cmp     x9, #ROLE_USER
-        b.eq    3f
-        FAIL    "invalid_value", "messages", "the last message must have role user"
+        bl      tools_ask
+        cbz     x0, 1f
+        cmp     x0, #2
+        b.hi    .Lbad_json
+        b.lo    2f
+        mov     x4, x3                          // refused
+        mov     x3, x2
+        mov     x2, x1
+        mov     w0, #400
+        b       .Lfail
+2:      STG     x0, c_tools
+        b       3f
+1:      ADRL    x9, tl_req                      // nothing of tools
+        ldp     x26, x27, [x9, #TL_GIVEN]
+        cbz     x27, 2f
+        add     x27, x27, x26
+        bl      msgs_read
+        cbz     x0, 2f
+        cmp     x0, #1
+        b.eq    .Lbad_json
+        mov     w0, w1
+        b       .Lfail
+2:      bl      msgs_check
+        cbz     x0, 3f
+        mov     w0, w1
+        b       .Lfail
 3:      LDG     x9, c_n_bad
         cbz     x9, 4f
         FAIL    "invalid_value", "n", "only n = 1 is supported"
@@ -750,43 +631,40 @@ api_chat:
 41:     ADRL    x4, s_m_think_on
         tbz     x9, #0, .Lfail
 45:     LDG     x9, c_stop_bad
-        cbz     x9, 5f
-        FAIL    "unsupported_parameter", "stop", "stop sequences are not supported"
-5:      LDG     x9, c_tools_bad
         cbz     x9, 6f
-        FAIL    "unsupported_parameter", "tools", "tools are not supported"
+        FAIL    "invalid_value", "stop", "stop must be a text or a list of up to 4 texts, each of 1 to 256 bytes and without U+FFFD"
 6:      LDG     x9, c_logprobs
+        LDG     x10, c_top
+        LDG     x11, c_has_top
+        cbz     x11, 63f
+        cbnz    x9, 62f
+        FAIL    "invalid_value", "top_logprobs", "top_logprobs needs logprobs: true"
+62:     cmp     x10, #20
+        b.ls    63f
+        FAIL    "invalid_value", "top_logprobs", "top_logprobs must be between 0 and 20"
+63:     add     x10, x10, #1                    // 1 + top_logprobs, or 0
+        cmp     x9, #0
+        csel    x10, x10, xzr, ne
+        ADRL    x9, g_gen
+        LDG     x11, c_nbias
+        stp     w10, w11, [x9, #GR_LP]          // and GR_NBIAS
+        mov     x0, x19
+        bl      bias_of
+        str     x0, [x9, #GR_BIAS]
+        LDG     x9, c_bias_bad
         cbz     x9, 7f
-        FAIL    "unsupported_parameter", "logprobs", "logprobs are not supported"
-7:      bl      rf_check                        // x0 = 0 or a FAIL below, x1 grammar kind
-        cbz     x0, 76f
-        cmp     x0, #2
-        b.eq    72f
-        cmp     x0, #3
-        b.eq    73f
-        cmp     x0, #4
-        b.eq    74f
-        cmp     x0, #5
-        b.eq    75f
-        FAIL    "invalid_value", "response_format", "response_format must be an object with a type"
-72:     FAIL    "invalid_value", "response_format.type", "response_format.type must be text, json_object or json_schema"
-73:     FAIL    "invalid_value", "response_format.json_schema", "response_format.json_schema must be an object with a schema"
-74:     FAIL    "invalid_value", "response_format.json_schema.schema", "response_format.json_schema.schema is required"
-75:     FAIL    "invalid_schema", "response_format", "response_format: schema too large (at most 16384 bytes)"
-77:     FAIL    "unsupported_parameter", "response_format", "response_format cannot be combined with thinking (think / enable_thinking)"
-76:     ADRL    x22, g_gen
-        str     w1, [x22, #GR_GKIND]
-        cbz     w1, 78f
-        LDG     x9, c_think                     // (asked for: without the switch it is off here)
-        cmp     x9, #1
-        b.eq    77b
-        ldr     x9, [x28, #EI_THINK]
-        tbz     x9, #1, 78f
-        STG     xzr, c_think
-78:     LDG     x9, c_rf_schema_len
-        str     w9, [x22, #GR_SCHEMA_LEN]
-        LDG     x9, c_rf_schema
-        str     x9, [x22, #GR_SCHEMA]
+        tbz     x9, #2, 64f
+        FAIL    "invalid_value", "logit_bias", "at most 1024 logit_bias entries are allowed"
+64:     tbz     x9, #0, 65f
+        FAIL    "invalid_value", "logit_bias", "a logit_bias key is not a token id of this model"
+65:     FAIL    "invalid_value", "logit_bias", "logit_bias values must be between -100 and 100"
+        .set    AF_PART, 2
+        .include "rformat.inc"
+        LDG     x9, c_tools
+        cbz     x9, 79f
+        mov     w9, #3                          // (job_new: GR_SCHEMA is the request for tools_render)
+        str     w9, [x22, #GR_GKIND]
+79:
         // max_tokens: 1 .. the engine's limit; default from LLM.CFG or 4096
         ldr     x23, [x28, #EI_MAX_TOKENS]
         ADRL    x9, s_max_ctokens
@@ -845,13 +723,26 @@ api_chat:
         LDG     x9, c_seed
         LDG     w10, c_has_seed
         cbnz    w10, 12f
-        bl      rand64                          // below 2^53: every JSON reader keeps it
+        bl      net_rand                        // below 2^53: every JSON reader keeps it
         lsr     x9, x0, #11
         cmp     x9, #0
         cinc    x9, x9, eq
 12:     str     x9, [x22, #GR_SEED]
         LDG     x9, c_effort
         cbz     x9, 124f
+        cmp     x9, #2
+        b.ne    129f
+        LDG     x0, c_think                     // the level that its prompt has anyway is no change
+        tbz     x0, #63, 128f
+        ldr     x0, [x28, #EI_THINK]
+        lsr     x0, x0, #2
+128:    and     x0, x0, #1
+        bl      rc_effort
+        cbz     x0, 129f
+        LDG     x9, c_level
+        cmp     x0, x9
+        b.eq    124f
+129:    LDG     x9, c_effort
         ldr     x10, [x28, #EI_THINK]
         tbz     x10, #4, 125f
         FAIL    "unsupported_parameter", "reasoning_effort", "this image does not take reasoning_effort for this model"
@@ -866,13 +757,35 @@ api_chat:
 127:    tbz     x10, #3, 128f
         FAIL    "unsupported_parameter", "reasoning_effort", "this image takes only none: turn thinking on or off with think"
 128:    FAIL    "unsupported_parameter", "reasoning_effort", "this model has no levels of reasoning effort: turn thinking on or off with think"
-124:    LDG     x9, c_think                     // 1, 0, or -1: as the model does without the switch
+124:    str     wzr, [x22, #GR_DAY]             // today
+        LDG     x9, c_has_day
+        cbz     x9, 133f
+        ldr     x9, [x28, #EI_TMPL]
+        cmp     x9, #KIND_GPTOSS
+        ccmp    x9, #KIND_MUSE, #4, ne
+        b.eq    131f
+        FAIL    "unsupported_parameter", "prompt_date", "this model's prompt carries no date"
+131:    LDG     x9, c_day
+        cbnz    x9, 132f
+        FAIL    "invalid_value", "prompt_date", "prompt_date must be a date, YYYY-MM-DD"
+132:    str     w9, [x22, #GR_DAY]
+133:    LDG     x9, c_think                     // 1, 0, or -1: as the model does without the switch
         tbz     x9, #63, 123f
         ldr     x9, [x28, #EI_THINK]
         lsr     x9, x9, #2
 123:    and     x9, x9, #1
         str     x9, [x22, #GR_FLAGS]
-        str     xzr, [x22, #GR_RESULT]
+        ADRL    x9, chat_result
+        str     x9, [x22, #GR_RESULT]
+        bl      st_pick
+        cbz     x0, 120f
+        mov     x4, x0
+        mov     w0, #400
+        ADRL    x2, s_st_code
+        ADRL    x3, s_st_param
+        b       .Lfail
+120:    mov     x0, x22
+        bl      st_put
         LDG     x9, c_receipt
         cbz     x9, 122f
         bl      rc_unavailable
@@ -885,32 +798,17 @@ api_chat:
 121:    ldr     x9, [x22, #GR_FLAGS]
         orr     x9, x9, #GRF_PROMPT
         str     x9, [x22, #GR_FLAGS]
-        ADRL    x9, rc_result
-        str     x9, [x22, #GR_RESULT]
-122:    LDG     x9, c_nmsg
+122:    ADRL    x9, c_ckey
+        ldr     x9, [x9, #8]
+        cmp     x9, #CKEY_MAX
+        b.ls    129f
+        FAIL    "invalid_value", "prompt_cache_key", "prompt_cache_key must be at most 512 bytes"
+129:    LDG     x9, c_nmsg
         str     x9, [x22, #GR_NMSG]
-        ADRL    x9, c_msgs
+        LDG     x9, c_msgs
         str     x9, [x22, #GR_MSGS]
         str     xzr, [x22, #GR_POLL]
-        // id "chatcmpl-" + 24 hex digits, creation time
-        ADRL    x23, c_id
-        mov     x24, #0
-13:     bl      rand64
-        mov     x9, #0
-14:     and     x10, x0, #15
-        cmp     x10, #10
-        add     w11, w10, #'0'
-        add     w10, w10, #'a' - 10
-        csel    w10, w11, w10, lo
-        strb    w10, [x23], #1
-        lsr     x0, x0, #4
-        add     x9, x9, #1
-        cmp     x9, #12
-        b.lo    14b
-        add     x24, x24, #1
-        cmp     x24, #2
-        b.lo    13b
-        strb    wzr, [x23]
+        bl      new_id                          // and the creation time
         bl      plat_unix_time
         STG     x0, c_created
         mov     x0, x19
@@ -945,6 +843,38 @@ api_chat:
         .size api_chat, . - api_chat
         .ltorg
 
+        .global new_id, c_id
+        .global g_jobs, g_lp_seq, id_at, emit_collect, emit_stream, ob_tail, sse_send, lp_add, out_room, s_o_chunk, s_c_end, g_job
+// new_id(): c_id = 24 hex digits, for "chatcmpl-" or "decide-"; id_at(x0): there, a zero byte after them
+new_id:
+        ADRL    x0, c_id
+id_at:
+        stp     x29, x30, [sp, #-32]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        mov     x19, x0
+        mov     x20, #0
+1:      bl      net_rand                        // (the other answers' ids say nothing about it)
+        mov     x9, #0
+2:      and     x10, x0, #15
+        cmp     x10, #10
+        add     w11, w10, #'0'
+        add     w10, w10, #'a' - 10
+        csel    w10, w11, w10, lo
+        strb    w10, [x19], #1
+        lsr     x0, x0, #4
+        add     x9, x9, #1
+        cmp     x9, #12
+        b.lo    2b
+        add     x20, x20, #1
+        cmp     x20, #2
+        b.lo    1b
+        strb    wzr, [x19]
+        ldp     x19, x20, [sp, #16]
+        ldp     x29, x30, [sp], #32
+        ret
+
+
 // ============================================================================
 // Jobs: a request that passed its checks, one per connection record (the same
 // index), from api_chat until its answer has gone to TCP.
@@ -955,55 +885,18 @@ api_chat:
 // here waits for a client or for the engine, so /healthz and the other routes
 // are answered between two engine steps.
 // ============================================================================
-        .equ    J_STATE,        0               // JS_*
-        .equ    J_SLOT,         8               // engine slot while JS_RUN, or -1
-        .equ    J_TCB,          16
-        .equ    J_SEQ,          24              // order of arrival
-        .equ    J_FLAGS,        32              // JF_*
-        .equ    J_OUT,          40              // answer buffer (OUT_SIZE), or 0
-        .equ    J_OUT_LEN,      48              // bytes in it
-        .equ    J_OUT_SENT,     56              // of which handed to TCP
-        .equ    J_TEXT,         64              // text buffer (CONTENT_SIZE): g_content
-        .equ    J_TEXT_LEN,     72
-        .equ    J_LAST,         80              // last look at a full send buffer (ns), or 0
-        .equ    J_CREATED,      88
-        .equ    J_AB,           96              // which answer buffer pair
-        .equ    J_ID,           104             // 32 bytes
-        .equ    J_GR,           136             // the engine request (GR_SIZE)
-        .equ    J_VKIND,        312             // 0 chat; 1 embeddings, 2 rerank (vec.s)
-        .equ    J_MSGS,         320             // MAX_MESSAGES * MSG_SIZE; vec.s's state
-        .if     J_GR + GR_SIZE > J_VKIND
-        .error  "J_GR"
-        .endif
-        .equ    J_RC,           J_MSGS + MAX_MESSAGES * MSG_SIZE // its receipt (RC_SIZE); chat jobs only
-        .equ    J_SIZE,         8192
-        .if     J_RC + RC_SIZE > J_SIZE
-        .error  "J_SIZE"
-        .endif
-        .if     T_SIZE != 128
-        .error  "job_of assumes T_SIZE 128"
-        .endif
-        .equ    JS_FREE,        0
-        .equ    JS_QUEUED,      1
-        .equ    JS_RUN,         2
-        .equ    JS_SEND,        3
-        .equ    JF_STREAM,      1
-        .equ    JF_USAGE,       2
-        .equ    JF_GONE,        4               // the client left or stalled: cancelled, no answer
-        .equ    JF_OVER,        8               // its answer buffer filled, or it stalled: reset
-        .equ    JF_DEFER,       16              // a structured stream, or one with a receipt: its head waits for the first token
-        .equ    OUT_SIZE,       4194304         // the largest answer (as RESP_SIZE of http.s)
-        .equ    DEF_QUEUE,      24              // with 4 running it leaves 4 of the 32 connections for health checks
-        .equ    SEND_STALL_NS,  10000000000     // a client may leave its send buffer full this long
+        .include "job.inc"
 
         .global api_init, api_tick, api_sched, api_has_job, api_stop, api_cancel_all
         .global api_active, api_abort_all, g_stopping, g_reply_job, g_gen
+        .global g_stop_text, g_stop_len
         .global api_vec_job, job_of, gen_error, js_ws, js_str, js_null, js_bool, js_num, js_skip, js_raw
 
 // api_init(): two answer buffer pairs per engine slot, the queue limit
         .type api_init, %function
 api_init:
         ENTER
+        bl      tools_init
         bl      engine_slots
         mov     x9, #1
         cmp     x0, #1
@@ -1014,12 +907,12 @@ api_init:
         STG     x0, g_api_slots
         lsl     x19, x0, #1
         STG     x19, g_ab_n
-        mov     x9, #OUT_SIZE
+        SIZE_OF x9, OUT_SIZE, 2
         mul     x0, x19, x9
         bl      plat_alloc
         cbz     x0, 8f
         STG     x0, g_ab_out
-        mov     x9, #CONTENT_SIZE
+        SIZE_OF x9, CONTENT_SIZE, -1
         mul     x0, x19, x9
         bl      plat_alloc
         cbz     x0, 8f
@@ -1043,7 +936,7 @@ api_init:
         KPUTS   "\n"
         LEAVE
 8:      ADRL    x0, s_no_ab
-        bl      plat_fatal
+        bl      plat_no_mem
         .size api_init, . - api_init
 
 // job_of(x0 = tcb) -> x0 = its job. Leaf; clobbers x9, x10.
@@ -1067,20 +960,7 @@ api_has_job:
         ret
         .size api_has_job, . - api_has_job
 
-// free_slot() -> x0 = an engine slot without a job, or -1; free_ab() -> x0 =
-// an answer buffer pair not in use, or -1. Leaves; clobber x9-x11, x16.
-free_slot:
-        LDG     x10, g_api_slots
-        ADRL    x11, g_slot_job
-        mov     x0, #0
-1:      cmp     x0, x10
-        b.hs    2f
-        ldr     x9, [x11, x0, lsl #3]
-        cbz     x9, 3f
-        add     x0, x0, #1
-        b       1b
-2:      mov     x0, #-1
-3:      ret
+// free_ab() -> x0 = an answer buffer pair not in use, or -1. Leaf; clobbers x9-x11, x16.
 free_ab:
         LDG     x10, g_ab_n
         LDG     x11, g_ab_used
@@ -1095,9 +975,9 @@ free_ab:
 3:      ret
 
 // job_new(x0 = tcb) -> x0 = 0: the request just read (g_gen, c_*) is the
-// connection's job, waiting for a slot; 1: queue= jobs wait already beyond
+// connection's job, waiting for a slot; 1: queue_size= jobs wait already beyond
 // the free slots (503). (A free slot takes its job at the next engine step:
-// jobs that will have one do not count against queue=.)
+// jobs that will have one do not count against queue_size=.)
 job_new:
         ENTER
         mov     x19, x0
@@ -1130,31 +1010,59 @@ job_new:
 2:      mov     x0, x19
         bl      job_of
         mov     x20, x0
+        mov     w1, #0
+        mov     x2, #J_SIZE
+        bl      k_memset
         add     x0, x20, #J_GR
         ADRL    x1, g_gen
         mov     x2, #GR_SIZE
         bl      k_memcpy
         LDG     x21, c_nmsg
         add     x0, x20, #J_MSGS
-        ADRL    x1, c_msgs
-        mov     x9, #MSG_SIZE
-        mul     x2, x21, x9
+        bl      msgs_keep
+        str     x0, [x20, #J_GR + GR_MSGS]
+        mov     x0, x20
+        bl      unused_keep
+        ldr     w9, [x20, #J_GR + GR_GKIND]
+        cmp     w9, #3
+        b.ne    21f
+        mov     x0, x20
+        bl      tools_job
+21:
+        LDG     x21, c_nstop                    // the stop texts, out of the body
+        str     x21, [x20, #J_STOP]
+23:     cbz     x21, 22f
+        sub     x21, x21, #1
+        ADRL    x9, c_stops
+        add     x9, x9, x21, lsl #4
+        ldp     x1, x2, [x9]
+        mov     x9, #J_STOP_LEN
+        add     x9, x9, x21, lsl #3
+        str     x2, [x20, x9]
+        mov     x9, #J_STOP_TEXT
+        add     x9, x9, x21, lsl #8             // STOP_BYTES
+        add     x0, x20, x9
         bl      k_memcpy
-        add     x9, x20, #J_MSGS
-        str     x9, [x20, #J_GR + GR_MSGS]
-        str     xzr, [x20, #J_VKIND]
+        b       23b
+22:
         str     wzr, [x20, #J_GR + GR_KIND]     // GENERATE (g_gen may hold a finished vec job's)
         ADRL    x9, api_emit
         str     x9, [x20, #J_GR + GR_EMIT]
         str     x20, [x20, #J_GR + GR_CTX]
         str     xzr, [x20, #J_GR + GR_POLL]
+        add     x0, x20, #J_GR
+        mov     x1, x19
+        mov     x9, #J_OWNER
+        add     x2, x20, x9
+        bl      keep_owner
+.if RECEIPTS
         LDG     x21, c_receipt
-        str     xzr, [x20, #J_RC + RC_ON]
         cbz     x21, 3f
         mov     x9, #J_RC
         add     x0, x20, x9
         ADRL    x1, c_input
         bl      rc_begin
+.endif
 3:      LDG     x9, c_stream
         LDG     x10, c_usage
         and     x9, x9, #1
@@ -1181,7 +1089,6 @@ job_new:
         str     x9, [x20, #J_SEQ]
         mov     x9, #-1
         str     x9, [x20, #J_SLOT]
-        str     xzr, [x20, #J_OUT]
         mov     x9, #JS_QUEUED
         str     x9, [x20, #J_STATE]
         mov     x0, #0
@@ -1190,21 +1097,13 @@ job_new:
 9:      LEAVE
 
 // api_vec_job(x0 = tcb) -> x0 = its new job (vec.s fills in the kind and the
-// request), or 0: queue= jobs wait already (503). Nothing of a chat request.
+// request), or 0: queue_size= jobs wait already (503). Nothing of a chat request.
 api_vec_job:
         stp     x29, x30, [sp, #-32]!
         mov     x29, sp
         str     x19, [sp, #16]
         mov     x19, x0
-        ADRL    x0, c_state
-        mov     w1, #0
-        mov     x2, #C_SIZE
-        bl      k_memset
-        ADRL    x0, g_gen
-        mov     w1, #0
-        mov     x2, #GR_SIZE
-        bl      k_memset
-        mov     x0, x19
+        STG     xzr, c_nmsg                     // (decide has its own)
         bl      job_new
         cbnz    x0, 1f
         mov     x0, x19
@@ -1224,6 +1123,8 @@ job_enter:
         mov     x29, sp
         str     x19, [sp, #16]
         mov     x19, x0
+        mov     w1, #0
+        bl      pass_clear
         STG     x19, g_job
         STG     x19, g_reply_job
         ldr     x9, [x19, #J_TEXT]
@@ -1256,9 +1157,13 @@ job_enter:
         ldp     x29, x30, [sp], #32
         ret
 job_leave:
+        str     x30, [sp, #-16]!
         LDG     x9, g_content_len
         str     x9, [x0, #J_TEXT_LEN]
+        mov     w1, #OVER
+        bl      pass_clear
         STG     xzr, g_reply_job
+        ldr     x30, [sp], #16
         ret
 
 // job_log(x0 = job, w1 = status): the console line of its answer
@@ -1290,25 +1195,10 @@ job_out:
         mov     x21, x1
         ldr     x9, [x19, #J_FLAGS]
         tbnz    x9, #3, 8f                      // JF_OVER
+        bl      out_room
+        b.lo    7f
         ldr     x22, [x19, #J_OUT_LEN]
-        add     x9, x22, x21
-        mov     x10, #OUT_SIZE
-        cmp     x9, x10
-        b.ls    2f
-        ldr     x9, [x19, #J_OUT_SENT]          // what is not sent yet to the front
-        cbz     x9, 7f
         ldr     x0, [x19, #J_OUT]
-        add     x1, x0, x9
-        sub     x2, x22, x9
-        mov     x22, x2
-        bl      k_memcpy                        // forward copy: overlap is safe
-        str     x22, [x19, #J_OUT_LEN]
-        str     xzr, [x19, #J_OUT_SENT]
-        add     x9, x22, x21
-        mov     x10, #OUT_SIZE
-        cmp     x9, x10
-        b.hi    7f
-2:      ldr     x0, [x19, #J_OUT]
         add     x0, x0, x22
         mov     x1, x20
         mov     x2, x21
@@ -1326,19 +1216,96 @@ job_out:
         ldp     x29, x30, [sp], #48
         ret
 
-// job_free(x0 = job): its answer buffers back, the job slot free. Leaf.
+// out_room(x19 = job, x21 = bytes) -> lo: its answer buffer has no room for them; what is not sent yet goes to
+// the front when that helps
+out_room:
+        stp     x29, x30, [sp, #-16]!
+        mov     x29, sp
+        bl      .Lor_fits
+        b.hs    1f
+        ldr     x9, [x19, #J_OUT_SENT]
+        ldr     x0, [x19, #J_OUT]
+        add     x1, x0, x9
+        ldr     x2, [x19, #J_OUT_LEN]
+        sub     x2, x2, x9
+        stp     x2, xzr, [x19, #J_OUT_LEN]      // and J_OUT_SENT
+        bl      k_memcpy                        // forward copy: overlap is safe
+        bl      .Lor_fits
+1:      ldp     x29, x30, [sp], #16
+        ret
+.Lor_fits:
+        SIZE_OF x9, OUT_SIZE, 2
+        ldr     x10, [x19, #J_LP]
+        sub     x9, x9, x10
+        ldr     x10, [x19, #J_OUT_LEN]
+        sub     x9, x9, x10
+        ldr     x10, [x19, #J_LOG]
+        sub     x9, x9, x10
+        cmp     x9, x21
+        ret
+
+// job_free(x0 = job): its end, whichever it was: its answer buffers back, and nothing left of the request in its record, in
+// its line of unused fields and in what vec.s and decide.s have by connection
 job_free:
-        ldr     x9, [x0, #J_OUT]
+        stp     x29, x30, [sp, #-32]!
+        mov     x29, sp
+        str     x19, [sp, #16]
+        mov     x19, x0
+        ldr     x9, [x19, #J_OUT]
         cbz     x9, 1f
-        ldr     x9, [x0, #J_AB]
+        ldr     x9, [x19, #J_AB]
         LDG     x10, g_ab_used
         mov     x11, #1
         lsl     x11, x11, x9
         bic     x10, x10, x11
         STG     x10, g_ab_used
-        str     xzr, [x0, #J_OUT]
-1:      str     xzr, [x0, #J_STATE]
+1:      ldr     x0, [x19, #J_TCB]
+        bl      store_over
+        mov     x0, x19
+        bl      unused_over
+        mov     x0, x19
+        mov     w1, #OVER
+        mov     x2, #J_SIZE
+        bl      k_memset
+        str     xzr, [x19, #J_STATE]
+        ldr     x19, [sp, #16]
+        ldp     x29, x30, [sp], #32
         ret
+
+// job_refused(x0 = job): the engine has refused it, now: why goes into its record, for the texts lie where the next request's are
+// written (the engine's words, and the code and the param of the rules for tools)
+job_refused:
+        stp     x29, x30, [sp, #-32]!
+        mov     x29, sp
+        str     x19, [sp, #16]
+        mov     x19, x0
+        LDG     x1, g_why_code                  // (the last byte of each place stays 0)
+        cbz     x1, 1f
+        mov     x9, #J_WHY_CODE
+        add     x0, x19, x9
+        mov     w2, #WHY_CODE_SIZE - 1
+        bl      3f
+        LDG     x1, g_why_code + 8              // g_why_param
+        mov     x9, #J_WHY_PARAM
+        add     x0, x19, x9
+        mov     w2, #WHY_PARAM_SIZE - 1
+        bl      3f
+1:      ldr     x1, [x19, #J_GR + GR_ERRMSG]
+        cbz     x1, 2f
+        mov     x9, #J_WHY
+        add     x0, x19, x9
+        str     x0, [x19, #J_GR + GR_ERRMSG]
+        mov     w2, #WHY_SIZE - 1
+        bl      3f
+2:      ldr     x19, [sp, #16]
+        ldp     x29, x30, [sp], #32
+        ret
+3:      ldrb    w9, [x1], #1
+        strb    w9, [x0], #1
+        cbz     w9, 4f
+        subs    w2, w2, #1
+        b.ne    3b
+4:      ret
 
 // first_done(): the boot timings once the first answer with a token is sent
 first_done:
@@ -1364,6 +1331,7 @@ job_start:
         mov     x19, x0
         mov     x20, x1
         mov     x21, x2
+        STG     xzr, g_why_code
         add     x0, x19, #J_GR
         mov     x1, x20
         bl      engine_start
@@ -1377,11 +1345,11 @@ job_start:
         STG     x9, g_ab_used
         str     x21, [x19, #J_AB]
         LDG     x9, g_ab_out
-        mov     x10, #OUT_SIZE
+        SIZE_OF x10, OUT_SIZE, 2
         madd    x9, x21, x10, x9
         str     x9, [x19, #J_OUT]
         LDG     x9, g_ab_text
-        mov     x10, #CONTENT_SIZE
+        SIZE_OF x10, CONTENT_SIZE, -1
         madd    x9, x21, x10, x9
         str     x9, [x19, #J_TEXT]
         stp     xzr, xzr, [x19, #J_OUT_LEN]     // and J_OUT_SENT
@@ -1390,6 +1358,9 @@ job_start:
         mov     x9, #JS_RUN
         str     x9, [x19, #J_STATE]
         cbnz    x22, 1f
+        add     x0, x19, #J_GR
+        mov     x1, x20
+        bl      keep_ran
         ADRL    x9, g_slot_job
         str     x19, [x9, x20, lsl #3]
         str     x20, [x19, #J_SLOT]
@@ -1397,6 +1368,8 @@ job_start:
 1:      str     w22, [x19, #J_GR + GR_STATUS]   // refused at once (too long; engine gone)
         mov     w9, #1
         str     w9, [x19, #J_GR + GR_DONE]
+        mov     x0, x19
+        bl      job_refused
 2:      ldr     x9, [x19, #J_FLAGS]
         tbz     x9, #0, 3f                      // a stream: its head and first chunk now
         tbnz    x9, #4, 3f                      // (JF_DEFER: at its first token)
@@ -1420,6 +1393,25 @@ stream_head:
         ADRL    x1, s_sse_head_end
         sub     x1, x1, x0
         bl      job_out
+        LDG     x0, g_job
+        bl      tools_header
+        cbz     x0, 1f
+        str     x0, [sp, #-16]!
+        bl      k_strlen
+        mov     x1, x0
+        ldr     x0, [sp], #16
+        bl      job_out
+1:      LDG     x0, g_job
+        bl      unused_line
+        cbz     x0, 1f
+        str     x0, [sp, #-16]!
+        bl      k_strlen
+        mov     x1, x0
+        ldr     x0, [sp], #16
+        bl      job_out
+1:      ADRL    x0, s_sse_go
+        mov     x1, #4
+        bl      job_out
         bl      ob_reset
         ADRL    x0, s_c_role
         bl      ob_s
@@ -1437,7 +1429,7 @@ api_sched:
         ENTER
         LDG     x9, g_stopping
         cbnz    x9, 9f
-        LDG     x9, g_excl                      // an embeddings / rerank job runs alone
+        LDG     x9, g_excl                      // an embeddings, rerank or decide job runs alone
         cbnz    x9, 9f
 1:      ADRL    x19, g_jobs
         mov     x20, #0
@@ -1471,7 +1463,8 @@ api_sched:
         b       41b
 42:     mov     x9, #1
         STG     x9, g_excl_pending
-4:      bl      free_slot
+4:      add     x0, x21, #J_GR
+        bl      keep_slot
         tbnz    x0, #63, 9f
         mov     x23, x0
         bl      free_ab
@@ -1483,14 +1476,7 @@ api_sched:
         LDG     x9, g_excl_pending
         STG     xzr, g_excl_pending
         cbnz    x0, 9f
-        ldr     x10, [x21, #J_VKIND]            // a chat refused at once: its answer now, for the words that say why lie where the
-        cbnz    x10, 5f                         // next request that is read or started writes its own
-        ldr     w10, [x21, #J_GR + GR_DONE]
-        cbz     w10, 1b
-        mov     x0, x21
-        bl      job_finalize
-        b       1b
-5:      cbz     x9, 1b
+        cbz     x9, 1b
         STG     x21, g_excl                     // it runs alone from now on
 9:      LEAVE
         .size api_sched, . - api_sched
@@ -1558,8 +1544,8 @@ api_tick:
         .size api_tick, . - api_tick
 
 // job_flush(x0 = job): as much of its answer as the send buffer takes, never
-// waiting. A client that leaves its send buffer full SEND_STALL_NS in all is
-// reset (a running request is cancelled first). Once the engine is done and
+// waiting. A client that leaves its send buffer full SEND_STALL_NS in all, but for
+// TAKE_NS_BYTE for each byte that it takes meanwhile, is reset (a running request is cancelled first). Once the engine is done and
 // all is handed to TCP, the connection is closed and the job ends.
 job_flush:
         ENTER
@@ -1580,9 +1566,18 @@ job_flush:
         bl      tcp_write
         add     x21, x21, x0
         str     x21, [x28, #J_OUT_SENT]
-        cmp     x0, x22
+        mov     x23, x0
+        bl      free_ab                         // a slow line is no client that doesn't read, as long as nobody
+        tbnz    x0, #63, 1f                     // needs the buffer: what it took gives time back
+        ldr     x9, [x19, #T_STALL_NS]
+        ldr     x10, =TAKE_NS_BYTE
+        mul     x10, x10, x23
+        subs    x9, x9, x10
+        csel    x9, x9, xzr, hs
+        str     x9, [x19, #T_STALL_NS]
+1:      cmp     x23, x22
         b.eq    3f
-        bl      plat_clock_ns                   // the send buffer is full
+        CLIENT_NS                               // the send buffer is full
         ldr     x9, [x28, #J_LAST]
         str     x0, [x28, #J_LAST]
         cbz     x9, 9f
@@ -1594,6 +1589,8 @@ job_flush:
         cmp     x10, x11
         b.lo    9f
         NSTAT   NS_TCP_GIVEN_UP
+        mov     w9, #WHY_UNREAD
+        STG     w9, g_tcp_why
         b       .Lfl_drop
 3:      str     xzr, [x28, #J_LAST]
 .Lfl_empty:
@@ -1637,28 +1634,59 @@ job_flush:
 9:      LEAVE
         .ltorg
 
-// rc_result(x0 = job, x1 = type, x2 = payload, x3 = length): the engine's PROMPT
-// frames, into the job's receipt
-rc_result:
+// chat_result(x0 = job, x1 = type, x2 = payload, x3 = length): what the engine says of a chat request beside its
+// tokens and its end. PROMPT: into its receipt; LOGPROBS and CALL: kept for its next token; NOTES
+chat_result:
+        cmp     x1, #WT_LOGPROBS
+        b.eq    2f
+        cmp     x1, #WT_CALL
+        b.eq    tools_told
+        cmp     x1, #WT_NOTES
+        b.eq    tools_told
         cmp     x1, #WT_PROMPT
         b.ne    1f
+.if RECEIPTS
+        ldr     x9, [x0, #J_RC + RC_ON]
+        cbz     x9, 1f
         mov     x9, #J_RC
         add     x0, x0, x9
         mov     x1, x2
         mov     x2, x3
         b       rc_prompt
+.else
+        b       1f
+.endif
+2:      cmp     x3, #LP_FRAME
+        b.hi    1f
+        ldr     x9, [x0, #J_SEQ]
+        STG     x9, g_lp_seq
+        STG     x3, g_lp_len
+        ADRL    x0, g_lp
+        mov     x1, x2
+        mov     x2, x3
+        b       k_memcpy
 1:      ret
 
-// api_emit(x0 = job, x1 = bytes, x2 = n, w3 = token id) -> x0 = nonzero: stop: the engine's
-// output for the job, into its text and (streams) its answer buffer
+// api_emit(x0 = job, x1 = bytes, x2 = n, w3 = token id, x4 and x5 = its bytes and how many before the template's
+// filter) -> x0 = nonzero: stop: the engine's output for the job, into its text and (streams) its answer buffer
 api_emit:
-        stp     x29, x30, [sp, #-48]!
+        stp     x29, x30, [sp, #-64]!
         mov     x29, sp
         stp     x19, x20, [sp, #16]
         stp     x21, x22, [sp, #32]
+        stp     x4, x5, [sp, #48]
         mov     x19, x0
         mov     x20, x1
         mov     x21, x2
+        mov     x22, #1
+        ldr     x9, [x19, #J_STOP_HIT]          // the answer is over: what the engine had begun
+        cbnz    x9, 5f
+        ldr     x9, [x19, #J_FLAGS]
+        tbnz    x9, #5, 5f                      // JF_LARGE
+        ldr     x9, [x19, #J_TOKENS]
+        add     x9, x9, #1
+        str     x9, [x19, #J_TOKENS]
+.if RECEIPTS
         ldr     x9, [x19, #J_RC + RC_ON]
         cbz     x9, 4f
         mov     x9, #J_RC
@@ -1666,13 +1694,29 @@ api_emit:
         mov     w1, w3
         bl      rc_token
         mov     x0, x19
+.endif
 4:      bl      job_enter
+        ldp     x9, x10, [sp, #48]
+        STG     x9, g_token
+        STG     x10, g_token_len
         ldr     x9, [x19, #J_FLAGS]
         tbz     x9, #4, 3f
         and     x9, x9, #~JF_DEFER
         str     x9, [x19, #J_FLAGS]
         bl      stream_head
-3:      mov     x0, x19
+3:      ldr     w9, [x19, #J_GR + GR_GKIND]
+        cmp     w9, #3
+        b.ne    32f
+        mov     x0, x19                         // with tools its bytes are what the engine says they are
+        LDG     x1, g_token
+        LDG     x2, g_token_len
+        bl      tools_token
+        b       2f
+32:     ldr     w9, [x19, #J_GR + GR_LP]
+        cbz     w9, 31f
+        bl      lp_add
+        cbnz    x0, 2f
+31:     mov     x0, x19
         mov     x1, x20
         mov     x2, x21
         ldr     x9, [x19, #J_FLAGS]
@@ -1680,16 +1724,17 @@ api_emit:
         bl      emit_stream
         b       2f
 1:      bl      emit_collect
-2:      mov     x22, x0
+2:      ldr     x9, [x19, #J_STOP_HIT]
+        orr     x22, x0, x9
         ldr     x9, [x19, #J_FLAGS]
         tst     x9, #JF_OVER
         csinc   x22, x22, xzr, eq
         mov     x0, x19
         bl      job_leave
-        mov     x0, x22
+5:      mov     x0, x22
         ldp     x21, x22, [sp, #32]
         ldp     x19, x20, [sp, #16]
-        ldp     x29, x30, [sp], #48
+        ldp     x29, x30, [sp], #64
         ret
 
 // job_finalize(x0 = job): the engine has ended its request: the answer (or
@@ -1711,7 +1756,34 @@ job_finalize:
         mov     x2, #GR_SIZE
         bl      k_memcpy
         ADRL    x22, g_gen
-        ldr     x19, [x28, #J_TCB]
+        STG     xzr, g_stop_len
+        ldr     x9, [x28, #J_STOP_HIT]          // a stop text ended it: a whole answer, of the
+        cbz     x9, 11f                         // tokens up to there
+        ldr     w10, [x22, #GR_STATUS]
+        cbnz    w10, 11f
+        mov     x10, #GS_STOP
+        str     x10, [x22, #GR_STOP]
+        ldr     x10, [x28, #J_TOKENS]
+        str     x10, [x22, #GR_NGEN]
+        sub     x9, x9, #1
+        mov     x10, #J_STOP_LEN
+        add     x10, x10, x9, lsl #3
+        ldr     x10, [x28, x10]
+        STG     x10, g_stop_len
+        mov     x10, #J_STOP_TEXT
+        add     x10, x10, x9, lsl #8            // STOP_BYTES
+        add     x10, x28, x10
+        STG     x10, g_stop_text
+11:     ldr     x9, [x28, #J_STOP_HIT]
+        cbnz    x9, 12f
+        ldr     x9, [x28, #J_GOT]               // what waited is the answer's
+        str     x9, [x28, #J_GONE]
+12:     ldr     x9, [x28, #J_FLAGS]
+        tbz     x9, #5, 13f                     // JF_LARGE
+        mov     w9, #GEN_LARGE
+        str     w9, [x22, #GR_STATUS]
+        str     xzr, [x28, #J_LP]
+13:     ldr     x19, [x28, #J_TCB]
         ldr     x9, [x28, #J_FLAGS]
         tst     x9, #(JF_GONE | JF_OVER)
         b.ne    .Ljf_gone
@@ -1732,7 +1804,12 @@ job_finalize:
         mov     x9, #GS_LENGTH
         str     x9, [x22, #GR_STOP]
         str     xzr, [x28, #J_RC + RC_ON]       // cut short: it cannot be replayed
-2:      mov     w0, #1
+2:      ldr     w9, [x22, #GR_GKIND]
+        cmp     w9, #3
+        b.ne    22f
+        mov     x0, x28
+        bl      tools_end
+22:     mov     w0, #1
         bl      utf8_push
         mov     x0, x28
         bl      receipt_text
@@ -1740,17 +1817,39 @@ job_finalize:
         ADRL    x0, s_r_a
         bl      ob_s
         bl      ob_finish
+        ADRL    x0, s_r_i
+        bl      ob_s
+        mov     x0, x28
+        bl      lp_put
+        str     xzr, [x28, #J_LP]               // (its place is the answer's now)
         ADRL    x0, s_r_b
         bl      ob_s
-        LDG     x0, g_utf
+        ldr     w23, [x22, #GR_GKIND]
+        LDG     x1, g_utf_len
+        cbnz    x1, 23f
+        cmp     w23, #3
+        b.ne    23f
+        mov     x0, x28
+        bl      tools_calls
+        cbz     x0, 23f
+        ADRL    x0, s_no_text                   // nothing but calls
+        bl      ob_s
+        b       24f
+23:     LDG     x0, g_utf
         LDG     x1, g_utf_len
         bl      ob_json
-        ADRL    x0, s_r_c
+24:     cmp     w23, #3
+        b.ne    25f
+        mov     x0, x28
+        bl      tools_message
+        b       26f
+25:     ADRL    x0, s_r_c
         bl      ob_s
-        ADRL    x0, s_o_completion
+26:     ADRL    x0, s_o_completion
         bl      ob_tail
         mov     w0, #','
         bl      ob_c
+.if RECEIPTS
         ldr     x9, [x28, #J_RC + RC_ON]
         cbz     x9, 21f
         mov     x9, #J_RC
@@ -1759,12 +1858,15 @@ job_finalize:
         bl      rc_write
         mov     w0, #','
         bl      ob_c
+.endif
 21:     bl      ob_usage
         ADRL    x0, s_r_end
         bl      ob_s
+        mov     x0, x28
+        bl      tools_header
+        mov     x2, x0
         mov     w0, #200
         ADRL    x1, s_ct_json
-        mov     x2, #0
         bl      http_reply
         b       .Ljf_sent
 .Ljf_failed:
@@ -1796,18 +1898,7 @@ job_finalize:
         bl      ob_reset
         ADRL    x0, s_data
         bl      ob_s
-        ADRL    x0, s_se_code
-        bl      ob_s
-        mov     x0, x22
-        bl      ob_zstr
-        ADRL    x0, s_se_msg
-        bl      ob_s
-        mov     x0, x24
-        bl      ob_zstr
-        ADRL    x0, s_se_type
-        bl      ob_s
-        mov     x0, x21
-        bl      ob_zstr
+        bl      err_body                        // the same as in a plain answer
         ADRL    x0, s_se_end
         bl      ob_s
         b       3f
@@ -1819,14 +1910,28 @@ job_finalize:
         mov     x9, #GS_LENGTH
         str     x9, [x22, #GR_STOP]
         str     xzr, [x28, #J_RC + RC_ON]
-11:     mov     w0, #1                          // what is left of a cut-off sequence
+11:     ldr     w9, [x22, #GR_GKIND]
+        cmp     w9, #3
+        b.ne    12f
+        mov     x0, x28
+        bl      tools_end
+12:     mov     w0, #1                          // what is left of a cut-off sequence
         bl      utf8_push
         mov     x0, x28
         bl      receipt_text
+        mov     x0, x28
+        bl      lp_next
         LDG     x9, g_utf_len
+        orr     x9, x9, x0
         cbz     x9, 2f
         bl      sse_content
-2:      bl      ob_reset
+        ldr     x9, [x28, #J_FLAGS]
+        tbz     x9, #5, 2f                      // JF_LARGE
+        str     xzr, [x28, #J_LP]
+        mov     x0, #GEN_LARGE
+        b       0b
+2:      str     xzr, [x28, #J_LP]
+        bl      ob_reset
         ADRL    x0, s_c_final
         bl      ob_s
         bl      ob_finish
@@ -1847,7 +1952,9 @@ job_finalize:
         bl      ob_usage
         ADRL    x0, s_c_end
         bl      ob_s
-21:     ldr     x9, [x28, #J_RC + RC_ON]        // the receipt's chunk, the last one
+21:
+.if RECEIPTS
+        ldr     x9, [x28, #J_RC + RC_ON]        // the receipt's chunk, the last one
         cbz     x9, 3f
         ADRL    x0, s_c_usage
         bl      ob_s
@@ -1861,6 +1968,7 @@ job_finalize:
         bl      rc_write
         ADRL    x0, s_c_end
         bl      ob_s
+.endif
 3:      ADRL    x0, s_done
         bl      ob_s
         bl      sse_send
@@ -1878,13 +1986,18 @@ job_finalize:
         tbnz    x9, #3, 4f
         bl      tcp_close
         b       5f
-4:      bl      tcp_abort
+4:      mov     w9, #WHY_UNREAD
+        STG     w9, g_tcp_why
+        bl      tcp_abort
 5:      mov     x0, x28
+        bl      job_leave
+        mov     x0, x28
         bl      job_free
+        b       6f
 .Ljf_ret:
         mov     x0, x28
         bl      job_leave
-        LEAVE
+6:      LEAVE
 
 // api_stop(): a stop was requested: waiting jobs are dropped (their
 // connections reset), running ones go on until api_cancel_all
@@ -2001,20 +2114,42 @@ gen_error:
 1:      cmp     x0, #GEN_BAD_SCHEMA
         b.ne    4f
         ldr     x24, [x22, #GR_ERRMSG]
+        ldr     w9, [x22, #GR_GKIND]
         ADRL    x22, s_invalid_schema
         ADRL    x23, s_response_format
-        mov     w0, #400
+        cmp     w9, #3
+        b.ne    6f
+        str     x30, [sp, #-16]!
+        LDG     x0, g_job
+        mov     x1, x24
+        bl      tools_refused
+        ldr     x30, [sp], #16
+        mov     x24, x0
+        ADRL    x23, s_tools
+6:      mov     w0, #400
         ret
 4:      cmp     x0, #GEN_BAD_REQUEST
         b.ne    2f
         ldr     x24, [x22, #GR_ERRMSG]
+        ldr     w9, [x22, #GR_GKIND]
         ADRL    x22, s_invalid_value
-        mov     w0, #400
+        cmp     w9, #3
+        b.ne    7f
+        LDG     x9, g_job                       // (the rules' refusals have their own)
+        mov     x10, #J_WHY_CODE
+        add     x9, x9, x10
+        ldrb    w10, [x9]
+        cbz     w10, 7f
+        mov     x22, x9
+        add     x23, x9, #J_WHY_PARAM - J_WHY_CODE
+7:      mov     w0, #400
         cbnz    x24, 3f
         ADRL    x24, s_m_rejected
 3:      ret
 2:      ADRL    x21, s_t_server
         ADRL    x23, s_empty
+        cmp     x0, #GEN_LARGE
+        b.eq    5f
         cmp     x0, #GEN_NOT_FINITE
         mov     w0, #500
         ADRL    x22, s_not_finite
@@ -2023,20 +2158,12 @@ gen_error:
         ADRL    x22, s_engine_error
         ADRL    x24, s_m_engine
         ret
-
-// rand64() -> x0: xorshift64*, seeded from the counter. Clobbers x9, x10.
-rand64: LDG     x0, c_rng
-        cbnz    x0, 1f
-        mrs     x0, cntvct_el0
-        ldr     x9, =0x9E3779B97F4A7C15
-        eor     x0, x0, x9
-1:      eor     x0, x0, x0, lsr #12
-        eor     x0, x0, x0, lsl #25
-        eor     x0, x0, x0, lsr #27
-        STG     x0, c_rng, x10
-        ldr     x9, =0x2545F4914F6CDD1D
-        mul     x0, x0, x9
+5:      ADRL    x21, s_t_invalid
+        ADRL    x22, s_large
+        ADRL    x24, s_m_large
+        mov     w0, #400
         ret
+
         .ltorg
 
 // ob_zstr(x0 = NUL-terminated string): as a JSON string
@@ -2053,12 +2180,15 @@ ob_zstr:
         ldp     x29, x30, [sp], #32
         ret
 
-// ob_finish: "stop" or "length" (with quotes), from the request in g_gen
+// ob_finish: "stop", "length" or "tool_calls" (with quotes), from the request in g_gen
 ob_finish:
         ADRL    x9, g_gen
         ldr     x9, [x9, #GR_STOP]
         ADRL    x0, s_f_stop
         cmp     x9, #GS_STOP
+        b.eq    ob_s
+        ADRL    x0, s_f_calls
+        cmp     x9, #GS_CALLS
         b.eq    ob_s
         ADRL    x0, s_f_length
         b       ob_s
@@ -2092,7 +2222,8 @@ ob_tail:
         ldp     x29, x30, [sp], #32
         ret
 
-// ob_usage: "usage":{"completion_tokens":C,"prompt_tokens":P,"total_tokens":T}
+// ob_usage: "usage":{"completion_tokens":C,"prompt_tokens":P,"total_tokens":T}, and where a prompt can be kept
+// "prompt_tokens_details":{"cached_tokens":K}
 ob_usage:
         stp     x29, x30, [sp, #-32]!
         mov     x29, sp
@@ -2112,14 +2243,25 @@ ob_usage:
         bl      ob_s
         add     x0, x19, x20
         bl      ob_u
+        ADRL    x9, g_gen
+        ldr     x19, [x9, #GR_CACHED]
+        tbnz    x19, #63, 1f
+        ADRL    x0, s_u_k
+        bl      ob_s
+        mov     x0, x19
+        bl      ob_u
         mov     w0, #'}'
+        bl      ob_c
+1:      mov     w0, #'}'
         bl      ob_c
         ldp     x19, x20, [sp, #16]
         ldp     x29, x30, [sp], #32
         ret
 
-// sse_send: the body buffer into the job's answer -> x0 = 1 if it is full
+// sse_send: the body buffer into the job's answer -> x0 = 1 if it is full; JF_LARGE: what was to go did not fit the body buffer
 sse_send:
+        LDG     x9, g_ob_end
+        cbz     x9, job_large
         stp     x29, x30, [sp, #-16]!
         mov     x29, sp
         LDG     x0, g_resp
@@ -2127,6 +2269,15 @@ sse_send:
         sub     x1, x1, x0
         bl      job_out
         ldp     x29, x30, [sp], #16
+        ret
+
+// job_large() -> x0 = 1: the answer of g_job is one that does not fit: an error. Leaf
+job_large:
+        LDG     x9, g_job
+        ldr     x10, [x9, #J_FLAGS]
+        orr     x10, x10, #JF_LARGE
+        str     x10, [x9, #J_FLAGS]
+        mov     x0, #1
         ret
 
 // sse_content: one chunk whose delta is the text in g_utf -> x0 = 1 if dead
@@ -2140,6 +2291,10 @@ sse_content:
         LDG     x1, g_utf_len
         bl      ob_json
         ADRL    x0, s_c_content_b
+        bl      ob_s
+        LDG     x0, g_job
+        bl      lp_put
+        ADRL    x0, s_c_content_c
         bl      ob_s
         ADRL    x0, s_o_chunk
         bl      ob_tail
@@ -2156,6 +2311,7 @@ emit_collect:
         stp     x19, x20, [sp, #16]
         mov     x19, x1
         mov     x20, x2
+        STG     xzr, g_hold
         mov     w0, #BOOT_FIRST_TOKEN
         bl      boot_mark
         mov     x1, x19
@@ -2163,38 +2319,463 @@ emit_collect:
         mov     x19, x2
         LDG     x9, g_content_len
         add     x10, x9, x2
-        cmp     x10, #CONTENT_SIZE
+        SIZE_OF x11, CONTENT_SIZE, -1
+        cmp     x10, x11
         b.hi    1f
         STG     x10, g_content_len
         LDG     x0, g_content
         add     x0, x0, x9
         bl      k_memcpy
+        LDG     x0, g_job
+        ldr     x9, [x0, #J_GOT]
+        add     x9, x9, x20
+        str     x9, [x0, #J_GOT]
+        LDG     x19, g_content_len
+        ldr     x9, [x0, #J_STOP]
+        cbz     x9, 3f
+        mov     x1, x20
+        bl      stop_look
+3:      LDG     x0, g_job                       // all of it is out but what a stop text took, or may take
+        ldr     x9, [x0, #J_GOT]
+        sub     x9, x9, x19
+        LDG     x10, g_content_len
+        add     x9, x9, x10
+        LDG     x10, g_hold
+        sub     x9, x9, x10
+        str     x9, [x0, #J_GONE]
         mov     x0, #0
         b       2f
-1:      mov     x0, #1
+1:      bl      job_large
 2:      ldp     x19, x20, [sp, #16]
         ldp     x29, x30, [sp], #32
         ret
 emit_stream:
         stp     x29, x30, [sp, #-32]!
         mov     x29, sp
-        str     x19, [sp, #16]
+        stp     x19, x20, [sp, #16]
         mov     x19, x0
         bl      emit_collect
         cbnz    x0, 1f
+        LDG     x9, g_hold                      // all but what may be the beginning of a stop text,
+        LDG     x20, g_content_len
+        sub     x20, x20, x9
+        STG     x20, g_content_len
         mov     w0, #0
         bl      utf8_push
+        LDG     x2, g_hold
+        cbz     x2, 2f
+        LDG     x0, g_content                   // which stays, behind an unfinished sequence
+        add     x1, x0, x20
+        LDG     x9, g_content_len
+        add     x0, x0, x9
+        add     x9, x9, x2
+        STG     x9, g_content_len
+        bl      k_memcpy                        // forward copy: overlap is safe
+2:
         mov     x0, x19
         bl      receipt_text
         LDG     x9, g_utf_len
         mov     x0, #0
         cbz     x9, 1f
         bl      sse_content
-1:      ldr     x19, [sp, #16]
+1:      ldp     x19, x20, [sp, #16]
         ldp     x29, x30, [sp], #32
         ret
 
+// bias_of(x0 = tcb) -> x0 = where its request's logit_bias is, BIAS_MAX times {u32 token id, float32}. Leaf;
+// clobbers x10
+bias_of:
+        ADRL    x10, g_tcbs
+        sub     x0, x0, x10
+        ADRL    x10, g_bias
+        add     x0, x10, x0, lsl #6             // T_SIZE (128) to 8 * BIAS_MAX
+        ret
+
+// bias_put(x20, x21 = the key, s0 = float32, x19 = tcb): one more entry of the request's logit_bias; the same key
+// again takes the first one's place. An id has one spelling, without zeros in front. c_bias_bad: 1 no token id of
+// this model, 4 too many
+bias_put:
+        stp     x29, x30, [sp, #-16]!
+        mov     x29, sp
+        mov     x4, #1
+        mov     x2, #0                          // the id
+        mov     x9, x20
+        mov     x11, x21
+        mov     x12, #10
+        cbz     x11, 8f
+        cmp     x11, #1
+        b.eq    1f
+        ldrb    w10, [x9]
+        cmp     w10, #'0'
+        b.eq    8f
+1:      ldrb    w10, [x9], #1
+        sub     w10, w10, #'0'
+        cmp     w10, #9
+        b.hi    8f
+        madd    x2, x2, x12, x10
+        lsr     x10, x2, #32
+        cbnz    x10, 8f
+        subs    x11, x11, #1
+        b.ne    1b
+        ADRL    x9, g_engine_info
+        ldr     x9, [x9, #EI_VOCAB]
+        cbz     x9, 2f
+        cmp     x2, x9
+        b.hs    8f
+2:      mov     x0, x19
+        bl      bias_of
+        LDG     x11, c_nbias
+        mov     x9, #0
+3:      cmp     x9, x11
+        b.hs    4f
+        add     x12, x0, x9, lsl #3
+        ldr     w10, [x12]
+        cmp     w10, w2
+        b.eq    5f
+        add     x9, x9, #1
+        b       3b
+4:      mov     x4, #4
+        cmp     x9, #BIAS_MAX
+        b.hs    8f
+        add     x11, x11, #1
+        STG     x11, c_nbias
+5:      add     x0, x0, x9, lsl #3
+        str     w2, [x0]
+        str     s0, [x0, #4]
+        b       9f
+8:      LDG     x9, c_bias_bad
+        orr     x9, x9, x4
+        STG     x9, c_bias_bad
+9:      ldp     x29, x30, [sp], #16
+        ret
+
+// stop_read: the string at the cursor becomes one of the request's stop texts; anything else, and one that
+// can't be, is noted in c_stop_bad. x0 = 0: no JSON; x1 = 0: the empty string, else not 0
+stop_read:
+        stp     x29, x30, [sp, #-16]!
+        mov     x29, sp
+        cmp     x26, x27
+        b.hs    8f
+        ldrb    w9, [x26]
+        cmp     w9, #'"'
+        b.eq    1f
+        bl      js_skip
+        cbnz    x0, 8f
+        mov     x1, #1
+        b       7f
+1:      bl      js_str
+        cbz     x0, 9f
+        sub     x9, x1, #1
+        cmp     x9, #STOP_BYTES
+        b.hs    7f
+        LDG     x9, c_nstop
+        cmp     x9, #STOP_MAX
+        b.hs    7f
+        add     x10, x9, #1
+        STG     x10, c_nstop
+        ADRL    x10, c_stops
+        add     x10, x10, x9, lsl #4
+        stp     x0, x1, [x10]
+        STG     x0, g_content                   // U+FFFD, or bytes that become one
+        STG     x1, g_content_len
+        mov     w0, #1
+        bl      utf8_push                       // (its last sequence whole or not: nothing moves)
+        mov     x1, #1
+        LDG     x9, g_utf
+        LDG     x10, g_utf_len
+        mov     w12, #0xBFEF
+        movk    w12, #0xBD, lsl #16
+2:      cmp     x10, #3
+        b.lo    6f
+        ldrh    w11, [x9]
+        ldrb    w13, [x9, #2]
+        orr     w11, w11, w13, lsl #16
+        add     x9, x9, #1
+        sub     x10, x10, #1
+        cmp     w11, w12
+        b.ne    2b
+7:      mov     x9, #1
+        STG     x9, c_stop_bad
+6:      mov     x0, #1
+        b       9f
+8:      mov     x0, #0
+9:      ldp     x29, x30, [sp], #16
+        ret
+
+// stop_look(x0 = job, x1 = how many of g_content's last bytes are new): the first stop text that is whole ends
+// the text in front of it (J_STOP_HIT; of several with the same end the longest). Without one g_hold = how
+// much of the text's end may be the beginning of one. As server/stop.go. A leaf but for .Lsl_same.
+// x0 = job, x1 = text, x2 = its length, x3 = the end looked at, x4 = which stop text, x5 = how many there
+// are, x6 = the best, x7 = the lengths, x8 = the texts
+stop_look:
+        stp     x29, x30, [sp, #-16]!
+        mov     x29, sp
+        LDG     x2, g_content_len
+        sub     x3, x2, x1
+        LDG     x1, g_content
+        ldr     x5, [x0, #J_STOP]
+        mov     x9, #J_STOP_LEN
+        add     x7, x0, x9
+        mov     x9, #J_STOP_TEXT
+        add     x8, x0, x9
+        mov     x6, #0
+1:      cmp     x3, x2
+        b.hs    4f
+        add     x3, x3, #1
+        mov     x4, #0
+2:      ldr     x10, [x7, x4, lsl #3]
+        cmp     x10, x6
+        b.ls    3f
+        subs    x9, x3, x10
+        b.lo    3f
+        bl      .Lsl_same
+        b.ne    3f
+        ldr     x6, [x7, x4, lsl #3]
+        add     x9, x4, #1
+        str     x9, [x0, #J_STOP_HIT]
+3:      add     x4, x4, #1
+        cmp     x4, x5
+        b.lo    2b
+        cbz     x6, 1b
+        sub     x3, x3, x6
+        STG     x3, g_content_len
+        b       9f
+4:      mov     x4, #0
+5:      ldr     x3, [x7, x4, lsl #3]
+        sub     x3, x3, #1
+        cmp     x3, x2
+        csel    x3, x2, x3, hi
+6:      cmp     x3, x6
+        b.ls    8f
+        sub     x9, x2, x3
+        mov     x10, x3
+        bl      .Lsl_same
+        b.eq    7f
+        sub     x3, x3, #1
+        b       6b
+7:      mov     x6, x3
+8:      add     x4, x4, #1
+        cmp     x4, x5
+        b.lo    5b
+        STG     x6, g_hold
+9:      ldp     x29, x30, [sp], #16
+        ret
+.Lsl_same:                                      // eq: x10 bytes (not 0) of the text from x9 on begin stop text x4
+        add     x9, x1, x9
+        add     x11, x8, x4, lsl #8             // STOP_BYTES
+1:      ldrb    w12, [x9], #1
+        ldrb    w13, [x11], #1
+        cmp     w12, w13
+        b.ne    2f
+        subs    x10, x10, #1
+        b.ne    1b
+2:      ret
+
+// lp_add(x19 = job, x21 = bytes of the token at hand as the client gets it) -> x0: 0: the token's
+// log-probabilities (chat_result) are among those that wait; 1: no room, JF_LARGE
+// x20 = the frame, x22 = entries left, x23 = the frame's end, x24 = bytes of the token
+lp_add:
+        ENTER
+        LDG     x9, g_lp_seq
+        ldr     x10, [x19, #J_SEQ]
+        cmp     x9, x10
+        b.ne    7f                              // (an engine that gives none)
+        STG     xzr, g_lp_seq
+        mov     x24, x21
+        bl      ob_reset
+        ADRL    x20, g_lp
+        LDG     x23, g_lp_len
+        add     x23, x23, x20
+        LDG     x0, g_token
+        LDG     x1, g_token_len
+        ldr     x2, [x20]
+        bl      lp_token
+        ADRL    x0, s_lp_top
+        bl      ob_s
+        ldr     w22, [x20, #8]                  // {f64, u32 n, u32 0, n times {u32 id, u32 bytes, f64, the bytes}}
+        add     x20, x20, #16
+1:      cbz     w22, 2f
+        add     x0, x20, #16
+        cmp     x0, x23
+        b.hi    2f
+        ldr     w1, [x20, #4]
+        ldr     x2, [x20, #8]
+        add     x20, x0, x1
+        cmp     x20, x23
+        b.hi    2f
+        bl      lp_token
+        mov     w0, #'}'
+        bl      ob_c
+        subs    w22, w22, #1
+        b.eq    2f
+        mov     w0, #','
+        bl      ob_c
+        b       1b
+2:      mov     w0, #']'
+        bl      ob_c
+        mov     w0, #'}'
+        bl      ob_c
+        LDG     x9, g_ob_end
+        cbz     x9, 8f
+        LDG     x22, g_ob
+        LDG     x9, g_resp
+        sub     x22, x22, x9                    // its length
+        add     x21, x22, #8
+        LDG     x9, g_content_len               // with the text in front of it, each byte 6 in JSON, and all that
+        add     x9, x9, x24                     // stands around them, an answer has to fit
+        ldr     x10, [x19, #J_LOG]
+        add     x9, x9, x10
+        add     x9, x9, x9, lsl #1
+        add     x9, x21, x9, lsl #1
+        ldr     x10, [x19, #J_LP]
+        add     x9, x9, x10
+        SIZE_OF x10, OUT_SIZE - 65536, 2
+        cmp     x9, x10
+        b.hi    8f
+        bl      out_room
+        b.lo    8f
+        ldr     x0, [x19, #J_OUT]
+        SIZE_OF x9, OUT_SIZE, 2
+        add     x0, x0, x9
+        ldr     x9, [x19, #J_LP]
+        sub     x0, x0, x9
+        add     x9, x9, x21
+        str     x9, [x19, #J_LP]
+        ldr     x9, [x19, #J_GOT]
+        add     x9, x9, x24
+        stp     w22, w9, [x0, #-8]
+        sub     x0, x0, x21
+        LDG     x1, g_resp
+        mov     x2, x22
+        bl      k_memcpy
+7:      mov     x0, #0
+        b       9f
+8:      ldr     x9, [x19, #J_FLAGS]
+        orr     x9, x9, #JF_LARGE
+        str     x9, [x19, #J_FLAGS]
+        mov     x0, #1
+9:      LEAVE
+
+// lp_token(x0 = bytes, x1 = how many, x2 = the float64): {"bytes":[...],"logprob":N,"token":"..." at g_ob
+lp_token:
+        ENTER
+        mov     x19, x0
+        mov     x20, x1
+        mov     x21, x2
+        LDG     x22, g_content                  // the answer's text isn't touched
+        LDG     x23, g_content_len
+        STG     x0, g_content
+        STG     x1, g_content_len
+        ADRL    x0, s_lp_bytes
+        bl      ob_s
+1:      cbz     x20, 2f
+        ldrb    w0, [x19], #1
+        bl      ob_u
+        subs    x20, x20, #1
+        b.eq    2f
+        mov     w0, #','
+        bl      ob_c
+        b       1b
+2:      ADRL    x0, s_lp_logprob
+        bl      ob_s
+        ADRL    x9, d_least                     // JSON has no infinity: -9999 is the least, and stands for what is
+        ldr     d1, [x9]                        // no number, too
+        fmov    d0, x21
+        mov     x9, #0x7FF0000000000000
+        cmp     x21, x9
+        b.eq    3f
+        fcmp    d0, d1
+        b.ge    4f                              // (not when it is no number)
+3:      fmov    x21, d1
+4:      mov     x0, x21
+        bl      ob_f64
+        ADRL    x0, s_lp_token
+        bl      ob_s
+        mov     w0, #1
+        bl      utf8_push
+        LDG     x0, g_utf
+        LDG     x1, g_utf_len
+        bl      ob_json
+        STG     x22, g_content
+        STG     x23, g_content_len
+        LEAVE
+
+// lp_next(x0 = job) -> x0 = its first log-probabilities that wait, x1 their length, w2 where their token ends;
+// 0: none, or their token's text is not out. A stop text ends the list with the last token that has a part in
+// the text in front of it. Leaf
+lp_next:
+        ldr     x9, [x0, #J_LP]
+        ldr     x10, [x0, #J_LP_PAST]
+        cmp     x10, x9
+        b.hs    2f
+        ldr     x11, [x0, #J_OUT]
+        SIZE_OF x12, OUT_SIZE, 2
+        add     x11, x11, x12
+        sub     x11, x11, x10                   // its end
+        ldp     w1, w2, [x11, #-8]
+        ldr     x9, [x0, #J_STOP_HIT]
+        ldr     x10, [x0, #J_GONE]
+        cbz     x9, 1f
+        ldr     x9, [x0, #J_LP_FROM]
+        cmp     x9, x10
+        b.hs    2f
+        b       3f
+1:      cmp     x2, x10
+        b.hi    2f
+3:      sub     x0, x11, #8
+        sub     x0, x0, x1
+        ret
+2:      mov     x0, #0
+        ret
+
+// lp_put(x0 = job): ,"logprobs":{...} at g_ob, if the request asks for them: those whose tokens' text is out
+lp_put:
+        ENTER
+        mov     x19, x0
+        ldr     w9, [x19, #J_GR + GR_LP]
+        cbz     w9, 9f
+        ADRL    x0, s_lp_a
+        bl      ob_s
+        mov     x20, #0
+1:      mov     x0, x19
+        bl      lp_next
+        cbz     x0, 3f
+        mov     x21, x0
+        mov     x22, x1
+        mov     w23, w2
+        cbz     x20, 2f
+        mov     w0, #','
+        bl      ob_c
+2:      mov     x20, #1
+        str     x23, [x19, #J_LP_FROM]
+        ldr     x9, [x19, #J_LP_PAST]
+        add     x9, x9, #8
+        add     x9, x9, x22
+        str     x9, [x19, #J_LP_PAST]
+        mov     x0, x21
+        mov     x1, x22
+        bl      ob_m
+        b       1b
+3:      ADRL    x0, s_lp_b
+        bl      ob_s
+        ldr     x9, [x19, #J_LP]                // those that still wait to the buffer's end
+        ldr     x10, [x19, #J_LP_PAST]
+        sub     x9, x9, x10
+        str     x9, [x19, #J_LP]
+        str     xzr, [x19, #J_LP_PAST]
+        ldr     x11, [x19, #J_OUT]
+        SIZE_OF x12, OUT_SIZE, 2
+        add     x11, x11, x12
+        sub     x12, x11, x10
+4:      cbz     x9, 9f                          // (from the last byte on: overlap is safe)
+        ldrb    w13, [x12, #-1]!
+        strb    w13, [x11, #-1]!
+        sub     x9, x9, #1
+        b       4b
+9:      LEAVE
+
 // receipt_text(x0 = job): the text in g_utf, which goes to the client, into the job's receipt
+.if RECEIPTS
 receipt_text:
         ldr     x9, [x0, #J_RC + RC_ON]
         cbz     x9, 1f
@@ -2202,78 +2783,13 @@ receipt_text:
         add     x0, x0, x9
         b       rc_text
 1:      ret
-
-// rf_check() -> x0 = 0, or which response_format refusal (1 .. 5, api_chat);
-// x1 = GR_GKIND. A schema is compacted in place (as json.Compact).
-rf_check:
-        stp     x29, x30, [sp, #-32]!
-        mov     x29, sp
-        stp     x20, x21, [sp, #16]
-        mov     x1, #0
-        mov     x0, #0
-        LDG     x9, c_rf_on
-        cbz     x9, 9f
-        mov     x0, #1
-        LDG     x9, c_rf_bad
-        cbnz    x9, 9f
-        mov     x0, #2
-        LDG     x20, c_rf_type
-        cbz     x20, 9f
-        LDG     x21, c_rf_type_len
-        KEY     "text", 7f
-        KEY     "json_object", 6f
-        KEY     "json_schema", 1f
-        mov     x0, #2
-        b       9f
-7:      mov     x0, #0
-        mov     x1, #0
-        b       9f
-6:      mov     x0, #0
-        mov     x1, #1
-        b       9f
-1:      mov     x0, #3
-        LDG     x9, c_rf_js_ok
-        cbz     x9, 9f
-        mov     x0, #4
-        LDG     x10, c_rf_schema
-        cbz     x10, 9f
-        LDG     x11, c_rf_schema_len
-        add     x11, x11, x10                   // end
-        mov     x12, x10                        // write
-        mov     w13, #0                         // in a string
-2:      cmp     x10, x11
-        b.hs    5f
-        ldrb    w9, [x10], #1
-        cbnz    w13, 3f
-        cmp     w9, #' '
-        b.ls    2b                              // blanks between tokens
-        cmp     w9, #'"'
-        cset    w13, eq
-        strb    w9, [x12], #1
-        b       2b
-3:      strb    w9, [x12], #1
-        cmp     w9, #'"'
-        b.eq    4f
-        cmp     w9, #'\\'
-        b.ne    2b
-        cmp     x10, x11
-        b.hs    5f
-        ldrb    w9, [x10], #1
-        strb    w9, [x12], #1
-        b       2b
-4:      mov     w13, #0
-        b       2b
-5:      LDG     x10, c_rf_schema
-        sub     x12, x12, x10
-        STG     x12, c_rf_schema_len
-        mov     x0, #5
-        cmp     x12, #16384
-        b.hi    9f
-        mov     x0, #0
-        mov     x1, #2
-9:      ldp     x20, x21, [sp, #16]
-        ldp     x29, x30, [sp], #32
+.else
+receipt_text:
         ret
+.endif
+
+        .set    AF_PART, 3
+        .include "rformat.inc"
 
 // js_raw -> x0 = 0 once the cursor is past one value, 1 if it is malformed;
 // unlike js_skip it leaves strings as they are
@@ -2423,7 +2939,8 @@ js_num:
         b.hs    21f
         mov     x10, #10
         madd    x12, x12, x10, x9
-        add     x14, x14, #1
+        cmp     x12, #0                         // (the zeros in front are none of the 18)
+        cinc    x14, x14, ne
         tbz     x15, #2, 2b
         sub     x13, x13, #1                    // a fraction digit
         b       2b
@@ -2742,6 +3259,8 @@ js_skip:
 pow10:  .double 1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11
         .double 1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21
 d_1e22: .double 1e22
+d_least:        .double -9999.0
+d_100:          .double 100.0
 d_095:  .double 0.95
 s_max_tokens:   .asciz "max_tokens"
 s_max_ctokens:  .asciz "max_completion_tokens"
@@ -2754,13 +3273,6 @@ s_unsupported:  .asciz "unsupported_parameter"
 s_m_think_on:   .asciz "thinking cannot be turned on for this model"
 s_m_think_off:  .asciz "thinking cannot be turned off for this model"
 s_empty:        .asciz ""
-s_messages_idx: .asciz "messages["
-s_sfx_role:     .asciz "].role"
-s_sfx_content:  .asciz "].content"
-s_m_content:    .asciz "content must be a string or an array of text parts"
-s_m_part:       .asciz "only text content parts are supported"
-s_m_nocontent:  .asciz "content is required"
-s_m_role:       .asciz "role is not supported (system, developer, user, assistant)"
 s_messages:     .asciz "messages"
 s_invalid_schema: .asciz "invalid_schema"
 s_response_format: .asciz "response_format"
@@ -2776,13 +3288,26 @@ s_not_finite:   .asciz "output_not_finite"
 s_m_not_finite: .asciz "the model's output is not finite"
 s_f_stop:       .asciz "\"stop\""
 s_f_length:     .asciz "\"length\""
+s_f_calls:      .asciz "\"tool_calls\""
+s_tools:        .asciz "tools"
+s_no_text:      .asciz "null"
 s_o_completion: .asciz "chat.completion"
 s_o_chunk:      .asciz "chat.completion.chunk"
 s_r_a:          .asciz "{\"choices\":[{\"finish_reason\":"
-s_r_b:          .asciz ",\"index\":0,\"message\":{\"content\":"
+s_r_i:          .asciz ",\"index\":0"
+s_r_b:          .asciz ",\"message\":{\"content\":"
+s_lp_a:         .asciz ",\"logprobs\":{\"content\":["
+s_lp_b:         .asciz "],\"refusal\":null}"
+s_lp_bytes:     .asciz "{\"bytes\":["
+s_lp_logprob:   .asciz "],\"logprob\":"
+s_lp_token:     .asciz ",\"token\":"
+s_lp_top:       .asciz ",\"top_logprobs\":["
 s_r_c:          .asciz ",\"role\":\"assistant\"}}],"
 s_rc_code:      .asciz "receipt_unavailable"
 s_rc_param:     .asciz "receipt"
+        .global s_st_code, s_st_param
+s_st_code:      .asciz "invalid_value"
+s_st_param:     .asciz "steering"
 s_r_end:        .asciz "}\n"
 s_t_created:    .asciz "\"created\":"
 s_t_id:         .asciz ",\"id\":\"chatcmpl-"
@@ -2790,21 +3315,20 @@ s_t_model:      .asciz "\",\"model\":"
 s_t_object:     .asciz ",\"object\":\""
 s_u_a:          .asciz "\"usage\":{\"completion_tokens\":"
 s_u_b:          .asciz ",\"prompt_tokens\":"
+s_u_k:          .asciz ",\"prompt_tokens_details\":{\"cached_tokens\":"
 s_u_c:          .asciz ",\"total_tokens\":"
 s_data:         .asciz "data: "
 s_c_role:       .ascii "data: {\"choices\":[{\"delta\":{\"content\":\"\",\"role\":\"assistant\"},"
                 .asciz "\"finish_reason\":null,\"index\":0}],"
 s_c_content:    .asciz "data: {\"choices\":[{\"delta\":{\"content\":"
-s_c_content_b:  .asciz "},\"finish_reason\":null,\"index\":0}],"
+s_c_content_b:  .asciz "},\"finish_reason\":null,\"index\":0"
+s_c_content_c:  .asciz "}],"
 s_c_final:      .asciz "data: {\"choices\":[{\"delta\":{},\"finish_reason\":"
 s_c_final_b:    .asciz ",\"index\":0}],"
 s_c_usage:      .asciz "data: {\"choices\":[],"
 s_c_end:        .asciz "}\n\n"
 s_done:         .asciz "data: [DONE]\n\n"
-s_se_code:      .asciz "{\"error\":{\"code\":"
-s_se_msg:       .asciz ",\"message\":"
-s_se_type:      .asciz ",\"type\":"
-s_se_end:       .asciz "}}\n\n"
+s_se_end:       .asciz "\n\n"
 s_queue_full:   .asciz "queue_full"
 s_m_queue_full: .asciz "too many requests waiting; retry later"
 s_no_ab:        .asciz "no memory for the answer buffers"
@@ -2812,13 +3336,37 @@ s_post_m:       .asciz "POST"
 s_chat_path:    .asciz "/v1/chat/completions"
 s_sse_head:     .ascii "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n"
                 .ascii "Cache-Control: no-cache\r\nX-Accel-Buffering: no\r\n"
-                .ascii "Connection: close\r\n\r\n"
+                .ascii "Connection: close"
 s_sse_head_end:
+s_sse_go:       .ascii "\r\n\r\n"
 
         .bss
         .balign 16
-c_state:
-c_nmsg:         .quad 0
+g_lp_seq:       .quad 0                         // J_SEQ of the job that the LOGPROBS frame in g_lp is for, or 0
+g_lp_len:       .quad 0
+g_lp:           .skip LP_FRAME
+g_excl:         .quad 0                         // the embeddings, rerank or decide job that runs alone, or 0
+g_excl_pending: .quad 0
+g_stopping:     .quad 0                         // a stop request: no job starts
+g_api_slots:    .quad 0                         // engine slots
+g_slot_job:     .skip 8 * MAX_SLOTS             // the job in each slot, or 0
+g_ab_n:         .quad 0                         // answer buffer pairs (two per slot)
+g_ab_used:      .quad 0                         // bit per pair
+g_ab_out:       .quad 0                         // g_ab_n answer buffers of OUT_SIZE
+g_ab_text:      .quad 0                         // g_ab_n text buffers of CONTENT_SIZE
+g_queue_max:    .quad 0
+g_seq:          .quad 0
+        .balign 16
+g_bias:         .skip TCP_MAX_CONN * BIAS_MAX * 8 // bias_of
+
+// what says which function runs next: in front of every buffer (link.ld)
+        .section .bss.front, "aw", %nobits
+        .balign 64
+g_jobs:         .skip TCP_MAX_CONN * J_SIZE
+
+// of the request that is being read (bm.inc)
+        .section request, "aw", %nobits
+        .balign 16
 c_max_tokens:   .quad 0
 c_max_ctokens:  .quad 0
 c_has_max:      .quad 0
@@ -2834,41 +3382,52 @@ c_usage:        .quad 0
 c_think:        .quad 0
 c_think_kw:     .quad 0
 c_logprobs:     .quad 0
+c_top:          .quad 0                         // top_logprobs
+c_has_top:      .quad 0
 c_receipt:      .quad 0
+c_ckey:         .skip 16                        // prompt_cache_key, and its length (keep.s)
+c_users:        .skip 32                        // user and safety_identifier as they stand in the body, each with its length
 c_n_bad:        .quad 0
 c_stop_bad:     .quad 0
-c_tools_bad:    .quad 0
+c_nbias:        .quad 0                         // logit_bias: entries, and what is wrong with it (bias_put; 2 a value)
+c_bias_bad:     .quad 0
+c_nstop:        .quad 0
+c_stops:        .skip 16 * STOP_MAX             // where each lies in the body, and its length
+c_tools:        .quad 0                         // 1: the rules for tools have the messages (tools.s)
 c_effort:       .quad 0                         // reasoning_effort: 0 absent, 1 none, 2 a level
+c_level:        .quad 0                         // that level, if its name is short
+c_has_day:      .quad 0                         // prompt_date: present
+c_day:          .quad 0                         // days since 1970, 0: no date
 c_model:        .quad 0
 c_model_len:    .quad 0
 c_rf_on:        .quad 0                         // response_format: present
 c_rf_bad:       .quad 0                         // not an object, or its type not a string
 c_rf_type:      .quad 0
 c_rf_type_len:  .quad 0
+.if STRUCTURED
 c_rf_js_ok:     .quad 0                         // json_schema: an object; name, strict of their types
 c_rf_schema:    .quad 0                         // the schema's JSON text in the body, or 0
 c_rf_schema_len: .quad 0
-        .equ    C_SIZE, . - c_state
+.endif
 c_input:        .skip 32                        // sha256 of the request body
 c_sha:          .skip SHA_SIZE
 c_created:      .quad 0
-c_rng:          .quad 0
 c_id:           .skip 32
-c_param:        .skip 48
 g_gen:          .skip GR_SIZE
-g_excl:         .quad 0                         // the embeddings / rerank job that runs alone, or 0
-g_excl_pending: .quad 0
-c_msgs:         .skip MAX_MESSAGES * MSG_SIZE
-g_stopping:     .quad 0                         // a stop request: no job starts
-g_job:          .quad 0                         // the job the answer writers work for
-g_reply_job:    .quad 0                         // http_reply / sse_send write into its answer
-g_api_slots:    .quad 0                         // engine slots
-g_slot_job:     .skip 8 * MAX_SLOTS             // the job in each slot, or 0
-g_ab_n:         .quad 0                         // answer buffer pairs (two per slot)
-g_ab_used:      .quad 0                         // bit per pair
-g_ab_out:       .quad 0                         // g_ab_n answer buffers of OUT_SIZE
-g_ab_text:      .quad 0                         // g_ab_n text buffers of CONTENT_SIZE
-g_queue_max:    .quad 0
-g_seq:          .quad 0
+
+// of the answer that is being written (bm.inc)
+        .section pass, "aw", %nobits
         .balign 16
-g_jobs:         .skip TCP_MAX_CONN * J_SIZE
+g_token:        .quad 0                         // the token at hand as the model wrote it, and its length
+        .balign 8
+g_token_len:    .quad 0
+        .balign 8
+g_hold:         .quad 0                         // bytes at the text's end that wait (stop_look)
+        .balign 8
+g_stop_text:    .quad 0                         // the stop text that ended the answer being written,
+        .balign 8
+g_stop_len:     .quad 0                         // for its receipt; 0: none did
+        .balign 8
+g_job:          .quad 0                         // the job the answer writers work for
+        .balign 8
+g_reply_job:    .quad 0                         // http_reply / sse_send write into its answer

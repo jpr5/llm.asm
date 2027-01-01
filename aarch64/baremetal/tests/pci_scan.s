@@ -12,7 +12,7 @@
         .include "bm.inc"
 
         .text
-        .global _start, kputs, kputx, kputu, kputc, acpi_find
+        .global _start, kputs, kputx, kputu, kputc, acpi_find, fw_regs
 
 _start: ADRL    x19, record
         mov     x0, x19
@@ -101,6 +101,13 @@ _start: ADRL    x19, record
 bad:    mov     x0, #9
         mov     x8, #93
         svc     #0
+
+// fw_regs, as acpi.s's: the addresses from 3 to 4 GiB are memory here, all others may be a device's
+fw_regs:
+        lsr     x0, x0, #30
+        cmp     x0, #3
+        cset    x0, ne
+        ret
 
 take:   mov     x9, x0                          // (address, bytes): from stdin
         mov     x10, x1

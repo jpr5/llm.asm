@@ -9,14 +9,14 @@
 %include "bm.inc"
 
 section .text
-global acpi_find, acpi_google, fw_device, g_rsdp
+global acpi_find, acpi_google, fw_device, fw_regs, g_rsdp
 extern g_mmap_buf, g_mmap_size, g_mmap_desc_size
 %ifdef BM_CVM
 extern g_tdx, g_sev, g_cvm_iso
 %endif
 
 ; acpi_find(edi = signature, 4 ASCII bytes little-endian) -> rax = table or 0.
-; A table without all the fields that every caller reads (acpi_least) is none;
+; A table without all the fields that every caller reads (acpi_least) is none, and the next of that name is taken;
 ; whoever reads further looks at its length.
 ; Clobbers rcx, rdx, rsi, r8.
 acpi_find:
@@ -71,6 +71,7 @@ acpi_find:
     cmp     [rax], edi
     jne     .next
     lea     rcx, [rel acpi_least]
+    push    rdx
 .least:
     mov     edx, [rcx + 4]
     cmp     [rcx], edi
@@ -81,7 +82,8 @@ acpi_find:
     jmp     .least
 .long:
     cmp     [rax + 4], edx
-    jb      .none
+    pop     rdx
+    jb      .next
     ret
 .none:
     xor     eax, eax
@@ -140,6 +142,46 @@ fw_device:
     sub     eax, 11                     ; EfiMemoryMappedIO, EfiMemoryMappedIOPortSpace
     cmp     eax, 1
     jbe     .n
+    mov     r11, [rdx + 8]              ; start
+    mov     rax, [rdx + 24]
+    shl     rax, 12
+    add     rax, r11                    ; end
+    cmp     rdi, rax
+    jae     .n
+    cmp     rsi, r11
+    ja      .no
+.n: mov     rdx, r10
+    jmp     .d
+.yes:
+    mov     eax, 1
+    ret
+.no:
+    xor     eax, eax
+    ret
+
+; fw_regs(rdi = address, rsi = bytes) -> rax = 1 if a device or a table may have them there: no address goes past the last
+; one, and none is in memory that is the image's or that it could get (loader and boot services, free, the firmware's
+; runtime and tables).  Unlike fw_device it lets ACPI NVS pass, where some machines have a TPM's page, and kinds that
+; only the machine's maker knows.  For what a PCI register, a table or a device names (plat_map_mmio).  Clobbers as fw_device
+%define OURS    ((1 << 1) | (1 << 2) | (1 << 3) | (1 << 4) | (1 << 5) | (1 << 6) | (1 << 7) | (1 << 9) | (1 << 14))
+fw_regs:
+    add     rsi, rdi                    ; end
+    jc      .no
+    lea     rdx, [rel g_mmap_buf]
+    mov     r8, [rel g_mmap_size]
+    add     r8, rdx
+    mov     r9, [rel g_mmap_desc_size]
+    test    r9, r9
+    jz      .no
+.d: lea     r10, [rdx + r9]
+    cmp     r10, r8
+    ja      .yes
+    mov     eax, [rdx]
+    cmp     eax, 14
+    ja      .n
+    mov     r11d, OURS
+    bt      r11d, eax
+    jnc     .n
     mov     r11, [rdx + 8]              ; start
     mov     rax, [rdx + 24]
     shl     rax, 12

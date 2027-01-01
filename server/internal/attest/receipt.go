@@ -16,6 +16,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+
+	"llm-asm/server/internal/once"
 )
 
 // ReceiptEvent is the name of the receipt key's measurement.
@@ -118,7 +120,7 @@ func SplitReceipt(raw []byte) ([]byte, *ReceiptSignature, error) {
 			return nil, nil, errors.New("the signature is not the receipt's last member")
 		}
 		sig := &ReceiptSignature{}
-		if err := json.Unmarshal(v, sig); err != nil {
+		if err := once.Unmarshal(v, sig); err != nil {
 			return nil, nil, fmt.Errorf("the receipt's signature: %v", err)
 		}
 		return append(append([]byte(nil), c[:end]...), '}'), sig, nil
@@ -130,7 +132,7 @@ func SplitReceipt(raw []byte) ([]byte, *ReceiptSignature, error) {
 // the receipt or the whole answer that carried it.
 func ReceiptBytes(raw []byte) ([]byte, error) {
 	var top map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &top); err != nil {
+	if err := once.Unmarshal(raw, &top); err != nil {
 		return nil, fmt.Errorf("receipt: %v", err)
 	}
 	if _, ok := top["spec"]; !ok {

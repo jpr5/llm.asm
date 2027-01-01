@@ -3,6 +3,7 @@
 ; since FAT32 holds no file of 4 GiB. The x86-64 side of
 ; aarch64/baremetal/platform/parts.s: same rules and messages.
 ;
+;   file_open(rdi = name)     every file that the image reads: with its length, or that it isn't there, or can't be read
 ;   parts_one(rdi = file)     the payload is this one file
 ;   parts_open(rdi = bytes of the whole file, rsi = bytes of a part, rdx =
 ;              bytes of the first part) -> rax = 0, or -1 with the message in
@@ -20,11 +21,11 @@
 %define F_SETPOS        56
 %define NAME_CUT        120             ; as efi_open
 
-extern g_cfg, efi_open, efi_puts, g_vf_msg, g_vf_cname
+extern g_cfg, efi_open, g_open_err, efi_puts, g_vf_msg, g_vf_cname
 extern msg_reset, msg_cat, msg_dec, msg_model
 
 section .text
-global parts_one, parts_open, parts_extra, parts_close, part_name
+global file_open, parts_one, parts_open, parts_extra, parts_close, part_name
 global g_part_file, g_part_size, g_part_n
 
 parts_one:
@@ -42,26 +43,76 @@ part_name:
     jz      .e
     mov     [r8 + rcx], al
     inc     ecx
-    cmp     ecx, NAME_CUT - 4
+    cmp     ecx, NAME_CUT - 5
     jb      .l
 .e: cmp     rdi, 1
     jbe     .z
     mov     byte [r8 + rcx], '.'
     inc     ecx
-    mov     eax, edi
+    mov     r9d, 100                    ; up to three digits (PARTS_MAX), without zeros in front
+    xor     r10d, r10d
+.u: mov     eax, edi
+    xor     edx, edx
+    div     r9d
+    mov     edi, edx
+    or      r10d, eax
+    jnz     .d
+    cmp     r9d, 1
+    jne     .n
+.d: add     al, '0'
+    mov     [r8 + rcx], al
+    inc     ecx
+.n: mov     eax, r9d
     xor     edx, edx
     mov     r9d, 10
     div     r9d
+    mov     r9d, eax
     test    eax, eax
-    jz      .u
-    add     al, '0'
-    mov     [r8 + rcx], al
-    inc     ecx
-.u: add     dl, '0'
-    mov     [r8 + rcx], dl
-    inc     ecx
+    jnz     .u
 .z: mov     byte [r8 + rcx], 0
     mov     rax, r8
+    ret
+
+; file_open(rdi = name) -> rax = the file, at its start, and rdx = its bytes; rax = 0: there is no such file; rax = -1: it is there,
+; and cannot be opened, or does not say how long it is
+file_open:
+    push    rbx
+    sub     rsp, 48                     ; shadow space, a position
+    call    efi_open
+    mov     rbx, rax
+    test    rax, rax
+    jnz     .there
+    cmp     [rel g_open_err], rax
+    je      .none
+    jmp     .no
+.there:
+    mov     rcx, rbx                    ; to the end, which says how long it is, and back
+    mov     rdx, -1
+    call    [rbx + F_SETPOS]
+    test    rax, rax
+    js      .close
+    mov     rcx, rbx
+    lea     rdx, [rsp + 40]
+    call    [rbx + F_GETPOS]
+    test    rax, rax
+    js      .close
+    mov     rcx, rbx
+    xor     edx, edx
+    call    [rbx + F_SETPOS]
+    test    rax, rax
+    js      .close
+    mov     rax, rbx
+    mov     rdx, [rsp + 40]
+    jmp     .r
+.close:
+    mov     rcx, rbx
+    call    [rbx + F_CLOSE]
+.no:
+    mov     rax, -1
+.none:
+    xor     edx, edx
+.r: add     rsp, 48
+    pop     rbx
     ret
 
 parts_extra:
@@ -70,7 +121,12 @@ parts_extra:
     mov     rdi, rax
     call    efi_open
     test    rax, rax
-    jz      .r
+    jnz     .there
+    cmp     [rel g_open_err], rax       ; none, or one that can't be opened: that is there
+    je      .r
+    mov     eax, 1
+    jmp     .r
+.there:
     mov     rcx, rax
     call    [rax + F_CLOSE]
     mov     eax, 1
@@ -99,21 +155,14 @@ parts_open:
     mov     rdi, rbx
     call    part_name
     mov     rdi, rax
-    call    efi_open
+    call    file_open
+    mov     r14, rdx
     test    rax, rax
     jz      .missing
+    js      .unread
     lea     rcx, [rel g_part_file]
     mov     [rcx + rbx * 8 - 8], rax
     mov     [rel g_part_n], rbx
-    mov     rbp, rax                    ; size: seek to the end, read the position
-    mov     rcx, rax
-    mov     rdx, -1
-    call    [rbp + F_SETPOS]
-    mov     qword [rsp + 40], 0
-    mov     rcx, rbp
-    lea     rdx, [rsp + 40]
-    call    [rbp + F_GETPOS]
-    mov     r14, [rsp + 40]
 .length:
     lea     rax, [rbx - 1]
     mul     r13
@@ -144,6 +193,10 @@ parts_open:
 .missing:                               ; "MODEL.BIN.2 is missing: MODEL.CRC expects MODEL.BIN in 3 parts"
     call    msg_part
     lea     rdi, [rel s_missing]
+    jmp     .expects
+.unread:                                ; "MODEL.BIN.2 cannot be read: MODEL.CRC expects MODEL.BIN in 3 parts"
+    call    msg_part
+    lea     rdi, [rel s_unread]
     jmp     .expects
 .extra:
     call    msg_part
@@ -231,6 +284,7 @@ s_open:         db " (", 0
 s_parts_c:      db " parts)", 0
 s_err:          db "error: ", 0
 s_missing:      db " is missing: ", 0
+s_unread:       db " cannot be read: ", 0
 s_there:        db " is there, but ", 0
 s_expects:      db " expects ", 0
 s_in:           db " in ", 0
@@ -245,5 +299,9 @@ section .bss
 alignb 8
 g_part_n:       resq 1                  ; parts opened (1: one file)
 g_part_size:    resq 1                  ; bytes of every part but the last
-g_part_file:    resq PARTS_MAX
 g_part_name:    resb 128
+
+; what says which function runs next: in front of every buffer (link.ld)
+section .bss.front nobits alloc noexec write align=64
+alignb 64
+g_part_file:    resq PARTS_MAX

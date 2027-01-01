@@ -61,6 +61,7 @@
 %define MAP_POPULATE    0x8000
 %define MAP_NOREPLACE   0x100000
 %define EEXIST          17
+%define MAPPED          8               ; ranges of the GPU's registers that plat_map_mmio remembers
 %define VFIO_SET_IOMMU          0x3B66
 %define VFIO_GROUP_SET_CONTAINER 0x3B68
 %define VFIO_GROUP_GET_DEVICE_FD 0x3B6A
@@ -80,7 +81,7 @@ global lv_entry, lv_env_get, lv_mmap
 global kputc, kwrite, kputs, kputu, kputx
 global plat_alloc, plat_alloc_low, plat_free, plat_mem_total, plat_exit
 global plat_fatal, plat_ncpus, plat_stack_alloc, plat_stack_free, pt_set
-global plat_map_mmio, plat_clock_ns, plat_unix_time, clock_ms
+global plat_map_mmio, plat_clock_ns, plat_unix_time, clock_ms, plat_ahead
 global g_tsc_hz, g_mem_used
 %ifndef NVRM
 global g_fw, g_fw_len                   ; gsp_dat.inc leaves the firmware there for the no-OS image's proof; nobody reads it here
@@ -89,7 +90,7 @@ global efi_open, efi_puts
 %ifdef NVRM
 global _start
 %else
-global efi_pages_alloc
+global efi_pages_alloc, plat_dma_alloc
 global pci_find, pci_bar, pci_bdf, pci_assign_bars, pci_enable, acpi_find
 global g_vfio_dev, g_vfio_cfg_off, g_vfio_cfg_size
 %endif
@@ -414,12 +415,35 @@ plat_fatal:
 ; system-memory pool, the firmware) is where the GPU looks. Bump allocation,
 ; as the no-OS platform's; plat_free gives nothing back. When the hugepage is
 ; full the block comes from mmap and cannot be handed to the GPU: said once.
+; plat_dma_alloc(rdi = bytes): the same for memory that the GPU is given (gpu/bm/
+; nvidia/gsp.inc, DMA_ALLOC): from the hugepage, or 0.
 ; ---------------------------------------------------------------------------
+%ifndef NVRM
+plat_dma_alloc:
+    push rcx
+    lea rcx,[rdi+4095]                  ; as plat_alloc will take it
+    and rcx,-4096
+    cmp rcx,1 << 21
+    jb .small
+    add rcx,(1 << 21) - 1
+.small:
+    mov rax,[rel g_arena_end]
+    sub rax,[rel g_arena_cur]
+    cmp rcx,rax
+    pop rcx
+    ja .none                            ; (nothing else will do)
+    jmp plat_alloc
+.none:
+    KPUTS `memory: the hugepage is full: the GPU can't be given more\n`
+    xor eax,eax
+    ret
+%endif
 plat_alloc:
     push rcx
     push rdx
     push rdi
-    lea rdi,[rdi+4095]
+    add rdi,4095
+    jc .none                            ; more than there can be: rounded up it would be a small block
     and rdi,-4096
     jnz .sz
     mov edi,4096
@@ -433,7 +457,9 @@ plat_alloc:
     add rax,rcx
     not rcx
     and rax,rcx
-    lea rdx,[rax+rdi]
+    mov rdx,rax
+    add rdx,rdi
+    jc .mmap                            ; (which has no room for it either)
     cmp rdx,[rel g_arena_end]
     ja .mmap
     mov [rel g_arena_cur],rdx
@@ -451,6 +477,12 @@ plat_alloc:
     pop rdx
     pop rcx
     ret
+.none:
+    xor eax,eax
+    jmp .r
+
+%include "host_ahead.inc"
+HOST_AHEAD plat_ahead
 
 ; plat_alloc_low(rdi = bytes) -> rax: zeroed, below 2 GiB (the model engine
 ; blob's tables are 32-bit absolute). MAP_32BIT looks in the second GiB only,
@@ -569,7 +601,7 @@ plat_ncpus:
     push rdx
     push rcx
     xor edi,edi
-    mov esi,128
+    mov esi,CPUMASK_BYTES
     lea rdx,[rel g_affinity]
     SYS SYS_SCHED_GETAFF
     xor eax,eax
@@ -578,7 +610,7 @@ plat_ncpus:
 .l: popcnt rdx,[rsi+rcx*8]
     add rax,rdx
     inc ecx
-    cmp ecx,16
+    cmp ecx,CPUMASK_BYTES / 8
     jb .l
     test rax,rax
     jnz .r
@@ -836,7 +868,7 @@ ef_setpos:                              ; (rcx = file, rdx = position; -1: the e
     ret
 
 efi_pages_alloc:
-    jmp plat_alloc
+    jmp plat_dma_alloc
 
 ; ---------------------------------------------------------------------------
 ; PCI: the one GPU the container was given, through VFIO.
@@ -844,7 +876,8 @@ efi_pages_alloc:
 ;   holding the function's configuration space (read through VFIO), or 0.
 ;   The device: $TIE_GPU (a PCI address, 0000:00:1e.0), else the first
 ;   function bound to vfio-pci with this vendor (/sys/bus/pci/drivers/
-;   vfio-pci). Its group: /dev/vfio/noiommu-N (no IOMMU: the GPU reaches all
+;   vfio-pci) whose group opens: one that another program has, or that isn't
+;   this container's, doesn't. Its group: /dev/vfio/noiommu-N (no IOMMU: the GPU reaches all
 ;   memory, and the hugepage is at VA == PA) or /dev/vfio/N (an IOMMU: the
 ;   hugepage is mapped for the GPU at IOVA == VA == PA; not yet run).
 ; pci_bar(rdi = page, esi = BAR) -> rax = the address the BAR holds (vfio-pci
@@ -921,10 +954,11 @@ vfio_open:
     mov byte [rdi],0
     jmp .chosen
 .scan:
+    mov byte [rel g_vfio_scan],1
     mov edi,r15d
     call vfio_scan
     test rax,rax
-    jnz .no_dev
+    jnz .no_more
 .chosen:
     ; its IOMMU group: the last part of /sys/bus/pci/devices/BDF/iommu_group
     lea rdi,[rel g_path]
@@ -958,7 +992,7 @@ vfio_open:
     mov rsi,r14
     call str_cat
     lea rdi,[rel g_path]
-    mov esi,2                           ; O_RDWR
+    mov esi,0x80002                     ; O_RDWR | O_CLOEXEC (worker.asm start_anew)
     SYS SYS_OPEN
     mov byte [rel g_noiommu],1
     test rax,rax
@@ -969,7 +1003,7 @@ vfio_open:
     mov rsi,r14
     call str_cat
     lea rdi,[rel g_path]
-    mov esi,2
+    mov esi,0x80002
     SYS SYS_OPEN
     mov byte [rel g_noiommu],0
     test rax,rax
@@ -999,7 +1033,7 @@ vfio_open:
 .group:
     mov r12,rax
     lea rdi,[rel s_dev_container]
-    mov esi,2
+    mov esi,0x80002
     SYS SYS_OPEN
     test rax,rax
     js .no_container
@@ -1109,6 +1143,11 @@ vfio_open:
     KPUTS `\n`
     xor eax,eax
     jmp .r
+.no_more:
+    cmp dword [rel g_vfio_skip],0
+    je .no_dev
+    KPUTS `pci: each GPU that is bound to vfio-pci is another program's, or not this container's\n`
+    jmp .fail
 .no_dev:
     KPUTS `pci: no GPU bound to vfio-pci (TIE_GPU, or /sys/bus/pci/drivers/vfio-pci)\n`
     jmp .fail
@@ -1120,7 +1159,10 @@ vfio_open:
     lea rdi,[rel g_bdf]
     call kputs
     KPUTS ` (the container needs --device /dev/vfio/vfio --device /dev/vfio/noiommu-N and --cap-add SYS_RAWIO)\n`
-    jmp .fail
+    cmp byte [rel g_vfio_scan],0        ; (TIE_GPU names one: that one or none)
+    je .fail
+    inc dword [rel g_vfio_skip]         ; the next: VFIO gives a group to one program at a time
+    jmp .scan
 .no_container:
     KPUTS "pci: no VFIO container for "
     jmp .fail_bdf
@@ -1148,7 +1190,7 @@ vfio_open:
 
 ; vfio_scan(edi = vendor) -> rax = 0 with g_bdf set, or -1: the first entry
 ; of /sys/bus/pci/drivers/vfio-pci named like a PCI address whose vendor file
-; says this vendor
+; says this vendor, behind the g_vfio_skip that didn't open
 vfio_scan:
     push rbx
     push r12
@@ -1169,6 +1211,7 @@ vfio_scan:
     mov r12,rax
     mov rdi,rbx
     SYS SYS_CLOSE
+    mov ebx,[rel g_vfio_skip]
     test r12,r12
     jle .none
     lea r13,[rel g_dents]
@@ -1200,8 +1243,8 @@ vfio_scan:
     lea rsi,[rel g_link]
     mov edx,16
     call file_slurp
-    cmp rax,6
-    jb .ent
+    cmp rax,6                           ; (an error is below 0)
+    jl .ent
     lea rsi,[rel g_link]                ; "0x10de\n"
     xor eax,eax
     mov ecx,2
@@ -1219,6 +1262,8 @@ vfio_scan:
     jb .hx
     cmp eax,r15d
     jne .ent
+    dec ebx
+    jns .ent
     lea rdi,[rel g_bdf]
     mov rsi,r14
     call str_cat0
@@ -1402,10 +1447,38 @@ plat_map_mmio:
     mov r9,[r9+rbx*8]
     add r9,r15
     SYS SYS_MMAP
+    add rsi,r14                         ; its end
+    lea rcx,[rel g_mapped]
     cmp rax,r14
-    je .ok
+    je .new
     cmp rax,-EEXIST
-    je .ok
+    jne .no
+    mov edx,MAPPED                      ; something is there already: a range of the GPU's that was mapped before, or not
+.seen:
+    cmp r14,[rcx]
+    jb .other
+    cmp rsi,[rcx+8]
+    ja .other
+    jmp .ok
+.other:
+    add rcx,16
+    dec edx
+    jnz .seen
+    jmp .no
+.new:
+    mov edx,MAPPED
+.free:
+    cmp qword [rcx+8],0
+    je .note
+    add rcx,16
+    dec edx
+    jnz .free
+    jmp .ok                             ; (no room to remember it: a second time is refused)
+.note:
+    mov [rcx],r14
+    mov [rcx+8],rsi
+    jmp .ok
+.no:
     KPUTS "pci: cannot map the GPU's BAR at "
     mov rdi,r12
     call kputx
@@ -1461,12 +1534,15 @@ s_env_noiommu:  db "TIE_GPU_FULL_HOST_ACCESS=", 0
 s_def_fw:       db "/firmware", 0
 s_gsp_dat:      db "GSP.DAT", 0
 s_gsp_file:     db "/gsp_ga10x.bin", 0
-s_sys_dev:      db "/sys/bus/pci/devices/", 0
+%ifndef VFIO_ROOT                       ; (a test's: scripts/gpu/trace/pick_vfio.asm)
+%define VFIO_ROOT ""
+%endif
+s_sys_dev:      db VFIO_ROOT, "/sys/bus/pci/devices/", 0
 s_iommu_group:  db "/iommu_group", 0
-s_dev_noiommu:  db "/dev/vfio/noiommu-", 0
-s_dev_vfio:     db "/dev/vfio/", 0
-s_dev_container: db "/dev/vfio/vfio", 0
-s_drv_dir:      db "/sys/bus/pci/drivers/vfio-pci", 0
+s_dev_noiommu:  db VFIO_ROOT, "/dev/vfio/noiommu-", 0
+s_dev_vfio:     db VFIO_ROOT, "/dev/vfio/", 0
+s_dev_container: db VFIO_ROOT, "/dev/vfio/vfio", 0
+s_drv_dir:      db VFIO_ROOT, "/sys/bus/pci/drivers/vfio-pci", 0
 s_slash:        db "/", 0
 s_vendor:       db "/vendor", 0
 s_mode_noiommu: db "no IOMMU, full host access granted (TIE_GPU_FULL_HOST_ACCESS=1): the GPU can read and write all of the host's memory", 0
@@ -1486,7 +1562,7 @@ g_path:         resb PATH_MAX
 g_link:         resb PATH_MAX
 g_fw_path:      resb PATH_MAX
 g_efile:        resb 128
-g_affinity:     resb 128
+g_affinity:     resb CPUMASK_BYTES
 g_bdf:          resb 16
 alignb 8
 g_con_len:      resq 1
@@ -1503,6 +1579,9 @@ g_mem_used:     resq 1
 g_fw:           resq 1
 g_fw_len:       resq 1
 %endif
+g_vfio_skip:    resd 1                  ; how many GPUs didn't open
+g_vfio_scan:    resb 1                  ; 1: nobody named one
+alignb 8
 g_vfio_dev:     resq 1
 g_vfio_group:   resq 1
 g_vfio_container: resq 1
@@ -1512,3 +1591,7 @@ g_reg_size:     resq 8
 g_reg_off:      resq 8
 g_noiommu:      resb 1
 g_arena_said:   resb 1
+%ifndef NVRM
+alignb 8
+g_mapped:       resq 2 * MAPPED
+%endif

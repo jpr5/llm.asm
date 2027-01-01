@@ -7,16 +7,16 @@
 # version VERSION
 # run     URL BYTES SHA256          (the driver package)
 # file    PATH BYTES SHA256         (inside the package, kept)
-version 610.43.02
-run https://download.nvidia.com/XFree86/Linux-x86_64/610.43.02/NVIDIA-Linux-x86_64-610.43.02.run 461616501 3034a054bb4cdf7752ff8dc272564cb105513804bff53538945901b16ca77463
-file firmware/gsp_ga10x.bin 84277400 00da3fd9b41db8afd661c9dcec2a32a31d3c14b93e6d7112d4fb3f46876525ce
+version 610.57.04
+run https://download.nvidia.com/XFree86/Linux-x86_64/610.57.04/NVIDIA-Linux-x86_64-610.57.04.run 463025450 b2e935c66b83bb00c0c857bc8e0ee0fd52de9286b40c9cc1eec29a7ce7eb116d
+file firmware/gsp_ga10x.bin 84310168 c0156954f3e048d56011524e0c2ae2881bb6db8173b53f9b2f4eb94197f02999
 file LICENSE 22653 c692fb14ad4f499c6aee1b9e144e6905148c420e6225b17cb2937366c1e507ad
 #
 # source  URL BYTES SHA256          (NVIDIA's open-gpu-kernel-modules at the
 #                                    same release, MIT: the GA10x adapter's
 #                                    booter code is extracted from it at build
 #                                    time; scripts/gpu/bm.sh)
-source https://codeload.github.com/NVIDIA/open-gpu-kernel-modules/tar.gz/refs/tags/610.43.02 27414744 62fbbe29527e30be32cb38b30dfad2e94db1ca87f77a58090e563c7669857e60
+source https://codeload.github.com/NVIDIA/open-gpu-kernel-modules/tar.gz/refs/tags/610.57.04 27423633 619d7b5ce1f79c3211afdbf87d02b2174d268b10d005c5b8f994be22299be681
 #
 # AMD's CP and MES firmware for the Azure V710 SR-IOV VF (gfx1101, GC 11.0.3;
 # gpu/vfio/amd, docs/GPU-AMD.md), taken unmodified from linux-firmware at the

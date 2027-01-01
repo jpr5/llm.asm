@@ -3,7 +3,7 @@
 # when it has no external address). With out/expected.txt the chat answer
 # must equal, byte for byte after the JSON is decoded, what the Linux binary
 # gave for the same model, prompt and length; without it (a prebuilt image
-# given no EXPECTED=, the echo engine) any complete answer passes. If the
+# given no TIE_EXPECTED=, the echo engine) any complete answer passes. If the
 # port cannot be reached the serial console is fetched all the same: it
 # shows how far the network card got. Exit status 0 only if everything passes.
 . "$(dirname "$0")/config.sh"

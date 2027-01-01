@@ -13,7 +13,8 @@ Per model and mode through TIE's Go server, and with --efi through the no-OS ima
   error   status 500 with a code, no answer in it; a stream ends in the same error, after the tokens that came before,
           with no finish_reason; no receipt; sampled or not; when a chunk in the middle of a prompt failed too
   scores  /v1/decide, the server's alone: the same error, no score
-  after   the next request that the engine can compute is answered, by the same engine
+  after   the next request that the engine can compute is answered: by the same engine where a kernel is missing, and by a
+          new one after a graph that never ended, which may still be at it (the server starts it; an image restarts)
 """
 import argparse
 import json
@@ -23,6 +24,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 import types
 import urllib.error
 import urllib.request
@@ -41,7 +43,7 @@ class Fault:
 
     def __init__(self, elf, prog):
         self.sym = {}
-        for line in subprocess.run(["nm", elf], capture_output=True, text=True, check=True).stdout.splitlines():
+        for line in subprocess.run(["nm", "--defined-only", elf], capture_output=True, text=True, check=True).stdout.splitlines():
             va, _, name = line.split()
             self.sym.setdefault(name, int(va, 16))
         with open(prog, "rb") as f:
@@ -196,9 +198,27 @@ def main():
                             break
                         continue
                     try:
-                        cases("%s %s" % (os.path.basename(m), mode[2:]), kind, mode == "--exact", lambda q, path="/v1/chat/completions": post(s.url + path, q), m)
+                        def ask(q, path="/v1/chat/completions"):
+                            time.sleep(0.3)             # (a request that comes while the old one ends gets an error, too)
+                            end = time.monotonic() + 120
+                            while time.monotonic() < end:       # (a new engine is starting)
+                                log = os.pread(s.log.fileno(), 1 << 26, 0)
+                                try:
+                                    if log.count(b"this worker ends") > log.count(b"restarting engine"):
+                                        raise OSError
+                                    urllib.request.urlopen(s.url + "/readyz", timeout=5).close()
+                                    break
+                                except OSError:
+                                    time.sleep(0.1)
+                            return post(s.url + path, q)
+                        cases("%s %s" % (os.path.basename(m), mode[2:]), kind, mode == "--exact", ask, m)
                         s.log.seek(0)
-                        check("%s %s: %s: one engine" % (os.path.basename(m), mode[2:], kind), b"restarting" not in s.log.read())
+                        log = s.log.read()
+                        new = b"restarting" in log
+                        if kind == "kernel":
+                            check("%s %s: %s: one engine" % (os.path.basename(m), mode[2:], kind), not new)
+                        elif kind == "time" or context(m) == 2048:
+                            check("%s %s: %s: a new engine" % (os.path.basename(m), mode[2:], kind), new and b"this worker ends" in log)
                     finally:
                         s.close()
         if a.efi:
@@ -207,15 +227,22 @@ def main():
             bm_test.fix_arch_args(args)
             for kind, args.efi in copies(a.efi, "image"):
                 port, m = bm_test.free_port(), next(m for m in a.models if kind != "chunk" or context(m) == 2048)
-                vm = bm_test.Machine(args, "mode=server\nmodel=model.bin\nport=8080\nname=m\nengine=--exact\n", 1, m, "virt", net_port=port)
+                vm = bm_test.Machine(args, "mode=server\nmodel_path=model.bin\nport=8080\nmodel_name=m\nengine_args=--exact\n", 1, m, "virt", net_port=port, reboot=True)
                 try:
                     vm.wait_for(b"http: listening")
 
                     def ask(q, path="/v1/chat/completions"):
+                        for _ in range(4000):           # (the machine is restarting)
+                            c = vm.serial()
+                            if c.count(b"http: listening") > c.count(b"watchdog: the GPU did not say in time"):
+                                break
+                            time.sleep(0.1)
                         s, _, t = bm_test.post(port, path, q)
                         return s, t.decode()
                     cases("the no-OS image", kind, False, ask, m)
                     check("the no-OS image: %s: no fault" % kind, b"*** " not in vm.serial())
+                    check("the no-OS image: %s: %s" % (kind, "no restart" if kind == "kernel" else "restarted"),
+                          (b"watchdog: restarting the machine" in vm.serial()) == (kind != "kernel"))
                 finally:
                     vm.close()
     print("fail_test: %s" % ("%d FAILED" % bad if bad else "all right"))

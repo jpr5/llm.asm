@@ -30,7 +30,7 @@ Azure and Google Cloud: [BAREMETAL-X86.md](BAREMETAL-X86.md).
 Needs `binutils-aarch64-linux-gnu`, `qemu-system-arm`, `qemu-efi-aarch64`,
 `mtools`, `dosfstools`, `gdisk` (on an aarch64 host: the native binutils).
 
-    make baremetal-a64                                # build/a64/bm/asmllm-dual/BOOTAA64.EFI (engine=--exact|--fast|--fast-prompt)
+    make baremetal-a64                                # build/a64/bm/asmllm-dual/BOOTAA64.EFI (engine_args=--exact|--fast|--fast-prompt)
     make baremetal-a64 BM_ENGINE=echo                 # build/a64/bm/echo/BOOTAA64.EFI
     make baremetal-image-a64 MODEL=x.asmbin [BM_CFG=file]   # .../disk.img
     make baremetal-run-a64 MODEL=x.asmbin [BM_SMP=4 BM_RAM=2G BM_PORT=8080]
@@ -66,12 +66,15 @@ The disk image is GPT with one FAT32 EFI system partition:
 
     \EFI\BOOT\BOOTAA64.EFI
     \LLM.CFG
-    \MODEL.BIN            the model (any name; see model=)
+    \MODEL.BIN            the model (any name; see model_path=)
     \MODEL.CRC            its check file: the image refuses a damaged model (see The model check)
     \MODEL.BIN.2, .3 ..   the rest of a model of 4 GiB or more (see Models of 4 GiB and more)
 
 Models: any file the ARM64 engine reads: `.asmbin`, or a GGUF file of any family in
-[MODELS.md](MODELS.md) but Qwen4, whose table does not fit an image. The image writes the
+[MODELS.md](MODELS.md), in one file. Qwen4 and DeepSeek V4.1 have a table of n-gram rows, often in
+a file of its own: join the model's files first (`llama-gguf-split --merge` of llama.cpp). The image
+keeps the table in memory, as it reads no disk once it runs. So the machine needs memory for the whole
+file, 515 GB for DeepSeek V4.1 Flash, which hasn't been tried. The image writes the
 prompt itself, from the file's chat template ([Chat templates](#chat-templates)). Files that
 ran: Qwen3 and Qwen3.5 with Q8_0 or Q4_K_M weights ([MODELS.md](MODELS.md#gguf); on the image under QEMU
 with generated files and the stock Qwen3-4B and Qwen3.5-4B Q4_K_M files, on EC2 with
@@ -100,6 +103,47 @@ Before leaving boot services it prints, through the firmware's console, what
 the ACPI tables say (SPCR UART type and address, MCFG, IORT), so that output
 exists even if the platform's own console does not come up.
 
+### An image for one model, without the other models' code
+
+The boot file of `make baremetal-a64-tls` runs every model that the engine knows. An image has one model file on its disk, so
+`scripts/dist/raw-image.sh` can leave out what that file never needs: with `ROW_PARTS=yes`, `scripts/image_parts.py` reads the
+file's header (its family, its tensor types, its tokenizer) and builds the boot file without the rest. The release builds its images
+like this. There is nothing to choose.
+The drivers of all clouds stay in, so there is still one image for AWS, Azure and Google Cloud. `tie build` makes the general one.
+
+- **What can be left out** is in `scripts/image_parts.tsv`, by part, with the reason why a model needs it. The x86-64 images have a list
+  of their own, `scripts/image_parts_x86.tsv`, and the same files beside it (`RAW_ARCH=amd64`). The images for confidential VMs
+  (`--attest`) are always whole.
+- **Only a file that has run in such an image gets one.** Those files are in `scripts/image_parts_ran.tsv`, by their SHA-256. For
+  every other file the build says so and makes the general boot file.
+- **If the list were ever wrong,** the image would stop with a line that says so: a call to a part that isn't there ends in
+  `tie_absent` (`platform/kernel.s`).
+- **The tests:** `make test-image-parts` holds the catalogue's headers against the lists. `make test-image-parts-a64` (on an ARM64
+  machine) and `make test-image-parts-x86` (on an x86-64 one with AVX-512 VNNI) compare an engine without each set of parts with
+  the whole one, on small models of every family, and show that the parts are really gone from the image.
+
+#### A new part
+
+Code that only some models need (a family, a tensor type, a tokenizer) belongs into the lists, or every image carries it. The build
+sees to that: `image_parts.py` stops at a Qwen3 image, the smallest one, when it has a function of the engine or a file of the
+platform that no list names, and says which. `make test-image-lists` does the same in CI, without building HTTPS.
+
+1. **Give it a file of its own with a few entry points,** and go to them only after a question to the model file's header, or through
+   a table that is looked up by it. A test inside a loop that every model runs can't be left out.
+2. **Name the entry points** in `scripts/image_parts.tsv` (ARM64) and `scripts/image_parts_x86.tsv`: the part, when a model needs it
+   (families, or `tensor type` and the types), and the functions that everything else of the part is reached through. What only they
+   call goes with them and needs no line. For a piece inside a larger function write `FILE:.Llabel`. A family that uses another
+   one's code gets a line in `unneeded()` of `scripts/image_parts.py`, and a new family its name in `FAMILIES` there.
+3. **If every model needs it,** it goes into `scripts/image_parts_all.tsv` and `scripts/image_parts_x86_all.tsv`:
+   `RECORD=yes TRY=yes python3 scripts/image_parts.py build MODEL any DIR` adds what is missing there, with a Qwen3 file in Q8_0
+   and one in Q4_K_M. Read each new line: this is the place where somebody has to say that all images grow.
+4. **Add a small model of the family** to the generators in `aarch64/tests/`, and run `make test-image-parts-a64` and
+   `make test-image-parts-x86`. They compare the engine with and without each set of parts. `image_parts_test.py run DIR --record`
+   writes down the sets that passed (`_sets.tsv`), `image_parts_test.py calls DIR --record` the places that go to a part (`_calls.tsv`).
+   A place that isn't written down fails the test. Look whether it asks the header first.
+5. **Run the row's real file** in the whole image and in the one without the parts, with the same questions. If the answers are the
+   same, its SHA-256 goes into `_ran.tsv`. Until then its image is the general one.
+
 ## Without a network
 
 The released images only answer over the network. Without one the console says why, then `[exit 4]`, and
@@ -124,51 +168,55 @@ there does nothing.
 
 ## LLM.CFG
 
-`key=value` lines, `#` comments. All keys are optional.
+`key=value` lines, `#` comments, 4,095 bytes at most. All keys are optional.  A key is a setting's name in small letters, without `TIE_`: `TIE_CTX_LEN` is `ctx_len`.  With a key that it doesn't know, a misspelled `api_key` for example, the image doesn't start: the console names the key, never its value.  Without the file the image starts
+with the defaults; with a longer one, or one that cannot be read, it does not start, and says so.
 
-A number is digits alone, at most 18 of them.  `ctx`, `threads`, `slots` and `max_tokens` also take `auto`, which is the
-default.  With anything else in one of these four, or in `queue`, `port` or `stop_ms`, the image doesn't start: `ctx=8k` isn't 8.  The console names the line:
+A number is digits alone, at most 18 of them.  `ctx_len`, `threads`, `slots` and `default_max_tokens` also take `auto`, which is the
+default.  With anything else in one of these four, or in `queue_size`, `port` or `stop_ms`, the image doesn't start: `ctx_len=8k` isn't 8, and 65616 isn't a port.  The console names the line:
 
-    error: this line of LLM.CFG is unclear: "ctx=8k": digits alone, or auto
+    error: this line of LLM.CFG is unclear: "ctx_len=8k": digits alone, or auto
 
 | key | default | |
 |---|---|---|
 | `mode` | `server` | `server`, or `console` in an image that has [the prompt](#the-prompt-at-the-serial-console) |
-| `model` | `MODEL.BIN` | payload file in the volume root |
+| `model_path` | `MODEL.BIN` | payload file in the volume root |
 | `threads` | engine's choice | the engine uses every core, at most 64 |
-| `ctx` | as the memory allows | context length in tokens; `0`, `auto` or no line: as long as the memory allows for each of the `slots`, up to the model's own, and 2,048 at least ([Requests at once](#requests-at-once)).  A GPU image takes as many as fit into the card's free memory ([GPU-OPS.md](GPU-OPS.md#the-context-by-itself)).  The images that we build have no such line |
-| `port` | 8080 | the port it listens on.  The images with HTTPS come with `port=8443` |
-| `token` | none | require `Authorization: Bearer <token>` on `/v1/*`. `token=` with nothing after it refuses every `/v1/` request (the console says so): a secret that failed to arrive does not open the API. On a cloud, `TIE_TOKEN` in the instance's user data wins over it, and without either every `/v1/` request is refused ([Token from the instance metadata](#token-from-the-instance-metadata)) |
-| `name` | engine's id | model id reported by the API |
-| `max_tokens` | 4096 (console: 128) | completion length when the request has none; the end of the context cuts it too |
+| `ctx_len` | as the memory allows | context length in tokens; `0`, `auto` or no line: as long as the memory allows for each of the `slots`, up to the model's own, and 2,048 at least ([Requests at once](#requests-at-once)).  A GPU image takes as many as fit into the card's free memory ([GPU-OPS.md](GPU-OPS.md#the-context-by-itself)).  The images that we build have no such line |
+| `port` | 8080 | the port it listens on, 1 to 65535.  The images with HTTPS come with `port=8443` |
+| `api_key` | none | require `Authorization: Bearer <token>` on `/v1/*`. `api_key=` with nothing after it refuses every `/v1/` request (the console says so): a secret that failed to arrive does not open the API. On a cloud, `TIE_API_KEY` in the instance's user data wins over it, and without either every `/v1/` request is refused ([Token from the instance metadata](#token-from-the-instance-metadata)) |
+| `model_name` | engine's id | model id reported by the API |
+| `default_max_tokens` | 4096 (console: 128) | completion length when the request has none; the end of the context cuts it too |
 | `slots` | 4 | chat requests the engine runs at once, 1 to 16 ([Requests at once](#requests-at-once)); a model without batched decode runs one |
-| `queue` | 24 | chat requests that may wait for a slot; one more is answered 503.  With 4 running that leaves 4 of the 32 connections, so health checks still get in |
+| `queue_size` | 24 | chat requests that may wait for a slot; one more is answered 503.  With 4 running that leaves 4 of the 32 connections, so health checks still get in |
+| `prompt_cache` | `client` | for whom the start of a prompt is kept: `client` (requests from one address that name the same user), `token` (everybody with the token; without a token as `client`, but for the user), `key` (as `client`, and only requests with a `prompt_cache_key`) or `off`; anything else stops the start ([Kept prompts](#kept-prompts)); `TIE_PROMPT_CACHE` in the user data can only make it stricter |
 | `prompt` | | console mode: answer this prompt once, then exit |
-| `engine` | | passed to the engine untouched (asmllm: extra CLI words, e.g. `--kernel il16sdot`, or `--no-pretok`: the image cuts prompt text with the reference tokenizer's pre-tokenizer by default, as the Linux binaries do, [MODELS.md](MODELS.md#tokenizer)) |
+| `engine_args` | | passed to the engine untouched (asmllm: extra CLI words, e.g. `--kernel il16sdot`, or `--no-pretok`: the image cuts prompt text with the reference tokenizer's pre-tokenizer by default, as the Linux binaries do, [MODELS.md](MODELS.md#tokenizer)) |
 | `ip`, `gw` | DHCP | static `a.b.c.d/len` and gateway |
 | `onexit` | `poweroff` | `poweroff`, `reboot` or `halt` when the engine exits or faults, or [without a network](#without-a-network). On Google Cloud (OEM id in the FADT) a power-off after a failed start or a fault waits 60 s first: Compute Engine gives no serial output of a machine that has stopped |
 | `power` | from the ACPI tables | stop signal source: `off`, `ged:ADDR` or `pl061:ADDR,PIN[,SLEEPPIN]` (see [Stop and reboot requests](#stop-and-reboot-requests)); not an address where the firmware has memory |
 | `sleep_button` | `off` | what the sleep button does: `off` (power off), `reboot` or `ignore` |
-| `stop_ms` | 2000 | how long a request in flight may keep running after a stop request |
+| `stop_ms` | 2000 | how long a request in flight may keep running after a stop request, 1000000000 at most |
 | `watchdog` | 120 | seconds without a step of the engine after which the machine restarts, 1 to 86400; `0`: never ([Watchdog](#watchdog)); `TIE_WATCHDOG` in the user data wins over it |
-| `attest_open` | off | `1`: an image that gives evidence gives it without the token ([ATTESTATION.md](ATTESTATION.md#evidence-without-a-token)), unless `token=` is in this file; `TIE_ATTEST_OPEN` in the user data wins over it |
+| `attest_open` | off | `1`: an image that gives evidence gives it without the token ([ATTESTATION.md](ATTESTATION.md#evidence-without-a-token)), unless `api_key=` is in this file; `TIE_ATTEST_OPEN` in the user data wins over it |
 | `trace` | 0 | 1: list the PCI devices and print every step of network bring-up (registers, admin commands in full, DHCP messages; on Hyper-V every VMBus message and offered channel) |
 | `uart` | from the SPCR | console override: `pl011:ADDR`, `8250:ADDR` (byte registers), `8250w:ADDR` (32-bit registers), `pciserial:IOBASE` (16550 PCI card; QEMU test). An address where the firmware has memory is not used, and the console says so |
 | `gvnic` | the driver's choice | gVNIC queue format: `gqi-qpl`, `gqi-rda`, `dqo-qpl` or `dqo-rda`, whether or not the device offers it (see [Google Cloud](#google-cloud)) |
-| `metadata` | `auto` | where the token at boot comes from: `auto` (the cloud of the network card: ENA AWS, netvsc Azure, gVNIC Google Cloud; virtio-net none), `aws`, `azure`, `gcp`, or `off` (`token=` alone, as on QEMU) |
+| `metadata` | `auto` | where the token at boot comes from: `auto` (the cloud of the network card: ENA AWS, netvsc Azure, gVNIC Google Cloud; virtio-net none), `aws`, `azure`, `gcp`, or `off` (`api_key=` alone, as on QEMU) |
 | `metadata_addr` | `169.254.169.254:80` | `A.B.C.D[:PORT]` of the metadata service; for tests |
 | `allow_unprotected_memory` | off | `1`: serve even when memory protection could not be set up, with a warning ([Memory protection](#memory-protection)); `TIE_ALLOW_UNPROTECTED_MEMORY` in the user data wins over it |
-| `tcp_peer_conns` | 16 | the TCP per-peer cap: connections (handshakes included) one client address may hold of the 32, 1 to 32; anything else keeps 16 with a console note ([Settings from the user data](#settings-from-the-user-data)); `TIE_TCP_PEER_CONNS` in the user data wins over it |
+| `tcp_peer_conns` | 16 | the TCP per-peer cap: connections (handshakes included) one client address may hold of the 32, 1 to 32; anything else keeps 16 with a console note ([Settings from the user data](#settings-from-the-user-data)); `TIE_TCP_PEER_CONNS` in the user data wins over it.  With a context of more than 65,536 tokens it's also the client's share of the eight buffers for requests over about 1 MB: 4 with 16, 8 with 32 |
 | `allow_unprotected_tcp` | off | `1`: no TCP per-peer cap, with a warning; `TIE_ALLOW_UNPROTECTED_TCP` in the user data wins over it |
 | `model_sha256`, `model_crc`, `engine_version`, `engine_commit` | none | what a [replay receipt](RECEIPTS.md#the-models-fingerprint) says of the image; `scripts/dist/raw-image.sh` and `scripts/gpu/image.sh` write them |
-| `verify` | on | `off`: no [model check](#the-model-check); the model loads without being compared with its check file |
+| `steering` | none | `1`: steering is on, and `steer` names the file; one without the other stops the image.  `0`: the file steers nothing ([Steering](#steering)) |
+| `steer`, `steer_sha256` | none | a file beside the model that steers it, and its SHA-256 |
+| `verify` | on | `0`: no [model check](#the-model-check); the model loads without being compared with its check file |
 
 HTTP routes: `GET /healthz`, `GET /readyz` (`ready`, or `ready; no memory protection: WHAT`
-when the image serves without memory protection), `GET /v1/models`,
+when the image serves without memory protection; 503 once [the engine is lost](#watchdog)), `GET /v1/models`,
 `POST /v1/chat/completions` (JSON or `"stream": true` server-sent events;
 same request fields and answers as `server/`, structured output with
-`response_format` included: [STRUCTURED.md](STRUCTURED.md)), `POST /v1/embeddings`
-and `POST /v1/rerank` (below), `GET /v1/attestation` (on an AWS instance with a
+`response_format` and [`tools`](#tools) included: [STRUCTURED.md](STRUCTURED.md)), `POST /v1/embeddings`
+and `POST /v1/rerank`, `POST /v1/decide` (both below), `GET /v1/attestation` (on an AWS instance with a
 TPM: [ATTESTATION.md](ATTESTATION.md#on-awss-cpu-instances)), `GET /v1/internal/boot`,
 and the [power routes](#stop-and-reboot-requests). Nothing else listens;
 ICMP echo is answered. Up to `slots=` chat requests run at once and every
@@ -176,11 +224,12 @@ route is answered while they do ([Requests at once](#requests-at-once)).
 
 ### Chat templates
 
-The engine recognises the file's template when it loads it and says which one it is in its
+The engine recognises the file's template when it loads it, by its text or by the line that
+`tie build` puts before it ([build-your-own.md](build-your-own.md#chat-templates)), and says which one it is in its
 READY frame: a kind and the ids of the template's special tokens. The image has a program for
 every kind, one table for ARM64 and x86-64 (`shared/chat_rules.inc`, run by `aarch64/chat.inc`
 and `shared/chat.inc`): Qwen3, Qwen3.5, Qwen2.5, Llama 3.x, DeepSeek-R1, ChatML, Mistral,
-SmolLM2, Granite 3 and 4, Phi-4-mini, Gemma 4, Muse Glimmer, gpt-oss, Inkling 2, Nemotron 3. System messages, several
+SmolLM2, Granite 3 and 4, Phi-4, Phi-4-mini, Gemma 4, Muse Glimmer, gpt-oss, Inkling 2, Nemotron 3. System messages, several
 turns, the think block and what is left out of a reply (gpt-oss's channel names, Muse Glimmer's recipients, Inkling 2's thoughts) are the Go
 server's, byte for byte: `make test-chat-a64` and `test-chat-x86` compare the two on random
 conversations, `make test-baremetal-chat-a64` and `-x86` boot a small file of each family.
@@ -194,6 +243,23 @@ here and in `server/`.
 
 gpt-oss's system message holds the date: the image takes it from its clock, and its replay
 receipts carry it as `prompt_date`, as `server/`'s do.
+
+### Tools
+
+The image takes [`tools`](TOOLS.md) as `server/` does and gives its answers, byte for byte in exact mode.
+How each model is told about functions, and how it may write a call, stands in one file for the server and
+the images of both architectures: `server/internal/rules/tools.rules`. The server compiles it when it starts.
+The images have the same instructions assembled in (`shared/tool_rules.inc`, written by
+`go test ./internal/rules -write` in `server/`), and `platform/rulevm.asm` and `rulevm.s` run them. An image for
+one model has the instructions of its own family alone.
+
+Nothing of a request is an instruction or an address there. A request's functions, calls and results become a list
+of values, and what they can cost has an end: the values, the text made of them, how deep they go, the steps, and
+the size of what the engine gets. Past an end the request gets a 400, and nothing is left of it.
+`platform/tools.asm` and `tools.s` write the calls into the answer, whole or streamed, and into the receipt.
+
+Llama 3.1's words around the functions come [out of the model's file](TOOLS.md#llama-31-to-33-one-call-and-nothing-else),
+which the image checks as it loads the model.
 
 ### Embeddings and reranking
 
@@ -219,6 +285,56 @@ on the same model (44 requests and errors, and on ARM, or on x86 with
 `BMX_VEC_SPLIT=--vec-split`, 600 inputs and 300 documents that take two
 frames), and the number formatting by `make test-fmt-a64` / `-x86`.
 
+### Decisions
+
+`POST /v1/decide` takes the requests of `server/`
+([server/README.md](../server/README.md#decisions-v1decide)) and gives its answers:
+the same prompt, choice, probabilities, `option_mass` and refusals, byte for byte in
+exact mode, but for the id and the times. It runs in a slot beside chat requests, as in
+`server/`. An answer that could be longer than the 4 MiB answer buffer is refused with 413
+`answer_too_large` before the engine starts; that takes hundreds of long options, or
+ids, full of characters that JSON writes as six. It takes `receipt` and
+`prompt_date` too ([RECEIPTS.md](RECEIPTS.md#decisions)). An image with an NVIDIA GPU answers it too; there the
+model runs one request at a time, and it has been tested without a card. The echo engine doesn't have the route (404).
+`make DECIDE=0` builds the image without it.
+
+Checked by `make test-answer-a64` / `-x86` (thousands of requests, and the engine's frame
+for each, against the Go server), `make test-baremetal-server-a64` / `-x86` on a model, and hostile
+requests by `make test-vec-attack-a64` / `-x86`.
+
+### Steering
+
+The images for CPUs steer the model as `server/` does ([STEERING.md](STEERING.md)): the same settings, the same field in a
+request, the same answers, receipts and refusals.  `tie build` with `--raw` or `--gpu` and `--steer` or `--steer-dir` puts it all on the disk.
+For an image that you put together yourself:
+
+```bash
+tie steer no-french.gguf --model MODEL.gguf --image STEER.BIN                            # one file for every request
+tie steer steer/ --model MODEL.gguf --image STEER.BIN [--default NAME] [--max STRENGTH]  # a folder: requests choose
+```
+
+`STEER.BIN` goes beside the model.  The three lines that the command prints go into `LLM.CFG`:
+
+    steering=1
+    steer=STEER.BIN
+    steer_sha256=...
+
+It has at most 64 MiB, and it is read from the boot volume alone.  Everything is in it, the default and the limit too, so the
+one hash covers them.  The image stops with a line on the console, and serves nothing, if `steer=` or `steer_sha256=` stands
+there without `steering=`, or `steering=1` without a file, or if the file isn't there, isn't the
+one that `steer_sha256=` names, isn't whole, or doesn't fit the model.  The images for NVIDIA GPUs take the same three lines, with
+the models and GPUs that [the containers](STEERING.md#on-a-gpu) steer.  Each has run on a GPU at AWS, with Qwen3-1.7B
+(Q8_0): on a g6.xlarge (L4), a g5.xlarge (A10G) and a g7.2xlarge (RTX PRO 4500).  In exact mode the 24 answers of a mix of files and
+strengths were the CPU server's, and `tie verify` passed with the files named and failed without.  The image for a GPU in confidential mode and the one [without a network](#without-a-network) don't steer,
+and stop at the line too.  The user data can't set, change or end the
+steering.  An image from `tie build` without `--steering` has no code for it, and stops where `LLM.CFG` asks for it.
+
+Where the image gives [evidence](ATTESTATION.md), what steers it is measured after the model and the GPU's firmware, as the event `steer`, and
+`tie verify` fails until you [name the files](STEERING.md#what-is-proven).
+
+Checked by `make test-steer-image-a64` / `-x86` (the image under QEMU against the Go server, and what mustn't start),
+`make test-answer-a64` / `-x86`, and the evidence by `make test-baremetal-nitro-a64` / `-x86`.
+
 ### Requests at once
 
 The engine runs up to `slots=` chat requests side by side in its slots
@@ -239,7 +355,7 @@ here (address space until touched on Linux), and the engine's allocation of
 them fails for this model. The answer is the same; the prompt takes longer. On ARM the load
 step lays the weights out for the `il8mmla` kernel when there is more than
 one slot and the CPU has i8mm, as the Linux engine does for `--slots`
-(`--kernel` among the `engine=` words wins).
+(`--kernel` among the `engine_args=` words wins).
 
 One loop on the boot core does everything else between two engine steps
 (`platform/http.s`, `api.s`): it takes in what the network card has, answers
@@ -254,19 +370,30 @@ tokens, 32 while another request is running), never a whole generation, and
 never a client.
 
 - A chat request that arrives while every slot is busy waits in its
-  connection, oldest first; with `queue=` requests waiting already it is
+  connection, oldest first; with `queue_size=` requests waiting already it is
   answered at once with 503, `queue_full` (type `server_error`, message
   "too many requests waiting; retry later", `Retry-After: 1`), as by
   `server/`. Up to 32 connections in all (requests, waiting ones, health
   checks), at most 16 of them from one address (the TCP per-peer cap,
   [Settings from the user data](#settings-from-the-user-data)).
-- Each running request writes its answer into a 4 MiB buffer of its own
+- Each running request writes its answer into a buffer of its own, 4 MiB, or 64 bytes for each token of a context longer than 65,536
   (the largest answer the image writes; text: 512 kB), from which it goes
   to TCP as the client takes it. A client that leaves its send buffer full
-  for 10 s in all is reset, its request cancelled if still running; so is
-  one that lets its answer buffer fill. Twice as many answer buffers as
+  for 10 s in all is reset, its request cancelled if still running. While
+  there is an answer buffer for others, what it takes meanwhile gives it time
+  back, a second for 16 KiB, so a slow line gets a long answer too. A client
+  that lets its answer buffer fill is reset. Of a step of the engine, in which
+  nobody looks at the network, 0.1 s counts at the most, here and in the
+  other time limits. Twice as many answer buffers as
   slots, so that clients still reading finished answers do not keep a free
   slot idle.
+- A [stop text](../server/README.md#stop-texts) ends the answer as in the
+  containers, and the slot is free at the next step.
+- [Log-probabilities](../server/README.md#log-probabilities-and-logit-bias)
+  wait in the same buffer until their text goes out.  With 20 alternatives a
+  token takes 1.5 to 2.5 kB of it, so an answer of a few thousand tokens that
+  isn't streamed may not fit: it ends with a 400, `answer_too_large`.  A stream
+  sends them as it goes.
 - A client that closes its connection while its request waits or runs is
   dropped (`http: 499` on the console); a running request is cancelled and
   its slot is free at the next step.
@@ -274,7 +401,7 @@ never a client.
   `stop_ms` and are then cut short with what they have, as before
   ([Stop and reboot requests](#stop-and-reboot-requests)).
 
-Without `ctx=` the context is what the largest free piece of memory holds once every slot has a cache
+Without `ctx_len=` the context is what the largest free piece of memory holds once every slot has a cache
 of its own: three quarters of it less 256 MiB, by [the rule](USAGE.md#context-length) that the containers go by.
 Where that is less than 2,048 tokens it's 2,048, with fewer slots if they don't fit. The memory is taken at the start.
 Only the KV cache isn't cleared then, so a long context doesn't make the start longer: a place in it is written before it is read.
@@ -288,9 +415,37 @@ committed memory). Qwen3-0.6B Q8_0 at 2048 under QEMU, `memory_bytes.engine`:
 0.67 GB with `slots=1`, 2.1 GB with 4, 7.7 GB with 16. Where the slots asked
 for do not fit, the engine takes one fewer at a time until they do
 (`slots=16` in 8 GiB: 15) and `http: slots` says how many; what the platform
-needs after the engine has started (answer buffers, network rings, 64 MiB)
-stays out of its reach meanwhile. On x86 every slot has a cache of its own.
+needs after the engine has started (answer buffers, connections, 96 MiB in all
+beside the slots' share) is a piece of memory of its own, out of the engine's
+reach meanwhile (`make test-baremetal-room-x86`, `-a64`). On x86 every slot has a cache of its own.
 The platform adds 9 MB per slot (two answer buffers and two text buffers).
+
+### Kept prompts
+
+An image keeps the last prompt of each slot, and the next request goes on where the two part, as
+[the containers do](../server/README.md#the-next-message-of-a-chat): the same answer, `cached_tokens` in `usage`, a multiple of 128 tokens,
+copies of the state for models that have a running one, and `Cache-Control: no-cache` to have a prompt read whole.
+
+The images for NVIDIA GPUs have one slot, so one chat at a time finds its last prompt there. Another owner's request empties the cache, as the first one after a start finds it.
+
+On an L4 (AWS g6.xlarge, Qwen3-4B Q4_K_M, December 29, 2026, one run) the second to fifth message of a chat of 5,200 tokens found 5,120 of them in exact mode and 4,096 in fast
+mode. The whole answers of up to 48 tokens, over the internet: 0.6 to 1.3 s against 3.0 to 3.8 s in exact mode, 0.7 to 1.3 s against 1.4 to 2.0 s in fast mode. Every answer was that of the prompt
+read whole, also with functions, and another `prompt_cache_key` found nothing. The other cards' images haven't run it.
+
+- **Who shares it** is the same too: the requests from one address, unless they have a `prompt_cache_key` or name different users in `user` or `safety_identifier`. From another address nobody can try
+  out what somebody has asked. The image doesn't read `X-Forwarded-For`, so behind a load balancer all are one address: they can find out how each other's last prompt
+  begins by guessing it. A random key for each chat ends that, and so does `prompt_cache=key` or `off` in `LLM.CFG`, or `TIE_PROMPT_CACHE=key` or `off` in the
+  [user data](#settings-from-the-user-data). `prompt_cache=token` shares among everybody with the token.
+- **The stricter of the two holds:** `off` before `key` before `client` before `token`. `LLM.CFG` is measured and the user data isn't, so nobody can loosen there
+  what your evidence says. The console and `prompt_cache` in `GET /v1/models` say which one holds:
+
+      kept prompts: key (TIE_PROMPT_CACHE in the user data)
+
+- **With a `prompt_cache_key` a chat gains from its second message on**, as [in the containers](../server/README.md#the-next-message-of-a-chat): on CPUs in every mode, on
+  GPUs in exact mode.
+- **Which slot a request gets:** the one that has the whole chat so far, else one whose first long message (1,024 bytes or more) begins the same, else the
+  one that has been idle for the longest time (`platform/keep.s`). The engine compares the tokens itself, so a wrong slot costs time and nothing else.
+- What was kept for one owner isn't wiped when another one takes the slot, but written over: the image has no other process that could read it.
 
 ### Token from the instance metadata
 
@@ -300,23 +455,23 @@ DHCP (`platform/metadata.s`), so one image serves every deployment with a
 token of its own.
 
 User data: text, one `KEY=value` per line. The image takes the line that
-starts with `TIE_TOKEN=` (the last one if there are several) and ignores
+starts with `TIE_API_KEY=` (the last one if there are several) and ignores
 every other line, so the same user data can carry a cloud-init script or
 anything else. Other `TIE_` keys are kept for later settings. The value
 runs to the end of the line; a trailing CR, spaces and tabs are dropped. It
 must be 1 to 256 printable ASCII characters without spaces (`!` to `~`),
 for example `openssl rand -hex 32`:
 
-    TIE_TOKEN=3f6c0e1d9a...
+    TIE_API_KEY=3f6c0e1d9a...
 
 Which token the API requires:
 
 | | the API |
 |---|---|
-| `TIE_TOKEN` in the user data | requires it; `token=` of `LLM.CFG` is not used |
-| `TIE_TOKEN` empty, longer than 256 characters, or with a space or control character | refuses every `/v1/` request |
-| no `TIE_TOKEN` (no user data, or none in it), or no answer from the service | requires `token=` of `LLM.CFG` if there is one, otherwise refuses every `/v1/` request |
-| not on a cloud (virtio-net), or `metadata=off` | requires `token=` of `LLM.CFG` if there is one, otherwise is open (as before) |
+| `TIE_API_KEY` in the user data | requires it; `api_key=` of `LLM.CFG` is not used |
+| `TIE_API_KEY` empty, longer than 256 characters, or with a space or control character | refuses every `/v1/` request |
+| no `TIE_API_KEY` (no user data, or none in it), or no answer from the service | requires `api_key=` of `LLM.CFG` if there is one, otherwise refuses every `/v1/` request |
+| not on a cloud (virtio-net), or `metadata=off` | requires `api_key=` of `LLM.CFG` if there is one, otherwise is open (as before) |
 
 So an instance on a cloud never serves `/v1/` without a token unless its
 image says `metadata=off`; the one exception is the evidence, with `TIE_ATTEST_OPEN=1`. `/healthz` and `/readyz` stay open in every case;
@@ -325,8 +480,8 @@ printed; the console says where it came from, or why there is none, and how
 long the lookup took:
 
     metadata: token from the AWS user data (3 ms)
-    metadata: no TIE_TOKEN in the Google Cloud user data; the token= of LLM.CFG is used (5 ms)
-    metadata: nothing from the Azure metadata service (no HTTP answer); no token= in LLM.CFG: every /v1/ request is refused (11013 ms)
+    metadata: no TIE_API_KEY in the Google Cloud user data; the api_key= of LLM.CFG is used (5 ms)
+    metadata: nothing from the Azure metadata service (no HTTP answer); no api_key= in LLM.CFG: every /v1/ request is refused (11013 ms)
 
 What is asked, on `169.254.169.254:80` in plain HTTP:
 
@@ -348,20 +503,20 @@ lookup that gets no usable HTTP answer is tried 3 times, a second apart
 the connection is refused); no ARP answer from the next hop in 3 s ends
 it. The answer buffer is cleared at the end of the lookup, whatever came of it.
 
-The test rigs take `TOKEN_FROM=metadata` when the image is built (no
-`token=` in `LLM.CFG`) and then pass `TIE_TOKEN=<the run's token>` as user
-data at launch; `USERDATA=file` at launch passes a file of one's own
+The test rigs take `TIE_TOKEN_FROM=metadata` when the image is built (no
+`api_key=` in `LLM.CFG`) and then pass `TIE_API_KEY=<the run's token>` as user
+data at launch; `TIE_USERDATA=file` at launch passes a file of one's own
 instead (AWS `1-upload-source.sh` / `3-launch.sh`, Azure `1-make-vhd.sh` /
 `3-launch.sh`, Google `1-prebuilt.sh` or `1-upload-source.sh` /
-`3-launch.sh`). On AWS, `IMDS_V2_ONLY=1` at launch turns IMDSv1 off for the
+`3-launch.sh`). On AWS, `TIE_IMDS_V2_ONLY=1` at launch turns IMDSv1 off for the
 instance.
 
 ### Settings from the user data
 
-Besides `TIE_TOKEN`, five lines in the user data change a protection at
-launch, without a new image. Each is read like `TIE_TOKEN` (a line that
+Besides `TIE_API_KEY`, six lines in the user data change a protection at
+launch, without a new image. Each is read like `TIE_API_KEY` (a line that
 starts with the name, the last one counting, trailing blanks and CR
-ignored) and wins over its `LLM.CFG` key; without the line the key
+ignored) and, but for the last one, wins over its `LLM.CFG` key; without the line the key
 decides, and without either the protection is on:
 
 | user data | `LLM.CFG` | default | |
@@ -371,6 +526,7 @@ decides, and without either the protection is on:
 | `TIE_ALLOW_UNPROTECTED_TCP=1` | `allow_unprotected_tcp=1` | cap on | no TCP per-peer cap; any other value in the user data keeps it on |
 | `TIE_WATCHDOG=N` | `watchdog=N` | 120 | the machine restarts after N seconds without a step of the engine, 1 to 86400; `0` never; another value is ignored with a console note ([Watchdog](#watchdog)) |
 | `TIE_ATTEST_OPEN=1` | `attest_open=1` | closed | `GET /v1/attestation` needs no token, on an image that gives evidence ([ATTESTATION.md](ATTESTATION.md#evidence-without-a-token)); any other value in the user data keeps it closed |
+| `TIE_PROMPT_CACHE=key` or `off` | `prompt_cache=` | `client` | for whom the start of a prompt is kept ([Kept prompts](#kept-prompts)); only towards stricter: a line that is less strict than `LLM.CFG` is ignored with a console note, and one that is none of the four words counts as `off` |
 
 The user data isn't measured, so a line changed there doesn't show in `tie verify`.
 A key of `LLM.CFG` does on the images that measure that file
@@ -378,7 +534,7 @@ A key of `LLM.CFG` does on the images that measure that file
 
 The NVIDIA GPU image takes two more. `TIE_EXACT=1`: exact mode
 ([gpu/README.md](../gpu/README.md)). The CPU images take their mode from
-`engine=` in `LLM.CFG` alone. `TIE_OFF_AFTER=N`: the machine switches itself off N
+`engine_args=` in `LLM.CFG` alone. `TIE_OFF_AFTER=N`: the machine switches itself off N
 minutes after its start, 1 to 9999, for a test that nobody might be there to end.  On AWS the
 instance then stops, or goes away if it was started with
 `--instance-initiated-shutdown-behavior terminate`.  Another value is ignored with a console note.
@@ -430,7 +586,7 @@ token like the rest of `/v1/`:
 | `memory_bytes.payload` | the model file in memory as it is on disk: 0 unless the engine left the file to the platform (on x86-64 an `.asmbin` file, which is used where it is) |
 | `memory_bytes.engine` | allocated while the engine started: KV cache and activations (context length times 224 KiB per slot for Qwen3-0.6B), thread stacks |
 | `memory_bytes.page_tables`, `in_use_besides_payload`, `free` | the image's own allocator: page tables, everything handed out (engine included), and what is left. `payload` and `loaded` are in neither |
-| `model_check`, `model_check_ms`, `model_check_reread_bytes` | the [model check](#the-model-check): `verified`, `unverified` (no check file), `off` (`verify=0`), or `none` (no model file); the time it took (hashing and the blocks read again), and the bytes it read again after the load step |
+| `model_check`, `model_check_ms`, `model_check_reread_bytes` | the [model check](#the-model-check): `verified`, `unverified` (no check file), `off` (`verify=0`), or `none` (no model file); the time it took (hashing and the blocks read after the load step), and the bytes it read then |
 | `cpus`, `threads` | |
 
 Memory in use is `payload + loaded + in_use_besides_payload`. Time before the
@@ -457,13 +613,14 @@ of the file. `raw-image.sh`, `tie build` and `make tie-crc` write it
 the same file without Go). The model file's format is not changed.
 
 The check runs on the bytes as the firmware reads them for the engine
-(`platform/verify.s`): each block's CRC grows while its bytes arrive in order
-and is compared once the block is complete, so the data is hashed while it
-is still fresh in the caches. The engine reads its tensors mostly in file
-order; a block whose bytes come out of order, or that the engine does not
-read whole, is read again after the load step and checked then (about
-2 MiB of a 1.8 GB Qwen3-1.7B file). Nothing of it runs after the load step:
-the engine's output is the same bytes with the check on or off.
+(`platform/verify.s`), while they are still fresh in the caches. The firmware
+reads whole blocks, each is compared, and only then the engine gets what it
+asked for. So the bytes that it keeps are the ones that were compared, also
+where it reads a place twice and the disk gives something else the second
+time. A block that it needs a part of is read into a block of the image's own,
+from which the next read goes on. Blocks that the engine does not ask for are
+read after the load step and checked then. Nothing of it runs after the load
+step: the engine's output is the same bytes with the check on or off.
 
 - A block that does not match stops the boot like any other load error,
   before the image leaves the firmware: `error: MODEL.BIN is damaged: the
@@ -488,7 +645,7 @@ CRC of its own contents. What it costs: [The model check, measured](#the-model-c
 The firmware reads FAT, and FAT32 holds no file of 4 GiB. `mkimage.sh`
 stores a larger model in parts of 4000 MiB (4,194,304,000 bytes):
 `MODEL.BIN` is the first one, `MODEL.BIN.2` the next, and so on, the last
-one shorter, up to 99. A model under 4 GiB is one file, as before.
+one shorter, up to 255. A model under 4 GiB is one file, as before.
 
 The check file holds the length of a part (its u32 at offset 24, 0 for one
 file; `tie-crc write --part 4194304000`) beside the size and the CRCs of
@@ -516,7 +673,7 @@ its line, then `model check failed`, exit status 2:
 their contents. Only the number after the last part is looked for: a stray
 `MODEL.BIN.7` beside three parts goes unseen, and unread.
 
-Memory: `raw-image.sh` and `tie check --raw` print an estimate for each
+Memory: `raw-image.sh`, `tie check --raw` and `tie raw-memory MODEL.gguf arm64` (or `amd64`) print an estimate for each
 architecture from the file's header (`server/internal/imagebuild/memory.go`): the rows the kernels
 read for the types and shapes of its tensors, the KV caches at 2,048 tokens, and what the
 firmware keeps. For the eight families under [Models on the image](#models-on-the-image)
@@ -524,11 +681,11 @@ it is never under what was in use and at most a sixth over (`make test-tie`,
 `scripts/dist/raw-memory.json`). The x86-64 loader gives every layer the same places, so a
 file whose layers differ takes more there: Nemotron 3 Nano 4B 7.6 GiB against 5.3 on
 ARM64. An arm64 image with less memory than the estimate starts all the same and
-reads prompts one token at a time. Exact mode is assumed; `engine=--fast` takes less.
+reads prompts one token at a time. Exact mode is assumed; `engine_args=--fast` takes less.
 
 **On EC2** (us-west-2, private AMIs; ARM64 on Dec 22, 2026, x86-64 on Dec 23):
 Qwen's own Qwen3-8B Q4_K_M GGUF, 5,027,783,488 bytes, in two parts, with
-`engine=--exact`, on EC2's UEFI firmware (on Graviton it calls itself "built at
+`engine_args=--exact`, on EC2's UEFI firmware (on Graviton it calls itself "built at
 09:00:00 on Nov  1 2018").
 
 | | m7g.large (Graviton3, 2 vCPU, 8 GiB) | m7i.xlarge (Xeon, 4 vCPU, 16 GiB) |
@@ -547,7 +704,7 @@ Qwen's own Qwen3-8B Q4_K_M GGUF, 5,027,783,488 bytes, in two parts, with
   image of Dec 22): `MATCH`.
 - m7g.large has next to nothing to spare: take 16 GiB (r7g.large). On x86-64
   the model does not fit in 8 GiB.
-- The x86-64 image says what is missing when a model does not fit: `error: not
+- The image says what is missing when a model does not fit: `error: not
   enough memory for the model`, then `memory: at least N MiB needed, N MiB
   there; no room for N MiB in one piece`. The weights are one allocation, and
   the memory below and above 4 GiB are two pieces.
@@ -574,7 +731,7 @@ check failed`, and the machine stopped by itself, 9 minutes after its launch:
 its volume was slower still.
 
 **On Google Cloud and Azure** (Dec 23, 2026): the same file in two parts,
-`engine=--exact`, 4 vCPU and 16 GB each, images made with `publish-gcp.sh` and
+`engine_args=--exact`, 4 vCPU and 16 GB each, images made with `publish-gcp.sh` and
 `publish-azure.sh` (private; both take an image of this size as they are).
 
 | | c4a-standard-4 (Axion) | c3-standard-4 (Xeon) | Standard_D4ps_v7 (Cobalt 200) | Standard_D4as_v7 (EPYC) |
@@ -658,7 +815,7 @@ The console then says
 and the machine stops as `onexit=` says (`[exit 3]`). An operator who
 accepts the risk lets it serve anyway with a line
 `TIE_ALLOW_UNPROTECTED_MEMORY=1` in the instance's user data, read like
-`TIE_TOKEN` ([Token from the instance metadata](#token-from-the-instance-metadata);
+`TIE_API_KEY` ([Token from the instance metadata](#token-from-the-instance-metadata);
 the last such line counts, and any value but `1` refuses even if
 `LLM.CFG` allows), or with `allow_unprotected_memory=1` in `LLM.CFG` when the
 user data has no such line. It then prints a banner,
@@ -736,7 +893,7 @@ Routes (all need the bearer token):
 |---|---|
 | `GET /v1/internal/power` | the source and what has been requested: `{"source":"pl061","address":151191552,"power_button_pin":3,"sleep_button_pin":4,"stop_ms":2000,"request":"none","action":"none"}`; also the `power` member of `/v1/internal/boot` |
 | `GET /v1/internal/power/event` | held open (2 connections at most) and answered with the same object when a request arrives: `request` is `power button`, `sleep button`, `HTTP`, `Hyper-V shutdown` or `Hyper-V restart`, `action` is `poweroff` or `reset` |
-| `POST /v1/internal/poweroff`, `POST /v1/internal/reboot` | the same as a button from the network; 403 unless the image has a token (`token=` or `TIE_TOKEN`) |
+| `POST /v1/internal/poweroff`, `POST /v1/internal/reboot` | the same as a button from the network; 403 unless the image has a token (`api_key=` or `TIE_API_KEY`) |
 
 The console shows `power: ...` (the source and pins) at boot, then
 `power: power button: stop requested` (or `sleep button`, `HTTP`;
@@ -774,7 +931,7 @@ watchdog: restarting the machine, restart in a row: 1
 and after the restart:
 
 ```
-watchdog: this machine was restarted because the engine stood still on 2026-12-24 at 16:40:51 UTC; restarts in a row: 1
+watchdog: this machine was restarted because the engine stood still, or was lost on 2026-12-24 at 16:40:51 UTC; restarts in a row: 1
 ```
 
 `GET /v1/internal/boot` has the same under `watchdog`:
@@ -783,6 +940,21 @@ watchdog: this machine was restarted because the engine stood still on 2026-12-2
 had served before.  All three are 0 if the last start had another reason, and
 `seconds` is 0 when nothing watches.  Requests that were running are lost, and
 their connections end.
+
+**An engine that is lost.**  An engine can also stop for good while the server goes on: its program ends by itself, or a GPU doesn't say
+in time that its work is over.  Then the console says which it was (`watchdog: the engine has ended: every request gets an error`), every
+request gets an error, `/readyz` answers 503, and after 3 seconds the machine restarts.  That is counted as the other
+restarts are, and works on a machine with one core, too.  With `watchdog=0`, or after the third restart in a row, the machine stays up and
+goes on answering 503, so a load balancer that asks `/readyz` leaves it out.
+
+**Damaged memory.**  After an answer that ended with `output_not_finite` the CPU engine reads a known prompt, once a minute at most.  If that
+has no finite result either, the engine computes wrongly and ends (`error: a known prompt gives no finite result either`), so the machine
+restarts.  After a restart by the watchdog the engine reads the known prompt before it serves.  If it's wrong then, too, the model's file or the
+machine's memory is damaged: the console says so, and the machine ends as `onexit` says, by itself with a power-off.
+A GPU image does the same with its GPU: when a prompt of a full chunk that is known to be sound gives no numbers either, or the same number
+everywhere, the console says `watchdog: the GPU computes wrongly`, no other request starts, and the machine restarts, three times in a row at
+most.  In the container the engine ends (status 6), and the server starts another one, which has to prove itself before it serves: if it
+can't, the server ends with that line.
 
 **No restarts for ever.**  The number of restarts in a row and the time are kept
 in a UEFI variable (`TieWatchdog`).  The next start reads it and deletes it.  A
@@ -807,7 +979,7 @@ either, so `tie verify` doesn't show what it was set to.  Whoever changes it can
 only make the machine restart or stand still, which the cloud can do anyway.
 
 **Tested.**  Under QEMU on both platforms, with an engine made to hang
-(`make test-baremetal-wd-a64`, `test-baremetal-wd-x86`), and the GPU image
+or to end, and a model file that gives no finite result (`make test-baremetal-wd-a64`, `test-baremetal-wd-x86`), and the GPU image
 without a GPU (`test-baremetal-wd-gpu`).  On AWS on Dec 24, 2026, on a c7g.large
 (Graviton3) and a c7i.large (Intel), with a CPU image built to hang on a request
 and `TIE_WATCHDOG=20`: it restarted and served again, three times in a row, and
@@ -832,7 +1004,7 @@ functions in `env` exist at this point: no `plat_*` service except
 | field | meaning |
 |---|---|
 | `ENV_NAME`, `ENV_THREADS`, `ENV_CTX`, `ENV_OPTIONS` | as for `engine_init` |
-| `ENV_FILE_SIZE` | bytes of the `model=` file (0 if the file is absent) |
+| `ENV_FILE_SIZE` | bytes of the `model_path=` file (0 if the file is absent) |
 | `ENV_READ` | `read(offset, length, destination) -> 0 or nonzero`: any byte range of the file, in any order |
 | `ENV_ALLOC` | `alloc(bytes, flags) -> memory or 0`: page aligned, not zeroed (x86-64: zeroed with flag 2), the engine's for good |
 | `ENV_FREE` | `free(block, bytes)`: give an `alloc` back |
@@ -855,11 +1027,11 @@ from here on interrupts are masked and the `plat_*` services exist.
 
 | field | meaning |
 |---|---|
-| `ENV_PAYLOAD`, `ENV_PAYLOAD_LEN` | the `model=` file, whole, in memory, after `LOAD_WHOLE`; otherwise 0, 0 |
+| `ENV_PAYLOAD`, `ENV_PAYLOAD_LEN` | the `model_path=` file, whole, in memory, after `LOAD_WHOLE`; otherwise 0, 0 |
 | `ENV_NAME` | its file name |
 | `ENV_THREADS` | `threads=`, 0 = the engine's choice |
-| `ENV_CTX` | `ctx=`, 0 = the engine's choice |
-| `ENV_OPTIONS` | the `engine=` string or 0; meaning is the engine's |
+| `ENV_CTX` | `ctx_len=`, 0 = the engine's choice |
+| `ENV_OPTIONS` | the `engine_args=` string or 0; meaning is the engine's |
 | `ENV_SLOTS` | `slots=`, 0 = the engine's choice |
 
 **`engine_info(info)`** fills `EI_NAME` (model id for the API,
@@ -872,6 +1044,9 @@ NUL-terminated), `EI_CTX`, `EI_MAX_TOKENS` (largest completion), `EI_THREADS`,
 CPU engine: layers run; the GPU engine: prompt chunks).  Another core calls it
 ([Watchdog](#watchdog)): it only reads a counter.  An engine whose steps are
 short returns 0.
+
+**`engine_lost() -> 0 | LOST_*`**: whether the engine can answer nothing any more, and why
+(`LOST_ENDED`: its program has ended; `LOST_GPU`, x86-64 alone).  The server asks after each step; the watchdog restarts the machine.
 
 **`engine_start(req, slot) -> 0 | GEN_BAD_REQUEST | GEN_TOO_LONG | START_AGAIN | negative`**
 starts a request (the fields of `engine_generate` below) in a slot that has
@@ -898,8 +1073,12 @@ engine is gone.
 | `GR_MAX_TOKENS` | in | 1 .. `EI_MAX_TOKENS` |
 | `GR_TEMP`, `GR_TOP_P` | in | float32; temperature 0 = greedy |
 | `GR_SEED` | in | sampler seed |
-| `GR_FLAGS` | in | `GRF_THINK`: reasoning on |
-| `GR_EMIT`, `GR_CTX` | in | `emit(ctx, bytes, n)` for each piece of output, as soon as it exists; nonzero return = stop |
+| `GR_FLAGS` | in | `GRF_THINK`: reasoning on; `GRF_PROMPT`: `GR_RESULT` gets the prompt's token ids first |
+| `GR_GKIND`, `GR_SCHEMA`, `GR_SCHEMA_LEN` | in | what the output has to be: 0 any text, 1 a JSON object, 2 a value of the JSON Schema, 3 a request with functions: `GR_SCHEMA` points at it (`TL_*`), and the engine has `tools_render` write the prompt and `rule_program` what the answer may be |
+| `GR_LP` | in | 0, or 1 + the alternatives that each token's log-probabilities are to have |
+| `GR_NBIAS`, `GR_BIAS` | in | logit bias: so many `{u32 token id, float32}` |
+| `GR_EMIT`, `GR_CTX` | in | `emit(ctx, bytes, n, id, raw, nraw)` for each piece of output, as soon as it exists: its text as the client gets it, its token id, its bytes as the model wrote them; nonzero return = stop |
+| `GR_RESULT` | in | `result(ctx, type, payload, len)`: what else there is to say, in the payloads of the worker protocol (`WT_PROMPT`, `WT_NOTES`; `WT_LOGPROBS` and `WT_CALL` before their token) |
 | `GR_POLL` | in | `poll(ctx)`, or 0. Call it between pieces of work (at least once per token): it keeps the network alive and returns nonzero when the request should be cancelled |
 | `GR_STOP` | out | `GS_STOP`, `GS_LENGTH`, `GS_CANCELLED` |
 | `GR_NPROMPT`, `GR_NGEN` | out | token counts for `usage` |
@@ -937,12 +1116,12 @@ interface, and both platforms provide it to the same object files:
 | model file | read by the loader (`aarch64/loader.s`) with `pread`, from `model_init` | read by the loader (`aarch64/loader.s`) in `engine_load`, through the platform's `read` |
 | process start, system calls | the kernel | `engine/linux_abi.s`: `svc` traps served from `plat_*` (files in memory, `mmap` = `plat_alloc`, `clone` = one core per thread, `futex` = WFE/SEV) |
 | other end of the worker protocol | `server/` (Go) | `engine/asmllm.s`: chat template (`aarch64/chat.inc`, [Chat templates](#chat-templates)), GENERATE/TOKEN/DONE frames per slot (`--slots`) |
-| HTTP | `server/` (Go) | `platform/http.s`, `api.s` |
+| HTTP | `server/` (Go) | `platform/http.s`, `api.s`, with `tools.s` and `rulevm.s` for functions |
 
 The load step is the one place where the image calls engine code directly
 instead of running it as a guest: `engine_load` (`engine/asmllm.s`) picks the
 kernels the way the engine's `main.s` does (`--kernel` / `--q4-kernel` among
-the `engine=` words, otherwise the table row of this CPU and thread count),
+the `engine_args=` words, otherwise the table row of this CPU and thread count),
 then calls `model_load`, which makes no system call. `engine_init` starts the
 guest with those kernels named on its command line; the guest's `model_init`
 finds the model loaded and only allocates its arena. What the engine itself
@@ -1077,6 +1256,8 @@ affected.
 
 When the server resets a connection, the console says so, for the first 16
 after a start: `tcp: reset sent: client port 51234, connection open, timeout`.
+The last words are the reason: `its client did not take the answer in time` and
+`its request did not come to its end in time` are the image's own time limits.
 It names the client's port, not its address, because the cloud keeps the
 console. If a client reports a reset and there is no line with its port, and
 there are fewer than 16, something between it and the image sent the reset.
@@ -1121,22 +1302,22 @@ bypass entry.
 ### EC2 scripts (`scripts/baremetal/`)
 
 Run from a workstation with the AWS CLI; settings in `config.sh` (region,
-`MODEL_KEY` of the `.asmbin` in the bucket). The account's own settings
-(`AWS_PROFILE`, `BUCKET`, the `LAUNCH` script for helper instances) come
+`TIE_MODEL_KEY` of the `.asmbin` in the bucket). The account's own settings
+(`AWS_PROFILE`, `TIE_BUCKET`, the `TIE_LAUNCH` script for helper instances) come
 from the environment or from a `config.local.sh` beside it that is not in
-the repository; the Azure scripts take `SUBSCRIPTION` the same way. Ids of what exists are kept in `.state/`, results in
-`out/`. `MODEL_KEY` is given to `1-upload-source.sh`, which records it and
+the repository; the Azure scripts take `TIE_SUBSCRIPTION` the same way. Ids of what exists are kept in `.state/`, results in
+`out/`. `TIE_MODEL_KEY` is given to `1-upload-source.sh`, which records it and
 the model id the API reports (the file name without `.asmbin`, or
-`MODEL_NAME`); the later steps read them from the state. `RIG=<name>` keeps
+`TIE_MODEL_NAME`); the later steps read them from the state. `TIE_RIG=<name>` keeps
 a second set (`.state-<name>/`, `out-<name>/`) for another model beside the
 first:
 
-    RIG=q4k MODEL_KEY=in/<q4_k model>.asmbin ./1-upload-source.sh
-    RIG=q4k ./2-make-ami.sh && RIG=q4k ./3-launch.sh c7g.xlarge && RIG=q4k ./5-http-test.sh
-    RIG=q4k ./7-coldstart.sh c7g.xlarge 3 && RIG=q4k ./6-cleanup.sh
+    TIE_RIG=q4k TIE_MODEL_KEY=in/<q4_k model>.asmbin ./1-upload-source.sh
+    TIE_RIG=q4k ./2-make-ami.sh && TIE_RIG=q4k ./3-launch.sh c7g.xlarge && TIE_RIG=q4k ./5-http-test.sh
+    TIE_RIG=q4k ./7-coldstart.sh c7g.xlarge 3 && TIE_RIG=q4k ./6-cleanup.sh
 
     cd scripts/baremetal
-    MODEL_KEY=in/<model>.asmbin ./1-upload-source.sh   # git archive HEAD + LLM.CFG (trace=1, random token) to S3
+    TIE_MODEL_KEY=in/<model>.asmbin ./1-upload-source.sh   # git archive HEAD + LLM.CFG (trace=1, random token) to S3
     ./2-make-ami.sh                                    # helper builds, writes an EBS volume; snapshot; AMI
     ./3-launch.sh c7g.xlarge                           # instance from the AMI, port 8080 open to this address only
     ./4-console.sh 10                                  # poll the serial console into out/console-<id>.txt
@@ -1144,11 +1325,11 @@ first:
     ./6-cleanup.sh                                     # terminate, deregister, delete snapshots / volume / group
 
 - `2-make-ami.sh` starts an arm64 Amazon Linux 2023 helper with
-  `helper-userdata.sh` as user data (through `$LAUNCH TYPE arm64 FILE`, or
-  `HELPER_ID=` for one started by hand). The helper needs S3 read and write
+  `helper-userdata.sh` as user data (through `$TIE_LAUNCH TYPE arm64 FILE`, or
+  `TIE_HELPER_ID=` for one started by hand). The helper needs S3 read and write
   on the bucket; all EC2 calls are made from the workstation. On the helper:
   build the image natively, run the ENA model test, record what the Linux
-  binary prints for `PROMPT` / `MAX_TOKENS` with the same model
+  binary prints for `TIE_PROMPT` / `TIE_MAX_TOKENS` with the same model
   (`expected.txt`), build `disk.img`, `dd` it to the volume the script
   attaches. The helper also packs its own ACPI tables and the ACPI lines of
   its kernel log into `out/acpi-tables.tgz` (the DSDT shows where the stop
@@ -1288,7 +1469,8 @@ What differs from AWS, and what the image does about it:
   section of the send buffer; received frames are copied out of the receive
   buffer and each transfer is acknowledged.
 - **Stop.** `power.s` opens the shutdown channel at boot when it finds
-  Hyper-V and reads it every 5 ms. The request is answered (the host waits
+  Hyper-V and reads it every 5 ms. A channel that the host takes back is
+  given up, and one that it offers later is opened. The request is answered (the host waits
   for the answer), then the image stops as on the other platforms:
   `/v1/internal/power` reports the source as `hyperv`, the event route
   answers with request `Hyper-V shutdown` (action `poweroff`) or
@@ -1331,40 +1513,40 @@ has no driver for either and does not need one:
 ### Azure scripts (`scripts/baremetal/azure/`)
 
 Run from a workstation with the Azure CLI signed in (`AZURE_CONFIG_DIR`,
-`SUBSCRIPTION`, `LOCATION`, `RG`, `VM_SIZE` in `config.sh`). Every `az` call
+`TIE_SUBSCRIPTION`, `TIE_LOCATION`, `TIE_RG`, `TIE_VM_SIZE` in `config.sh`). Every `az` call
 names the subscription; the profile's default is not changed. Everything is
-created in one resource group with a name of the run's own (`RG`, a hyphen and
+created in one resource group with a name of the run's own (`TIE_RG`, a hyphen and
 16 hex digits) and the run's number as a tag, and `6-cleanup.sh`
 deletes that group and no other. Names of what exists are kept in `.state/`, results in
-`out/`. `ARCH=x64` does the same with the x86-64 image
+`out/`. `TIE_ARCH=x64` does the same with the x86-64 image
 ([BAREMETAL-X86.md](BAREMETAL-X86.md#phase-8-hyper-v-azure)): built with
 `make baremetal-image-x86`, an x64 disk, the sizes `Standard_D2s_v7`,
 `D2as_v7`, `D2s_v5`, `D2as_v5` (the v6 and v7 sizes get the NVMe disk
-controller). `CVM=1` runs the x86 confidential VM image
+controller). `TIE_CVM=1` runs the x86 confidential VM image
 ([BAREMETAL-X86.md](BAREMETAL-X86.md#the-confidential-vm-image)): built with
 `make baremetal-image-x86-cvm` (`LICENSES_DIR=dir` puts its `BUILD.JSON` on
 the volume), always with the token in the user data, the sizes
-`Standard_DC2as_v5`, `DC2ads_v5` (`VM_SIZE=Standard_DC2es_v6` for Intel TDX,
-`LOCATION=westus`); `3-launch.sh` makes a Compute Gallery
+`Standard_DC2as_v5`, `DC2ads_v5` (`TIE_VM_SIZE=Standard_DC2es_v6` for Intel TDX,
+`TIE_LOCATION=westus`); `3-launch.sh` makes a Compute Gallery
 image definition of security type `ConfidentialVMSupported` in the rig's
 group and boots a confidential VM from it (guest state encrypted, vTPM on,
 Secure Boot off).
 
     cd scripts/baremetal/azure
     ./0-check.sh                               # read-only: account, resource providers, sizes offered in the region, vCPU quota
-    ENGINE=echo ./1-make-vhd.sh                # build the image (no model), LLM.CFG with trace=1 and a random token, fixed VHD
+    TIE_IMAGE_ENGINE=echo ./1-make-vhd.sh                # build the image (no model), LLM.CFG with trace=1 and a random token, fixed VHD
     ./2-upload.sh                              # resource group, storage account, VHD as a page blob
     ./3-launch.sh                              # ARM64 generation 2 disk from the VHD; VM of the first offered size; port 8080 open to this address only
     ./4-console.sh                             # serial log into out/console-<vm>.txt, screenshot into out/screen-<vm>.bmp
-    ENGINE=echo ./5-http-test.sh               # /healthz, /v1/models, chat (plain and streamed)
+    TIE_IMAGE_ENGINE=echo ./5-http-test.sh               # /healthz, /v1/models, chat (plain and streamed)
     ./7-stop-test.sh                           # az vm stop / start / restart, with a waiter on the image's power event route
     ./6-cleanup.sh                             # delete the resource group; waits until it is gone
 
-- `1-make-vhd.sh` builds with the local toolchain (`BUILD=make`) or in a
-  linux/arm64 container (`BUILD=docker`, the default on macOS), or takes a
+- `1-make-vhd.sh` builds with the local toolchain (`TIE_BUILD=make`) or in a
+  linux/arm64 container (`TIE_BUILD=docker`, the default on macOS), or takes a
   ready `disk.img` as its argument. With the inference engine:
-  `MODEL=/path/x.asmbin ./1-make-vhd.sh`, and `5-http-test.sh` without
-  `ENGINE=echo`; `EXPECTED=file` makes it compare the answer with the Linux
+  `TIE_MODEL=/path/x.asmbin ./1-make-vhd.sh`, and `5-http-test.sh` without
+  `TIE_IMAGE_ENGINE=echo`; `TIE_EXPECTED=file` makes it compare the answer with the Linux
   binary's (`../out/expected.txt` of the EC2 rig is that file for the same
   model, prompt and length). `vhd.py` writes the fixed-size VHD: the image
   padded to whole MiB and the 512-byte footer, as
@@ -1384,10 +1566,10 @@ Secure Boot off).
   and which sizes the region offers to the subscription. A trial
   subscription was refused every v6 (Cobalt) size in westus2 and offered v5
   and v7. `3-launch.sh` without an argument takes the first offered size of
-  `VM_SIZES` (Standard_D2pls_v6, then Standard_D2pls_v5: 2 vCPU and 4 GiB
+  `TIE_VM_SIZES` (Standard_D2pls_v6, then Standard_D2pls_v5: 2 vCPU and 4 GiB
   each). The release's own script, `scripts/dist/boot-azure.sh`, uses the v7
   sizes (Cobalt 200).
-- `HTTPS=1` is for an image with HTTPS of its own, as the released ones are.
+- `TIE_HTTPS=1` is for an image with HTTPS of its own, as the released ones are.
   Give it to `1-make-vhd.sh`, which writes it down for the later steps. The
   token then goes only to the key that the machine's serial log names (the
   Google Cloud scripts do the same).
@@ -1570,15 +1752,15 @@ re-arms, restarts.
 ### Google Cloud scripts (`scripts/baremetal/gcp/`)
 
 Run from a workstation with `gcloud`; defaults in `config.sh`
-(`ZONE`, `BUCKET`, `NETWORK`, `HELPER_TYPE`).
+(`TIE_ZONE`, `TIE_BUCKET`, `TIE_NETWORK`, `TIE_HELPER_TYPE`).
 Names of what exists are kept in `.state/`, results in `out/`.
-`ARCH=x86_64` takes the x86-64 image: an `X86_64` image, on virtio-net
+`TIE_ARCH=x86_64` takes the x86-64 image: an `X86_64` image, on virtio-net
 machine types (`n2-standard-2`) and gVNIC ones (`c3-standard-4`,
 `c4-standard-4`; [BAREMETAL-X86.md](BAREMETAL-X86.md#phase-7-second-half-gvnic-on-google-clouds-newer-x86-machine-types)).
 
     cd scripts/baremetal/gcp
     ./0-check.sh c4a-standard-4                        # changes nothing: account, APIs, network, machine type, quota
-    ENGINE=echo ./1-prebuilt.sh                        # build the disk image (or MODEL=/path/x.asmbin, or a disk.img as argument); pack, upload, image
+    TIE_IMAGE_ENGINE=echo ./1-prebuilt.sh                        # build the disk image (or TIE_MODEL=/path/x.asmbin, or a disk.img as argument); pack, upload, image
     ./3-launch.sh c4a-standard-4                       # instance from the image, no external address
     ./4-console.sh 10                                  # poll the serial console into out/console-<name>.txt
     ./5-http-test.sh                                   # through an IAP tunnel: /healthz, /v1/models, chat (plain and streamed)
@@ -1590,13 +1772,13 @@ machine types (`n2-standard-2`) and gVNIC ones (`c3-standard-4`,
 - Account settings are not in the repository: `PROJECT` (required) and
   `CLOUDSDK_CONFIG` (default: gcloud's own) come from the environment or
   from `config.local.sh` beside `config.sh`, which git ignores. The bucket
-  is `llm-asm-bm-<project>` unless `BUCKET` says otherwise.
+  is `llm-asm-bm-<project>` unless `TIE_BUCKET` says otherwise.
 - `1-prebuilt.sh` without an argument builds the disk image from the
-  checked-out tree, with the local toolchain (`BUILD=make`) or in a
-  linux/arm64 `debian:bookworm-slim` container (`BUILD=docker`, the default
-  on macOS), with a random token and `trace=1`; `GVNIC=dqo-rda` adds
-  `gvnic=`. With `MODEL=` it also runs the Linux binary on `PROMPT` /
-  `MAX_TOKENS` for `out/expected.txt`. The container path has not been run.
+  checked-out tree, with the local toolchain (`TIE_BUILD=make`) or in a
+  linux/arm64 `debian:bookworm-slim` container (`TIE_BUILD=docker`, the default
+  on macOS), with a random token and `trace=1`; `TIE_GVNIC=dqo-rda` adds
+  `gvnic=`. With `TIE_MODEL=` it also runs the Linux binary on `TIE_PROMPT` /
+  `TIE_MAX_TOKENS` for `out/expected.txt`. The container path has not been run.
 - `9-soak.sh N` sends N requests, each on its own connection, reports any
   that got no answer in 15 s or took more than 2 s, with the time the
   handshake took and the local port, and prints the `nic` member of
@@ -1605,9 +1787,9 @@ machine types (`n2-standard-2`) and gVNIC ones (`c3-standard-4`,
   engine). `pack.py` (python3 only, so it runs on macOS) pads it to whole
   GiB, writes the backup GPT at the new end and packs it as `disk.raw` in a
   GNU-format tar.gz; the result was checked with `sgdisk -v` and booted
-  under QEMU. `TOKEN=` is the `token=` of the image's `LLM.CFG`;
-  `EXPECTED=file` is what the Linux binary prints for `PROMPT` /
-  `MAX_TOKENS` with the same model. Without `EXPECTED` the HTTP test only
+  under QEMU. `TOKEN=` is the `api_key=` of the image's `LLM.CFG`;
+  `TIE_EXPECTED=file` is what the Linux binary prints for `TIE_PROMPT` /
+  `TIE_MAX_TOKENS` with the same model. Without `TIE_EXPECTED` the HTTP test only
   asks for an answer.
 - The run id is kept until `6-cleanup.sh`; every name is
   `llm-asm-bm-<run>...` and carries the label `rig=llm-asm-baremetal`.
@@ -1616,11 +1798,11 @@ machine types (`n2-standard-2`) and gVNIC ones (`c3-standard-4`,
   (the image is not signed) and picks the boot disk type by series
   (Hyperdisk Balanced; Persistent Disk on T2A). Its firewall rule admits
   35.235.240.0/20, the range IAP TCP forwarding connects from, to the HTTP
-  port of the instance's network tag. `EXTERNAL_IP=1` gives an external
+  port of the instance's network tag. `TIE_EXTERNAL_IP=1` gives an external
   address instead and opens the port to the workstation's address only.
 - `5-http-test.sh` and `7-stop.sh` reach the instance at its external
   address if it has one, and otherwise open `gcloud compute
-  start-iap-tunnel` to `127.0.0.1:18080` (`TUNNEL_PORT`) and close it
+  start-iap-tunnel` to `127.0.0.1:18080` (`TIE_TUNNEL_PORT`) and close it
   again. If another program has that port, they stop: the token goes only
   through the tunnel that they opened. IAP does not know a new instance for some seconds (error 4047, met
   on the first run) and refuses while the guest does not listen (4003):
@@ -1642,7 +1824,7 @@ machine types (`n2-standard-2`) and gVNIC ones (`c3-standard-4`,
   saves that as `out/facts-TYPE.txt`, decodes the tables into
   `out/facts-TYPE/` and deletes the instance (which also deletes itself
   after 30 minutes).
-- Building in the cloud instead: `MODEL=/path/x.asmbin ./1-upload-source.sh`
+- Building in the cloud instead: `TIE_MODEL=/path/x.asmbin ./1-upload-source.sh`
   and `./2-make-image.sh` in place of `1-prebuilt.sh`. A Debian helper
   (default Compute Engine service account, given access to the bucket)
   builds natively, runs the driver tests, records `expected.txt` and packs
@@ -1652,7 +1834,7 @@ machine types (`n2-standard-2`) and gVNIC ones (`c3-standard-4`,
   the helper takes no other bytes.
 - Each script skips what this run has made already, so a second run does no
   harm. Something of the same name that the run didn't make ends the script.
-  Every instance is created with `--max-run-duration` (`MAX_RUN`, 2 h):
+  Every instance is created with `--max-run-duration` (`TIE_MAX_RUN`, 2 h):
   Compute Engine deletes it then, whatever the workstation does.
 - `6-cleanup.sh` closes a tunnel left open, deletes by recorded name alone,
   and the bucket only if the rig created it. `--keep-bucket` keeps
@@ -1748,7 +1930,7 @@ Files of eight families, booted once on each architecture (m7i and m7g, one disk
 with both boot files, exact mode, a first launch from a new snapshot): eleven requests (system messages,
 several turns, thinking, streaming, sampling, `json_object`) answered as the Go server answers
 them with the Linux binary on the same file, refusals included (Mistral's template takes no
-system message). The memory is what the model and the engine use at `ctx=2048`, which was the default then.
+system message). The memory is what the model and the engine use at `ctx_len=2048`, which was the default then.
 
 | | size | file, MiB | m7i: listening, memory | m7g: listening, memory |
 |---|---|---|---|---|
@@ -1783,8 +1965,8 @@ Console line: `memory bytes: payload 0, loaded 643473408, page tables
 The commands:
 
     cd scripts/baremetal
-    MODEL_KEY=in/<model>.asmbin ./1-upload-source.sh
-    MODEL_KEY=in/<model>.asmbin ./2-make-ami.sh
+    TIE_MODEL_KEY=in/<model>.asmbin ./1-upload-source.sh
+    TIE_MODEL_KEY=in/<model>.asmbin ./2-make-ami.sh
     ./3-launch.sh c7g.xlarge
     ./4-console.sh 10
     ./5-http-test.sh
@@ -1910,7 +2092,8 @@ measures speed.
 | HTTP against `server/` driving the Linux binary (fast build, 4 cores), on a Qwen3 model and on a Qwen3.5 model: 36 chat requests (plain, streamed, sampling, history, system role, content parts, escapes, thinking, refusals) and the other routes | same status, content, finish reason, usage, error type / code / param |
 | HTTP server alone: 200 kB body, oversized body, request in 7-byte pieces, 6 clients at once, client gone mid-stream, idle connection, curl with `Expect: 100-continue`, curl streaming, bearer token, static address, `/v1/internal/boot` | pass |
 | `BM_ENGINE=echo`, 4 cores: parallel-for pool, 119 kB answer, 1.5 MB event stream | pass |
-| Requests at once (`make test-baremetal-multi-a64`, `tests/multi_test.py`), shipped image, 4 cores, `slots=4`, `queue=4`: 8 requests (plain and streamed, greedy and seeded sampling, history, thinking, UTF-8) one at a time, then all at once, staggered 0.15 s, and 4 of them twice side by side; 4 streams together; `/healthz`, `/readyz` and `/v1/models` during a 300-token answer; 11 requests at once; clients gone while running and while waiting; a Q4_K model (one slot); with the echo engine a client that never reads (1 MB stream) and one that reads 16 kB every 50 ms | every answer the bytes it had alone (id and created aside), chunk for chunk; every stream's first token before any stream's end; health checks answered in 0.03 s or less; the first 8 answered, 3 refused with 503 `queue_full` and `Retry-After`; the others answered and every slot free again, 499 logged; the Q4_K model one slot, its requests in turn and each its own answer; the reader that never reads costs the others nothing and is reset after 10 s (`tcp_given_up`), the slow one gets every byte |
+| Requests at once (`make test-baremetal-multi-a64`, `tests/multi_test.py`), shipped image, 4 cores, `slots=4`, `queue_size=4`: 8 requests (plain and streamed, greedy and seeded sampling, history, thinking, UTF-8) one at a time, then all at once, staggered 0.15 s, and 4 of them twice side by side; 4 streams together; `/healthz`, `/readyz` and `/v1/models` during a 300-token answer; 11 requests at once; clients gone while running and while waiting; a Q4_K model (one slot); with the echo engine a client that never reads (1 MB stream) and one that reads 16 kB every 50 ms | every answer the bytes it had alone (id and created aside), chunk for chunk; every stream's first token before any stream's end; health checks answered in 0.03 s or less; the first 8 answered, 3 refused with 503 `queue_full` and `Retry-After`; the others answered and every slot free again, 499 logged; the Q4_K model one slot, its requests in turn and each its own answer; the reader that never reads costs the others nothing and is reset after 10 s (`tcp_given_up`), the slow one gets every byte |
+| Kept prompts (the same test, `kept`), generated Qwen3 and Qwen3.5 files, `slots=4`: a chat, two chats in turns, a second question about a long text; another `prompt_cache_key`; `prompt_cache=key` without a token; `prompt_cache=of` | every answer that of the prompt read whole (`Cache-Control: no-cache`), `cached_tokens` a multiple of 128; 0 with another key; only with a key of 32 characters or more; the start stops with a line |
 | TCP against a peer driven by hand over a QEMU socket network (`make test-baremetal-tcp-a64`, `tests/tcp_test.py`): 400 connections in a row, SYN-ACK lost, SYN twice, handshake ACK lost, 20 connections reset after the SYN-ACK, 12 SYNs never followed up, a port used again while its old connection lingers or is open, 40 answers reset by the client, 8 clients gone after their request, 24 connections at once, 6 connections opened while the engine answers | pass; before the fixes the image answered no SYN after 8 reset or abandoned handshakes and ignored a SYN on a lingering connection's port |
 | 16550 console code on a QEMU `pci-serial` card | same bytes as the Linux binary |
 | Synthetic model of Qwen3-0.6B's shape and size (644 MB; 664 MB disk image, 3 GiB guest, 2 cores) | identical to the Linux binary |
@@ -1924,7 +2107,7 @@ measures speed.
 | Stop request (`make test-baremetal-power-a64`): `system_powerdown` over QMP with the server idle, on the event register (`virt`: GICv2 / GICv3, EL1 / EL2) and on the PL061 pin (`virt-4.1`: GICv2 / GICv3, EL2); at the console prompt; `power=off`, `power=ged:`, `power=pl061:`, wrong addresses | powers off within 0.1 s of the request; ignored with `power=off`; a wrong address is reported and the image runs on |
 | Stop in the middle of an answer, real engine, plain and streamed, EL1 and EL2: `stop_ms` 60000, 300, 0 | the answer runs to its end, or is cut `stop_ms` after the request with fewer tokens, `finish_reason` `"length"` and a complete body; power-off follows at once; a new connection in between is refused |
 | Stop while the client of a 1.7 MB event stream has stopped reading (`stop_ms` 500) | off after 0.6 s |
-| `POST /v1/internal/poweroff`: no `token=` configured, wrong token, `GET`, right token (with `onexit=halt`) | 403, 401, 405, 200 and power-off |
+| `POST /v1/internal/poweroff`: no `api_key=` configured, wrong token, `GET`, right token (with `onexit=halt`) | 403, 401, 405, 200 and power-off |
 | The table scan as a Linux program (`make test-power-scan-a64`) on 15 tables built by the test: QEMU's two layouts, the Graviton3 layout (pins 3 and 4, power and sleep button, a Generic Event Device with interrupts only), the buttons, pins and methods in other orders, EisaId `_HID`s, `_Lxx` methods, scoped Notify targets, tables with nothing usable; and on the DSDT of a c7g.large | the pin of the `PNP0C0C` device is the power button in every order; c7g.large: PL061 at 0x09030000, power button pin 3, sleep button pin 4 |
 | PCI layouts as a Linux program (`make test-pci-a64`): a c7g's one MCFG entry, a c8g's three with the card on bus 39, entries in another order, one that doesn't begin with bus 0, two segments with the same bus numbers and an SMMU in front of one of them, broken entries, more entries than there is room for, no table | every function is found once; the card's bridge, BARs and SMMU are its own; nothing outside the windows is read |
 | Sleep button (QEMU's button wired to the sleep pin by `power=pl061:0x9030000,5,3`): default, `sleep_button=reboot`, `sleep_button=ignore`; `POST /v1/internal/reboot` | power-off; reset and listening again; nothing; reset and listening again |
@@ -1933,7 +2116,7 @@ measures speed.
 | Synthetic model of Qwen3-0.6B's shape with Q4_K projections (424 MB, `make test-baremetal-big-q4k-a64`) | identical to the Linux binary |
 | Hyper-V code against a model of the host (`make test-hyperv-a64`): hypercalls, SynIC registers and message slot, VMBus versions 5.3 / 5.1 / 4.0, offers, GPADLs of 8 to 512 pages, channel open, both rings wrapped twice in each direction (8200 frames out, 15000 and more in), NVSP 6.1 / 5 / 1, RNDIS, send-section and ring back pressure, 12 kinds of malformed input, VF announcement, shutdown and restart requests through `power.s` down to the PSCI call and the object `/v1/internal/power` returns | pass in 6 host variants; five planted bugs (ring trailer, GPADL message size, RNDIS data offset, receive-buffer bound, missing signal to a waiting host) each failed it |
 | Linux binaries, which load through the same loader, against the binaries built before it: exact build on the 87 fixture files, fast build on 24 models with every kernel forced | same stdout, stderr and exit code |
-| Token from the instance metadata (`make test-baremetal-md-a64`, `tests/md_test.py`): a stand-in for each cloud's metadata service on the host, reached through QEMU's user network with `metadata=` and `metadata_addr=`, checking paths and headers as the services do; IMDSv2 and the IMDSv1 fallback, Azure's base64, Google's with a 112 kB chunked answer; `TIE_TOKEN` over `token=`, no `TIE_TOKEN` with and without `token=`, an empty and an invalid `TIE_TOKEN`, a refused connection, a service that accepts and never answers, no ARP answer, a 300 kB answer, non-base64 Azure data, HTTP 500, `metadata=off`, virtio-net without `metadata=` | 17 boots: the right token only, `/healthz` open, power routes closed without a token, console line as above, the token never on the console |
+| Token from the instance metadata (`make test-baremetal-md-a64`, `tests/md_test.py`): a stand-in for each cloud's metadata service on the host, reached through QEMU's user network with `metadata=` and `metadata_addr=`, checking paths and headers as the services do; IMDSv2 and the IMDSv1 fallback, Azure's base64, Google's with a 112 kB chunked answer; `TIE_API_KEY` over `api_key=`, no `TIE_API_KEY` with and without `api_key=`, an empty and an invalid `TIE_API_KEY`, a refused connection, a service that accepts and never answers, no ARP answer, a 300 kB answer, non-base64 Azure data, HTTP 500, `metadata=off`, virtio-net without `metadata=` | 17 boots: the right token only, `/healthz` open, power routes closed without a token, console line as above, the token never on the console |
 | Memory protection (`make test-baremetal-wx-a64`), EL1 and EL2: stores into code and constants, branches into bss, heap and stack, recursion past the main stack and past a second core's stack | permission faults at the named addresses for the stores and branches, a translation fault in the guard page for the recursion; no fault in a control case that reads code and constants and writes data, heap and stack |
 | DHCP and ARP from a hostile neighbour (`make test-baremetal-net-a64`): OFFERs with another xid, another `chaddr`, no server identifier; an ACK and a NAK from another server, an ACK for another `chaddr`; ARP replies for the gateway naming someone else as target, gratuitous (broadcast, target ourselves), from another address, naming a group address, and after the real one | none taken: no REQUEST, no restart, no address bound but the real ACK's; every segment to the metadata service goes to the gateway's real address |
 | TCP per-peer cap (`make test-baremetal-net-a64`, `peer`): the default (16) and `tcp_peer_conns=8`; one address opens and holds 4 more connections than the cap; another address; one of the first address's connections ends; then 28 records held, and one more SYN of an address that holds some; then all 32, and one more address | the cap's worth answered, 4 SYNs dropped (no RST, no cookie, `tcp_peer_full`); the other address answered at once; the first address's next SYN answered; with 28 held a cookie for the address that holds some, an answer at once for one that holds none; the last address gets a cookie and is answered once a record frees |
@@ -1948,9 +2131,9 @@ The load step (`make test-baremetal-load-a64`; the rows above pass with it too):
 | | result |
 |---|---|
 | Generated bytes of the image against the Linux binary built before the loader existed: Qwen3 Q8_0 (v1, v2), Q4_K, Q4_0, Q4_0 embedding, Qwen3.5, 1 and 4 cores | identical |
-| The same with the kernels forced through `engine=` (`il16sdot` + `q4il`, `il8mmla` + `q4r1`, `r1legacy`), so every interleaved layout is written by the load step | identical |
+| The same with the kernels forced through `engine_args=` (`il16sdot` + `q4il`, `il8mmla` + `q4r1`, `r1legacy`), so every interleaved layout is written by the load step | identical |
 | A model file cut to two thirds; a file that is no model | the Linux binary's error line, `engine_load failed`, `[exit 2]` |
-| `engine=--kernel nosuch` | left to the engine: whole file in memory, the engine's own message |
+| `engine_args=--kernel nosuch` | left to the engine: whole file in memory, the engine's own message |
 | Synthetic model of Qwen3-0.6B's shape and size (644 MB), 2 cores, 3 GiB guest, kernel `il16sdot` (the one a c7g selects) | before: payload 614 MiB + engine 1054 MiB; now: loaded 614 MiB + engine 451 MiB; same generated bytes |
 | The same with the kernel QEMU's CPU gets from the table (`r2pf512`, file layout) | before: payload 614 MiB + engine 451 MiB; now: loaded 614 MiB + engine 451 MiB |
 | Milliseconds from entry to `engine_ready`, same model, 3 interleaved rounds of the image before and after (emulated, on a shared host: a rough comparison only) | `il16sdot`: before 4768 / 4488 / 4724, now 3148 / 2868 / 3678; `r2pf512`: before 3428 / 3572 / 3412, now 3737 / 3652 / 2218 |
@@ -1985,17 +2168,20 @@ Cobalt.
   front of the ENA or with unassigned BARs.
 - Sustained load, long uptimes, many clients: under QEMU only (the
   `multi` rows above); not measured on a cloud. Up to `slots=` chat
-  requests at once (one for a model without batched decode), `queue=`
+  requests at once (one for a model without batched decode), `queue_size=`
   waiting, then 503; at most 32 connections are open at once, 16 from one
   address (the TCP per-peer cap); one request per connection, of at most
   1 MiB + 64 KiB (headers and body; 413 past that), whose chat text goes to
-  the engine in one frame of up to 1 MiB, as the Linux engines read. One
+  the engine in one frame of up to 1 MiB, as the Linux engines read. With a
+  context above 65,536 tokens it's 16 bytes for each token, up to 16 MiB,
+  and eight requests above 1 MiB may be there at once (503 past that). One
   client can still take every slot.
 - Time limits on a connection, so that one client cannot hold the image
   (`platform/http.s`, `platform/tcp.s`, `platform/api.s`): a request has
   30 s from the moment the server first looks at its connection to arrive
   completely, however it trickles in; a client that leaves the 64 kB send
-  buffer full for 10 s in all is reset (nobody else waits for it: its
+  buffer full for 10 s in all, but for a second for each 16 KiB that it takes while others
+  have a buffer, is reset (nobody else waits for it: its
   answer waits in its own 4 MiB buffer); a connection the server has closed
   is given up 10 s later if the peer has not taken what was queued, or
   after 5 s of silence. A request waiting for a slot has no time limit of
@@ -2007,28 +2193,11 @@ Cobalt.
   ([SECURITY.md](SECURITY.md)).
 - [HTTPS](SECURITY.md#https-in-the-image) with a key of the image's own alone,
   never with your certificate. A load balancer in front can have that one.
-  Without HTTPS (`make baremetal-a64`, `NOOS_HTTPS=0`) the bearer
+  Without HTTPS (`make baremetal-a64`, `TIE_NOOS_HTTPS=0`) the bearer
   token crosses the network in clear text. Keep the instance
   in a private network and put the cloud's load balancer in front for
   anything external. The Linux and container builds can terminate TLS themselves
   (`-tls-cert`, `-tls-key`, [server/README.md](../server/README.md#tls)).
-- No `/v1/decide`, and `logprobs: true` is refused (`logit_bias` is
-  ignored like any unknown field). The engine inside the image is the Linux
-  engine in worker mode and understands SCORE frames and GENERATE with
-  LOGPROBS or BIAS ([DESIGN.md](../aarch64/DESIGN.md), "Worker mode"); the
-  image's HTTP server (`platform/api.s`, `platform/http.s`) and the glue
-  that writes the frames (`engine/asmllm.s`) do not use them. What
-  `/v1/decide` would take there, none of it written: a route in `http.s`;
-  in `api.s` a parser for `input` / `messages` (the message parser exists)
-  and for `questions`, an array of objects with a nested array of strings,
-  with the Go server's validation and error texts; in `asmllm.s` an
-  `engine_score` beside `engine_generate` that renders the messages with
-  the last turn left open, adds the question text, GROUP / CAND markers and
-  options, and collects SCORED frames; and for the answer, things the
-  image's JSON writer has never needed: escaped strings as object keys,
-  `exp` of a float64 and a float64-to-decimal printer (chat answers hold
-  only integers and text). With tests on the QEMU harness that is of the
-  order of a thousand lines of assembly, about the size of `api.s` today.
 - TCP has no congestion control, no out-of-order reassembly and no window
   scaling; packet loss and reordering are untested beyond what the EC2 runs
   met. DHCP renewal has not been observed (it comes at half the lease).
@@ -2074,13 +2243,12 @@ Cobalt.
   has not been seen to fire there; it powers the machine off unless
   `sleep_button=reboot`. A stop request raised before the image starts
   polling is seen only if the source still holds it.
-- Differences from `server/`: no `/metrics`, no `REQUEST_TIMEOUT`; the error
-  `param` for a bad content part names the message, not the part; invalid
-  UTF-8 inside a JSON string is passed through.
+- Differences from `server/`: no `/metrics`, no `TIE_REQUEST_TIMEOUT`; the error
+  `param` for a bad content part names the message, not the part.
 - Console mode keeps no conversation history.
-- The token from the instance metadata: every release boots with `TIE_TOKEN`
+- The token from the instance metadata: every release boots with `TIE_API_KEY`
   in the user data on AWS, Azure and Google Cloud. Not handled: a user data
-  that is gzip-compressed or a MIME multipart (a `TIE_TOKEN=` line must be in
+  that is gzip-compressed or a MIME multipart (a `TIE_API_KEY=` line must be in
   the text as stored), IPv6-only instances. The user data is read once, at
   boot: a new token takes effect when the instance restarts after its user
   data was changed.

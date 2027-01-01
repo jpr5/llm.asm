@@ -14,17 +14,21 @@ import (
 	"llm-asm/server/internal/modelcrc"
 )
 
-// archGGUF: a GGUF file of one key, general.architecture
-func archGGUF(t *testing.T, dir, name, arch string) string {
+// archGGUF: a GGUF file of one key, general.architecture, and these tensors (four numbers each)
+func archGGUF(t *testing.T, dir, name, arch string, tensors ...string) string {
 	t.Helper()
 	le := binary.LittleEndian
 	str := func(b []byte, s string) []byte { return append(le.AppendUint64(b, uint64(len(s))), s...) }
 	b := append([]byte("GGUF"), le.AppendUint32(nil, 3)...)
-	b = le.AppendUint64(b, 0)
+	b = le.AppendUint64(b, uint64(len(tensors)))
 	b = le.AppendUint64(b, 1)
 	b = str(b, "general.architecture")
 	b = le.AppendUint32(b, 8)
 	b = str(b, arch)
+	for i, n := range tensors { // one dimension, a type, a place
+		b = le.AppendUint64(le.AppendUint32(le.AppendUint64(le.AppendUint32(str(b, n), 1), 4), 0), uint64(32*i))
+	}
+	b = append(b, make([]byte, 32+32*len(tensors))...)
 	p := filepath.Join(dir, name)
 	if err := os.WriteFile(p, b, 0o644); err != nil {
 		t.Fatal(err)
@@ -34,7 +38,16 @@ func archGGUF(t *testing.T, dir, name, arch string) string {
 
 func TestCheckPLE(t *testing.T) {
 	dir := t.TempDir()
+	ds := archGGUF(t, dir, "ds.gguf", "deepseek41")
 	q4, q35 := archGGUF(t, dir, "q4.gguf", "qwen4exp"), archGGUF(t, dir, "q35.gguf", "qwen35moe")
+	parts := archGGUF(t, dir, "ds-00001-of-00002.gguf", "deepseek41")
+	archGGUF(t, dir, "ds-00002-of-00002.gguf", "")
+	joined := archGGUF(t, dir, "joined.gguf", "deepseek41", "token_embd.weight", "per_layer_token_embd.weight")
+	other := archGGUF(t, dir, "other.gguf", "deepseek41", "token_embd.weight", "per_layer_token_embd.weigh")
+	q4parts := archGGUF(t, dir, "q4-00001-of-00002.gguf", "qwen4exp")
+	archGGUF(t, dir, "q4-00002-of-00002.gguf", "")
+	q4joined := archGGUF(t, dir, "q4joined.gguf", "qwen4exp", "token_embd.weight", "per_layer_token_embd.weight")
+	q4other := archGGUF(t, dir, "q4other.gguf", "qwen4exp", "token_embd.weight", "per_layer_token_embd.weigh")
 	asm := filepath.Join(dir, "m.asmbin")
 	os.WriteFile(asm, []byte("ASML"), 0o644)
 	for _, c := range []struct {
@@ -44,10 +57,17 @@ func TestCheckPLE(t *testing.T) {
 		sl   int
 	}{
 		{"with its table", Config{ModelPath: q4, PLEPath: "/t", Slots: 4}, "", 1},
-		{"table in ENGINE_ARGS", Config{ModelPath: q4, EngineArgs: "--fast --ple /t", Slots: 4}, "", 1},
-		{"no table", Config{ModelPath: q4, Slots: 4}, "PLE_PATH", 0},
-		{"named twice", Config{ModelPath: q4, PLEPath: "/t", EngineArgs: "--ple /t"}, "twice", 0},
-		{"with a draft", Config{ModelPath: q4, PLEPath: "/t", DraftModel: "/d"}, "DRAFT_MODEL_PATH", 0},
+		{"no table", Config{ModelPath: q4, Slots: 4}, "TIE_PLE_PATH", 0},
+		{"with a draft", Config{ModelPath: q4, PLEPath: "/t", DraftModel: "/d"}, "TIE_DRAFT_MODEL_PATH", 0},
+		{"DeepSeek with its table", Config{ModelPath: ds, PLEPath: "/t", Slots: 4}, "", 1},
+		{"DeepSeek, no table", Config{ModelPath: ds, Slots: 4}, "this DeepSeek V4.1 model needs its PLE table", 0},
+		{"DeepSeek, no table inside", Config{ModelPath: other, Slots: 4}, "needs its PLE table", 0},
+		{"DeepSeek with a draft", Config{ModelPath: ds, PLEPath: "/t", DraftModel: "/d"}, "TIE_DRAFT_MODEL_PATH", 0},
+		{"DeepSeek in several files", Config{ModelPath: parts, Slots: 4}, "", 1},
+		{"DeepSeek with its table inside", Config{ModelPath: joined, Slots: 4}, "", 1},
+		{"Qwen4, no table inside", Config{ModelPath: q4other, Slots: 4}, "needs its PLE table", 0},
+		{"Qwen4 in several files", Config{ModelPath: q4parts, Slots: 4}, "", 1},
+		{"Qwen4 with its table inside", Config{ModelPath: q4joined, Slots: 4}, "", 1},
 		{"another GGUF", Config{ModelPath: q35, PLEPath: "/t"}, "qwen4exp", 0},
 		{"an .asmbin", Config{ModelPath: asm, PLEPath: "/t"}, "qwen4exp", 0},
 		{"another model, no table", Config{ModelPath: q35, Slots: 4}, "", 4},
@@ -63,8 +83,28 @@ func TestCheckPLE(t *testing.T) {
 	}
 }
 
+// The engine reads the files that the server checks, measures and names in receipts: nothing else can name them to it.
+func TestEngineArgsNameNoFile(t *testing.T) {
+	for _, set := range []bool{true, false} {
+		for args, want := range map[string]string{"--fast -m /models/other.gguf": "TIE_MODEL_PATH", "-m /models/m.gguf": "TIE_MODEL_PATH", "--ple /t": "TIE_PLE_PATH", "--exact\t--ple /t": "TIE_PLE_PATH", "--worker": "TIE_ENGINE_ARGS",
+			"--fast": "", "--kv q8 --guess off": "", "": ""} {
+			given := []string{"-model", "/models/m.gguf"}
+			t.Setenv("TIE_ENGINE_ARGS", "")
+			if set {
+				given = append(given, "-engine-args", args)
+			} else {
+				t.Setenv("TIE_ENGINE_ARGS", args)
+			}
+			_, _, err := parseConfig(given, io.Discard)
+			if (err == nil) != (want == "") || err != nil && !strings.Contains(err.Error(), want) {
+				t.Errorf("%q: %v, want %q", args, err, want)
+			}
+		}
+	}
+}
+
 func TestPLEEngineArgs(t *testing.T) {
-	t.Setenv("PLE_PATH", "/models/ple.gguf")
+	t.Setenv("TIE_PLE_PATH", "/models/ple.gguf")
 	c, _, err := parseConfig([]string{"-model", "/models/m.gguf", "-engine-args", "--fast"}, io.Discard)
 	if err != nil {
 		t.Fatal(err)

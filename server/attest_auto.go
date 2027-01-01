@@ -99,5 +99,5 @@ func azureKey(path string) (bool, error) {
 		return false, err
 	}
 	defer t.Close()
-	return attest.HasAzureKey(t), nil
+	return attest.HasAzureKey(t)
 }

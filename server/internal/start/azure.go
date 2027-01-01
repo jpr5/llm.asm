@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"golang.org/x/crypto/ssh"
+
+	"llm-asm/server/internal/once"
 )
 
 // azure: one resource group per server, with everything in it. Its tags say which start made
@@ -201,30 +203,28 @@ func throwaway() (string, error) {
 }
 
 func (azure) Address(ctx context.Context, r *Runner, s *Server) (string, error) {
-	var ips []struct{ IPAddress string }
-	if err := r.JSON(ctx, &ips, "az", "network", "public-ip", "list", "-g", s.AzureGroup(), "--subscription", s.Account, "-o", "json"); err != nil {
-		return "", err
-	}
-	var vm struct{ VMID string }
-	if err := r.JSON(ctx, &vm, "az", "vm", "show", "-g", s.AzureGroup(), "-n", s.Name, "--subscription", s.Account, "-o", "json"); err != nil {
+	// -d: with the machine's own address, not one that is in the group beside it
+	var vm struct{ VMID, PublicIPs string }
+	if err := r.JSON(ctx, &vm, "az", "vm", "show", "-d", "-g", s.AzureGroup(), "-n", s.Name, "--subscription", s.Account, "-o", "json"); err != nil {
 		return "", err
 	}
 	if vm.VMID == "" {
 		return "", errors.New("Azure names no vmId for the machine")
 	}
-	for _, i := range ips {
-		if i.IPAddress != "" {
-			s.Machine = vm.VMID
-			return i.IPAddress, nil
-		}
+	address, _, _ := strings.Cut(vm.PublicIPs, ",")
+	if address == "" {
+		return "", errors.New("the machine has no address")
 	}
-	return "", errors.New("the machine has no address")
+	if err := s.itIs(vm.VMID); err != nil {
+		return "", err
+	}
+	return address, nil
 }
 
 func (azure) Console(ctx context.Context, r *Runner, s *Server) string {
 	b, _ := r.Run(ctx, "az", "vm", "boot-diagnostics", "get-boot-log", "-g", s.AzureGroup(), "-n", s.Name, "--subscription", s.Account)
 	var text string // az gives it as one JSON string, with the unused end of the buffer
-	if json.Unmarshal(b, &text) != nil {
+	if once.AnySpelling(b, &text) != nil {
 		text = string(b)
 	}
 	return strings.TrimPrefix(strings.ReplaceAll(text, "\x00", ""), "\ufeff")
@@ -242,7 +242,8 @@ func (azure) Left(ctx context.Context, r *Runner, s *Server) ([]Item, error) {
 	o, plain, items := owners{s: s}, false, []Item{}
 	for _, g := range gs {
 		plain = plain || g.Name == s.Name
-		if !o.ours("resource group", g.Tags[Tag], g.Tags[RunTag]) {
+		of := Server{Name: g.Tags[Tag], Run: g.Tags[RunTag]} // a group keeps its name, and that has the number of its start in it
+		if !o.ours(thing{kind: "resource group", id: g.Name, name: of.Name, run: of.Run, made: g.Name == of.AzureGroup()}) {
 			continue
 		}
 		items = append(items, Item{Kind: "resource group", Name: g.Name})
@@ -265,7 +266,7 @@ func (azure) Left(ctx context.Context, r *Runner, s *Server) ([]Item, error) {
 	switch strings.TrimSpace(string(b)) {
 	case "false":
 	case "true":
-		o.ours("resource group", "", "")
+		o.ours(thing{kind: "resource group"})
 	default:
 		return nil, fmt.Errorf("az group exists: %q", b)
 	}

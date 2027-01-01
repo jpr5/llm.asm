@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -26,15 +25,12 @@ var GPUDisks = []string{"nvidia-ga10x", "nvidia-ad10x", gpuBlackwell}
 const (
 	gpuBlackwell = "nvidia-gb20x"
 	firmwarePart = "firmware-nvidia"
-	gpuDiskMax   = 99 * partSize // so many files FAT32's loader counts
-	diskEpoch    = 315619200     // January 2, 1980: the same files give the same disk
+	gpuDiskMax   = modelcrc.MaxParts * partSize
+	diskEpoch    = 315619200 // January 2, 1980: the same files give the same disk
 )
 
-// diskCheck is what a disk for these families takes, beyond what gpuCheck says of the engine.
-func (s *shape) diskCheck(families []string, bytes int64) error {
-	if b := s.blackwell(); slices.Contains(families, gpuBlackwell) && (s.arch == "qwen4exp" || strings.HasPrefix(b, "not tried")) { // (Qwen4 ran there in the container alone)
-		return refuse("the Blackwell image runs Q4_K_M files of Qwen3 and Qwen3.5, and Gemma 4 26B-A4B's UD-Q4_K_M, only (gpu/README.md)")
-	}
+// diskCheck is what a disk takes, beyond what gpuCheck says of the engine.
+func diskCheck(bytes int64) error {
 	if bytes > gpuDiskMax {
 		return refuse("the file is %d bytes: the GPU image holds a model of at most %d bytes (99 FAT32 files)", bytes, int64(gpuDiskMax))
 	}
@@ -68,8 +64,8 @@ func (p *Parts) firmware(say func(string, ...any)) (*firmware, error) {
 }
 
 // pieces are a file on the disk, cut where FAT32 needs it: NAME, NAME.2, NAME.3 ..
-func pieces(name, path string, side *modelcrc.Sidecar) (l []diskFile) {
-	part := side.Part
+func pieces(name, path, sum string, side *modelcrc.Sidecar) (l []diskFile) {
+	part, whole := side.Part, &wholeFile{path: path, sum: sum, size: side.Size}
 	if part == 0 {
 		part = side.Size
 	}
@@ -78,7 +74,7 @@ func pieces(name, path string, side *modelcrc.Sidecar) (l []diskFile) {
 		if n > 1 {
 			as = fmt.Sprintf("%s.%d", name, n)
 		}
-		l = append(l, diskPiece(as, path, at, min(part, side.Size-at)))
+		l = append(l, whole.piece(as, at, min(part, side.Size-at)))
 	}
 	return l
 }
@@ -89,7 +85,7 @@ func crcWord(marshalled []byte) string {
 }
 
 // gpuDisk writes the image of one family with its .sha256, .json and .expect.json, and gives its path.
-func (b *Build) gpuDisk(family, out, weights, sha string, side modelcrc.Sidecar, ple *pleFile, m *Object, engine string, parts *Parts) (path, sum string, err error) {
+func (b *Build) gpuDisk(family, out, weights, sha string, side modelcrc.Sidecar, ple *pleFile, m *Object, engine string, parts *Parts, steering *steered) (path, sum string, err error) {
 	boot, err := parts.find("boot-gpu-"+family, "linux/amd64", "")
 	if err != nil {
 		return "", "", err
@@ -120,28 +116,33 @@ func (b *Build) gpuDisk(family, out, weights, sha string, side modelcrc.Sidecar,
 		return "", "", err
 	}
 	crc := side.Marshal()
-	files := append(pieces("MODEL.GGUF", weights, &side), diskBytes("", "MODEL.CRC", crc))
+	files := append(pieces("MODEL.GGUF", weights, sha, &side), diskBytes("", "MODEL.CRC", crc))
 	large := side.Size + int64(len(crc))
 	port, err := diskPort(efi)
 	if err != nil {
 		return "", "", err
 	}
-	cfg := "mode=server\nmodel=MODEL.GGUF\n"
+	cfg := "mode=server\nmodel_path=MODEL.GGUF\n"
 	if ple != nil {
-		cfg += "ple=PLE.GGUF\n"
+		cfg += "ple_path=PLE.GGUF\n"
 	}
-	cfg += fmt.Sprintf("port=%s\nname=%s\nmodel_sha256=%s\nmodel_crc=%s\nengine_version=%s\nengine_commit=%s\n",
+	cfg += fmt.Sprintf("port=%s\nmodel_name=%s\nmodel_sha256=%s\nmodel_crc=%s\nengine_version=%s\nengine_commit=%s\n",
 		port, b.Name, sha, crcWord(crc), parts.version(), parts.Revision)
 	if ple != nil {
 		if err := ple.side.Split(partSize); err != nil {
 			return "", "", err
 		}
 		c := ple.side.Marshal()
-		files = append(append(files, pieces("PLE.GGUF", ple.path, ple.side)...), diskBytes("", "PLE.CRC", c))
+		files = append(append(files, pieces("PLE.GGUF", ple.path, ple.sha, ple.side)...), diskBytes("", "PLE.CRC", c))
 		large += ple.side.Size + int64(len(c))
 		cfg += fmt.Sprintf("ple_sha256=%s\nple_crc=%s\n", ple.sha, crcWord(c))
 	}
-	files = append(files, diskBytes("EFI/BOOT", bootName["amd64"], efi), diskBytes("", "LLM.CFG", []byte(cfg)))
+	steerFiles, steerCfg := steering.disk()
+	cfg += steerCfg
+	if steering != nil {
+		large += int64(len(steering.image))
+	}
+	files = append(append(files, steerFiles...), diskBytes("EFI/BOOT", bootName["amd64"], efi), diskBytes("", "LLM.CFG", []byte(cfg)))
 	for _, f := range b.diskLicenses(efi, manifest, true) {
 		files = append(files, diskBytes("LICENSES", f.name, f.b))
 	}
@@ -161,17 +162,13 @@ func (b *Build) gpuDisk(family, out, weights, sha string, side modelcrc.Sidecar,
 		return "", "", err
 	}
 	sum = hex.EncodeToString(h.Sum(nil))
-	st, err := os.Stat(path)
-	if err != nil {
-		return "", "", err
-	}
-	about.Set("bytes", st.Size()).Set("sha256", sum).Set("arch", "amd64").Set("boot", "uefi").
+	about.Set("bytes", d.length()).Set("sha256", sum).Set("arch", "amd64").Set("boot", "uefi").
 		Set("gpu", (&Object{}).Set("family", family).Set("efi_sha256", boot.SHA256).
 			Set("firmware", (&Object{}).Set("file", "GSP.DAT").Set("source", "NVIDIA driver "+fw.Version+" gsp_ga10x.bin").Set("sha256", fw.SHA256))).
 		Set("model_file", "MODEL.GGUF").Set("model_check_file", "MODEL.CRC").Set("model_bytes", side.Size).Set("model_sha256", sha)
 	if side.Part != 0 {
 		var l []any
-		for _, f := range pieces("MODEL.GGUF", weights, &side) {
+		for _, f := range pieces("MODEL.GGUF", weights, sha, &side) {
 			l = append(l, (&Object{}).Set("file", f.name).Set("bytes", f.size))
 		}
 		about.Set("model_parts", l)

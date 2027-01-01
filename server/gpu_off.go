@@ -3,24 +3,15 @@
 package main
 
 // A GPU container's server (-tags gpu, scripts/gpu/container.sh): without what only the CPU
-// engines have. Kev models (systemone.go) and draft models (spec.go) stop it at start, as
+// engines have. Kev models (kev_off.go) and draft models (spec.go) stop it at start, as
 // TIE_ATTEST=1 does a server without attestation, so nothing here is ever called.
 
 import (
 	"errors"
 	"log/slog"
-	"net/http"
 )
 
-const kevBuilt, draftBuilt = false, false
-
-type KevHead struct{}
-
-func (*KevHead) cards() []map[string]any { return nil }
-
-func (*Server) loadKev(Config, func() error) error { return errNoKev }
-
-func (*Server) answerSystemOne(http.ResponseWriter, *http.Request) {}
+const draftBuilt = false
 
 type SpecStats struct{}
 

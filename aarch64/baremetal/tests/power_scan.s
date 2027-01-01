@@ -2,14 +2,15 @@
 // power_scan.s -- platform/power.s's ACPI table scan as a Linux program:
 // reads one ACPI table (header and AML) from stdin, calls scan_table and
 // writes its four results (kind, base, power button pin, sleep button pin)
-// as 64-bit words to stdout. Driven by power_test.py.
+// as 64-bit words to stdout. The table ends where a page begins that can't
+// be read, so a look past its end stops the program. Driven by power_test.py.
 // ============================================================================
 
         .include "bm.inc"
 
         .text
         .global _start
-        .global kputs, kputx, kputu, acpi_find, fw_device, plat_clock_ns, plat_probe32, psci_call
+        .global kputs, kputx, kputu, acpi_find, fw_device, plat_clock_ns, plat_probe32, psci_call, plat_reset
         .global ob_s, ob_u, g_cfg, g_rsdp, hv_detect, hv_ic_init, hv_ic_poll
 
 _start: ADRL    x19, table
@@ -24,7 +25,28 @@ _start: ADRL    x19, table
         b.le    2f
         add     x20, x20, x0
         b       1b
-2:      mov     x0, x19
+2:      mov     x0, #0                          // mmap: room, and behind it a page (of any size there is) without rights
+        mov     x1, #(3 * 65536)
+        mov     x2, #3
+        mov     x3, #0x22
+        mov     x4, #-1
+        mov     x5, #0
+        mov     x8, #222
+        svc     #0
+        tbnz    x0, #63, 5f
+        add     x21, x0, #(2 * 65536)
+        mov     x0, x21
+        mov     x1, #65536
+        mov     x2, #0
+        mov     x8, #226
+        svc     #0
+        cbnz    x0, 5f
+3:      cbz     x20, 4f                         // the table up to it
+        sub     x20, x20, #1
+        ldrb    w9, [x19, x20]
+        strb    w9, [x21, #-1]!
+        b       3b
+4:      mov     x0, x21
         bl      scan_table
         ADRL    x9, result
         stp     x0, x1, [x9]
@@ -35,6 +57,9 @@ _start: ADRL    x19, table
         mov     x8, #64
         svc     #0
         mov     x0, #0
+        mov     x8, #93
+        svc     #0
+5:      mov     x0, #2
         mov     x8, #93
         svc     #0
 
@@ -56,6 +81,7 @@ fw_device:
 plat_clock_ns:
 plat_probe32:
 psci_call:
+plat_reset:
 ob_s:
 hv_detect:
 hv_ic_init:

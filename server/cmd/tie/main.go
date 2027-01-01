@@ -8,6 +8,7 @@
 //	tie verify --url URL | --image IMAGE [--rerun] | --model FILE [--manifest BUILD.JSON]     (verify_image.go)
 //	tie replay RECEIPT REQUEST --url URL | --engine ASM-LLM --model FILE     (replay.go)
 //	tie build MODEL.gguf --name NAME --base REPO --license FILE     (build.go)
+//	tie serve MODEL.gguf [--split 1/2 --at ADDRESS]     (serve.go)
 //	tie check MODEL.gguf, tie raw-memory MODEL.gguf ARCH     (check.go)
 //	tie chip [--bench]     (chip.go)
 //	tie offline --evidence FILE --nonce HEX [--tls-key HEX] [--at TIME] [expectations]
@@ -26,7 +27,7 @@
 //
 // Over https the server's measured TLS key must be the key of the
 // connection the evidence came over. Expectations: --engine-sha256 H,
-// --server-sha256 H, --model FILE or --model-sha256 H, --ple FILE or --ple-sha256 H, --draft-sha256 H, --kev-sha256 H, --snp-measurement H (repeatable), --pcr N=H
+// --server-sha256 H, --model FILE or --model-sha256 H, --ple FILE or --ple-sha256 H, --mtp FILE or --mtp-sha256 H, --draft-sha256 H, --kev-sha256 H, --snp-measurement H (repeatable), --pcr N=H
 // (repeatable), --attest-platform P (repeatable; default: the confidential
 // VMs, so not nitrotpm or google-vtpm), --allow-no-platform, --fetch-certs; for Intel TDX,
 // --tdx-measurement H and --rtmr N=H (repeatable) and --collateral FILE, and
@@ -34,8 +35,8 @@
 // not checked (a warning says so; tdx.go); for a GPU's report, --nvidia-collateral FILE,
 // or --fetch-certs to get it from NVIDIA (nvidia.go); for the bare-metal
 // image, --efi BOOTX64.EFI or --image-digest H (repeatable; PCR 4, on tdx RTMR1) and
-// --config LLM.CFG (one without token=: the image refuses a token in its
-// measured LLM.CFG and reads TIE_TOKEN from the user data). With --fetch-certs and --save, a VCEK fetched from AMD
+// --config LLM.CFG (one without api_key=: the image refuses a token in its
+// measured LLM.CFG and reads TIE_API_KEY from the user data). With --fetch-certs and --save, a VCEK fetched from AMD
 // is saved with the evidence.
 // Exit status 0 when every check passes, 1 when one fails, 2 on usage errors, 3 when --rerun had
 // nothing to run and the rest passed.
@@ -55,12 +56,18 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"llm-asm/server/internal/settings"
+	"llm-asm/server/internal/stdout"
 	"net/http"
+	"net/netip"
+	"net/url"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -68,8 +75,9 @@ import (
 	"llm-asm/server/internal/attest"
 	"llm-asm/server/internal/attest/verify"
 	"llm-asm/server/internal/imagebuild"
+	"llm-asm/server/internal/modelparts"
 	"llm-asm/server/internal/nvrim"
-	"llm-asm/server/internal/start"
+	"llm-asm/server/internal/shown"
 )
 
 // The options. What was asked for is checked or refused: a value that is empty (a
@@ -129,13 +137,17 @@ func parse(fs *flag.FlagSet, args []string) error {
 	return nil
 }
 
-// pins reads N=HEX values, each N once.
-func pins(name string, l list) (map[int]string, error) {
+// pins reads N=HEX values, each N once and one that there is: 0 to most.
+func pins(name string, l list, most int) (map[int]string, error) {
 	m := map[int]string{}
 	for _, p := range l {
 		n, v, ok := strings.Cut(p, "=")
 		i, err := strconv.Atoi(n)
 		if !ok || err != nil || v == "" {
+			return nil, fmt.Errorf("--%s %q: want N=HEX", name, p)
+		} else if i < 0 || i > most {
+			return nil, fmt.Errorf("--%s %q: there are 0 to %d", name, p, most)
+		} else if _, err := hex.DecodeString(v); err != nil {
 			return nil, fmt.Errorf("--%s %q: want N=HEX", name, p)
 		}
 		if _, twice := m[i]; twice {
@@ -149,13 +161,16 @@ func pins(name string, l list) (map[int]string, error) {
 type common struct {
 	manifest              string
 	engine, server, model string
-	ple, draft, kev       string
+	ple, mtp, draft, kev  string
 	modelFile, pleFile    string
+	mtpFile               string
+	steer                 steerExpect
 	snp, pcrs, platforms  list
 	bases                 list
 	efis, images          list
 	config, expectFile    string
 	noPlatform, fetch     bool
+	needGPU               bool
 	jsonOut               bool
 	nvidia                string
 	machine, secretFile   string
@@ -170,6 +185,9 @@ func (c *common) flags(fs *flag.FlagSet) {
 	oneVar(fs, &c.modelFile, "model", "the model file you expect: its sha256 is compared")
 	oneVar(fs, &c.pleFile, "ple", "the PLE table you expect, a Qwen4 model's second file")
 	oneVar(fs, &c.ple, "ple-sha256", "expected sha256 of the PLE table, a Qwen4 model's second file; needed when the manifest does not name it")
+	oneVar(fs, &c.mtpFile, "mtp", "the file with the model's guessing layer that you expect (mtp-*.gguf)")
+	oneVar(fs, &c.mtp, "mtp-sha256", "expected sha256 of the file with the model's guessing layer")
+	c.steer.flags(fs)
 	oneVar(fs, &c.draft, "draft-sha256", "expected sha256 of the draft model")
 	oneVar(fs, &c.kev, "kev-sha256", "expected sha256 of the Kev head")
 	fs.Var(&c.snp, "snp-measurement", "accepted SEV-SNP launch measurement, hex (repeatable); without it only the ones TIE has seen pass on Azure, elsewhere a warning")
@@ -178,13 +196,14 @@ func (c *common) flags(fs *flag.FlagSet) {
 	fs.Var(&c.platforms, "attest-platform", "accept this platform and no other: azure-sev-snp, sev-snp, azure-tdx, tdx, nitrotpm or google-vtpm (repeatable; default: the confidential VMs, so not nitrotpm, which AWS vouches for, or google-vtpm, which Google and NVIDIA do)")
 	fs.BoolVar(&c.noPlatform, "allow-no-platform", false, "accept evidence without a platform report (a TPM simulator; proves nothing about hardware)")
 	fs.BoolVar(&c.fetch, "fetch-certs", false, "AMD SEV-SNP: fetch a missing VCEK and the revocation list from AMD's key distribution service; Intel TDX: fetch Intel's collateral and check the TCB status and revocation; a GPU's report: fetch NVIDIA's reference values and revocation answers")
+	fs.BoolVar(&c.needGPU, "need-gpu", false, "fail unless an NVIDIA GPU in the machine has signed a report, too")
 	fs.BoolVar(&c.jsonOut, "json", false, "print the checks as JSON")
 	fs.Var(&c.efis, "efi", "bare metal: the BOOTX64.EFI expected in PCR 4 or, on Google Cloud's TDX, RTMR1 (repeatable)")
 	fs.Var(&c.images, "image-digest", "bare metal: accepted Authenticode digest of BOOTX64.EFI, hex: SHA-256 (PCR 4) or SHA-384 (RTMR1) (repeatable)")
 	oneVar(fs, &c.config, "config", "bare metal: the expected LLM.CFG")
 	oneVar(fs, &c.expectFile, "expect", "bare metal: the boot image, the LLM.CFG and the build manifest expected, in one file (tie expect writes it), in place of --efi, --image-digest, --config and --manifest")
 	oneVar(fs, &c.machine, "machine-id", "the machine it has to be, as the cloud names it, and not the server: on Azure the VM's vmId, on AWS (nitrotpm) the instance's id, on Google Cloud (tdx, google-vtpm) PROJECTNUMBER/ZONE/INSTANCEID")
-	oneVar(fs, &c.secretFile, "machine-secret", "file with the secret that the machine was started with (ATTEST_MACHINE_SECRET_FILE), or the server.json that tie start keeps: shows that this is that machine")
+	oneVar(fs, &c.secretFile, "machine-secret", "file with the secret that the machine was started with (TIE_ATTEST_MACHINE_SECRET_FILE), or the server.json that tie start keeps: shows that this is that machine")
 	nvidiaFlag(fs, &c.nvidia)
 	c.tdx.flags(fs)
 }
@@ -193,7 +212,7 @@ func (c *common) expect(nonce []byte) (verify.Expect, error) {
 	for _, f := range []struct {
 		name, file string
 		sum        *string
-	}{{"model", c.modelFile, &c.model}, {"ple", c.pleFile, &c.ple}} {
+	}{{"model", c.modelFile, &c.model}, {"ple", c.pleFile, &c.ple}, {"mtp", c.mtpFile, &c.mtp}} {
 		if f.file == "" {
 			continue
 		}
@@ -201,13 +220,16 @@ func (c *common) expect(nonce []byte) (verify.Expect, error) {
 			return verify.Expect{}, fmt.Errorf("give --%s or --%s-sha256, one of them", f.name, f.name)
 		}
 		var err error
-		if *f.sum, err = fileSHA256(f.file); err != nil {
+		if *f.sum, err = sumOf(f.file, c.modelFile, c.pleFile); err != nil {
 			return verify.Expect{}, fmt.Errorf("--%s: %v", f.name, err)
 		}
 	}
 	e := verify.Expect{Nonce: nonce, EngineSHA256: c.engine, ServerSHA256: c.server, ModelSHA256: c.model,
-		FileSHA256: map[string]string{"ple": c.ple, "draft": c.draft, "kev": c.kev}, SNPMeasurements: c.snp, Platforms: c.platforms,
-		AllowNoPlatform: c.noPlatform, FetchCerts: c.fetch, MachineID: c.machine}
+		FileSHA256: map[string]string{"ple": c.ple, "mtp": c.mtp, "draft": c.draft, "kev": c.kev}, SNPMeasurements: c.snp, Platforms: c.platforms,
+		AllowNoPlatform: c.noPlatform, NeedGPU: c.needGPU, FetchCerts: c.fetch, MachineID: c.machine}
+	if err := c.steer.expect(&e); err != nil {
+		return e, err
+	}
 	for _, h := range c.bases {
 		if b, err := hex.DecodeString(h); err != nil || len(b) != 32 && len(b) != 48 {
 			return e, fmt.Errorf("--pcr-base %s: want a SHA-256 or a SHA-384 register's value, hex", h)
@@ -297,7 +319,7 @@ func (c *common) expect(nonce []byte) (verify.Expect, error) {
 		}
 	}
 	var err error
-	if e.PCRs, err = pins("pcr", c.pcrs); err != nil {
+	if e.PCRs, err = pins("pcr", c.pcrs, 23); err != nil {
 		return e, err
 	}
 	return e, nil
@@ -329,9 +351,17 @@ func cmdExpect(args []string) (bool, error) {
 	}
 	b, err := e.JSON()
 	if err == nil {
-		_, err = os.Stdout.Write(b)
+		_, err = stdout.Std.Write(b)
 	}
 	return err == nil, err
+}
+
+// sumOf is the SHA-256 of a file; the model's is one over those of all its files, if it is in several.
+func sumOf(name, model, ple string) (string, error) {
+	if name == model {
+		return modelparts.SHA256(model, ple)
+	}
+	return fileSHA256(name)
 }
 
 func fileSHA256(name string) (string, error) {
@@ -347,6 +377,21 @@ func fileSHA256(name string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
+func say(format string, a ...any) { fmt.Fprintf(os.Stderr, format+"\n", a...) }
+
+// first takes a word in front of the options.
+func first(args []string) (string, []string) {
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		return args[0], args[1:]
+	}
+	return "", args
+}
+
+// interruptible ends with Ctrl-C.
+func interruptible() (context.Context, context.CancelFunc) {
+	return signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+}
+
 // A release sets both (scripts/dist/tie-program.sh).
 var version, commit = "", ""
 
@@ -356,16 +401,8 @@ func cmdVersion() error {
 	if version != "" {
 		v = "tie " + version + ", commit " + commit
 	}
-	fmt.Println(v)
-	l, err := start.Images()
-	for _, i := range l {
-		kind := i.Kind
-		if kind == start.Container {
-			kind = "container"
-		}
-		fmt.Printf("  %s: %s\n", strings.Join(strings.Fields(i.Model+" "+kind+" "+i.Cloud+" "+i.Family), " "), i.Image)
-	}
-	return err
+	stdout.Println(v)
+	return showImages()
 }
 
 func usage() {
@@ -383,7 +420,9 @@ func usage() {
   tie expect --efi FILE --config FILE --manifest FILE    what a no-OS image has to prove, for --expect
   tie offline, tie gpu              check saved evidence, or a GPU's report, on its own
   tie build MODEL.gguf --name NAME --base REPO --license FILE    a container image of a model of your own
+  tie serve MODEL.gguf [--split 1/2 --at ADDRESS]    a server on this machine, or one machine's part of a model on several
   tie check MODEL.gguf              whether the engine takes a model file, and what is wrong with it
+  tie steer FILE                    what a steering file does, or why it is refused
   tie chip [--bench]                what the engine makes of this machine's CPU, and how fast each of its kernels is
   tie version                       this program's release, and the images it can start
 
@@ -396,6 +435,9 @@ tie COMMAND --help lists a command's options.
 func main() {
 	if len(os.Args) < 2 {
 		usage()
+	}
+	if s := settings.Unknown(os.Environ()); s != "" {
+		fmt.Fprintln(os.Stderr, "tie:", s)
 	}
 	var ok bool
 	var err error
@@ -428,6 +470,10 @@ func main() {
 		ok, err = cmdOffline(os.Args[2:])
 	case "expect":
 		ok, err = cmdExpect(os.Args[2:])
+	case "serve":
+		ok, err = cmdServe(os.Args[2:])
+	case "steer":
+		ok, err = cmdSteer(os.Args[2:])
 	case "gpu":
 		ok, err = cmdGPU(os.Args[2:])
 	default:
@@ -442,6 +488,10 @@ func main() {
 		fmt.Fprintln(os.Stderr, "tie:", printable(err.Error()))
 		os.Exit(2)
 	}
+	if err := stdout.Missing(); err != nil {
+		fmt.Fprintln(os.Stderr, "tie:", printable(err.Error()))
+		ok = false
+	}
 	if !ok {
 		os.Exit(1)
 	}
@@ -450,7 +500,7 @@ func main() {
 var jsonOut bool
 
 // showTo is where checks are printed: tie start reads them first.
-var showTo io.Writer = os.Stdout
+var showTo io.Writer = stdout.Std
 
 func show(title string, r *verify.Result) {
 	if jsonOut {
@@ -486,6 +536,8 @@ type client struct {
 	peer []byte
 	cert *x509.Certificate // the last one
 	err  error
+	// plain: the user has said --plain-http (openWay)
+	plain bool
 }
 
 func newClient(insecure bool) *client {
@@ -507,6 +559,19 @@ func newClient(insecure bool) *client {
 	return c
 }
 
+// openWay: a token goes to another machine only encrypted, unless the user has said --plain-http.  Whoever reads it on the way can use the server.
+func openWay(address string, plain bool) error {
+	u, err := url.Parse(address)
+	if err != nil {
+		return err
+	}
+	ip, _ := netip.ParseAddr(u.Hostname())
+	if strings.EqualFold(u.Scheme, "https") || plain || ip.IsLoopback() || strings.EqualFold(u.Hostname(), "localhost") {
+		return nil
+	}
+	return fmt.Errorf("%s is plain HTTP, so the token could be read on the way, and whoever reads it can use the server.  It was not sent.  Use https if the server has it, or add --plain-http", u.Host)
+}
+
 func (c *client) request(method, url, token string, body []byte) ([]byte, error) {
 	return c.requestContext(context.Background(), method, url, token, body)
 }
@@ -514,16 +579,19 @@ func (c *client) request(method, url, token string, body []byte) ([]byte, error)
 func (c *client) requestContext(ctx context.Context, method, url, token string, body []byte) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, method, url, bytes.NewReader(body))
 	if err != nil {
-		return nil, err
+		return nil, shown.Error(err)
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	if token != "" {
+		if err := openWay(url, c.plain); err != nil {
+			return nil, err
+		}
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
 	resp, err := c.http.Do(req)
-	if err != nil {
+	if err = shown.Error(err); err != nil {
 		var unk x509.UnknownAuthorityError
 		if errors.As(err, &unk) {
 			return nil, fmt.Errorf("%v (a self-signed certificate: --insecure-tls; the attestation then checks the key)", err)
@@ -546,7 +614,7 @@ func (c *client) requestContext(ctx context.Context, method, url, token string, 
 		if resp.StatusCode == http.StatusUnauthorized {
 			err = fmt.Errorf("%w: %v", errUnauthorized, err)
 		}
-		if resp.StatusCode == http.StatusTooManyRequests {
+		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable && resp.Header.Get("Retry-After") != "" {
 			s, _ := strconv.Atoi(resp.Header.Get("Retry-After"))
 			err = &heldBack{err, time.Duration(min(max(s, 1), 3600)) * time.Second}
 		}
@@ -555,7 +623,7 @@ func (c *client) requestContext(ctx context.Context, method, url, token string, 
 	return b, nil
 }
 
-var errUnauthorized = errors.New("the server wants its token (--token, or TIE_TOKEN)")
+var errUnauthorized = errors.New("the server wants its token (--token, or TIE_API_KEY)")
 
 // noProof: the server answers that it has no evidence, and why.
 type noProof struct {
@@ -564,7 +632,7 @@ type noProof struct {
 }
 
 // heldBack: not now, but again in after. A server gives strangers only so much evidence,
-// and a no-OS image none while it works on a request.
+// and a no-OS image none while it works on a request, or before its TPM has its certificate.
 type heldBack struct {
 	error
 	after time.Duration
@@ -573,17 +641,22 @@ type heldBack struct {
 // patience is how long tie verify asks again without the token.
 var patience = 30 * time.Second
 
+const plainHelp = "for a server without HTTPS on another machine: send the token although it can be read on the way"
+
 // cmdVerify: a server (--attest), or a receipt against saved evidence (--evidence).
 func cmdVerify(args []string) (bool, error) { return verifyWith(args, nil) }
 
 // verifyWith: known is the key (TLSKeyDigest) of an https server that has passed already. It gets the
 // token at once, for what it doesn't tell strangers, and a server with another key gets nothing.
-func verifyWith(args []string, known []byte) (bool, error) {
+func verifyWith(args []string, known []byte) (bool, error) { return verifyPeer(args, known, nil) }
+
+// verifyPeer is verifyWith, and peer gets the key of the https server that has passed, from the connection that it passed over.
+func verifyPeer(args []string, known []byte, peer *[]byte) (bool, error) {
 	fs := flag.NewFlagSet("verify", flag.ExitOnError)
 	var c common
 	c.flags(fs)
 	url := oneOf(fs, "attest", "the server's URL")
-	token := fs.String("token", os.Getenv("TIE_TOKEN"), "bearer token (env TIE_TOKEN)")
+	token := fs.String("token", settings.Get("TIE_API_KEY"), "bearer token (env TIE_API_KEY)")
 	insecure := fs.Bool("insecure-tls", false, "https: accept a certificate no CA signed (self-signed); its key is still checked against the attestation. The token goes out only to a key that has passed, or that --tls-key names")
 	keyHex := oneOf(fs, "tls-key", "the server's TLS key, if you know it (sha256 of the certificate's SubjectPublicKeyInfo, hex): a server with another gets nothing. With --evidence: the key it was fetched over; default the one that --save kept beside it")
 	save := oneOf(fs, "save", "directory to write the evidence and nonce into")
@@ -591,6 +664,7 @@ func verifyWith(args []string, known []byte) (bool, error) {
 	reqFile := oneOf(fs, "request", "with --receipt: the request body as sent, checked against the receipt")
 	evFile := oneOf(fs, "evidence", "with --receipt, without a network: the directory --save wrote, or an evidence file, of the server start that made the receipt")
 	at := oneOf(fs, "at", "with --evidence: "+atHelp+", for nitrotpm the document's own time")
+	plain := fs.Bool("plain-http", false, plainHelp)
 	var p plainVerify
 	p.flags(fs)
 	if err := parse(fs, args); err != nil {
@@ -603,6 +677,7 @@ func verifyWith(args []string, known []byte) (bool, error) {
 		if err := verifyOptions(given); err != nil {
 			return false, err
 		}
+		p.plain = *plain
 		return p.run(&c, *token)
 	}
 	if *keyHex != "" {
@@ -625,6 +700,9 @@ func verifyWith(args []string, known []byte) (bool, error) {
 		if *save != "" || *insecure {
 			return false, errors.New("--save and --insecure-tls need --attest URL")
 		}
+		if err := verifyOptions(given); err != nil {
+			return false, err
+		}
 		return verifySaved(&c, *recFile, *reqFile, *evFile, *at, known)
 	case *url == "" && *recFile != "":
 		return false, errors.New("--receipt needs --evidence DIR, what tie verify --attest URL --save DIR wrote, or --attest URL")
@@ -644,6 +722,9 @@ func verifyWith(args []string, known []byte) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	if err := verifyOptions(given); err != nil {
+		return false, err
+	}
 	ask := base + "/v1/attestation?nonce=" + hex.EncodeToString(nonce)
 	if rec != nil {
 		if _, _, err := attest.SplitReceipt(rec); errors.Is(err, attest.ErrUnsigned) {
@@ -655,14 +736,15 @@ func verifyWith(args []string, known []byte) (bool, error) {
 		}
 	}
 	cl := newClient(*insecure)
-	cl.peer = known
+	cl.peer, cl.plain = known, *plain
 	first := "" // a server that a CA vouches for may have the token, any other has to ask for it
 	if https && (!*insecure || known != nil) {
 		first = *token
 	}
+	end := time.Now().Add(patience)
 	raw, err := cl.request("GET", ask, first, nil)
 	var held *heldBack
-	for left := patience; errors.As(err, &held) && held.after <= left; left -= held.after {
+	for errors.As(err, &held) && time.Until(end) >= held.after {
 		time.Sleep(held.after)
 		raw, err = cl.request("GET", ask, first, nil)
 	}
@@ -670,7 +752,7 @@ func verifyWith(args []string, known []byte) (bool, error) {
 		if https && *insecure && known == nil { // who would get it isn't known yet
 			if e := c.passes(cl, base); e != nil {
 				return false, fmt.Errorf("%w.  The token was not sent, because nothing shows whose server this is: %v.  "+
-					"Start the server with ATTEST_OPEN=1 (an image without an operating system: TIE_ATTEST_OPEN=1) and say which machine it is (--machine-id or --machine-secret), "+
+					"Start the server with TIE_ATTEST_OPEN=1 and say which machine it is (--machine-id or --machine-secret), "+
 					"or give the server's key (--tls-key), or use a certificate that an authority signed", err, e)
 			}
 		}
@@ -730,6 +812,9 @@ func verifyWith(args []string, known []byte) (bool, error) {
 		}
 	}
 	verdict(ok)
+	if ok && peer != nil {
+		*peer = cl.peer
+	}
 	return ok, nil
 }
 
@@ -770,8 +855,8 @@ func (c *common) passes(cl *client, base string) error {
 // evidence reads a server's evidence, and with --fetch-certs gets the certificates that a no-OS image
 // leaves out. raw is then the evidence with them, as it is saved.
 func (c *common) evidence(raw []byte) (*attest.Evidence, []byte, error) {
-	ev := new(attest.Evidence)
-	if err := json.Unmarshal(raw, ev); err != nil {
+	ev, err := attest.ReadEvidence(raw)
+	if err != nil {
 		return nil, nil, fmt.Errorf("evidence: %v", err)
 	}
 	fill := func(get func() error) {
@@ -784,7 +869,8 @@ func (c *common) evidence(raw []byte) (*attest.Evidence, []byte, error) {
 	if c.fetch && ev.Platform != nil && ev.Platform.VCEK == "" { // from AMD
 		fill(func() error { return verify.FillVCEK(ev) })
 	}
-	if c.fetch && ev.Platform != nil && ev.Platform.Type == attest.PlatformGoogleVTPM && ev.Platform.Chain == "" { // from Google
+	if c.fetch && ev.Platform != nil && ev.Platform.Type == attest.PlatformGoogleVTPM && ev.Platform.Chain == "" &&
+		(len(c.platforms) == 0 || slices.Contains(c.platforms, attest.PlatformGoogleVTPM)) { // from Google, and not for a server that has to be somewhere else
 		fill(func() error { return verify.FillGoogleCA(ev, fetchGoogleCA) })
 	}
 	return ev, raw, nil
@@ -914,9 +1000,9 @@ func cmdOffline(args []string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	var ev attest.Evidence
-	if err := json.Unmarshal(raw, &ev); err != nil {
-		return false, err
+	ev, err := attest.ReadEvidence(raw)
+	if err != nil {
+		return false, fmt.Errorf("evidence: %v", err)
 	}
 	exp, err := c.expect(nonce)
 	if err != nil {
@@ -931,10 +1017,10 @@ func cmdOffline(args []string) (bool, error) {
 			return false, err
 		}
 	}
-	if _, err := c.collateral(&exp, &ev, filepath.Dir(*evFile)); err != nil {
+	if _, err := c.collateral(&exp, ev, filepath.Dir(*evFile)); err != nil {
 		return false, err
 	}
-	res := verify.Verify(&ev, exp)
+	res := verify.Verify(ev, exp)
 	if exp.TLSKey == "" {
 		res.Checks = append(res.Checks, verify.Check{Status: "warn", What: "TLS key NOT compared: nothing shows which server's connection this came over (--tls-key, from tls-key.hex)"})
 	}
@@ -972,8 +1058,8 @@ func verifySaved(c *common, recFile, reqFile, evFile, at string, key []byte) (bo
 	if err != nil {
 		return false, err
 	}
-	var ev attest.Evidence
-	if err := json.Unmarshal(raw, &ev); err != nil {
+	ev, err := attest.ReadEvidence(raw)
+	if err != nil {
 		return false, fmt.Errorf("evidence: %v", err)
 	}
 	exp, err := c.expect(nil)
@@ -988,10 +1074,10 @@ func verifySaved(c *common, recFile, reqFile, evFile, at string, key []byte) (bo
 			return false, err
 		}
 	}
-	if _, err := c.collateral(&exp, &ev, filepath.Dir(evFile)); err != nil {
+	if _, err := c.collateral(&exp, ev, filepath.Dir(evFile)); err != nil {
 		return false, err
 	}
-	res := verify.VerifyReceipt(rec, request, &ev, exp)
+	res := verify.VerifyReceipt(rec, request, ev, exp)
 	show("receipt "+recFile+", evidence "+evFile, res)
 	ok := res.OK()
 	verdict(ok)

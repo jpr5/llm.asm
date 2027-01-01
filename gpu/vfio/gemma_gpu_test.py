@@ -31,7 +31,7 @@ import volta_test as v  # noqa: E402
 import gemma_test as gt  # noqa: E402
 
 GPU = os.path.join(B, "tie-gpu86")
-v.OPS, v.ELF = os.path.join(B, "tieops86"), os.path.join(B, "gpu", "ops", "tops.elf")
+v.OPS, v.ELF = os.path.join(B, "tieops86"), v.linked("cut")
 
 
 def main():
@@ -98,7 +98,7 @@ def main():
                 last = r.stderr.rstrip("\n").split("\n")[-1]
                 check("%s: does not start" % what, r.returncode == v.REFUSED and why in last, "%d: %s" % (r.returncode, last[:200]))
                 if a.server:
-                    env = dict(os.environ, LISTEN="127.0.0.1:0", NO_API_KEY="1", MODEL_PATH=path, ENGINE_PATH=prog, ENGINE_ARGS=mode, CTX_LEN="auto", SLOTS="1", WORKERS="1")
+                    env = dict(os.environ, TIE_LISTEN="127.0.0.1:0", TIE_NO_API_KEY="1", TIE_MODEL_PATH=path, TIE_ENGINE_PATH=prog, TIE_ENGINE_ARGS=mode, TIE_CTX_LEN="auto", TIE_SLOTS="1", TIE_WORKERS="1")
                     r = subprocess.run([a.server], env=env, cwd=td, capture_output=True, text=True, errors="replace", timeout=120)
                     check("%s: the server stops" % what, r.returncode == 1 and "restarting" not in r.stderr, "%d" % r.returncode)
     print("gemma_gpu_test: %s" % ("%d FAILED" % bad if bad else "ok"))

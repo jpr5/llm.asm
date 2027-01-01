@@ -22,14 +22,12 @@ gcloud compute instances create "$INST" --zone "$ZONE" --machine-type "$TYPE" \
 	--no-service-account --no-scopes \
 	--metadata-from-file "startup-script=$HERE/facts-startup.sh" \
 	--labels rig=llm-asm-baremetal --max-run-duration=1800s --instance-termination-action=DELETE
-i=0
+within 600
 while :; do
 	gcloud compute instances get-serial-port-output "$INST" --zone "$ZONE" --port 1 > "$F.new" 2>/dev/null || true
 	[ -s "$F.new" ] && mv "$F.new" "$F"
 	if [ -f "$F" ] && grep -aq '==== llm-asm facts end' "$F"; then break; fi
-	i=$((i + 1))
-	if [ "$i" -gt 60 ]; then echo "no facts on the console after 10 minutes: see $F (the instance is deleted all the same)" >&2; break; fi
-	sleep 10
+	again 10 || { echo "no facts on the console after 10 minutes: see $F (the instance is deleted all the same)" >&2; break; }
 done
 rm -f "$F.new"
 gcloud compute instances delete "$INST" --zone "$ZONE" && del facts

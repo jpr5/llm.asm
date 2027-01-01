@@ -1,0 +1,12 @@
+# The guessing layers that tie serve --mtp get downloads: the model (its name in small letters is in general.name or in the file's), repository,
+# commit, file, sha256, size.  From the models' own GGUF repositories; the engine looks whether a model has the embedding of its layer, or for Gemma 4 the size that goes with it.
+qwen3.6-35b-a3b	ggml-org/Qwen3.6-35B-A3B-GGUF	52f9f9b8052fb9c8b69bba4a95eda0f319ac3d2a	mtp-Qwen3.6-35B-A3B-Q8_0.gguf	8c59eac56ba630eeba657700fc7c4d252a8c9eea8dd4eb793e46558c14762ed0	1990649920
+qwen3.6-27b	ggml-org/Qwen3.6-27B-GGUF	2a220fd65bf206d69f087f315309b5e031892227	mtp-Qwen3.6-27B-Q8_0.gguf	a097ec6a7d766f4e611c21d78d9d5cc2299e479925eeffb55e0e5157bcb4f122	3164005888
+qwen3.8-27b	ggml-org/Qwen3.8-27B-GGUF	04022f64f79dd60cc01a1916a0021683f6bf5a06	mtp-Qwen3.8-27B-Q8_0.gguf	572ebcd0349321a71ccc6886c2611ff9d8c9aa160312ed4c90ae5bf9a055f4c6	3164006976
+nemotron-3.5-lightning-30b-a3b	ggml-org/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF	75d8aba6a80eb9481ae3802f39ed8abb06d6e2e0	mtp-NVIDIA-Nemotron-3.5-Lightning-30B-A3B-Q4_0.gguf	04a4dd5c6fe79d12683be47faf186885fa1bc6930ce3eed0585d3038c1cad0f1	1155907552
+qwen3.5-4b	ggml-org/Qwen3.5-4B-GGUF	8d43d974efc48399cb58957ad49c8b26bf5a109c	mtp-Qwen3.5-4B-Q8_0.gguf	ef219b855a576bc0d591b1e842824f65cb96465f658b9666d58f8ec3bcf45d3e	814560704
+gemma-4-e2b-it	ggml-org/gemma-4-E2B-it-GGUF	2a8538c2e2d4687953a86c422c7c623cfd022880	mtp-gemma-4-E2B-it-Q8_0.gguf	c4fba8d43b40c9fab8c3db15ca6ef00fd28192208753f1f038269c176437068a	97817696
+gemma-4-e4b-it	ggml-org/gemma-4-E4B-it-GGUF	8903cb408c7df39cde2ed15fac397e6d7be92951	mtp-gemma-4-E4B-it-Q8_0.gguf	f38ae62962657c7a6303c49bbb147e9ae23634e911cfa532fac0818c2e18b665	98653280
+gemma-4-12b-it	ggml-org/gemma-4-12B-it-GGUF	501d13dba70e3c02b1b12c78fd9e6b08ad413960	mtp-gemma-4-12B-it-Q8_0.gguf	16c90eb9f2b2891cc138f3d2b3bf11e23b2ced2aeab9a9d39d90fe446f2f0610	465109152
+gemma-4-26b-a4b-it	ggml-org/gemma-4-26B-A4B-it-GGUF	1ca99aae748b4b01f609fa51eb23682ee5f00b85	mtp-gemma-4-26B-A4B-it-Q8_0.gguf	ea4f772ffb70e02127c5f142f9ed9af97add7ca0f2bcc7b277244a9771b436bd	461766784
+gemma-4-31b-it	ggml-org/gemma-4-31B-it-GGUF	f39d380138390ea246513ff0f087352f3cfc3a1b	mtp-gemma-4-31B-it-Q8_0.gguf	6b52ab20af503aee320dc09e93f886133b18d89ffc9075c7d9dcaf681e20b375	514687104

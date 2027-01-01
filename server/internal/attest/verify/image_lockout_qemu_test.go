@@ -27,6 +27,7 @@ import (
 	"github.com/google/go-tpm/tpm2"
 
 	"llm-asm/server/internal/attest/nitrotest"
+	"llm-asm/server/internal/gpucc/gpucctest"
 )
 
 // swtpm is such a TPM. It keeps what the image does with the index of its request; an index of AWS's size is too large for it.
@@ -48,8 +49,7 @@ func (s *swtpm) power(on bool) {
 		s.cmd = nil
 		return
 	}
-	dir := must(os.MkdirTemp("/tmp", "tie"))
-	s.t.Cleanup(func() { os.RemoveAll(dir) })
+	dir := gpucctest.SocketDir(s.t)
 	data := filepath.Join(dir, "data")
 	s.cmd = exec.Command("swtpm", "socket", "--tpm2", "--tpmstate", "dir="+s.state, "--server", "type=unixio,path="+data,
 		"--ctrl", "type=unixio,path="+filepath.Join(dir, "ctrl"), "--flags", "not-need-init,startup-clear")
@@ -142,7 +142,7 @@ func testPowerCuts(t *testing.T, path string, gpu bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
 	defer cancel()
 	image, signer, nonce := must(os.ReadFile(path)), must(nitrotest.NewSigner(time.Now())), strings.Repeat("5a", 32)
-	cfg := "mode=server\nmodel=MODEL.BIN\nport=8080\nip=10.0.2.15/24\ngw=10.0.2.2\nmetadata=off\ntoken=secret\n"
+	cfg := "mode=server\nmodel_path=MODEL.BIN\nport=8080\nip=10.0.2.15/24\ngw=10.0.2.2\nmetadata=off\napi_key=secret\n"
 	if gpu {
 		t.Setenv("IMAGE_MIB", "600")
 	}

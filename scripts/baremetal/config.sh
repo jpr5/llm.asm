@@ -6,21 +6,26 @@
 #   5-http-test.sh       6-cleanup.sh
 # Measurements: 7-coldstart.sh TYPE, 8-linux-baseline.sh TYPE
 #
-# Another model: RIG=<name> keeps a second set of ids and results (.state-<name>,
+# Another model: TIE_RIG=<name> keeps a second set of ids and results (.state-<name>,
 # out-<name>) beside the default one. MODEL_KEY is given once, to
 # 1-upload-source.sh; the later steps of that rig read it from the state:
-#   RIG=q4k MODEL_KEY=in/<model>.asmbin ./1-upload-source.sh
-#   RIG=q4k ./2-make-ami.sh;  RIG=q4k ./7-coldstart.sh c7g.xlarge 3;  RIG=q4k ./6-cleanup.sh
+#   TIE_RIG=q4k TIE_MODEL_KEY=in/<model>.asmbin ./1-upload-source.sh
+#   TIE_RIG=q4k ./2-make-ami.sh;  TIE_RIG=q4k ./7-coldstart.sh c7g.xlarge 3;  TIE_RIG=q4k ./6-cleanup.sh
 set -eu
+# what the environment says: every setting has TIE_ in front there (config.local.sh has them without)
+BUCKET=${TIE_BUCKET:-} PREFIX=${TIE_PREFIX:-} LAUNCH=${TIE_LAUNCH:-} RIG=${TIE_RIG:-} MODEL_KEY=${TIE_MODEL_KEY:-} MODEL_NAME=${TIE_MODEL_NAME:-}
+PROMPT=${TIE_PROMPT:-} MAX_TOKENS=${TIE_MAX_TOKENS:-} HELPER_TYPE=${TIE_HELPER_TYPE:-} HELPER_ID=${TIE_HELPER_ID:-} BAKE_ID=${TIE_BAKE_ID:-}
+HTTP_PORT=${TIE_HTTP_PORT:-} VOLUME_GIB=${TIE_VOLUME_GIB:-} TOKEN_FROM=${TIE_TOKEN_FROM:-} USERDATA=${TIE_USERDATA:-}
+IMDS_V2_ONLY=${TIE_IMDS_V2_ONLY:-} MYIP=${TIE_MYIP:-} REBOOTS=${TIE_REBOOTS:-} SG_TRIES=${TIE_SG_TRIES:-} STOP_TIMEOUT=${TIE_STOP_TIMEOUT:-}
 
 # Account settings (AWS_PROFILE, BUCKET, LAUNCH) come from the environment or
 # from config.local.sh beside this file, which is not in the repository.
 [ -f "$(dirname "$0")/config.local.sh" ] && . "$(dirname "$0")/config.local.sh"
 : "${AWS_PROFILE:=default}"
 : "${AWS_REGION:=us-west-2}"
-: "${BUCKET:?set BUCKET: the S3 bucket of this rig (environment or config.local.sh)}"
+: "${BUCKET:?set TIE_BUCKET: the S3 bucket of this rig, or BUCKET in config.local.sh}"
 : "${PREFIX:=baremetal}"                        # everything this rig writes goes under s3://$BUCKET/$PREFIX/
-: "${LAUNCH:?set LAUNCH: a script that launches an instance, called as LAUNCH <type> <arm64|x86_64> <userdata file>}"
+: "${LAUNCH:?set TIE_LAUNCH: a script that launches an instance, called as LAUNCH <type> <arm64|x86_64> <userdata file>, or LAUNCH in config.local.sh}"
 : "${HELPER_TYPE:=c7g.large}"
 : "${HTTP_PORT:=8080}"
 : "${PROMPT:=Explain how a CPU cache works in 3 concise sentences.}"
@@ -48,6 +53,7 @@ _base=${_base%.asmbin}
 plain MODEL_KEY "$MODEL_KEY"
 plain MODEL_NAME "$MODEL_NAME"
 number MAX_TOKENS "$MAX_TOKENS"
+number HTTP_PORT "$HTTP_PORT"
 
 # one run id per source upload; later steps reuse it
 if [ -f "$STATE/run" ]; then RUN=$(cat "$STATE/run"); else RUN=""; fi

@@ -6,11 +6,13 @@ package main
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -101,6 +103,7 @@ func TestReplayComparesTheAnswer(t *testing.T) {
 	m := sha256.Sum256([]byte("weights"))
 	mine := strings.Replace(answer, `"name":"m","sha256":"`+z, `"name":"m","sha256":"`+hex.EncodeToString(m[:]), 1)
 	table := strings.Replace(mine, `"},"engine"`, `","ple_sha256":"`+hex.EncodeToString(m[:])+`"},"engine"`, 1)
+	layer := strings.Replace(mine, `"},"engine"`, `","mtp_sha256":"`+hex.EncodeToString(m[:])+`"},"engine"`, 1)
 	for _, c := range []struct {
 		what, answer string
 		files        []string
@@ -113,6 +116,12 @@ func TestReplayComparesTheAnswer(t *testing.T) {
 		{"a table the receipt does not name", mine, []string{"--model", model, "--ple", model}, 1, "NO MATCH: model.ple_sha256: the receipt has none"},
 		{"my model and table", table, []string{"--model", model, "--ple", model}, 0, "and the same text\n"},
 		{"my model, not the table", table, []string{"--model", model}, 0, "this PLE table is the server's word"},
+		{"my model and its guessing layer", layer, []string{"--model", model, "--mtp", model}, 0, "and the same text\n"},
+		{"my model, not its guessing layer", layer, []string{"--model", model}, 0, "that changes no answer, and --mtp FILE compares yours"},
+		{"not my guessing layer", layer, []string{"--mtp", req}, 1, "NO MATCH: model.mtp_sha256"},
+		{"a guessing layer the receipt does not name", mine, []string{"--mtp", model}, 1, "NO MATCH: model.mtp_sha256: the receipt has none"},
+		{"a layer that wasn't used", strings.Replace(mine, `"},"engine"`, `","mtp":"not used: guessing is off"},"engine"`, 1), []string{"--mtp", model}, 1,
+			"NO MATCH: model.mtp_sha256: the receipt has none (not used: guessing is off)"},
 		{"not my table", table, []string{"--ple", req}, 1, "NO MATCH: model.ple_sha256"},
 	} {
 		served = c.answer
@@ -125,5 +134,64 @@ func TestReplayComparesTheAnswer(t *testing.T) {
 	served = short
 	if code, out := replay(short); code != 0 || !strings.Contains(out, "note: the request asks for max_tokens 40, and the answer was made with 2") {
 		t.Errorf("other settings: exit %d\n%s", code, out)
+	}
+}
+
+func TestReplayDecide(t *testing.T) {
+	const request = `{"model":"x","input":"a","questions":[{"type":"bool"}],"prompt_date":"2026-01-01"}`
+	const decisions = `[{"choice":"yes","id":"q1","index":0,"ms":6,"option_mass":0.5}]`
+	sum := func(s string) string { h := sha256.Sum256([]byte(s)); return hex.EncodeToString(h[:]) }
+	z := strings.Repeat("0", 64)
+	receipt := `{"spec":"replay-receipt/0","model":{"name":"m","sha256":"` + z + `"},"engine":{"name":"tie","version":"1","commit":"c"},"arithmetic":"tie-exact/0.1",` +
+		`"mode":"exact","route":"/v1/decide","input":{"sha256":"` + sum(request) + `"},"prompt":{"tokens":9},"settings":{"prompt_date":"2026-02-03","context":2048,"kv":"f32"},` +
+		`"output":{"decisions":1,"decisions_sha256":"` + sum(strings.Replace(decisions, `"ms":6,`, "", 1)) + `"},"created":1}`
+	answer := `{"created":1,"decisions":` + decisions + `,"receipt":` + receipt + `}`
+	var served, asked atomic.Value // (tie is another process: nothing else orders the two sides)
+	served.Store(answer)
+	steered := func(sum, alpha string) string {
+		return strings.Replace(answer, `"engine":{`, `"steering":{"sha256":"`+sum+`","content_sha256":"`+z+`","alpha":`+alpha+`,"layers":"1"},"engine":{`, 1)
+	}
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		asked.Store(r.URL.Path + " " + string(b))
+		io.WriteString(w, served.Load().(string))
+	}))
+	defer ts.Close()
+	dir := t.TempDir()
+	req, kept := filepath.Join(dir, "request.json"), filepath.Join(dir, "answer.json")
+	os.WriteFile(req, []byte(request), 0o644)
+	for _, c := range []struct {
+		what, kept, served string
+		code               int
+		want               string
+	}{
+		{"the answer", answer, answer, 0, "MATCH: 1 decisions, sha256 "},
+		{"its words", answer, answer, 0, ", and the answer has the same\n"},
+		{"the day", answer, answer, 0, "the request asks for prompt_date \"2026-01-01\", and the answer was made with \"2026-02-03\""},
+		{"another time", strings.Replace(answer, `"ms":6`, `"ms":7`, 1), answer, 0, "has the same\n"},
+		{"the receipt alone", receipt, answer, 0, "MATCH: 1 decisions"},
+		{"a receipt in an answer without decisions", `{"receipt":` + receipt + `}`, answer, 0, "note: there are no decisions in"},
+		{"a changed answer", strings.Replace(answer, `"choice":"yes"`, `"choice":"no"`, 1), answer, 1, "NO MATCH: decisions: "},
+		{"other scores", answer, strings.Replace(answer, sum(strings.Replace(decisions, `"ms":6,`, "", 1)), z, 1), 1, "NO MATCH: output.decisions_sha256"},
+		{"another engine", answer, strings.Replace(answer, `"version":"1"`, `"version":"2"`, 1), 1, "the decisions are the same"},
+		{"the same steering", steered(z, "1"), steered(z, "1"), 0, "MATCH: 1 decisions"},
+		{"steered, and the server isn't", steered(z, "1"), answer, 1, "NO MATCH: steering.sha256"},
+		{"not steered, and the server is", answer, steered(z, "1"), 1, "NO MATCH: steering.sha256"},
+		{"steered by another file", steered(z, "1"), steered(strings.Repeat("1", 64), "1"), 1, "NO MATCH: steering.sha256"},
+		{"steered more strongly", steered(z, "1"), steered(z, "2"), 1, "NO MATCH: steering.alpha"},
+		{"a chat's receipt from the server", answer, strings.Replace(answer, `"route":"/v1/decide",`, "", 1), 1, "NO MATCH: route"},
+		{"a route of another release", strings.Replace(answer, `"route":"/v1/decide"`, `"route":"/v1/other"`, 1), answer, 2, "a receipt for \"/v1/other\", which this tool doesn't know"},
+		{"no fingerprint", strings.Replace(answer, "decisions_sha256", "sum", 1), answer, 2, "the receipt has no output.decisions_sha256"},
+		{"two answers", strings.Replace(answer, `"created":1,`, `"choices":[],`, 1), answer, 2, "does not cover"},
+		{"a chat's answer with this receipt", `{"choices":[{"index":0,"message":{"role":"assistant","content":"no"},"finish_reason":"stop"}],"receipt":` + receipt + `}`, answer, 2, "does not cover"},
+	} {
+		os.WriteFile(kept, []byte(c.kept), 0o644)
+		served.Store(c.served)
+		if code, out := replayed(t, "", kept, req, "--url", ts.URL); code != c.code || !strings.Contains(out, c.want) {
+			t.Errorf("%s: exit %d, want %d and %q:\n%s", c.what, code, c.code, c.want, out)
+		}
+	}
+	if want := `/v1/decide {"input": "a", "questions": [{"type": "bool"}], "prompt_date": "2026-02-03", "receipt": true}`; asked.Load() != want {
+		t.Errorf("asked %s\nwant  %s", asked.Load(), want)
 	}
 }

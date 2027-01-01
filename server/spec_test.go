@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http/httptest"
@@ -20,7 +21,7 @@ import (
 func TestSpecFrames(t *testing.T) {
 	r := &SpecRequest{Segments: []Segment{{Kind: segTokens, Tokens: []uint32{7, 9}}}, MaxTokens: 4, Keep: 11,
 		Prompt: true, Draft: true, Reset: true}
-	b, err := r.Encode()
+	b, err := r.Encode(leastRequest)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,6 +86,16 @@ func TestIntegrationSpec(t *testing.T) {
 	want := make([]map[string]any, len(bodies))
 	for i, b := range bodies {
 		_, want[i] = post(t, plain, b)
+	}
+	// and with a stop text: the same cut, and the same count of tokens, wherever in a round it is
+	whole, _ := chatContent(t, want[0])
+	for _, at := range []int{0, 1, 2} {
+		if words := []rune(strings.ReplaceAll(whole, "\uFFFD", "")); len(words) > 8 {
+			stop, _ := json.Marshal(string(words[at*len(words)/3 : at*len(words)/3+2]))
+			b := strings.Replace(bodies[0], `"max_tokens"`, `"stop":`+string(stop)+`,"max_tokens"`, 1)
+			_, m := post(t, plain, b)
+			bodies, want = append(bodies, b), append(want, m)
+		}
 	}
 	for _, dm := range drafts {
 		for _, c := range []struct {
@@ -185,4 +196,10 @@ func TestAdaptK(t *testing.T) {
 	if k := b.pick(6); k != 0 && k != 1 {
 		t.Fatalf("picked %d where drafts only cost", k)
 	}
+}
+
+func TestSteerSpecFrame(t *testing.T) {
+	heldToBlock(t, "SPEC", func(s *SteerBlock) ([]byte, error) {
+		return (&SpecRequest{Segments: []Segment{{Kind: segTokens, Tokens: []uint32{5}}}, MaxTokens: 1, Steer: s}).Encode(leastRequest)
+	})
 }

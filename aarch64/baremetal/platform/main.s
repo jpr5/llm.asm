@@ -14,7 +14,7 @@
         .equ    NO_NET_EXIT, 4                  // [exit 4]: no network
 
         .text
-        .global plat_main, g_engine_info, env_fill, g_unprot, g_allow_unprot
+        .global plat_no_mem, g_mem_kept, plat_main, g_engine_info, env_fill, g_unprot, g_allow_unprot
 
 // ----------------------------------------------------------------------------
 // Memory protection. Without page tables of our own (mmu.s found no memory
@@ -72,6 +72,52 @@ prot_gate:
         bl      plat_exit
 9:      LEAVE
         .size prot_gate, . - prot_gate
+
+// mem_note(x0 = the allocation there was no room for, or 0): after a start that failed, what was missing: with what the server
+// has to have beside the engine (g_mem_kept), and the model
+        .type mem_note, %function
+mem_note:
+        ENTER
+        cbz     x0, 1f
+        mov     x19, x0
+        LDG     x9, g_payload_len
+        ADRL    x10, g_load
+        ldr     x10, [x10, #LOAD_MEM]
+        add     x20, x9, x10
+        KPUTS   "memory: at least "
+        LDG     x0, g_mem_used
+        LDG     x9, g_mem_kept
+        add     x0, x0, x9
+        add     x0, x0, x19
+        add     x0, x0, x20
+        mov     x9, #0xFFFFF
+        add     x0, x0, x9
+        lsr     x0, x0, #20
+        bl      kputu
+        KPUTS   " MiB needed, "
+        bl      plat_mem_total
+        add     x0, x0, x20
+        lsr     x0, x0, #20
+        bl      kputu
+        KPUTS   " MiB there; no room for "
+        mov     x0, #0xFFFFF
+        add     x0, x0, x19
+        lsr     x0, x0, #20
+        bl      kputu
+        KPUTS   " MiB in one piece\n"
+1:      LEAVE
+        .size mem_note, . - mem_note
+
+// plat_no_mem(x0 = message): the server has no room for something that it can't do without: the figures, and the machine stops
+        .type plat_no_mem, %function
+plat_no_mem:
+        mov     x19, x0
+        STG     xzr, g_mem_kept
+        LDG     x0, g_mem_want
+        bl      mem_note
+        mov     x0, x19
+        b       plat_fatal
+        .size plat_no_mem, . - plat_no_mem
 
         .type plat_main, %function
 plat_main:
@@ -133,34 +179,41 @@ plat_main:
 0:
         mov     w0, #MEM_ENGINE0
         bl      boot_mem_mark
-        bl      plat_mem_total                  // what the platform needs after the engine
-        ldr     x9, [x20, #ENV_SLOTS]           // has started stays out of its reach:
-        mov     x10, #BM_DEF_SLOTS              // answer buffers for the slots asked for,
-        cmp     x9, #0                          // network rings, a margin
-        csel    x9, x10, x9, eq
+        ldr     x9, [x20, #ENV_SLOTS]           // what the server needs after the engine has
+        mov     x10, #BM_DEF_SLOTS              // started stays out of its reach: answer
+        cmp     x9, #0                          // buffers for the slots asked for,
+        csel    x9, x10, x9, eq                 // connections, a margin
         mov     x10, #MEM_PER_SLOT
         mov     x11, #MEM_SPARE
-        madd    x9, x9, x10, x11
-        subs    x0, x0, x9
-        csel    x0, xzr, x0, ls
-        STG     x0, g_mem_cap
+        madd    x0, x9, x10, x11
+        STG     x0, g_mem_kept
+        bl      plat_keep
         mov     x0, x20
         bl      engine_init
         mov     x21, x0
-        STG     xzr, g_mem_cap
+        bl      plat_keep_back
         mov     w0, #MEM_ENGINE1
         bl      boot_mem_mark
         mov     w0, #BOOT_ENGINE
         bl      boot_mark
         mov     x0, x21
         cbz     x0, 1f
+        LDG     x0, g_mem_want
+        bl      mem_note
         KPUTS   "engine_init failed\n"
         mov     x0, #2
         bl      plat_exit
-1:      ADRL    x21, g_engine_info
+1:      LDG     x9, g_st_pack                   // steer=, and an engine that hasn't taken it: it never runs without its steering
+        cbz     x9, 11f
+        LDG     x9, g_st_taken
+        cbnz    x9, 11f
+        KPUTS   "error: steer= in LLM.CFG: the engine of this image has no steering\n"
+        mov     x0, #2
+        bl      plat_exit
+11:     ADRL    x21, g_engine_info
         mov     x0, x21
         bl      engine_info
-        ldr     x9, [x19, #CFG_NAME]            // name= overrides the model id
+        ldr     x9, [x19, #CFG_NAME]            // model_name= overrides the model id
         cbz     x9, 2f
         str     x9, [x21, #EI_NAME]
 2:      KPUTS   "engine: "
@@ -180,9 +233,10 @@ plat_main:
         b.ne    .Lconsole
         bl      net_start
         cbnz    x0, 3f
-        bl      md_token                        // TIE_TOKEN from the cloud's user data
+        bl      md_token                        // TIE_API_KEY from the cloud's user data
         bl      prot_gate
         bl      tcp_cap_note                    // the TCP per-peer cap (tcp.s)
+        bl      keep_note                       // for whom prompts are kept (keep.s)
         bl      http_serve                      // does not return
 3:
 .ifndef BM_PROMPT
@@ -375,10 +429,15 @@ s_one:          .asciz "1"
 
         .bss
         .balign 16
+g_mem_kept:     .quad 0                         // what the server has to have beside the engine
 g_unprot:       .quad 0                         // what memory protection is missing (text), 0: none
 g_allow_unprot: .quad 0                         // TIE_ALLOW_UNPROTECTED_MEMORY in the user data: 1 = "1", 2 = other
-g_env:          .skip ENV_SIZE
 g_engine_info:  .skip EI_SIZE
-g_req:          .skip GR_SIZE
 g_msg:          .skip MSG_SIZE
 g_line:         .skip LINE_MAX
+
+// what says which function runs next: in front of every buffer (link.ld)
+        .section .bss.front, "aw", %nobits
+        .balign 64
+g_req:          .skip GR_SIZE
+g_env:          .skip ENV_SIZE

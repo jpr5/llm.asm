@@ -24,7 +24,7 @@ MY_MAC = bytes.fromhex("5254009a0001")
 MY_IP = socket.inet_aton("10.0.2.2")
 IMG_IP = socket.inet_aton("10.0.2.15")
 PORT = 8080
-CFG = "mode=server\nport=8080\nmodel=LLM.CFG\nip=10.0.2.15/24\ngw=10.0.2.2\n"
+CFG = "mode=server\nport=8080\nmodel_path=LLM.CFG\nip=10.0.2.15/24\ngw=10.0.2.2\n"
 
 
 def csum(data):
@@ -528,10 +528,33 @@ def case_busy(t):
     t.healthy("busy engine")
 
 
+def case_slow(t):
+    """A client on a slow line, some 30 kB a second: its answer takes much longer than the 10 s that one may be left lying, and it gets all of it."""
+    body = json.dumps({"messages": [{"role": "user", "content": "".join("%05d word, " % i for i in range(3800))}], "max_tokens": 32768, "stream": True}).encode()
+    c = Conn(t.net, t.port())
+    c.open()
+    ask = b"POST /v1/chat/completions HTTP/1.1\r\nHost: t\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n" % len(body) + body
+    for i in range(0, len(ask), 1400):
+        c.write(ask[i:i + 1400])
+        time.sleep(0.002)
+    t0 = due = time.time()
+    while time.time() - t0 < 120 and not c.fin and not c.reset:
+        had = len(c.data)
+        c.pump(0.02, ack=False)
+        due = max(due, time.time() - 1) + (len(c.data) - had) / 30000
+        time.sleep(max(0, due - time.time()))
+        t.net.send(c.port, c.snd, c.rcv, ACK, win=4096)
+    took = time.time() - t0
+    t.check(c.fin and c.data.endswith(b"data: [DONE]\n\n") and took > 15, "a slow line gets its whole answer: %d bytes in %.1f s%s"
+            % (len(c.data), took, ", reset" if c.reset else ""))
+    c.close()
+    t.healthy("slow line")
+
+
 CASES = [("arp", case_arp), ("plain", case_plain), ("synack-lost", case_synack_lost),
          ("syn-twice", case_syn_twice), ("scan", case_scan), ("half-open", case_half_open),
          ("reuse", case_reuse), ("client-resets", case_client_resets), ("burst", case_burst),
-         ("busy", case_busy)]
+         ("slow", case_slow), ("busy", case_busy)]
 
 
 def main():
@@ -548,7 +571,7 @@ def main():
     args = ap.parse_args()
     bm_test.fix_arch_args(args)
     net = Net()
-    cfg = CFG.replace("model=LLM.CFG", "model=model.bin\nthreads=1") if args.model else CFG
+    cfg = CFG.replace("model_path=LLM.CFG", "model_path=model.bin\nthreads=1") if args.model else CFG
     m = bm_test.Machine(args, cfg, args.smp, args.model, "virt",
                         netdev="socket,id=n0,udp=127.0.0.1:%d,localaddr=127.0.0.1:%d" % (net.port, net.qemu_port))
     t = T(net)

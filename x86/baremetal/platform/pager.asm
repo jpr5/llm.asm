@@ -38,8 +38,6 @@
 
 %define PG_SHIFT        21
 %define PG_CHUNK        (1 << PG_SHIFT)
-%define PG_BASE         (1 << 46)       ; far above RAM and every BAR: PML4 entry 128
-%define PG_PML4         128
 %define PTE_P           1
 %define PTE_RW          2
 %define PTE_PS          0x80
@@ -63,12 +61,15 @@
 %endif
 
 extern g_efi_systab, g_efi_volume, g_mmap_buf, g_mmap_size, g_mmap_desc_size, g_tmp2
-extern efi_pages_alloc, efi_file_read, efi_puts, part_name, g_part_size, g_part_n
+extern efi_pages_alloc, vf_read, efi_puts, part_name, g_part_size, g_part_n
 extern nvme_efi_note, nvme_open, nvme_read, nvme_ahead, nvme_wait
 extern sha256_init, sha256_update, sha256_final
 extern plat_alloc, plat_clock_ns, plat_fatal, g_pml4, g_nx, g_mmu_live, kputs, kputu
 extern g_payload, g_payload_len
 extern late_file
+%ifdef BM_CVM
+extern g_private, g_sev, g_tdx
+%endif
 
 section .text
 global pg_load, pg_open, pg_fault, g_pg_on, g_pg_sha
@@ -131,7 +132,7 @@ pg_load:
     call    late_file                   ; read after ExitBootServices?
     test    rax, rax
     jz      .r
-    lea     rdi, [rel efi_file_read]
+    lea     rdi, [rel vf_read]
     xor     esi, esi
     lea     rdx, [rel g_pg_sha]
     xor     ecx, ecx
@@ -437,6 +438,8 @@ vol_read:
     mov     rcx, [rbx + BIO_MEDIA]
     mov     r10d, [rcx + BM_BLOCK]
     mov     r11d, [rcx + BM_ID]
+    test    r10, r10                    ; (the firmware's word)
+    jz      .no
     mov     rax, rdi
     xor     edx, edx
     div     r10
@@ -904,6 +907,12 @@ pg_open:
     mov     cr3, rax
     test    r13, r13
     jz      .r
+%ifdef BM_CVM
+    lea     rdi, [rel s_private]        ; what is read again from the disk goes through memory that the host sees, and the
+    mov     rax, [rel g_sev]            ; driver has queues and pieces in the guest's own: none of that is made for here
+    or      rax, [rel g_tdx]
+    jnz     .fatal
+%endif
     call    nvme_open
     lea     rdi, [rel s_no_nvme]
     test    rax, rax
@@ -941,6 +950,9 @@ map:
     mov     rax, [rax + FR_ADDR]
     or      rax, PTE_P | PTE_PS
     or      rax, [rel g_nx]
+%ifdef BM_CVM
+    or      rax, [rel g_private]        ; an AMD SEV guest: encrypted, as where the file was read and checked
+%endif
     mov     rdx, [rel g_pg_pd]
     mov     [rdx + rdi * 8], rax
     ret
@@ -1198,6 +1210,9 @@ s_no_disk:      db 13, 10, "error: the model is larger than this machine's memor
 s_no_map:       db 13, 10, "error: the model is larger than this machine's memory, and where it lies on the disk cannot be read (FAT32 with clusters of 4 KiB or more)", 13, 10, 0
 s_no_mem:       db 13, 10, "error: the model is larger than this machine's memory, and there is too little above 4 GiB to read it in pieces", 13, 10, 0
 s_no_tables:    db "the model is larger than the memory for it, and there are no page tables to read it in pieces", 0
+%ifdef BM_CVM
+s_private:      db "the model is larger than the memory for it, and a confidential VM reads no piece of it from the disk a second time: take a machine with more memory", 0
+%endif
 s_no_nvme:      db "the model is larger than the memory for it, and the disk cannot be read", 0
 s_unread:       db "a piece of the model could not be read from the disk again", 0
 s_changed:      db "the model on the disk is not the one that was read at the start: a piece has another SHA-256", 0
@@ -1224,7 +1239,6 @@ g_pg_again:     resq 1                  ; chunks read a second time
 g_pg_pd:        resq 1                  ; the page directories
 g_pg_ext:       resq 1                  ; the file's pieces (EX_*), and how many
 g_pg_next:      resq 1
-g_pg_bio:       resq 1
 g_fat_win:      resq 1
 g_fat_dir:      resq 1
 g_fat_cluster:  resq 1
@@ -1233,3 +1247,8 @@ g_fat_bytes:    resq 1
 g_fat_data:     resq 1
 g_fat_have:     resq 1                  ; the byte of the FAT that g_fat_win starts with
 g_fat_root:     resd 1
+
+; what says which function runs next: in front of every buffer (link.ld)
+section .bss.front nobits alloc noexec write align=64
+alignb 64
+g_pg_bio:       resq 1

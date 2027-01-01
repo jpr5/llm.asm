@@ -5,7 +5,7 @@
 # not.) Run on the
 # workstation. A second run keeps the run id and replaces the source, until
 # 2-make-image.sh has made the image from it.
-#   MODEL=/path/to/model.asmbin   needed until the model is in the bucket
+#   TIE_MODEL=/path/to/model.asmbin   needed until the model is in the bucket
 RIG_FRESH=1
 . "$(dirname "$0")/config.sh"
 
@@ -48,10 +48,10 @@ fi
 # LLM.CFG of the image: server mode, every bring-up step on the console
 {
 	echo "mode=server"
-	echo "model=MODEL.BIN"
+	echo "model_path=MODEL.BIN"
 	echo "port=$HTTP_PORT"
-	[ "${TOKEN_FROM:-}" = metadata ] || echo "token=$(get token)"
-	echo "name=qwen3-0.6b"
+	[ "${TOKEN_FROM:-}" = metadata ] || echo "api_key=$(get token)"
+	echo "model_name=qwen3-0.6b"
 	echo "trace=1"
 	[ -n "$GVNIC" ] && echo "gvnic=$GVNIC"
 	true

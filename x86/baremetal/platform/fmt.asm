@@ -24,7 +24,7 @@ bits 64
 default rel
 
 section .text
-global fmt_g32, fmt_json64, exp_exact
+global fmt_g32, fmt_json64, exp_exact, pow10
 
 ; Ryu state: rbx = digit buffer start (advances when leading digits go),
 ; r12 = nd, r13 = dp. The ryu_* routines clobber every other register.
@@ -961,4 +961,9 @@ exp_exact:
 section .rodata
 align 16
 pow10:
+%macro P10_NOTE 0-*
+%endmacro
+%macro P10 3
+    dq      %1, %2
+%endmacro
 %include "pow10.inc"

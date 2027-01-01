@@ -36,13 +36,12 @@ if [ -z "$BAKE" ]; then
 fi
 [ -n "$BAKE" ] || { echo "no instance id (set BAKE_ID=)" >&2; exit 1; }
 put linux-bake "$BAKE"
-i=0
+within 1800
 while :; do
 	ST=$(aws s3 cp "$S3/$RUN/linux-status" - 2>/dev/null || true)
 	[ "$ST" = linux-ready ] && break
 	[ "$ST" = failed ] && { aws s3 cp "$S3/$RUN/linux.log" "$OUT/linux.log" || true; echo "bake failed: $OUT/linux.log" >&2; exit 1; }
-	i=$((i + 1)); [ "$i" -le 120 ] || { echo "bake did not finish in 30 minutes" >&2; exit 1; }
-	sleep 15
+	again 15 || { echo "bake did not finish in 30 minutes" >&2; exit 1; }
 done
 LAMI=$(aws ec2 create-image --instance-id "$BAKE" --name "llm-asm-linux-baseline-$RUN-$TYPE" \
        --query ImageId --output text)

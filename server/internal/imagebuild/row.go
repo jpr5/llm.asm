@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/binary"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -16,6 +15,11 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"llm-asm/server/internal/cards"
+	"llm-asm/server/internal/once"
+	"llm-asm/server/internal/settings"
+	"llm-asm/server/internal/shown"
 )
 
 // Row builds one form of a row of scripts/dist/models.tsv, in a checkout, as the release
@@ -34,7 +38,8 @@ type Row struct {
 	forms                     []string
 	env                       map[string]string // what the scripts get besides this process's own
 	weights, ple              string
-	pin, plePin               *pinned
+	pin, plePin, mtpPin       *pinned
+	mtpGPU                    bool // the GPU containers download the guessing layer too, not the CPU engines' alone
 	version, commit           string
 }
 
@@ -48,7 +53,8 @@ func (p *pinned) url() string {
 }
 
 const (
-	gpuAMD     = "amd-v710" // Azure's Radeon PRO V710, on TIE's own driver
+	gpuAMD     = "amd-v710"          // Azure's Radeon PRO V710, on TIE's own driver
+	gpuARM     = GPULinux + "-arm64" // the same as GPULinux on an ARM64 machine, a DGX Spark: gpu/arm64
 	releasedAt = "scripts/dist/models.tsv"
 )
 
@@ -114,6 +120,8 @@ func (r *Row) read() error {
 		}
 		if len(f) == 6 && f[5] == "ple" { // the PLE table of a Qwen4 model
 			r.plePin = p
+		} else if len(f) == 6 && (f[5] == "mtp" || f[5] == "mtp-cpu") { // the model's guessing layer: for every image, or for the CPU engines' alone
+			r.mtpPin, r.mtpGPU = p, f[5] == "mtp"
 		} else if r.pin == nil {
 			r.pin = p
 		}
@@ -121,19 +129,40 @@ func (r *Row) read() error {
 	return nil
 }
 
-func (r *Row) git(args ...string) string {
-	b, err := exec.Command("git", append([]string{"-C", r.root}, args...)...).Output()
+// layer is the guessing layer that a GPU container of the row downloads, if it does.
+func (r *Row) layer() *pinned {
+	if r.mtpGPU {
+		return r.mtpPin
+	}
+	return nil
+}
+
+func (r *Row) git(args ...string) string { return git(r.root, args...) }
+
+// git is what git says of the checkout at root; "" where it has nothing to say: no tag, no commit, no git.
+func git(root string, args ...string) string {
+	b, err := exec.Command("git", append([]string{"-C", root}, args...)...).Output()
 	if err != nil {
 		return ""
 	}
 	return strings.TrimSpace(string(b))
 }
 
+// revision is the commit that a checkout is at, with -dirty unless git says that every file is the commit's; "" without a commit.
+func revision(root string) string {
+	commit := git(root, "rev-parse", "HEAD")
+	changed, err := exec.Command("git", "-C", root, "status", "--porcelain", "--untracked-files=no").Output()
+	if commit != "" && (err != nil || len(changed) > 0) {
+		commit += "-dirty" // (also where git can't say it)
+	}
+	return commit
+}
+
 // script runs one of the checkout's, with the row's environment and more.
 func (r *Row) script(more map[string]string, args ...string) error {
 	r.Say("+ sh %s", strings.Join(args, " "))
 	c := exec.Command("sh", append([]string{filepath.Join(r.root, args[0])}, args[1:]...)...)
-	c.Env = os.Environ()
+	c.Env = settings.Scripts(os.Environ())
 	for _, m := range []map[string]string{r.env, more} {
 		for k, v := range m {
 			c.Env = append(c.Env, k+"="+v)
@@ -154,7 +183,7 @@ func (r *Row) prepare() error {
 	case !slices.Contains([]string{"server", "eval", "raw", "gpu", "container"}, r.Form):
 		return refuse("--form is server, eval, raw, gpu or container")
 	case r.Attest && r.Form != "server" && r.Form != "raw":
-		return refuse("--attest is for a server image (--form server), or for the raw one for confidential VMs (--form raw, RAW_ARCH=amd64)")
+		return refuse("--attest is for a server image (--form server), or for the raw one for confidential VMs (--form raw, TIE_RAW_ARCH=amd64)")
 	case gpu && len(r.GPU) == 0:
 		return refuse("--form %s needs --gpu FAMILY[,FAMILY]", r.Form)
 	case !gpu && len(r.GPU) > 0:
@@ -163,14 +192,14 @@ func (r *Row) prepare() error {
 		return refuse("--push is for a row's server and eval images")
 	}
 	if r.Form == "raw" && r.Attest {
-		if a := env("RAW_ARCH", "amd64"); a != "amd64" {
-			return refuse("--form raw --attest: confidential VMs are x86-64 (RAW_ARCH=amd64)")
+		if a := setting("TIE_RAW_ARCH", "amd64"); a != "amd64" {
+			return refuse("--form raw --attest: confidential VMs are x86-64 (TIE_RAW_ARCH=amd64)")
 		}
 		r.env["RAW_ARCH"] = "amd64"
 	}
 	takes := []string{"nvidia-ga10x", "nvidia-ad10x", "nvidia-gb20x", gpuConfidential}
 	if r.Form == "container" {
-		takes = []string{"nvidia-ga10x", "nvidia-ad10x", GPULinux, gpuAMD}
+		takes = []string{"nvidia-ga10x", "nvidia-ad10x", GPULinux, gpuARM, gpuAMD}
 	}
 	for _, f := range r.GPU {
 		if !slices.Contains(takes, f) {
@@ -202,7 +231,7 @@ func (r *Row) Run() error {
 	if err := r.read(); err != nil {
 		return err
 	}
-	r.version = os.Getenv("VERSION")
+	r.version = settings.Get("TIE_VERSION")
 	if r.version == "" {
 		if d, ok := strings.CutPrefix(r.git("describe", "--tags", "--match", "v[0-9]*"), "v"); ok {
 			r.version = d
@@ -214,15 +243,12 @@ func (r *Row) Run() error {
 	if err := r.prepare(); err != nil {
 		return err
 	}
-	r.commit = r.git("rev-parse", "HEAD")
-	if r.git("status", "--porcelain", "--untracked-files=no") != "" {
-		r.commit += "-dirty"
-	}
+	r.commit = revision(r.root)
 	r.work = filepath.Join(r.root, "build", "dist", r.Name)
 	if err := os.MkdirAll(r.work, 0o755); err != nil {
 		return err
 	}
-	r.DryRun = r.DryRun || os.Getenv("DRY_RUN") != ""
+	r.DryRun = r.DryRun || settings.Get("TIE_DRY_RUN") != ""
 	m, engine, s, err := r.manifest()
 	if err != nil {
 		return err
@@ -246,7 +272,7 @@ func (r *Row) Run() error {
 	}
 	name := r.Form
 	if r.Form == "raw" {
-		name += "-" + map[bool]string{true: "amd64-attest", false: env("RAW_ARCH", "arm64")}[r.Attest]
+		name += "-" + map[bool]string{true: "amd64-attest", false: setting("TIE_RAW_ARCH", "arm64")}[r.Attest]
 	}
 	m.Set("form", r.Form)
 	attests := r.Form == "server" || r.Attest // (every server does)
@@ -258,7 +284,7 @@ func (r *Row) Run() error {
 		return err
 	}
 	r.Say("# build manifest %s (sha256 %s)", path, sum)
-	more := map[string]string{"BUILD_MANIFEST": path, "ATTEST": map[bool]string{true: "1", false: "0"}[attests]}
+	more := map[string]string{"TIE_BUILD_MANIFEST": path, "ATTEST": map[bool]string{true: "1", false: "0"}[attests]}
 	if r.DryRun {
 		more["DRY_RUN"] = "1"
 	}
@@ -283,7 +309,7 @@ func skipped(why string) *Object { return (&Object{}).Set("skipped", why) }
 // manifest checks the model file, asks it for the reference answer, and gives BUILD.JSON but for its form.
 func (r *Row) manifest() (m *Object, engine string, s *shape, err error) {
 	gpu, container := len(r.GPU) > 0, r.Form == "container"
-	r.weights = os.Getenv("WEIGHTS")
+	r.weights = settings.Get("TIE_WEIGHTS")
 	ref := skipped("fetch row: the image carries no model; the server downloads the pinned file on first start")
 	var js *Object
 	check := func(path string, size int64) error {
@@ -297,7 +323,7 @@ func (r *Row) manifest() (m *Object, engine string, s *shape, err error) {
 		js = rep.JSON.without("file", "bytes", "notes")
 		if gpu {
 			s = rep.shape(g)
-			engine, err = r.gpuCheck(rep, s, g, size)
+			engine, err = r.gpuCheck(s, size)
 		}
 		return err
 	}
@@ -328,10 +354,10 @@ func (r *Row) manifest() (m *Object, engine string, s *shape, err error) {
 			}
 			r.weights = ""
 		} else if r.weights == "" {
-			return nil, "", nil, refuse("set WEIGHTS to the model file of row %s: this image carries it (FETCH_HERE=1 scripts/dist/fetch-weights.sh %s)", r.Name, r.Name)
+			return nil, "", nil, refuse("set TIE_WEIGHTS to the model file of row %s: this image carries it (FETCH_HERE=1 scripts/dist/fetch-weights.sh %s)", r.Name, r.Name)
 		} else if r.plePin != nil {
-			if r.ple = os.Getenv("PLE"); r.ple == "" {
-				return nil, "", nil, refuse("set PLE to the second file of row %s, its PLE table (FETCH_HERE=1 scripts/dist/fetch-weights.sh %s)", r.Name, r.Name)
+			if r.ple = settings.Get("TIE_PLE_PATH"); r.ple == "" {
+				return nil, "", nil, refuse("set TIE_PLE_PATH to the second file of row %s, its PLE table (FETCH_HERE=1 scripts/dist/fetch-weights.sh %s)", r.Name, r.Name)
 			}
 			if err := r.holds(r.ple, r.plePin); err != nil {
 				return nil, "", nil, err
@@ -343,7 +369,7 @@ func (r *Row) manifest() (m *Object, engine string, s *shape, err error) {
 	case r.kind == "fetch":
 		r.weights = ""
 	case r.weights == "":
-		return nil, "", nil, refuse("set WEIGHTS to the model file of row %s (scripts/dist/fetch-weights.sh %s)", r.Name, r.Name)
+		return nil, "", nil, refuse("set TIE_WEIGHTS to the model file of row %s (scripts/dist/fetch-weights.sh %s)", r.Name, r.Name)
 	}
 
 	model := (&Object{}).Set("upstream", r.upstream).Set("upstream_revision", without(r.revision, "unpinned")).
@@ -359,7 +385,7 @@ func (r *Row) manifest() (m *Object, engine string, s *shape, err error) {
 		if strings.HasSuffix(r.weights, ".gguf") {
 			err = check(r.weights, st.Size())
 		} else if gpu {
-			err = refuse("the GPU image takes a GGUF file (WEIGHTS)")
+			err = refuse("the GPU image takes a GGUF file (TIE_WEIGHTS)")
 		} else {
 			js, err = checkExport(r.weights)
 		}
@@ -369,8 +395,10 @@ func (r *Row) manifest() (m *Object, engine string, s *shape, err error) {
 		if ref, err = r.reference(); err != nil {
 			return nil, "", nil, err
 		}
-		sum, err := fileSHA256(r.weights)
-		if err != nil {
+		sum := ""
+		if r.kind == "fetch" {
+			sum = r.pin.sha256 // (it was read above, and has this one: holds)
+		} else if sum, err = fileSHA256(r.weights); err != nil {
 			return nil, "", nil, err
 		}
 		model.Set("file", filepath.Base(r.weights)).Set("bytes", st.Size()).Set("sha256", sum).
@@ -389,9 +417,12 @@ func (r *Row) manifest() (m *Object, engine string, s *shape, err error) {
 			}
 			model.Set("ple", ple)
 		}
+		if t := r.mtpPin; t != nil && r.weights == "" && (!gpu || r.mtpGPU) {
+			model.Set("mtp", (&Object{}).Set("file", filepath.Base(t.file)).Set("sha256", t.sha256).Set("bytes", t.bytes).Set("url", t.url()))
+		}
 	}
 	m = (&Object{}).Set("schema", Schema).Set("name", r.model).Set("row", r.Name).
-		Set("engine", (&Object{}).Set("version", r.version).Set("revision", r.commit).Set("source", env("SOURCE_URL", engineSource))).
+		Set("engine", (&Object{}).Set("version", r.version).Set("revision", r.commit).Set("source", setting("TIE_SOURCE_URL", engineSource))).
 		Set("model", model).Set("reference", ref).Set("verify", verifyText)
 	if js != nil {
 		m.Set("check", js)
@@ -501,17 +532,17 @@ func pinnedHeader(p *pinned) (path string, err error) {
 func firstBytes(url string, n int64) ([]byte, error) {
 	req, err := http.NewRequest("GET", url, nil)
 	if err != nil {
-		return nil, final{err}
+		return nil, final{shown.Error(err)}
 	}
 	req.Header.Set("Range", fmt.Sprintf("bytes=0-%d", n-1))
 	req.Header.Set("User-Agent", "tie-build")
 	resp, err := download().Do(req)
 	if err != nil {
-		return nil, err
+		return nil, shown.Error(err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
-		err := fmt.Errorf("%s: %s", url, resp.Status)
+		err := fmt.Errorf("%s: %s", shown.URL(url), resp.Status)
 		if resp.StatusCode < 500 && resp.StatusCode != http.StatusTooManyRequests {
 			err = final{err}
 		}
@@ -522,50 +553,14 @@ func firstBytes(url string, n int64) ([]byte, error) {
 
 // ---- GPUs
 
-// gpuRowsOnly is what only a row of our own releases brings to a GPU image: of these
-// families one file has run, the row's, and the engine starts with no other.
-var gpuRowsOnly = map[string]struct {
-	programs string
-	types    []string
-}{"nemotron_h_moe": {"nemotronmoe.asm, nemotronh.asm", []string{"F32", "Q4_0", "Q4_K", "Q5_0", "Q5_1", "Q6_K", "Q8_0"}}}
-
-func (r *Row) gpuCheck(rep *Report, s *shape, g *GGUF, size int64) (string, error) {
-	if r.Form == "gpu" {
-		if err := s.diskCheck(r.GPU, size); err != nil {
-			return "", err
-		}
+func (r *Row) gpuCheck(s *shape, size int64) (string, error) {
+	if r.Form != "gpu" {
+		return s.gpuCheck(cards.Start, r.GPU...)
 	}
-	if only, ok := gpuRowsOnly[s.arch]; ok {
-		var bad []string
-		for _, t := range s.types {
-			if !slices.Contains(only.types, t) {
-				bad = append(bad, t)
-			}
-		}
-		if bad != nil {
-			return "", refuse("the GPU engine for %s does not read tensors of type %s", s.arch, strings.Join(bad, ", "))
-		}
-		return "TIE's op runtime (gpu/bm/runtime/ops/families/" + only.programs + ")", nil
+	if err := diskCheck(size); err != nil {
+		return "", err
 	}
-	engine, err := s.gpuCheck()
-	if err == nil && slices.Contains(r.GPU, gpuAMD) && !s.v710(rep, g) {
-		err = refuse(notV710)
-	}
-	return engine, err
-}
-
-const notV710 = "on the Radeon PRO V710 TIE runs Qwen3-4B (Q4_K_M or Q8_0) and Qwen3-8B (Q4_K_M), or a fine-tune of them " +
-	"in the same format: this file is another"
-
-// v710: the amd-v710 container runs the files that have run on a card, and fine-tunes of them in
-// the same format (the engine checks the same when it starts: gpu/bm/amd/family.asm).
-func (s *shape) v710(r *Report, g *GGUF) bool {
-	if s.arch != "qwen3" || s.layers != 36 || fmt.Sprint(r.JSON.Get("vocab")) != "151936" || slices.ContainsFunc(g.order, func(k string) bool { return strings.HasPrefix(k, "qwen3.rope.scaling") }) {
-		return false
-	}
-	q4 := s.onlyTypes("F32", "Q4_K", "Q6_K") && !s.onlyTypes("F32")
-	q8 := s.onlyTypes("F32", "Q8_0") && !s.onlyTypes("F32")
-	return q4 && (s.dim == 2560 || s.dim == 4096) || q8 && s.dim == 2560
+	return s.gpuCheck(cards.Disk, r.GPU...)
 }
 
 // firmware is what gpu/firmware.pins says of NVIDIA's firmware, or of AMD's; for a GPU in confidential mode
@@ -605,12 +600,12 @@ func (r *Row) firmware(family string) (*Object, error) {
 	return o, nil
 }
 
-// setting is a variable as the scripts get it.
+// setting is a variable as the scripts get it, without TIE_ in front.
 func (r *Row) setting(key, otherwise string) string {
 	if v := r.env[key]; v != "" {
 		return v
 	}
-	return env(key, otherwise)
+	return setting("TIE_"+key, otherwise)
 }
 
 // texts writes the licences and the notice into a folder of their own.
@@ -622,18 +617,19 @@ func (r *Row) texts(form, family, folder, manifest string) (string, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
 	}
-	return dir, r.script(map[string]string{"BUILD_MANIFEST": manifest, "NOOS_HTTPS": env("NOOS_HTTPS", "1"), "GPU_FAMILY": family,
+	return dir, r.script(map[string]string{"TIE_BUILD_MANIFEST": manifest, "NOOS_HTTPS": setting("TIE_NOOS_HTTPS", "1"), "GPU_FAMILY": family,
 		"GPU_CC": map[bool]string{true: "1", false: "0"}[strings.HasSuffix(folder, gpuConfidential)]}, "scripts/dist/licenses.sh", r.Name, form, dir)
 }
 
 // gpuDisk is the no-OS GPU disk image: the boot file first (its sha256 goes into the manifest), then
 // the licences with that manifest, then the disk.
 func (r *Row) gpuDisk(family string, m *Object, engine string) error {
-	https, dir, suffix := env("NOOS_HTTPS", "1"), family+"-https", "" // 0: without HTTPS (shared/tls)
+	https, dir, suffix := setting("TIE_NOOS_HTTPS", "1"), family+"-https", "" // 0: without HTTPS (shared/tls)
 	if https != "1" {
 		dir, suffix = family, "-http"
 	}
-	if err := r.script(map[string]string{"NOOS_HTTPS": https}, "scripts/gpu/bm.sh", family); err != nil {
+	// (MODEL: the boot file has this model's code alone, scripts/gpu/cut.py)
+	if err := r.script(map[string]string{"NOOS_HTTPS": https, "MODEL": r.weights, "PLE": r.ple}, "scripts/gpu/bm.sh", family); err != nil {
 		return err
 	}
 	efi := filepath.Join(r.root, "build", "gpu", "bm", dir, "BOOTX64.EFI")
@@ -655,8 +651,8 @@ func (r *Row) gpuDisk(family string, m *Object, engine string) error {
 	if err != nil {
 		return err
 	}
-	img := filepath.Join(r.work, "gpu", fmt.Sprintf("%s-%s-v%s-amd64-%s%s.img", env("PROJECT", "tie"), r.Name, r.version, family, suffix))
-	more := map[string]string{"WEIGHTS": r.weights, "MODEL_NAME": r.model, "LICENSES_DIR": lic, "BUILD_MANIFEST": path, "GPU_EFI": efi, "REVISION": r.commit, "PLE": r.ple, "NOOS_HTTPS": https}
+	img := filepath.Join(r.work, "gpu", fmt.Sprintf("%s-%s-v%s-amd64-%s%s.img", setting("TIE_PROJECT", "tie"), r.Name, r.version, family, suffix))
+	more := map[string]string{"WEIGHTS": r.weights, "TIE_MODEL_NAME": r.model, "LICENSES_DIR": lic, "TIE_BUILD_MANIFEST": path, "GPU_EFI": efi, "REVISION": r.commit, "PLE": r.ple, "NOOS_HTTPS": https}
 	if err := r.script(more, "scripts/gpu/image.sh", family, img); err != nil {
 		return err
 	}
@@ -668,17 +664,26 @@ var ownRegistry = regexp.MustCompile(`^(127\.0\.0\.1|localhost)(:[0-9]+)?$`)
 
 // gpuContainer is the GPU container: the program first (its sha256 goes into the manifest), then the
 // licences with that manifest, then the image. It holds no NVIDIA firmware: the host mounts it.
-// LOCAL_REGISTRY=127.0.0.1[:PORT] (gpu-container.yml): the image goes to that registry under the name it
+// TIE_LOCAL_REGISTRY=127.0.0.1[:PORT] (gpu-container.yml): the image goes to that registry under the name it
 // will have when it is published, with its SBOM and provenance, and its digest into build/dist/ROW/KIND.digest.
 func (r *Row) gpuContainer(family string, m *Object, engine string, s *shape) error {
-	local, kind := os.Getenv("LOCAL_REGISTRY"), gpuContainers[family]
+	local, kind := settings.Get("TIE_LOCAL_REGISTRY"), gpuContainers[family]
 	if local != "" && !ownRegistry.MatchString(local) {
-		return refuse("LOCAL_REGISTRY is a registry on this machine: 127.0.0.1 or localhost, not %s", local)
+		return refuse("TIE_LOCAL_REGISTRY is a registry on this machine: 127.0.0.1 or localhost, not %s", local)
 	}
 	if local != "" && kind == "" {
-		return refuse("the %s container is not published (LOCAL_REGISTRY)", family)
+		return refuse("the %s container is not published (TIE_LOCAL_REGISTRY)", family)
 	}
-	if err := r.script(nil, "scripts/gpu/vfio.sh", family); err != nil {
+	// (MODEL: the program has this model's code alone, scripts/gpu/cut.py; a row without its file here goes by the
+	// header that the repository has of it)
+	var model map[string]string
+	if family == GPULinux {
+		model = map[string]string{"MODEL": "row:" + r.Name}
+		if r.weights != "" {
+			model = map[string]string{"MODEL": r.weights, "PLE": r.ple}
+		}
+	}
+	if err := r.script(model, "scripts/gpu/vfio.sh", family); err != nil {
 		return err
 	}
 	program := filepath.Join(r.root, "build", "gpu", "vfio", family, "tie-gpu")
@@ -695,6 +700,9 @@ func (r *Row) gpuContainer(family string, m *Object, engine string, s *shape) er
 	case GPULinux:
 		firmware = (&Object{}).Set("provided_by", "NVIDIA's kernel driver on the host")
 		platform = "TIE linux-nvidia (gpu/bm/linux/family.asm): NVIDIA's kernel driver on the host"
+	case gpuARM:
+		firmware = (&Object{}).Set("provided_by", "NVIDIA's kernel driver on the host")
+		platform = "TIE linux-nvidia for ARM64 (gpu/arm64): NVIDIA's kernel driver on the host"
 	case gpuAMD:
 		firmware.Set("provided_by", "the image, at /firmware")
 		platform = "TIE linux-amdvf (gpu/vfio/amd): TIE's own driver for the Radeon PRO V710 through VFIO, no amdgpu"
@@ -717,20 +725,20 @@ func (r *Row) gpuContainer(family string, m *Object, engine string, s *shape) er
 	if err != nil {
 		return err
 	}
-	project := env("PROJECT", "tie")
+	project := setting("TIE_PROJECT", "tie")
 	tag := fmt.Sprintf("%s/%s:gpu-%s-%s-v%s", r.setting("REGISTRY", "localhost"), r.setting("IMAGE_NAME", project), family, r.Name, r.version)
 	labels := filepath.Join(r.work, "gpu", "labels-container-"+family)
-	more := map[string]string{"WEIGHTS": r.weights, "MODEL_NAME": r.model, "LICENSES_DIR": lic, "GPU_PROGRAM": program, "PLE_WEIGHTS": r.ple, "LABELS_FILE": labels}
+	more := map[string]string{"WEIGHTS": r.weights, "TIE_MODEL_NAME": r.model, "LICENSES_DIR": lic, "GPU_PROGRAM": program, "PLE_WEIGHTS": r.ple, "LABELS_FILE": labels}
 	if r.kind == "fetch" {
-		for name, p := range map[string]*pinned{"MODEL": r.pin, "PLE": r.plePin} {
+		for name, p := range map[string]*pinned{"MODEL": r.pin, "PLE": r.plePin, "MTP": r.layer()} {
 			if p != nil {
-				more[name+"_URL"], more[name+"_SHA256"], more[name+"_SIZE"], more[name+"_FILE"] = p.url(), p.sha256, strconv.FormatInt(p.bytes, 10), filepath.Base(p.file)
+				more["TIE_"+name+"_URL"], more["TIE_"+name+"_SHA256"], more["TIE_"+name+"_SIZE"], more[name+"_FILE"] = p.url(), p.sha256, strconv.FormatInt(p.bytes, 10), filepath.Base(p.file)
 			}
 		}
 	}
 	metadata := filepath.Join(r.work, kind+".metadata.json")
 	if local != "" {
-		tag = fmt.Sprintf("%s/%s/%s:%s-%s-v%s", local, os.Getenv("OWNER"), env("IMAGE_NAME", project), kind, r.Name, r.version)
+		tag = fmt.Sprintf("%s/%s/%s:%s-%s-v%s", local, settings.Get("TIE_OWNER"), setting("TIE_IMAGE_NAME", project), kind, r.Name, r.version)
 		more["ATTESTED"] = metadata
 	}
 	if err := writeFile(labels, func(w io.Writer) error {
@@ -750,7 +758,7 @@ func (r *Row) gpuContainer(family string, m *Object, engine string, s *shape) er
 		var made struct {
 			Digest string `json:"containerimage.digest"`
 		}
-		if err := json.Unmarshal(b, &made); err != nil || made.Digest == "" {
+		if err := once.Unmarshal(b, &made); err != nil || made.Digest == "" {
 			return fmt.Errorf("%s has no digest of the image (%v)", metadata, err)
 		}
 		if err := os.WriteFile(filepath.Join(r.work, kind+".digest"), []byte(made.Digest+"\n"), 0o644); err != nil {
@@ -758,11 +766,10 @@ func (r *Row) gpuContainer(family string, m *Object, engine string, s *shape) er
 		}
 	}
 	if family == GPULinux && s != nil {
-		r.Say("# on a V100 (NVIDIA's driver 580): %s", s.volta())
-		r.Say("# on an RTX PRO 4500 or 6000 Blackwell: %s", s.blackwell())
-		if s.only() != "" {
-			r.Say("# %s", s.only())
-		}
+		r.Say("# %s", s.says())
+	}
+	if family == gpuARM && s != nil {
+		r.Say("# %s", s.spark())
 	}
 	r.Say("  GPU container (%s): %s", family, tag)
 	return nil
@@ -803,8 +810,11 @@ func (r *Row) labels(m *Object, family, tag, manifestSum string) string {
 		if t := r.plePin; t != nil {
 			l = append(l, [][2]string{{ns + "model.ple.sha256", t.sha256}, {ns + "model.ple.bytes", fmt.Sprint(t.bytes)}, {ns + "model.ple.url", t.url()}}...)
 		}
+		if t := r.layer(); t != nil {
+			l = append(l, [][2]string{{ns + "model.mtp.sha256", t.sha256}, {ns + "model.mtp.bytes", fmt.Sprint(t.bytes)}, {ns + "model.mtp.url", t.url()}}...)
+		}
 	}
-	l = append(l, [][2]string{{oci + "title", "tie-gpu"}, {oci + "source", env("SOURCE_URL", engineSource)}, {oci + "revision", r.commit},
+	l = append(l, [][2]string{{oci + "title", "tie-gpu"}, {oci + "source", setting("TIE_SOURCE_URL", engineSource)}, {oci + "revision", r.commit},
 		{oci + "version", r.version}, {oci + "created", r.git("show", "-s", "--format=%cI", "HEAD")}, {oci + "licenses", licenses}, {oci + "ref.name", tag},
 		{ns + "model.name", r.model}, {ns + "model.quant", r.quant}, {ns + "model.format", at(md, "format")}, {ns + "model.bytes", at(md, "bytes")},
 		{ns + "model.sha256", at(md, "sha256")}, {ns + "model.upstream", join(r.upstream, without(r.revision, "unpinned"))},
@@ -839,7 +849,11 @@ func (b *Build) fromCheckout(families []string, out, weights string, m *Object, 
 	if revision == "" {
 		revision = "unpinned"
 	}
-	row := []string{b.Name, b.Name, b.report.Quant, "user", archBuild[b.report.Arch], b.base, revision, "-", "linux/amd64", "raw,gpu-" + strings.Join(families, ",gpu-"), "yes"}
+	platforms := "linux/amd64"
+	if slices.Contains(families, gpuARM) {
+		platforms += ",linux/arm64"
+	}
+	row := []string{b.Name, b.Name, b.report.Quant, "user", archBuild[b.report.Arch], b.base, revision, "-", platforms, "raw,gpu-" + strings.Join(families, ",gpu-"), "yes"}
 	if err := os.WriteFile(table, []byte("row\tmodel\tquant\tkind\tarch\tupstream\trevision\textra_upstream\tplatforms\tforms\tship\n"+strings.Join(row, "\t")+"\n"), 0o644); err != nil {
 		return nil, err
 	}
@@ -875,19 +889,12 @@ func checkoutParts() (*Parts, error) {
 	if err != nil {
 		return nil, err
 	}
-	git := func(args ...string) string {
-		b, _ := exec.Command("git", append([]string{"-C", root}, args...)...).Output()
-		return strings.TrimSpace(string(b))
-	}
-	p := &Parts{Version: env("VERSION", ""), Revision: git("rev-parse", "HEAD"), Created: git("show", "-s", "--format=%cI", "HEAD")}
+	p := &Parts{Version: setting("TIE_VERSION", ""), Revision: revision(root), Created: git(root, "show", "-s", "--format=%cI", "HEAD")}
 	if p.Version == "" {
-		p.Version = strings.TrimPrefix(git("describe", "--tags", "--match", "v[0-9]*"), "v")
+		p.Version = strings.TrimPrefix(git(root, "describe", "--tags", "--match", "v[0-9]*"), "v")
 	}
 	if p.Version == "" {
 		p.Version = "0.0.0-dev"
-	}
-	if git("status", "--porcelain", "--untracked-files=no") != "" {
-		p.Revision += "-dirty"
 	}
 	if !versions.MatchString(p.Version) || !hex40.MatchString(p.Revision) {
 		return nil, refuse("the checkout %s has no commit, or version %q is none", root, p.Version)

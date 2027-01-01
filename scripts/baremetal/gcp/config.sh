@@ -8,14 +8,22 @@
 # or, where instances may have external addresses, the image built in the
 # cloud: 1-upload-source.sh   2-make-image.sh   in place of 1-prebuilt.sh.
 # 8-facts.sh TYPE: what an Arm Linux instance shows of its hardware.
-# ARCH=x86_64 for the x86-64 image, on any x86 machine type (nic_type below).
+# TIE_ARCH=x86_64 for the x86-64 image, on any x86 machine type (nic_type below).
 set -eu
+# what the environment says: every setting has TIE_ in front there (config.local.sh has them without)
+PROJECT=${TIE_GCP_PROJECT:-} ZONE=${TIE_ZONE:-} NETWORK=${TIE_NETWORK:-} BUCKET=${TIE_BUCKET:-} PREFIX=${TIE_PREFIX:-}
+EXTERNAL_IP=${TIE_EXTERNAL_IP:-} TUNNEL_PORT=${TIE_TUNNEL_PORT:-} TUNNEL_WAIT=${TIE_TUNNEL_WAIT:-} MAX_RUN=${TIE_MAX_RUN:-} ARCH=${TIE_ARCH:-}
+ENGINE=${TIE_IMAGE_ENGINE:-} MODEL=${TIE_MODEL:-} MODEL_NAME=${TIE_MODEL_NAME:-} PROMPT=${TIE_PROMPT:-} MAX_TOKENS=${TIE_MAX_TOKENS:-}
+HTTPS=${TIE_HTTPS:-} HTTP_PORT=${TIE_HTTP_PORT:-} TOKEN=${TIE_API_KEY:-} TOKEN_FROM=${TIE_TOKEN_FROM:-} USERDATA=${TIE_USERDATA:-}
+EXPECTED=${TIE_EXPECTED:-} BUILD=${TIE_BUILD:-} DOCKER_IMAGE=${TIE_DOCKER_IMAGE:-} GVNIC=${TIE_GVNIC:-} NIC_TYPE=${TIE_NIC_TYPE:-}
+BOOT_DISK_TYPE=${TIE_BOOT_DISK_TYPE:-} HELPER_TYPE=${TIE_HELPER_TYPE:-} HELPER_IMAGE_FAMILY=${TIE_HELPER_IMAGE_FAMILY:-}
+HELPER_IMAGE_PROJECT=${TIE_HELPER_IMAGE_PROJECT:-} HELPER_DISK_GB=${TIE_HELPER_DISK_GB:-} MYIP=${TIE_MYIP:-}
 
 # Account settings (CLOUDSDK_CONFIG, PROJECT) come from the environment or
 # from config.local.sh beside this file, which is not in the repository.
 [ -f "$(dirname "$0")/config.local.sh" ] && . "$(dirname "$0")/config.local.sh"
 : "${CLOUDSDK_CONFIG:=$HOME/.config/gcloud}"    # gcloud's own default
-: "${PROJECT:?set PROJECT: the Google Cloud project id (environment or config.local.sh)}"
+: "${PROJECT:?set TIE_GCP_PROJECT: the Google Cloud project id, or PROJECT in config.local.sh}"
 : "${ZONE:=us-central1-a}"
 : "${BUCKET:=llm-asm-bm-$PROJECT}"            # created by the rig if it does not exist
 : "${PREFIX:=baremetal}"                        # what a run writes goes under gs://$BUCKET/$PREFIX/<run>/
@@ -30,11 +38,12 @@ set -eu
 : "${PROMPT:=Explain how a CPU cache works in 3 concise sentences.}"
 : "${MAX_TOKENS:=48}"
 : "${GVNIC:=}"                                  # gqi-qpl | gqi-rda | dqo-qpl | dqo-rda: gvnic= in LLM.CFG
+case $GVNIC in '' | gqi-qpl | gqi-rda | dqo-qpl | dqo-rda) ;; *) echo "TIE_GVNIC is gqi-qpl, gqi-rda, dqo-qpl or dqo-rda" >&2; exit 1 ;; esac
 : "${ARCH:=arm64}"                              # arm64 or x86_64
 case $ARCH in
 arm64)  GCP_ARCH=ARM64 ;;
 x86_64) GCP_ARCH=X86_64 ;;
-*)      echo "ARCH is arm64 or x86_64" >&2; exit 1 ;;
+*)      echo "TIE_ARCH is arm64 or x86_64" >&2; exit 1 ;;
 esac
 GCP_FEATURES=UEFI_COMPATIBLE,GVNIC
 : "${EXTERNAL_IP:=}"                            # 1: give the test instance an external address (off: reached through IAP)
@@ -70,7 +79,7 @@ disk_type() {
 	esac
 }
 # network card of a machine series: x86 before the third generation has
-# virtio-net (gVNIC on request: NIC_TYPE=GVNIC), everything else gVNIC only
+# virtio-net (gVNIC on request: TIE_NIC_TYPE=GVNIC), everything else gVNIC only
 nic_type() {
 	case "$1" in
 	n1-*|n2-*|n2d-*|e2-*|c2-*|c2d-*) echo "${NIC_TYPE:-VIRTIO_NET}" ;;
@@ -167,14 +176,14 @@ tunnel_open() {
 	echo "   needs: the firewall rule of 3-launch.sh (from $IAP_RANGE), the IAP API (iap.googleapis.com)," >&2
 	echo "   and iap.tunnelInstances.accessViaIAP for this account (in roles/iap.tunnelResourceAccessor and Owner);" >&2
 	echo "   4003 to the end means the instance never listened: see the console." >&2
-	echo "   If something else on this computer has port $TUNNEL_PORT: TUNNEL_PORT=<another>" >&2
+	echo "   If something else on this computer has port $TUNNEL_PORT: TIE_TUNNEL_PORT=<another>" >&2
 	tunnel_close
 	return 1
 }
 tunnel_close() {
 	_pid=$(get tunnel-pid)
 	# (written down by a run that was cut off, the number can be another program's by now)
-	if [ -n "$_pid" ] && { [ "$_pid" = "${TUNNEL_PID:-}" ] || ps -o command= -p "$_pid" | grep -q start-iap-tunnel; }; then
+	if [ -n "$_pid" ] && { [ "$_pid" = "${TUNNEL_PID:-}" ] || ps -ww -o command= -p "$_pid" | grep -qF "start-iap-tunnel $(get instance) "; }; then
 		kill "$_pid" 2>/dev/null || true
 		wait "$_pid" 2>/dev/null || true
 	fi

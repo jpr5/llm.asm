@@ -172,8 +172,8 @@ lib() { # OUT.o [cargo's options]
 		keep="tls_start tls_certificate tls_accept tls_drop tls_step tls_room tls_write tls_vector"
 		gives="g_efi_systab plat_unix_time tls_abort tls_alloc tls_cpu_has tls_cpu_random tls_free " ;;
 	*)
-		keep="tls_key tls_init tls_new tls_turn tls_pump tls_text tls_tx tls_bye tls_forget g_tls_info ${inside:-}"
-		gives="g_efi_systab g_md_public g_net_ip g_net_stat g_tcbs g_tcp_why k_memset kputs kputu kputx plat_alloc plat_clock_ns plat_fatal plat_unix_time \
+		keep="tls_key tls_init tls_new tls_turn tls_pump tls_text tls_room tls_tx tls_bye tls_forget g_tls_info ${inside:-}"
+		gives="g_efi_systab g_md_public g_net_ip g_net_stat g_tcbs g_tcp_why k_memset kputs kputu kputx plat_alloc plat_client_ns plat_fatal plat_unix_time \
 tcp_flush tcp_reset tls_abort tls_cpu_has tls_cpu_name tls_cpu_random tls_guard tls_pool_size " ;;
 	esac
 	roots=; globals=
@@ -200,11 +200,11 @@ platform() { # hostile|image OUT: the image's tls.asm or tls.s as OUT.asm.o; for
 	if [ "$1" = hostile ] || [ -n "${TLS_TEST_RANDOM:-}" ]; then defs=-DTLS_TEST_RANDOM=1; fi
 	if [ "$arch" = aarch64 ]; then
 		p=$here/../../aarch64/baremetal/platform
-		"${AS:-as}" -march=armv8.2-a --defsym BM_TLS=1 ${defs:+--defsym TLS_TEST_RANDOM=1} -I"$p" "$p/tls.s" -o "$2.asm.o"
+		"${AS:-as}" -march=armv8.2-a --defsym BM_TLS=1 ${defs:+--defsym TLS_TEST_RANDOM=1} -I"$p" -I"$here/.." "$p/tls.s" -o "$2.asm.o"
 		[ -z "$on" ] || "${CC:-cc}" -c "$here/tests/tls_image.S" -o "$on"
 	else
 		p=$here/../../x86/baremetal/platform
-		nasm -f elf64 -DBM_CVM -DBM_TLS $defs -I"$p/" "$p/tls.asm" -o "$2.asm.o"
+		nasm -f elf64 -DBM_CVM -DBM_TLS $defs -I"$p/" -I"$here/../" "$p/tls.asm" -o "$2.asm.o"
 		[ -z "$on" ] || nasm -f elf64 "$here/tests/tls_image.asm" -o "$on"
 	fi
 }

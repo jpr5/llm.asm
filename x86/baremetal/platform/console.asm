@@ -195,18 +195,26 @@ uart_rd:
 .w: mov     eax, [rdx + rsi * 4]
     ret
 
-; kputc(dil = byte), raw. Clobbers rax, rcx, rdx, rsi, r8.
+; kputc(dil = byte), raw. Clobbers rax, rcx, rdx, rsi, r8. After one wait that was too long
+; it looks once a byte and drops what the UART does not take, until it is ready again.
+%define TX_ROUNDS       1000000
 kputc:
-    mov     r8d, 1000000                ; give up on a UART that never drains
+    mov     r8d, TX_ROUNDS
+    cmp     qword [rel g_uart_stuck], 0
+    je      .wait
+    mov     r8d, 1
 .wait:
-    mov     esi, 5
-    call    uart_rd                     ; LSR
-    test    al, 0x20                    ; THRE
+    mov     esi, 5                      ; LSR: transmitter ready
+    call    uart_rd
+    test    al, 0x20
     jnz     .send
     pause
     dec     r8d
     jnz     .wait
+    mov     qword [rel g_uart_stuck], 1
+    ret
 .send:
+    mov     qword [rel g_uart_stuck], 0
     xor     esi, esi
     mov     eax, edi
     jmp     uart_wr
@@ -372,3 +380,4 @@ section .bss
 alignb 8
 g_uart_base:    resq 1
 g_uart_type:    resq 1
+g_uart_stuck:   resq 1                  ; the last wait for it was too long

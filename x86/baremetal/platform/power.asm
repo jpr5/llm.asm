@@ -37,6 +37,7 @@
 
 %define POLL_NS         5000000
 %define DEF_STOP_MS     2000
+%define MAX_STOP_MS     1000000000      ; 11 days (in ns it fits)
 %define LATE_NS         1000000000
 %define PWRBTN          0x0100
 %define SLPBTN          0x0200
@@ -77,6 +78,9 @@ power_init:
     test    rdi, rdi
     jz      .grace
     call    k_atou
+    mov     ecx, MAX_STOP_MS
+    cmp     rax, rcx
+    cmova   rax, rcx
 .grace:
     imul    rax, rax, 1000000
     mov     [rel g_power_grace], rax
@@ -212,6 +216,7 @@ power_init:
 ; is now the stop signal; tried where the ACPI fixed buttons cannot be watched
 ; (Azure's FADT marks its buttons control-method devices)
 power_hv:
+%if WITH_AZURE
     sub     rsp, 8
     call    hv_detect
     test    rax, rax
@@ -225,8 +230,9 @@ power_hv:
     add     rsp, 8
     ret
 .no:
-    mov     eax, 1
     add     rsp, 8
+%endif
+    mov     eax, 1
     ret
 
 ; power_poll() -> rax = 1 once a stop has been requested. Looks at the
@@ -250,6 +256,7 @@ power_poll:
     jae     .hit
 .hv:
 %endif
+%if WITH_AZURE
     cmp     qword [rel g_power_kind], KIND_HV
     jne     .pm1
     call    hv_ic_poll                  ; 1: shutdown, 2: restart
@@ -257,6 +264,7 @@ power_poll:
     jz      .console
     lea     edi, [rax + WHY_HV_OFF - 1]
     jmp     .hit
+%endif
 .pm1:
     cmp     qword [rel g_power_kind], KIND_PM1
     jne     .console
@@ -503,7 +511,6 @@ g_power_mask:   resq 1                  ; PWRBTN / SLPBTN watched
 g_sleep_reset:  resq 1                  ; sleep_button=: 0 off, 1 reboot, 2 ignore
 g_power_why:    resq 1                  ; WHY_* of the request
 g_power_reset:  resq 1                  ; 1: reset instead of power off
-g_power_bye:    resq 1                  ; who wants to know before that, or 0: the TPM's driver, once it has one
 g_power_last:   resq 1                  ; last look (ns)
 g_power_grace:  resq 1                  ; stop_ms in ns
 g_power_at:     resq 1                  ; when the stop was requested (0: not)
@@ -514,3 +521,8 @@ g_power_console: resq 1                 ; 1: Ctrl-D on the console is a stop req
 %ifdef BM_PAGER
 g_power_after:  resq 1                  ; TIE_OFF_AFTER, ns after the start (0: never)
 %endif
+
+; what says which function runs next: in front of every buffer (link.ld)
+section .bss.front nobits alloc noexec write align=64
+alignb 64
+g_power_bye:    resq 1                  ; who wants to know before that, or 0: the TPM's driver, once it has one

@@ -1,3 +1,5 @@
+//go:build !nometrics
+
 package main
 
 // Prometheus text exposition (format 0.0.4), written by hand to stay within
@@ -8,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net/http"
 	"sort"
 	"strconv"
 	"sync"
@@ -159,7 +162,7 @@ func (m *Metrics) Write(to io.Writer) {
 func (m *Metrics) text(w io.Writer) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	fmt.Fprintf(w, "# HELP asmllm_requests_total Chat completion and decide requests by HTTP status.\n# TYPE asmllm_requests_total counter\n")
+	fmt.Fprintf(w, "# HELP asmllm_requests_total Requests for the engine's work, and all that were refused or failed, by HTTP status; 499: the client went away.\n# TYPE asmllm_requests_total counter\n")
 	codes := make([]string, 0, len(m.requests))
 	for c := range m.requests {
 		codes = append(codes, c)
@@ -209,11 +212,45 @@ func (m *Metrics) text(w io.Writer) {
 	m.prefill.write(w, "asmllm_prefill_seconds", "Prefill time per request.")
 	m.decode.write(w, "asmllm_decode_seconds", "Decode time per request.")
 	m.tps.write(w, "asmllm_decode_tokens_per_second", "Decode throughput per request (requests with at least 2 tokens).")
-	counter("asmllm_decisions_total", "Questions answered by /v1/decide and /v1/systemone.", m.decisions)
-	m.decide.write(w, "asmllm_decide_seconds", "Engine time per /v1/decide or /v1/systemone request (all its questions).")
+	if decideBuilt {
+		counter("asmllm_decisions_total", "Questions answered by /v1/decide and /v1/systemone.", m.decisions)
+		m.decide.write(w, "asmllm_decide_seconds", "Engine time per /v1/decide or /v1/systemone request (all its questions).")
+	}
 	m.step.write(w, "asmllm_step_seconds", "Time between two generated tokens of a request, as the server receives them: one engine step.")
 	m.slotWait.write(w, "asmllm_slot_wait_seconds", "Engines with slots: time a request waited for its turn behind a decision that runs alone, or a decision waited for the slots to finish.")
 	if sp := m.Spec; sp != nil {
 		sp.write(counter)
 	}
+}
+
+// gauges: where the numbers come from that the server doesn't count
+func (s *Server) gauges(eng Engine) {
+	s.metrics.InFlight = s.queue.InFlight
+	s.metrics.QueueDepth = s.queue.Depth
+	s.metrics.EngineUp = eng.Ready
+	s.metrics.PromptMode = s.cfg.PromptMode
+	s.metrics.ModelCheck = s.cfg.ModelCheck
+	if b, ok := eng.(interface{ SlotsBusy() int }); ok {
+		s.metrics.SlotsBusy = b.SlotsBusy
+	}
+	if u, ok := eng.(interface{ UseMetrics(*Metrics) }); ok {
+		u.UseMetrics(s.metrics)
+	}
+	if p, ok := eng.(*Pool); ok {
+		s.metrics.Workers = p.Slots()
+		s.metrics.WorkersUp = p.Up
+	}
+	s.metrics.Restarts = func() uint64 {
+		if r, ok := eng.(interface{ Restarts() uint64 }); ok {
+			return r.Restarts()
+		}
+		return 0
+	}
+}
+
+func (m *Metrics) drafts(s *SpecStats) { m.Spec = s }
+
+func (s *Server) handleMetrics(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+	s.metrics.Write(w)
 }

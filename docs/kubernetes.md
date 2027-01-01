@@ -26,7 +26,7 @@ is described in [`values.yaml`](../deploy/helm/tie/values.yaml).
 - A Deployment, or a StatefulSet when the model downloads into a volume (below).
 - A ClusterIP Service on port 8080.
 - A Secret with a generated bearer token (48 characters, kept across
-  upgrades), mounted as a file and passed with `API_KEY_FILE`. Every request
+  upgrades), mounted as a file and passed with `TIE_API_KEY_FILE`. Every request
   but `/healthz` and `/readyz` needs it.
 - A ServiceAccount with no API token mounted.
 - Optional: an Ingress, a PodDisruptionBudget, a NetworkPolicy.
@@ -36,7 +36,7 @@ Your own token: `--set apiKey.existingSecret=NAME` (key `api-key`, or set
 at start, so restart the pods after changing it:
 `kubectl -n tie rollout restart deployment/tie`. `apiKey.enabled=false`
 leaves the API open to anyone who can reach the Service; the chart then sets
-`NO_API_KEY=1`, without which the server does not start.
+`TIE_NO_API_KEY=1`, without which the server does not start.
 
 ## CPUs, threads and memory
 
@@ -50,26 +50,27 @@ policy, cores of its own.
 
 `memory` defaults to the model's preset: the model plus four slots of
 2,048-token cache with headroom. The engine takes as long a context as the limit
-holds for each of `SLOTS` requests, so raise `memory` for longer prompts.
+holds for each of `TIE_SLOTS` requests, so raise `memory` for longer prompts.
 
 `resources` replaces both when set. Without `limits.cpu` the chart passes
-`THREADS` as `requests.cpu` rounded up; `threads` sets it outright.
+`TIE_THREADS` as `requests.cpu` rounded up; `threads` sets it outright.
 
 Other server settings go in `env`, as in [server/README.md](../server/README.md#configuration):
 
 ```yaml
 env:
-  SLOTS: "8"
-  CTX_LEN: "4096"
-  QUEUE_SIZE: "16"
-  LOG_FORMAT: json
+  TIE_SLOTS: "8"
+  TIE_CTX_LEN: "4096"
+  TIE_QUEUE_SIZE: "16"
+  TIE_LOG_FORMAT: json
 ```
 
 ## Models downloaded on first start
 
 The Qwen3.6-35B-A3B image holds no model: on first start the server downloads
-the pinned 22.1 GB file into `/models`, checks its size and sha256, then loads
-it. For such a model the chart runs a StatefulSet with one ReadWriteOnce claim
+the pinned 22.1 GB file and the model's 2.0 GB guessing layer into `/models`,
+checks their size and sha256, then loads them. Where only the layer can't be
+had, it starts without it. For such a model the chart runs a StatefulSet with one ReadWriteOnce claim
 per replica (32 GiB), so every replica downloads once and keeps the file
 across restarts and upgrades. The claims stay after `helm uninstall`
 (`persistence.retain`); delete them with the namespace or by hand.
@@ -105,7 +106,7 @@ Service until `/readyz` passes.
 The server gives the engine 2 minutes, plus the time to read the model's files
 at 50 MB/s, to load the model.  An engine that takes longer is killed and
 started again, and the pod stays unready.  For a slower disk set
-`ENGINE_STARTUP_TIMEOUT` in `env`: it is used as given (the chart sets 15
+`TIE_ENGINE_STARTUP_TIMEOUT` in `env`: it is used as given (the chart sets 15
 minutes for two models).
 
 A model that the GPU engine cannot run (exact mode for Qwen4, say) ends the

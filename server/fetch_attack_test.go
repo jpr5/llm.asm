@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -292,7 +293,7 @@ func TestFetchFailedIsNotHealthy(t *testing.T) {
 	}
 	cfg := Config{Listen: ln.Addr().String(), MaxConns: 16}
 	ln.Close()
-	if fetchModel(cfg, []fetchSpec{{Var: "MODEL", URL: "https://unused.invalid/m", SHA256: fetchSum(fetchBody), Path: path}}, nil, quietLog()) != nil {
+	if fetchModel(cfg, []fetchSpec{{Var: "TIE_MODEL", URL: "https://unused.invalid/m", SHA256: fetchSum(fetchBody), Path: path}}, nil, quietLog()) != nil {
 		t.Fatal("took another file")
 	}
 	if c, err := net.Dial("tcp", cfg.Listen); err == nil {
@@ -323,6 +324,69 @@ func TestFetchWritesThroughNoLink(t *testing.T) {
 		} else if err != nil {
 			t.Errorf("%s: %v", name, err)
 		}
+	}
+}
+
+// A part that is another file's second name is left alone, and nothing is asked for
+func TestFetchWritesIntoNoOtherFile(t *testing.T) {
+	srv, asked, _ := fileServer(t, fetchBody, 0, false)
+	dir := t.TempDir()
+	path, other := filepath.Join(dir, "m.gguf"), filepath.Join(dir, "other")
+	os.WriteFile(other, []byte("precious"), 0o644)
+	if err := os.Link(other, path+".part"); err != nil {
+		t.Fatal(err)
+	}
+	s := fetchSpec{Var: "TIE_MODEL", URL: srv.URL + "/model.gguf", SHA256: fetchSum(fetchBody), Path: path}
+	if err := ensureModel(context.Background(), s, srv.Client(), quietLog(), &fetchProgress{}); !errors.Is(err, errFatal) || !strings.Contains(err.Error(), "hard link") {
+		t.Errorf("err %v", err)
+	}
+	if b, _ := os.ReadFile(other); string(b) != "precious" || asked.Load() != 0 {
+		t.Errorf("the other file has %.20q, %d requests", b, asked.Load())
+	}
+	// without its second name it's a part as any other
+	os.Remove(other)
+	if err := ensureModel(context.Background(), s, srv.Client(), quietLog(), &fetchProgress{}); err != nil {
+		t.Errorf("one name: %v", err)
+	}
+}
+
+// No other file of the configuration has a name that the download writes
+func TestFetchNamesApart(t *testing.T) {
+	real := t.TempDir()
+	linked := filepath.Join(t.TempDir(), "models")
+	if err := os.Symlink(real, linked); err != nil {
+		t.Fatal(err)
+	}
+	m, p := filepath.Join(real, "m"), filepath.Join(real, "p")
+	set := func(v string) {
+		t.Setenv(v+"_URL", "https://example.com/x")
+		t.Setenv(v+"_SHA256", fetchSum(nil))
+	}
+	set("TIE_MODEL")
+	try := func(c Config, ok bool) {
+		t.Helper()
+		if _, err := fetchSpecsFromEnv(c); (err == nil) != ok {
+			t.Errorf("model %s, table %s, draft %s, head %s, key %s: %v", c.ModelPath, c.PLEPath, c.DraftModel, c.KevHead, c.TLSKey, err)
+		}
+	}
+	for _, end := range []string{"", ".part", ".crc", ".sha256"} {
+		for _, dir := range []string{real, linked, real + "/../" + filepath.Base(real)} {
+			name := dir + "/m" + end
+			try(Config{ModelPath: m, PLEPath: name}, false)
+			try(Config{ModelPath: m, KevHead: name}, false)
+			try(Config{ModelPath: m, TLSKey: name}, false)
+			try(Config{ModelPath: m, DraftModel: name}, end == "")
+		}
+	}
+	try(Config{ModelPath: m, PLEPath: p, DraftModel: p + "2", KevHead: m + ".kev"}, true)
+	try(Config{ModelPath: p + ".crc", PLEPath: p}, true) // (the table is only read: nothing is written beside it)
+	set("TIE_PLE")
+	try(Config{ModelPath: p + ".crc", PLEPath: p}, false)
+	try(Config{ModelPath: p + ".sha256", PLEPath: p}, false)
+	try(Config{ModelPath: m, PLEPath: p}, true)
+	os.WriteFile(m, nil, 0o644)
+	if os.Link(m, p) == nil {
+		try(Config{ModelPath: m, PLEPath: p}, false)
 	}
 }
 
@@ -369,10 +433,11 @@ func TestCheckFileThatIsNone(t *testing.T) {
 // The host that the file comes from learns nothing of the server's token, and the one that it
 // sends the client on to (Hugging Face: a CDN) nothing of a signature or login in the address.
 func TestFetchTellsTheHostNothing(t *testing.T) {
-	t.Setenv("API_KEY", "the-servers-token")
+	t.Setenv("TIE_API_KEY", "the-servers-token")
 	seen := make(chan http.Header, 2)
 	cdn := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		seen <- r.Header.Clone()
+		w.Header().Set("Content-Length", strconv.Itoa(len(fetchBody)))
 		w.Write(fetchBody)
 	}))
 	defer cdn.Close()
@@ -422,5 +487,58 @@ func TestFetchURLNotLogged(t *testing.T) {
 	}
 	if err := (fetchSpec{URL: "http://h/?" + secret}).check(); err == nil || strings.Contains(err.Error(), "SECRET") {
 		t.Error(err)
+	}
+}
+
+// A marker knows the file's size and time.  Where the check file is gone, the bytes are read for a new one, and then they have to be the pinned ones:
+// else what a disk has made of the file since would get a check file that agrees with it.
+func TestFetchNoCheckFileOfAnotherFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "m.gguf")
+	os.WriteFile(path, fetchBody, 0o644)
+	s := fetchSpec{URL: "https://unused.invalid/m", SHA256: fetchSum(fetchBody), Path: path}
+	if err := fetchWithin(t, s, nil); err != nil {
+		t.Fatal(err)
+	}
+	st, _ := os.Stat(path)
+	os.Remove(path + modelcrc.Suffix)
+	if err := fetchWithin(t, s, nil); err != nil {
+		t.Fatal(err)
+	}
+	isThePinnedFile(t, path)
+	damaged := append([]byte{}, fetchBody...)
+	damaged[len(damaged)/2] ^= 1
+	os.WriteFile(path, damaged, 0o644)
+	os.Chtimes(path, st.ModTime(), st.ModTime())
+	os.Remove(path + modelcrc.Suffix)
+	if err := fetchWithin(t, s, nil); err == nil || !strings.Contains(err.Error(), "not the pinned") {
+		t.Errorf("err %v", err)
+	}
+	if _, err := os.Stat(path + modelcrc.Suffix); err == nil {
+		t.Error("a check file of the damaged file")
+	}
+}
+
+// A host that doesn't say how large its file is, or says more than there is room for, fills nobody's disk.
+func TestFetchHasASize(t *testing.T) {
+	for _, c := range []struct{ said, want string }{{"", "TIE_MODEL_SIZE"}, {strconv.Itoa(1 << 61), "no room"}} {
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if c.said != "" {
+				w.Header().Set("Content-Length", c.said)
+			}
+			for some := make([]byte, 1<<16); ; {
+				if _, err := w.Write(some); err != nil {
+					return
+				}
+			}
+		}))
+		path := filepath.Join(t.TempDir(), "m.gguf")
+		err := fetchWithin(t, fetchSpec{URL: srv.URL, SHA256: fetchSum(fetchBody), Path: path}, srv.Client())
+		if !errors.Is(err, errFatal) || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%q said: %v", c.said, err)
+		}
+		if st, err := os.Stat(path + ".part"); err == nil && st.Size() > 1<<20 {
+			t.Errorf("%q said: %d bytes were kept", c.said, st.Size())
+		}
+		srv.Close()
 	}
 }

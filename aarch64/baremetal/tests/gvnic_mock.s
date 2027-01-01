@@ -77,6 +77,7 @@
         .equ    F_EXTRAOPTS,    1024            // options the driver does not know
         .equ    F_BIGMSIX,      2048            // an MSI-X table larger than its BAR
         .equ    F_RETRY,        4096            // the stack reports no answer: every other format in turn
+        .equ    F_NOSIZE,       16384           // the size of a BAR is not to be had
         .equ    F_STALE2,       8192            // commands already executed, the page register 0 all the same
         .equ    QPL_ENTRY,      16 + 64 * 8     // id, pages, copy of the list
         .equ    POSTED_MAX,     256
@@ -86,7 +87,7 @@
         .global gv_rd32, gv_wr32, gv_wr16
         .global plat_alloc, plat_clock_ns, kputs, kputx, kputu, kputc
         .global g_nic_trace, g_nic_mtu, g_cfg, ob_s, ob_u, ob_c
-        .global pci_find, pci_bdf, pci_enable, pci_bar, pci_bar_size, smmu_bypass, acpi_find
+        .global pci_find, pci_bdf, pci_enable, pci_bar, pci_bar_size, smmu_bypass, acpi_find, fw_regs
 
 // ---- log ---------------------------------------------------------------------
 // rec(w0 = type, x1 = bytes, x2 = length). Clobbers x9-x12.
@@ -203,6 +204,9 @@ pci_enable:
         orr     w9, w9, w10
         strh    w9, [x0, #4]
         ret
+fw_regs:                                        // acpi.s: the mock's tables name none of its memory
+        mov     x0, #1
+        ret
 pci_bar:                                        // (x0, w1 = BAR): 0 registers, 2 doorbells, 4 MSI-X table
         mov     x9, x1
         mov     x0, #0
@@ -218,7 +222,10 @@ pci_bar:                                        // (x0, w1 = BAR): 0 registers, 
         ADRL    x0, m_bar4
 3:      ret
 pci_bar_size:
+        LDG     x9, m_flags
         mov     x0, #BAR_SIZE
+        tst     x9, #F_NOSIZE
+        csel    x0, x0, xzr, eq
         ret
 smmu_bypass:
         ret
@@ -672,7 +679,7 @@ mock_admin:
         mov     w10, #IDX_TX << 24
         tst     x27, #F_BADDB
         b.eq    3f
-        mov     w10, #0x00400000                // index 0x4000: past the BAR
+        mov     w10, #0x00001000                // index 0x100000: 4 MiB, past the BAR
 3:      str     w10, [x9]
         mov     w10, #CNT_TX << 24
         str     w10, [x9, #4]
@@ -1586,6 +1593,8 @@ modes:  MODE    "gqi-qpl",   0x08, 1024, 1024, 0
         MODE    "refused",   0x9C, 256, 256, F_REFUSE_ALL
         MODE    "badring",   0x08, 1000, 256, 0
         MODE    "baddb",     0x08, 256, 256, F_BADDB
+        MODE    "nosize",    0x10, 256, 256, F_NOSIZE
+        MODE    "nosize-db", 0x08, 256, 256, F_BADDB | F_NOSIZE
         .quad   0
 opt_of_format:  .byte 2, 3, 4, 7                // CONFIGURE queue_format 1..4 -> option id
         .balign 2

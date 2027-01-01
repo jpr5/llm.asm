@@ -103,14 +103,15 @@ la_add_file:
 1:      ret
 
 // ----------------------------------------------------------------------------
-// la_start(x0 = argc, x1 = argv): build the Linux process stack
-// (argc, argv, NULL, envp NULL, auxv) and the first frame. -> x0 = 0 or -1
+// la_start(x0 = argc, x1 = argv, x2 = "NAME=VALUE" for the environment, or 0):
+// build the Linux process stack (argc, argv, NULL, that, NULL, auxv) and the first frame. -> x0 = 0 or -1
 // ----------------------------------------------------------------------------
         .type la_start, %function
 la_start:
         ENTER
         mov     x19, x0
         mov     x20, x1
+        mov     x21, x2
         // /sys file the engine reads the CPU model from
         bl      la_midr
         mov     x1, x0
@@ -126,8 +127,8 @@ la_start:
         bl      plat_stack_alloc
         cbz     x0, 9f
         add     x23, x0, #GUEST_STACK
-        // words: argc + argv[argc] + NULL + NULL + 4 auxv pairs
-        add     x9, x19, #3 + 8
+        // words: argc + argv[argc] + NULL + that + NULL + 4 auxv pairs
+        add     x9, x19, #4 + 8
         add     x9, x9, #1
         bic     x9, x9, #1                      // even count keeps sp 16-aligned
         sub     x23, x23, x9, lsl #3
@@ -140,7 +141,10 @@ la_start:
         str     x12, [x10], #8
         add     x11, x11, #1
         b       2b
-3:      stp     xzr, xzr, [x10], #16            // argv end, envp end
+3:      str     xzr, [x10], #8                  // argv end
+        cbz     x21, 31f
+        str     x21, [x10], #8
+31:     str     xzr, [x10], #8                  // envp end
         // AT_HWCAP: fp, asimd, atomics (LSE), asimddp, sve; AT_HWCAP2: la_hwcap2
         mov     x12, #3
         mrs     x13, id_aa64isar0_el1
@@ -180,6 +184,8 @@ la_start:
         STG     x24, g_la_guest_ksp
         mov     w9, #1
         STG     w9, g_la_fresh
+        mrs     x9, tpidr_el1
+        STG     x9, g_la_cpu
         ADRL    x0, la_trap
         bl      plat_set_trap_hook
         mov     x0, #0
@@ -300,7 +306,9 @@ la_trap:
         mov     x0, #-ENOSYS
         b       .Lret
 .Lzero: mov     x0, #0
-.Lret:  str     x0, [x19, #0]
+.Lret:  LDG     w9, g_la_ends
+        cbnz    w9, .Lends
+        str     x0, [x19, #0]
         LEAVE
 
 .Lfutex:                                        // (uaddr, op, val, ...)
@@ -314,7 +322,9 @@ la_trap:
         b.eq    2f
         mov     x0, #-EAGAIN
         b       .Lret
-2:      bl      plat_event_wait
+2:      LDG     w9, g_la_ends                   // (after the number: no lost wake here either)
+        cbnz    w9, .Lends
+        bl      plat_event_wait
         b       .Lzero
 1:      bl      plat_event_wake
         b       .Lzero
@@ -370,9 +380,15 @@ la_trap:
         bl      fp_restore
         mov     x0, x20
         b       .Lret
-5:      mov     x0, x1                          // fd 2 (and others): the console
-        mov     x1, x2
+5:      mov     x21, x1                         // fd 2 (and others): the console, one thread at a time
+        bl      con_take
+        LDG     w9, g_la_ends                   // nothing after the line that says why the program ends
+        cbnz    w9, .Lcon_ends
+        mov     x0, x21
+        mov     x1, x20
         bl      kwrite
+        ADRL    x9, g_la_con
+        stlr    wzr, [x9]
         mov     x0, x20
         b       .Lret
 
@@ -435,8 +451,6 @@ la_trap:
         sub     x2, x22, x21
         bl      k_memset
         mov     x0, x23
-        b       .Lret
-        mov     x0, #-ENOMEM
         b       .Lret
 6:      sub     x9, x4, #3
         cmp     x9, #LA_MAX_FDS
@@ -589,11 +603,28 @@ la_trap:
 18:     add     x0, x0, #1000                   // thread id
         b       .Lret
 
+.Lcon_ends:
+        ADRL    x9, g_la_con
+        stlr    wzr, [x9]
+        b       .Lends
+
 .Lexit:                                         // this thread only
         b       plat_cpu_park
 
 .Lexit_group:
         STG     x0, g_la_exit_code
+        ADRL    x9, g_la_ends
+        mov     w10, #1
+        stlr    w10, [x9]
+        bl      plat_event_wake
+.Lends:                                         // any thread can end the program: each of them stops at its next
+        mrs     x9, tpidr_el1                   // call, and the platform goes on on its own core, where la_resume
+        LDG     x10, g_la_cpu                   // was called
+        cmp     x9, x10
+        b.ne    .Lexit
+        bl      con_take                        // (a line that is being written is written to its end)
+        ADRL    x9, g_la_con
+        stlr    wzr, [x9]
         mov     w9, #1
         STG     w9, g_la_dead
         mov     x0, #1
@@ -601,6 +632,14 @@ la_trap:
         b       plat_fatal_resumed
         .size la_trap, . - la_trap
         .ltorg
+
+// con_take(): the console is this thread's, until it stores 0 in g_la_con. Leaf; clobbers x9 to x11
+con_take:
+        ADRL    x9, g_la_con
+        mov     w10, #1
+1:      swpal   w10, w11, [x9]
+        cbnz    w11, 1b
+        ret
 
 plat_fatal_resumed:
         ADRL    x0, s_resumed
@@ -686,7 +725,7 @@ g_la_fpsave:    .skip FPSAVE                    // fd 0/1 are used by one thread
 g_la_clone_frame: .skip FR_SIZE
 g_la_files:     .skip LA_MAX_FILES * 24         // name, data, length
 g_la_fds:       .skip LA_MAX_FDS * 32           // data, length, position
-g_la_mem_told:  .quad 0                         // 1: the guest finds /proc/meminfo (the adapter's: ctx= says nothing)
+g_la_mem_told:  .quad 0                         // 1: the guest finds /proc/meminfo (the adapter's: ctx_len= says nothing)
 g_la_mem_file:  .quad 0, 0, 0                   // as g_la_files
 g_la_nfiles:    .quad 0
 g_la_plat_sp:   .quad 0
@@ -694,5 +733,8 @@ g_la_guest_ksp: .quad 0
 g_la_exit_code: .quad 0
 g_la_fresh:     .quad 0
 g_la_dead:      .quad 0
+g_la_con:       .quad 0                         // a thread writes to the console
+g_la_ends:      .quad 0                         // a thread has asked for the program's end (exit_group)
+g_la_cpu:       .quad 0                         // the core that the platform and the guest's first thread run on
 g_la_clone_busy: .quad 0
 g_la_midr:      .skip 32

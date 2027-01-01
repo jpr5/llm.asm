@@ -32,14 +32,15 @@ func TestImage(t *testing.T) {
 			t.Fatalf("%v\n%s", err, out[max(0, len(out)-3000):])
 		}
 	}
+	model := "synth-g4-mix.gguf"
 	// a start, until a line or the machine's end
 	boot := func(until string, change func(byte, []byte) []byte, spoil func(byte, []byte), then ...func(url string)) (string, *gpucctest.ImageCard, error) {
 		t.Helper()
 		card := &gpucctest.ImageCard{Release: release, S: &gpucctest.Session{Key: n.card.Key, Chain: n.card.Chain}, Change: change, Spoil: spoil, Did: map[byte]int{}}
 		defer card.Free()
 		m := gpucctest.Start(t, dir, card, map[string]string{"EFI/BOOT/BOOTX64.EFI": filepath.Join(gpucctest.Built(top), "BOOTX64.EFI"),
-			"GSP.DAT": filepath.Join(gpucctest.Built(top), "GSP.DAT"), "MODEL.GGUF": filepath.Join(top, "build/gguf/synth-g4-mix.gguf")},
-			"mode=server\nmodel=MODEL.GGUF\nname=synth\nmetadata=off\n"+gpucctest.Port())
+			"GSP.DAT": filepath.Join(gpucctest.Built(top), "GSP.DAT"), "MODEL.GGUF": filepath.Join(top, "build/gguf", model)},
+			"mode=server\nmodel_path=MODEL.GGUF\nmodel_name=synth\nmetadata=off\n"+gpucctest.Port())
 		ended := m.Until(until, 15*time.Minute)
 		if !ended && strings.Contains(m.Text(), until) {
 			for _, f := range then {
@@ -107,7 +108,22 @@ func TestImage(t *testing.T) {
 	if card.Turns < 30 { // the first tokens go the long way, and so does one after each change of keys
 		t.Errorf("%d tokens the short way", card.Turns)
 	}
-	t.Logf("asked: %v; %d chains of %d launches, %d tokens the short way", card.Did, card.Launches, card.Slots, card.Turns)
+	t.Logf("asked: %v; %d chains of %d launches, %d tokens the short way, %d laid out anew", card.Did, card.Launches, card.Slots, card.Turns, card.Fed)
+	if card.Fed > card.Turns/2 { // (one after each prompt, change of keys or 64 tokens)
+		t.Errorf("%d of %d tokens laid out anew: this model's state block is all that changes", card.Fed, card.Turns)
+	}
+	// a model whose angles change with the position: the short way carries the state block alone, so each token's angles have to go first
+	model = "synth-q35-g4.gguf"
+	text, card, err = boot("http: listening on", nil, nil, ask)
+	model = "synth-g4-mix.gguf"
+	if err != nil || card.S.Refused != "" || card.Refused != nil {
+		t.Errorf("the card, with angles for each position: %v %s %v", err, card.S.Refused, card.Refused)
+	}
+	has(text, "http: listening on")
+	if card.Turns < 30 || card.Fed != card.Turns {
+		t.Errorf("angles for each position: %d tokens the short way, before %d of them the card was sent something", card.Turns, card.Fed)
+	}
+	t.Logf("angles for each position: %d tokens the short way, %d laid out anew", card.Turns, card.Fed)
 
 	if os.Getenv("TIE_CC_IMAGE") == "start" { // while working on it
 		t.Log(text[max(0, len(text)-3000):])

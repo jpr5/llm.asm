@@ -2,12 +2,16 @@
 // echo.s -- a model-free engine: the smallest implementation of the engine
 // interface (docs/BAREMETAL.md), written directly against the platform services.
 // It answers with the last message in upper case, 16 bytes per "token", one
-// piece per engine_step for each of its slots= requests at once.
+// piece per engine_step for each of its slots= requests at once. The ids that a
+// receipt is about are made up, and the same for the same request: a prompt's are
+// its bytes in upper case, an answer's its pieces' numbers.
 // The conversion runs through plat_parallel_for, so booting this engine
 // exercises the platform, the HTTP path and the core pool without any model.
-// Three messages are for the watchdog's test (watchdog.s): "#hang" never ends;
+// Four messages are for the watchdog's test (watchdog.s): "#hang" never ends;
 // "#busy" never ends either, but counts as an engine at work does; "#long" is
-// a step of LONG_NS that counts, and then an answer like any other.
+// a step of LONG_NS that counts, and then an answer like any other. "#step" waits
+// while others run, and once it is alone makes STEPS steps of a second each.
+// With logprobs each piece has made-up ones: its own, by its number, and the alternatives that are asked for, each the piece again.
 // Build with BM_ENGINE=echo.
 // ============================================================================
 
@@ -15,12 +19,14 @@
         .include "bm.inc"
 
         .equ    PIECE,          16
+        .equ    IDS_AT_ONCE,    64
         .equ    CHUNK,          256             // bytes per parallel-for index
         .equ    BUF_SIZE,       262144
         .equ    CHECK_N,        1000
         .equ    DEF_SLOTS,      4
         .equ    LONG_NS,        8000000000
         .equ    BEAT_NS,        100000000
+        .equ    STEPS,          30
         // a slot: its request, the upper-cased text, how much of it is out
         .equ    ES_REQ,         0
         .equ    ES_LEN,         8
@@ -32,7 +38,7 @@
 
         .text
         .global engine_load, engine_init, engine_info, engine_generate
-        .global engine_slots, engine_start, engine_cancel, engine_step, engine_beats
+        .global engine_keeps, engine_slots, engine_start, engine_cancel, engine_step, engine_beats, engine_open
 
 // engine_load(x0 = plat_env) -> LOAD_WHOLE: no model here; a payload file, if
 // there is one, arrives whole in ENV_PAYLOAD as before.
@@ -104,7 +110,7 @@ engine_info:
         str     x0, [x19, #EI_THREADS]
         LDG     x9, g_nslots
         str     x9, [x19, #EI_SLOTS]
-        ADRL    x9, g_cfg                       // engine=--exact: it gives receipts, as the
+        ADRL    x9, g_cfg                       // engine_args=--exact: it gives receipts, as the
         ldr     x0, [x9, #CFG_ENGINE]           // real one (of token ids that it makes up)
         cbz     x0, 1f
         ADRL    x1, s_exact
@@ -124,6 +130,13 @@ engine_slots:
         LDG     x0, g_nslots
         ret
         .size engine_slots, . - engine_slots
+
+// engine_keeps() -> x0 = 1: the platform's part of it (keep.s) is tested here; there is nothing to keep
+        .type engine_keeps, %function
+engine_keeps:
+        mov     x0, #1
+        ret
+        .size engine_keeps, . - engine_keeps
 
 // engine_start(x0 = gen_req, x1 = slot) -> 0, GEN_BAD_REQUEST, GEN_TOO_LONG.
 // The last message is upper-cased into the slot's buffer now; engine_step
@@ -164,6 +177,14 @@ engine_start:
         ldr     w10, w_long
         cmp     w9, w10
         b.eq    .Llong
+        ldr     w10, w_step
+        cmp     w9, w10
+        b.eq    .Lsteps
+        ldr     w10, w_ends
+        cmp     w9, w10
+        b.ne    3f
+        mov     x9, #LOST_ENDED
+        STG     x9, g_ended                     // the next step finds it
 3:      ADRL    x23, g_es
         mov     x9, #ES_SIZE
         madd    x23, x20, x9, x23               // the slot
@@ -182,6 +203,14 @@ engine_start:
         str     x19, [x23, #ES_REQ]
         mov     x0, #0
 9:      LEAVE
+.Lsteps:
+        ADRL    x23, g_es
+        mov     x9, #ES_SIZE
+        madd    x23, x20, x9, x23
+        STG     x23, g_step_slot
+        mov     x9, #STEPS
+        STG     x9, g_steps
+        b       3b
 .Lhang: yield
         b       .Lhang
 .Lbusy: bl      beat
@@ -199,6 +228,8 @@ engine_start:
 w_hang: .ascii  "hang"
 w_busy: .ascii  "busy"
 w_long: .ascii  "long"
+w_step: .ascii  "step"
+w_ends: .ascii  "ends"
 
 // beat() -> x0 = plat_clock_ns after BEAT_NS more; counts one
 beat:
@@ -225,6 +256,17 @@ engine_beats:
         LDG     x0, g_beats
         ret
 
+// engine_lost() -> x0 = 0, or LOST_ENDED after "#ends"
+        .global engine_lost
+engine_lost:
+        LDG     x0, g_ended
+        ret
+
+// engine_open(..) -> x0 = 0: no chat template here (EI_VOCAB 0: nobody asks)
+engine_open:
+        mov     x0, #0
+        ret
+
 // engine_cancel(x0 = slot)
         .type engine_cancel, %function
 engine_cancel:
@@ -247,8 +289,36 @@ engine_step:
         ADRL    x19, g_es
         mov     x20, #0                         // slot
         mov     x21, #0                         // still running
+        LDG     x9, g_steps
+        cbz     x9, 1f
+        mov     x9, x19                         // "#step": is it alone?
+        LDG     x10, g_step_slot
+        mov     x11, #MAX_SLOTS
+11:     cmp     x9, x10
+        b.eq    12f
+        ldr     x12, [x9, #ES_REQ]
+        cbnz    x12, 1f
+12:     add     x9, x9, #ES_SIZE
+        subs    x11, x11, #1
+        b.ne    11b
+        LDG     x9, g_steps
+        sub     x9, x9, #1
+        STG     x9, g_steps
+        mov     x23, #10
+13:     bl      beat
+        subs    x23, x23, #1
+        b.ne    13b
 1:      ldr     x22, [x19, #ES_REQ]
         cbz     x22, 8f
+        LDG     x9, g_steps
+        cbz     x9, 14f
+        mov     x21, #1
+        LDG     x10, g_step_slot
+        cmp     x19, x10
+        b.eq    8f                              // it waits
+14:
+        LDG     x9, g_ended
+        cbnz    x9, 5f
         ldp     x23, x24, [x19, #ES_SENT]       // bytes emitted, pieces
         ldr     x25, [x19, #ES_LEN]
         mov     x26, #GS_CANCELLED
@@ -261,14 +331,23 @@ engine_step:
         ldr     x9, [x22, #GR_MAX_TOKENS]
         cmp     x24, x9
         b.hs    6f
-        sub     x2, x25, x23
+        cbnz    x24, 2f
+        bl      prompt_ids
+2:      sub     x2, x25, x23
         mov     x9, #PIECE
         cmp     x2, x9
         csel    x2, x2, x9, lo
         mov     x27, x2
-        ldr     x0, [x22, #GR_CTX]
+        ldr     w9, [x22, #GR_LP]
+        cbz     w9, 21f
+        bl      piece_lp
+        mov     x2, x27
+21:     ldr     x0, [x22, #GR_CTX]
         ldr     x1, [x19, #ES_BUF]
         add     x1, x1, x23
+        mov     w3, w24                         // its id
+        mov     x4, x1                          // as the model wrote it: the same
+        mov     x5, x2
         ldr     x9, [x22, #GR_EMIT]
         blr     x9
         add     x23, x23, x27
@@ -284,7 +363,10 @@ engine_step:
         str     xzr, [x22, #GR_PREFILL_NS]
         str     xzr, [x22, #GR_DECODE_NS]
         str     wzr, [x22, #GR_STATUS]
-        mov     w9, #1
+        b       7f
+5:      mov     w9, #-1                         // as asmllm.s does when its guest has exited
+        str     w9, [x22, #GR_STATUS]
+7:      mov     w9, #1
         str     w9, [x22, #GR_DONE]
         str     xzr, [x19, #ES_REQ]
 8:      add     x19, x19, #ES_SIZE
@@ -294,6 +376,84 @@ engine_step:
         mov     x0, x21
         LEAVE
         .size engine_step, . - engine_step
+
+// piece_lp(x22 = gen_req, w9 = its GR_LP, x19 = its slot, x23 = where the piece is, x27 = its bytes, w24 = its number): the
+// piece's log-probabilities, a LOGPROBS frame: {f64 its own, u32 n, u32 0, n times {u32 id, u32 bytes, f64, the bytes}}
+        .type piece_lp, %function
+piece_lp:
+        ldr     x10, [x19, #ES_BUF]
+        add     x10, x10, x23
+        ADRL    x2, g_lpf
+        fmov    d1, #-0.125
+        and     w11, w24, #15
+        add     w11, w11, #1
+        scvtf   d0, w11
+        fmul    d0, d0, d1
+        str     d0, [x2]
+        sub     w9, w9, #1
+        stp     w9, wzr, [x2, #8]
+        add     x12, x2, #16
+        mov     w13, #0
+1:      cmp     w13, w9
+        b.hs    3f
+        add     w13, w13, #1
+        scvtf   d0, w13
+        fmul    d0, d0, d1
+        stp     w13, w27, [x12]
+        str     d0, [x12, #8]
+        add     x12, x12, #16
+        mov     x14, #0
+2:      ldrb    w15, [x10, x14]
+        strb    w15, [x12], #1
+        add     x14, x14, #1
+        cmp     x14, x27
+        b.lo    2b
+        b       1b
+3:      ldr     x0, [x22, #GR_CTX]
+        mov     x1, #WT_LOGPROBS
+        sub     x3, x12, x2
+        ldr     x9, [x22, #GR_RESULT]
+        br      x9
+        .size piece_lp, . - piece_lp
+
+// prompt_ids(x22 = gen_req, x19 = its slot): the prompt's ids, if the request wants them
+        .type prompt_ids, %function
+prompt_ids:
+        stp     x29, x30, [sp, #-32]!
+        mov     x29, sp
+        str     x20, [sp, #16]
+        sub     sp, sp, #IDS_AT_ONCE * 4
+        ldr     x9, [x22, #GR_FLAGS]
+        tst     x9, #GRF_PROMPT
+        b.eq    9f
+        mov     x20, #0
+1:      ldr     x9, [x19, #ES_LEN]
+        ldr     x1, [x19, #ES_BUF]
+        subs    x9, x9, x20
+        b.eq    9f
+        cmp     x9, #IDS_AT_ONCE
+        mov     x10, #IDS_AT_ONCE
+        csel    x9, x9, x10, lo
+        add     x1, x1, x20
+        add     x20, x20, x9
+        mov     x10, #0
+2:      ldrb    w11, [x1, x10]
+        str     w11, [sp, x10, lsl #2]
+        add     x10, x10, #1
+        cmp     x10, x9
+        b.lo    2b
+        ldr     x0, [x22, #GR_CTX]
+        mov     x1, #WT_PROMPT
+        mov     x2, sp
+        lsl     x3, x9, #2
+        ldr     x9, [x22, #GR_RESULT]
+        blr     x9
+        b       1b
+9:      add     sp, sp, #IDS_AT_ONCE * 4
+        ldr     x20, [sp, #16]
+        ldp     x29, x30, [sp], #32
+        ret
+        .size prompt_ids, . - prompt_ids
 
 // engine_generate(x0 = gen_req) -> GEN_*: one request in slot 0, to its end
 // (the console); GR_POLL between pieces, nonzero cancels
@@ -357,4 +517,8 @@ g_src:  .quad 0
 g_len:  .quad 0
 g_nslots: .quad 0
 g_beats: .quad 0
+g_steps: .quad 0                                // "#step": how many are left, and whose they are
+g_step_slot: .quad 0
+g_ended: .quad 0                                // "#ends": the engine is gone
 g_es:   .skip MAX_SLOTS * ES_SIZE
+g_lpf:  .skip 16 + 20 * (16 + PIECE)             // piece_lp's: 20 alternatives at most (api.s)

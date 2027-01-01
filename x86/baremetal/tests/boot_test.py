@@ -27,6 +27,10 @@ import sys
 import tempfile
 import time
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "scripts"))
+import own_port  # noqa: E402
+from qemu_file import qemu_file  # noqa: E402
+
 ANSI = re.compile(rb"\x1b\[[0-9;?=]*[a-zA-Z]")
 
 
@@ -36,7 +40,7 @@ def clean(raw):
 
 class Boot:
     def __init__(self, args, cfg, smp=4, mem="1G", payload=None, stdin=False, cpu="max", netdev=None,
-                 nicdev="virtio-net-pci", machine="q35", crc=None, tpm=False, efi=None):
+                 nicdev="virtio-net-pci", machine="q35", crc=None, tpm=False, efi=None, steer=None):
         self.args = args
         self.dir = tempfile.mkdtemp(prefix="bmx-")
         cfgf = os.path.join(self.dir, "llm.cfg")
@@ -50,14 +54,16 @@ class Boot:
         if crc:             # the payload's check file (platform/verify.asm, parts.asm)
             env["MODEL_CRC"] = crc
         subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, env=env)
+        if steer:
+            subprocess.run(["mcopy", "-i", self.img + "@@1M", steer, "::/STEER.BIN"], check=True, env=dict(env, MTOOLS_SKIP_CHECK="1"))
         vars_src = os.path.join(os.path.dirname(args.fw), os.path.basename(args.fw).replace("CODE", "VARS"))
         self.vars = os.path.join(self.dir, "vars.fd")
         shutil.copy(vars_src, self.vars)
         self.log = os.path.join(self.dir, "serial.log")
         q = shlex.split(args.qemu) + ["-M", machine, "-cpu", cpu, "-smp", str(smp), "-m", mem,
-             "-drive", "if=pflash,format=raw,readonly=on,file=" + args.fw,
-             "-drive", "if=pflash,format=raw,file=" + self.vars,
-             "-drive", "if=none,file=%s,format=raw,id=d0" % self.img,
+             "-drive", "if=pflash,format=raw,readonly=on,file=" + qemu_file(args.fw),
+             "-drive", "if=pflash,format=raw,file=" + qemu_file(self.vars),
+             "-drive", "if=none,file=%s,format=raw,id=d0" % qemu_file(self.img),
              "-device", "nvme,drive=d0,serial=bm0,bootindex=0",
              "-display", "none", "-monitor", "none", "-no-reboot"]
         self.swtpm = None
@@ -154,10 +160,7 @@ class Wire:
         self.s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.s.bind(("127.0.0.1", 0))
         self.port = self.s.getsockname()[1]
-        q = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        q.bind(("127.0.0.1", 0))
-        self.qemu_port = q.getsockname()[1]
-        q.close()
+        self.qemu_port = own_port.free_port(socket.SOCK_DGRAM)
         self.img_mac = None
 
     def netdev(self):
@@ -315,19 +318,19 @@ def main():
 
     if "cvm" in run:
         # the confidential VM image (make baremetal-image-x86-cvm; --efi its
-        # BOOTX64.EFI), only when asked for: LLM.CFG is measured, so token=
+        # BOOTX64.EFI), only when asked for: LLM.CFG is measured, so api_key=
         # in it stops the boot before boot services end; without it the
         # image boots as the default one does (no TPM here: nothing measured),
         # up to the prompt at the serial console, which it doesn't have
-        b = Boot(args, prompt + "token=not-in-measured-data\n", smp=2)
+        b = Boot(args, prompt + "api_key=not-in-measured-data\n", smp=2)
         try:
-            ok = b.wait_for("as TIE_TOKEN in the user data", args.timeout) and "error: token= in LLM.CFG" in b.text()
+            ok = b.wait_for("as TIE_API_KEY in the user data", args.timeout) and "error: api_key= in LLM.CFG" in b.text()
             text = b.text()
-            check("cvm: token= in LLM.CFG refused", ok and "leaving boot services" not in text
-                  and "TIE_TOKEN in the user data" in text, text[-2000:])
+            check("cvm: api_key= in LLM.CFG refused", ok and "leaving boot services" not in text
+                  and "TIE_API_KEY in the user data" in text, text[-2000:])
         finally:
             b.close()
-        boot_case(args, "cvm: no token= in LLM.CFG", prompt, smp=2, end="[exit 2]",
+        boot_case(args, "cvm: no api_key= in LLM.CFG", prompt, smp=2, end="[exit 2]",
                   want=[NO_PROMPT],
                   has=["attest: no TCG2 protocol"])
     if "sev" in run:
@@ -375,7 +378,7 @@ def main():
             h, size = hashlib.sha256(), os.path.getsize(args.gguf)
             with open(args.gguf, "rb") as f:
                 h.update(f.read())
-            b = Boot(args, "mode=server\nmodel=MODEL.BIN\nip=10.0.2.15/24\n", smp=2, payload=args.gguf, tpm=True, efi=args.gguf_efi,
+            b = Boot(args, "mode=server\nmodel_path=MODEL.BIN\nip=10.0.2.15/24\n", smp=2, payload=args.gguf, tpm=True, efi=args.gguf_efi,
                      netdev="user,id=n0,restrict=on")
             try:
                 ready = b.wait_for("http: listening on", args.timeout)
@@ -387,6 +390,32 @@ def main():
             check("measured: a GGUF file: starts", ready and "model %d bytes" % size in text and "payload 0 bytes" in text, text[-2000:])
             check("measured: a GGUF file: PCR 15's third event is its sha256", len(ext) == 3 and ext[2] == h.hexdigest(),
                   "%s, not %s" % (ext, h.hexdigest()))
+            # and with a steering file for every request (docs/BAREMETAL.md "Steering"): what it is, after the model
+            root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..")
+            sys.path.insert(0, os.path.join(root, "tests", "steer"))
+            import steer_test as st
+            d = tempfile.mkdtemp(prefix="bmx-s-")
+            try:
+                f = os.path.join(d, "s.gguf")
+                st.Steer("s", [1], st.gguf_ref.reference(args.gguf).cfg["hidden_size"], alpha=0.5).write(f)
+                said = subprocess.run([os.path.join(root, "build", "tie"), "steer", f, "--model", args.gguf, "--image", os.path.join(d, "STEER.BIN")],
+                                      check=True, capture_output=True, text=True).stdout
+                lines = "".join(x + "\n" for x in said.splitlines() if x.startswith("steer"))
+                b = Boot(args, "mode=server\nmodel_path=MODEL.BIN\nip=10.0.2.15/24\n" + lines, smp=2, payload=args.gguf, tpm=True, efi=args.gguf_efi,
+                         netdev="user,id=n0,restrict=on", steer=os.path.join(d, "STEER.BIN"))
+                try:
+                    ready = b.wait_for("http: listening on", args.timeout)
+                    text = b.text()
+                    with open(b.tpm_log, errors="replace") as f:
+                        ext = pcr15_extends(f.read())
+                finally:
+                    b.close()
+                want_sum = [x.split()[-1] for x in said.splitlines() if x.startswith("measured as ")]
+                check("measured: steered: starts", ready, text[-2000:])
+                check("measured: steered: PCR 15's fourth event is what tie steer says", len(ext) == 4 and ext[2] == h.hexdigest() and ext[3:] == want_sum,
+                      "%s, not %s" % (ext, want_sum))
+            finally:
+                shutil.rmtree(d, ignore_errors=True)
     if want("smp"):
         for n in (1, 2, 4):
             boot_case(args, "smp %d" % n, prompt, smp=n, want=answer)
@@ -465,7 +494,7 @@ def main():
         finally:
             shutil.rmtree(d, ignore_errors=True)
     if want("maxtokens"):
-        boot_case(args, "max_tokens=2", prompt + "max_tokens=2\n", smp=2,
+        boot_case(args, "default_max_tokens=2", prompt + "default_max_tokens=2\n", smp=2,
                   want=["[generate]\nHELLO FROM THE X86 IMAGE, POOL A\n[done status=0 stop=2 prompt=39 completion=2]"])
     if want("dhcp"):
         # QEMU's user network has a DHCP server (10.0.2.2 hands out 10.0.2.15);

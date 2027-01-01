@@ -48,7 +48,7 @@ extern tis_cmd
 extern g_map_top
 %endif
 %ifndef BM_CVM
-extern acpi_find
+extern acpi_find, fw_regs
 %endif
 extern kputs, kputx, plat_map_mmio, plat_clock_ns, g_power_bye
 
@@ -73,6 +73,8 @@ crb_open:
     mov     rdi, rbx
     mov     esi, 0x1000
     call    plat_map_mmio
+    test    rax, rax
+    jnz     .bad
     mov     eax, [rbx + CRB_CMD_LO]
     mov     edx, [rbx + CRB_CMD_HI]
     shl     rdx, 32
@@ -134,8 +136,10 @@ crb_find:
     ret
 
 ; crb_buf_ok(rdi = address, rsi = size) -> rax = 1 if [address, +size) is
-; inside the CRB page or the identity map and size is 1 KiB or more;
-; rsi = min(size, TPM_BUF). Keeps rdi.
+; inside the CRB page, or in the identity map where devices may have something and
+; this image has no memory (fw_regs), and size is 1 KiB or more; rsi = min(size, TPM_BUF).
+; Keeps rdi. (In a confidential VM the registers are the paravisor's, which is trusted
+; with all of the memory, and its buffers may be in the firmware's: not asked there)
 crb_buf_ok:
     xor     eax, eax
     cmp     rsi, 1024
@@ -143,7 +147,9 @@ crb_buf_ok:
     mov     ecx, TPM_BUF
     cmp     rsi, rcx
     cmova   rsi, rcx
-    lea     rdx, [rdi + rsi]
+    mov     rdx, rdi
+    add     rdx, rsi                    ; its end
+    jc      .r                          ; (past the last address: the sum would be a low one)
     mov     rcx, [rel g_crb]
     cmp     rdi, rcx
     jb      .map
@@ -155,6 +161,12 @@ crb_buf_ok:
     jz      .r
     cmp     rdx, [rel g_map_top]
     ja      .r
+%ifndef BM_CVM
+    push    rsi
+    call    fw_regs
+    pop     rsi
+    ret
+%endif
 .y: mov     eax, 1
 .r: ret
 
@@ -365,7 +377,7 @@ rsp_u32:
     bswap   eax
     ret
 
-; tpm_nv_size(edi = index) -> rax = response code (0: rdx = the data size)
+; tpm_nv_size(edi = index) -> rax = response code (0: rdx = the data size; TPM_NO_INDEX: there is no such index)
 tpm_nv_size:
     push    rbx
     mov     ebx, edi

@@ -34,21 +34,24 @@ type amdFix struct {
 // amdFixes are the bulletins that name a level a report shows, as of amdFixesAsOf.
 // When AMD publishes another, add it here and in docs/ATTESTATION.md, and move the day.
 var (
-	amdFixesAsOf = time.Date(2026, 12, 23, 0, 0, 0, 0, time.UTC)
+	amdFixesAsOf = time.Date(2026, 12, 30, 0, 0, 0, 0, time.UTC)
 	amdFixes     = []amdFix{
 		{bulletin: "AMD-SB-3019", forges: true, snp: map[string]uint8{"Milan": 0x18, "Genoa": 0x17},
 			ucode: map[string]uint8{"Milan": 0xdb, "Milan-X": 0x44, "Genoa": 0x54, "Genoa-X": 0x4f, "Bergamo or Siena": 0x19, "Turin": 0x47, "Turin Dense": 0x47}},
 		{bulletin: "AMD-SB-3020", snp: map[string]uint8{"Milan": 0x1b, "Genoa": 0x1b},
 			ucode: map[string]uint8{"Milan": 0xde, "Milan-X": 0x45, "Genoa": 0x56, "Genoa-X": 0x51, "Bergamo or Siena": 0x1b}},
 		{bulletin: "AMD-SB-3023", snp: map[string]uint8{"Milan": 0x1b, "Genoa": 0x1b, "Turin": 0x04}},
-		{bulletin: "AMD-SB-3027", // from a search engine's copy: not read on AMD's own page yet
+		{bulletin: "AMD-SB-3027",
 			ucode: map[string]uint8{"Milan": 0xde, "Milan-X": 0x47, "Genoa": 0x56, "Genoa-X": 0x51, "Bergamo or Siena": 0x1b, "Turin": 0x51, "Turin Dense": 0x4e}},
 		{bulletin: "AMD-SB-3033", info: 1 << 5},
-		// from a search engine's copy: not read on AMD's own page yet
-		{bulletin: "AMD-SB-3034", snp: map[string]uint8{"Milan": 0x1d, "Genoa": 0x1c, "Turin": 0x05}},
+		// AMD-SB-3034 had levels until September 24, 2026, when AMD took them out: no report shows that fix
 		{bulletin: "AMD-SB-3037", snp: map[string]uint8{"Milan": 0x1e, "Genoa": 0x1d, "Turin": 0x06}},
 		{bulletin: "AMD-SB-3038", snp: map[string]uint8{"Milan": 0x1e, "Genoa": 0x1d, "Turin": 0x07}},
+		{bulletin: "AMD-SB-3054", snp: map[string]uint8{"Milan": 0x1e, "Turin": 0x06}},
+		{bulletin: "AMD-SB-3058", snp: map[string]uint8{"Turin": 0x05}},
 		{bulletin: "AMD-SB-3059", snp: map[string]uint8{"Milan": 0x1f, "Genoa": 0x1e, "Turin": 0x08}},
+		{bulletin: "AMD-SB-7073", snp: map[string]uint8{"Turin": 0x06}},
+		{bulletin: "AMD-SB-3064", info: 1 << 2}, // memory with error correction, which AMD says to keep on
 		{bulletin: "AMD-SB-3061", // gives the patch's number, not the level
 			ucode: map[string]uint8{"Milan": 0xe1, "Milan-X": 0x4e, "Genoa": 0x5b, "Genoa-X": 0x5b, "Bergamo or Siena": 0x1f, "Turin": 0x76, "Turin Dense": 0x67}},
 	}
@@ -129,6 +132,13 @@ func checkSNPFirmware(r *Result, rep *spb.Report, line string, now time.Time) {
 	tcb := rep.GetReportedTcb()
 	levels := amdLevels(tcb, line)
 	ucode, snp := levels.UcodeSpl, levels.SnpSpl
+	// A host can bring its firmware up to date under a running guest. The levels that the guest was started with say
+	// whether its launch measurement was made by firmware that can be made to say anything
+	started, repair := "", "Only the cloud can update it"
+	if l := amdLevels(rep.GetLaunchTcb(), line); l.UcodeSpl < ucode || l.SnpSpl < snp {
+		ucode, snp = min(ucode, l.UcodeSpl), min(snp, l.SnpSpl)
+		started, repair = " for the time when it started this VM", "A new start of the VM can end that"
+	}
 	known := false
 	for _, f := range amdFixes {
 		known = known || f.snp[line] != 0
@@ -154,13 +164,13 @@ func checkSNPFirmware(r *Result, rep *spb.Report, line string, now time.Time) {
 		}
 		needSNP, needUcode = max(needSNP, f.snp[line]), max(needUcode, f.ucode[chip])
 	}
-	has := fmt.Sprintf("this %s chip reports SNP level %#x and microcode %#x", name, snp, ucode)
+	has := fmt.Sprintf("this %s chip reports SNP level %#x and microcode %#x%s", name, snp, ucode, started)
 	asks := fmt.Sprintf("AMD's fixes need %#x and %#x", needSNP, needUcode)
 	switch {
 	case len(forges) > 0:
 		r.add(false, "SEV-SNP firmware is new enough that the host can't forge the report: %s, %s (%s)", has, asks, strings.Join(open, ", "))
 	case len(open) > 0:
-		r.note("warn", "SEV-SNP firmware is behind AMD's fixes: %s, %s (%s). Only the cloud can update it", has, asks, strings.Join(open, ", "))
+		r.note("warn", "SEV-SNP firmware is behind AMD's fixes: %s, %s (%s). %s", has, asks, strings.Join(open, ", "), repair)
 	default:
 		r.add(true, "SEV-SNP firmware has the levels that AMD's bulletins ask for, as of %s: %s", amdFixesAsOf.Format("January 2, 2006"), has)
 	}

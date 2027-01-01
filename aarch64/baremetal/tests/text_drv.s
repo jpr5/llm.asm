@@ -7,6 +7,7 @@
         .equ    INSZ, 1048576
         .text
         .global _start
+        .include "test_in.inc"
 _start: ADRL    x0, content
         STG     x0, g_content
         ADRL    x0, utf
@@ -32,13 +33,19 @@ _start: ADRL    x0, content
         mov     x19, x9
         STG     xzr, g_content_len
         ADRL    x0, json + 4
-        STG     x0, g_ob
+        ldr     x1, =8 * INSZ - 4
+        bl      ob_into
         ADRL    x0, rc
         ADRL    x1, utf
         bl      rc_begin
 4:      cbz     x22, 6f
         sub     x22, x22, #1
+        sub     x10, x20, x19
+        subs    x10, x10, #4
+        b.lt    test_large
         ldr     w9, [x19], #4                   // the token's bytes behind what is there
+        cmp     x9, x10
+        b.hi    test_large
         LDG     x10, g_content
         LDG     x11, g_content_len
         add     x10, x10, x11
@@ -68,9 +75,8 @@ _start: ADRL    x0, content
         mov     x8, #64                         // write
         svc     #0
         b       3b
-9:      mov     x0, #0
-        mov     x8, #93
-        svc     #0
+9:      mov     w0, #0
+        b       test_exit
 piece:  stp     x29, x30, [sp, #-16]!           // (w0 = final)
         bl      utf8_push
         ADRL    x0, rc

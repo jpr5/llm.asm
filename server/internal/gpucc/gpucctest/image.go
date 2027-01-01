@@ -49,6 +49,8 @@ type ImageCard struct {
 
 	waits *Card // the copy channel, at a semaphore
 	Turns int   // tokens by the short way
+	Fed   int   // those of them before which the security engine had laid it out anew, with what else the engine had to send
+	fed   int
 
 	Launches, Slots int // chains started, launches in them
 }
@@ -274,6 +276,10 @@ func (c *ImageCard) work(q *imageQueue, kind Kind, area []byte) (_ []byte, err e
 		}
 		q.get = (q.get + 1) % entriesN
 		c.Turns++
+		if c.Did['P'] != c.fed {
+			c.Fed++
+		}
+		c.fed = c.Did['P']
 	}
 	return area, nil
 }
@@ -290,6 +296,13 @@ func (c *ImageCard) chain(card *Card, desc uint64) {
 		}
 		c.Slots++
 		d := q[v5:]
+		Written(d, func(va uint64, n int) []byte {
+			w, _, err := c.translate(va, n)
+			if err != nil {
+				return nil
+			}
+			return w
+		})
 		if d[42]&1 == 0 {
 			w, shared := card.Mem(uint64(binary.LittleEndian.Uint32(d[60:]))|uint64(d[64])<<32, 8)
 			if shared {
@@ -529,7 +542,7 @@ func Start(t testing.TB, dir string, card *ImageCard, files map[string]string, c
 	free.Close()
 	d, err := os.MkdirTemp(dir, "boot")
 	fatal(err)
-	disk, sock := filepath.Join(d, "disk"), filepath.Join(d, "com2")
+	disk, sock := filepath.Join(d, "disk"), filepath.Join(SocketDir(t), "com2")
 	for to, from := range files {
 		b, err := os.ReadFile(from)
 		fatal(err)
@@ -556,7 +569,7 @@ func Start(t testing.TB, dir string, card *ImageCard, files map[string]string, c
 	m := &Machine{URL: fmt.Sprintf("%s://127.0.0.1:%d", scheme, port), Over: make(chan error, 1), Served: make(chan error, 1), serial: filepath.Join(d, "serial")}
 	m.cmd = exec.Command("qemu-system-x86_64", append([]string{"-machine", "pc,accel=tcg,memory-backend=ram", "-object", fmt.Sprintf("memory-backend-file,id=ram,size=%d,share=on,mem-path=%s", ramN, ram),
 		"-cpu", "max", "-m", "3G", "-smp", "1", "-display", "none", "-monitor", "none", "-no-reboot",
-		"-drive", "if=pflash,format=raw,readonly=on,file=" + fw, "-drive", "if=none,id=d0,format=raw,file=fat:rw:" + disk, "-device", "nvme,drive=d0,serial=bm0,bootindex=0",
+		"-drive", "if=pflash,format=raw,readonly=on,file=" + qemuFile(fw), "-drive", "if=none,id=d0,format=raw,file=fat:rw:" + qemuFile(disk), "-device", "nvme,drive=d0,serial=bm0,bootindex=0",
 		"-netdev", fmt.Sprintf("user,id=n0,hostfwd=tcp:127.0.0.1:%d-:%d", port, inside), "-device", "virtio-net-pci,netdev=n0",
 		"-device", "pxb,id=far,bus_nr=2,bus=pci.0", "-device", "edu,bus=far", "-serial", "file:" + m.serial, "-serial", "unix:" + sock}, more...)...)
 	fatal(m.cmd.Start())
@@ -611,3 +624,6 @@ func (m *Machine) Stop() {
 	m.cmd.Process.Kill()
 	<-m.Over
 }
+
+// qemuFile is a file's name behind "file=" in one of QEMU's options, where a comma would begin the next one.
+func qemuFile(name string) string { return strings.ReplaceAll(name, ",", ",,") }

@@ -1,29 +1,30 @@
 #!/bin/sh
 # 1-prebuilt.sh [DISK.img] -- the run's image without a helper instance: a
 # disk image is packed as Compute Engine imports one (pack.py), uploaded,
-# and made an arm64 (ARCH=x86_64: an x86-64) UEFI image with the gVNIC
+# and made an arm64 (TIE_ARCH=x86_64: an x86-64) UEFI image with the gVNIC
 # feature. Needs python3.
 #
 # Without an argument the disk image is built from the checked-out tree:
-#   ENGINE=echo ./1-prebuilt.sh                    no model: platform and network only
-#   MODEL=/path/x.asmbin ./1-prebuilt.sh           the inference engine with that model
-# BUILD=make uses the local toolchain (docs/BAREMETAL.md, "Build and boot under
-# QEMU"), BUILD=docker a linux/arm64 container with that toolchain; the default
+#   TIE_IMAGE_ENGINE=echo ./1-prebuilt.sh                    no model: platform and network only
+#   TIE_MODEL=/path/x.asmbin ./1-prebuilt.sh           the inference engine with that model
+# TIE_BUILD=make uses the local toolchain (docs/BAREMETAL.md, "Build and boot under
+# QEMU"), TIE_BUILD=docker a linux/arm64 container with that toolchain; the default
 # is docker on macOS and make elsewhere. With a model, the Linux binary's
 # answer to PROMPT / MAX_TOKENS is recorded as out/expected.txt for
 # 5-http-test.sh (in the container it runs natively on an Arm host).
-#   GVNIC=dqo-rda      gvnic= in the image's LLM.CFG (a queue format)
-#   TOKEN_FROM=metadata  no token= in LLM.CFG; 3-launch.sh passes the token
-#                      as the user-data attribute (TIE_TOKEN=...)
+#   TIE_GVNIC=dqo-rda      gvnic= in the image's LLM.CFG (a queue format)
+#   TIE_TOKEN_FROM=metadata  no api_key= in LLM.CFG; 3-launch.sh passes the token
+#                      as the user-data attribute (TIE_API_KEY=...)
 #
 # With an argument that image is used as it is:
-#   TOKEN=...          the token= of its LLM.CFG, for 5-http-test.sh
-#   EXPECTED=file      the Linux binary's answer; without it 5-http-test.sh
+#   TIE_API_KEY=...          the api_key= of its LLM.CFG, for 5-http-test.sh
+#   TIE_EXPECTED=file      the Linux binary's answer; without it 5-http-test.sh
 #                      only asks for an answer
-#   MODEL_NAME=id      the model id /v1/models should report (not checked if empty)
+#   TIE_MODEL_NAME=id      the model id /v1/models should report (not checked if empty)
 RIG_FRESH=1
 . "$(dirname "$0")/config.sh"
 IMG=${1:-}
+plain MODEL_NAME "${MODEL_NAME:-}"
 if [ -n "$(get image)" ]; then
 	echo "run $RUN already has an image: ./6-cleanup.sh --keep-bucket, then this script, for a new one" >&2; exit 1
 fi
@@ -52,17 +53,16 @@ else
 	else
 		[ -n "$MODEL" ] || { echo "MODEL=file.asmbin is needed (or ENGINE=echo)" >&2; exit 1; }
 		model_link "$MODEL"
-		plain MODEL_NAME "${MODEL_NAME:-}"
 		put model-name "${MODEL_NAME:-qwen3-0.6b}"
-		TAGDIR=asmllm-fast
+		TAGDIR=asmllm-dual
 	fi
 	# LLM.CFG of the image: server mode, every bring-up step on the console
 	{
 		echo "mode=server"
-		echo "model=MODEL.BIN"
+		echo "model_path=MODEL.BIN"
 		echo "port=$HTTP_PORT"
-		[ "${TOKEN_FROM:-}" = metadata ] || echo "token=$TOKEN"
-		echo "name=$(get model-name)"
+		[ "${TOKEN_FROM:-}" = metadata ] || echo "api_key=$TOKEN"
+		printf 'model_name=%s\n' "$(get model-name)"      # (some shells' echo makes a new line of \n)
 		echo "trace=1"
 		[ -n "$GVNIC" ] && echo "gvnic=$GVNIC"
 		true
@@ -88,8 +88,8 @@ else
 	elif [ "$ENGINE" = echo ]; then
 		STEPS="make baremetal-image-a64 BM_ENGINE=echo BM_CFG=$CFG_REL"
 	else
-		STEPS="make baremetal-image-a64 BM_CFG=$CFG_REL MODEL=$M && make inference-a64-fast &&
-		       build/a64/fast/asm-llm -m $M -p \"\$(cat $OUT_REL/prompt.txt)\" -n $MAX_TOKENS > $OUT_REL/expected.txt"
+		STEPS="make baremetal-image-a64 BM_CFG=$CFG_REL MODEL=$M && make inference-a64 &&
+		       build/a64/dual/asm-llm -m $M -p \"\$(cat $OUT_REL/prompt.txt)\" -n $MAX_TOKENS > $OUT_REL/expected.txt"
 	fi
 	if [ "$BUILD" = docker ]; then
 		if [ "$ARCH" = x86_64 ]; then PLATFORM=linux/amd64; else PLATFORM=linux/arm64; fi

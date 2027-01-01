@@ -23,9 +23,13 @@
 
 extern con_init, kputs, kputu, kputx, mmu_init, clock_init, cpu_init, plat_main, power_init
 extern boot_mark, boot_mem_mark, g_mmap_buf, g_mmap_size, g_mmap_desc_size
-extern clock_delay_us, g_tsc_hz, acpi_google, wd_fault
+extern g_pml5
+extern g_pml5
+extern g_pml5
+extern clock_delay_us, g_tsc_hz, acpi_google, wd_fault, pci_quiet
 extern g_cfg, g_efi_systab, acpi_find, _image_base, g_gs_ok, g_map_top, g_cpus, g_arena_end
 extern plat_stack_alloc, plat_stack_free, plat_in_stack_arena, mmu_fw_exec, g_arena
+global mem_init, map_range, g_addr_end
 %ifdef BM_CVMPROBE
 extern cvm_probe_late
 %endif
@@ -44,7 +48,7 @@ extern attest_late
 section .text
 global kernel_main, plat_alloc, plat_alloc_raw, plat_mem_piece, plat_alloc_low, plat_free, plat_mem_total, plat_exit, plat_fatal
 global plat_reset, plat_reset_raw
-global acpi_s5, cpu_regs_init, cpu_vec_on, g_gdt_ptr, g_idt_ptr, g_mem_used, g_mem_want, tss_load
+global acpi_s5, cpu_regs_init, cpu_vec_on, g_gdt_ptr, g_idt_ptr, g_mem_used, g_mem_want, plat_keep, plat_keep_back, tss_load
 
 ; ----------------------------------------------------------------------------
 ; kernel_main: entered from efi_entry right after ExitBootServices, still on
@@ -74,7 +78,12 @@ kernel_main:
     KPUTS   " MiB in 2 MiB pages, "
     mov     rdi, [rel g_mem_used]
     call    kputu
-    KPUTS   ` bytes of page tables\n`
+    KPUTS   ` bytes of page tables`
+    cmp     qword [rel g_pml5], 0
+    je      .levels
+    KPUTS   `, 5 levels`
+.levels:
+    KPUTS   `\n`
     mov     rax, [rel g_arena_end]
     sub     rax, [rel g_arena]
     add     [rel g_mem_used], rax
@@ -221,8 +230,9 @@ cpu_regs_init:
     mov     cr0, rax
     call    cpu_vec_on
     fninit
-    mov     dword [rsp - 8], 0x1F80
-    ldmxcsr [rsp - 8]
+    push    0x1F80
+    ldmxcsr [rsp]
+    pop     rax
     mov     ecx, 0x277                  ; IA32_PAT: WB, WC, UC-, UC; WB, WT, UC-, UC
     mov     eax, 0x00070106             ; (entry 1 WC, as Linux: plat_map_wc)
     mov     edx, 0x00070406
@@ -416,6 +426,12 @@ isr_common:
     mov     edi, 70
     jmp     plat_exit
 
+; where a call ends to a part that this image was built without (scripts/nasm_split.py --cut)
+global tie_absent
+tie_absent:
+    lea     rdi, [rel s_absent]
+    jmp     plat_fatal
+
 ; plat_fatal(rdi = message): print and stop the machine.
 plat_fatal:
     and     rsp, -16
@@ -429,9 +445,27 @@ plat_fatal:
     jmp     plat_exit
 
 ; ----------------------------------------------------------------------------
-; mem_init: free regions = EfiConventionalMemory (type 7) of at least 1 MiB.
+; mem_init: g_addr_end; free regions = EfiConventionalMemory (type 7) of at least 1 MiB.
 ; ----------------------------------------------------------------------------
 mem_init:
+    push    rbx                         ; (cpuid's)
+    ; what an address can be: as many bits as the CPU has for memory, and no more than 47, the half that maps each address to itself
+    mov     eax, 0x80000000
+    cpuid
+    cmp     eax, 0x80000008
+    mov     eax, 36                     ; (a CPU that doesn't say)
+    jb      .width
+    mov     eax, 0x80000008
+    cpuid
+    movzx   eax, al
+.width:
+    mov     ecx, 47
+    cmp     eax, ecx
+    cmovb   ecx, eax
+    mov     eax, 1
+    shl     rax, cl
+    mov     [rel g_addr_end], rax
+    pop     rbx
     lea     rsi, [rel g_mmap_buf]
     mov     r8, [rel g_mmap_size]
     add     r8, rsi                     ; end
@@ -446,9 +480,9 @@ mem_init:
     ja      .done
     cmp     dword [rsi], 7
     jne     .n
-    mov     rcx, [rsi + 8]              ; PhysicalStart
-    mov     rdx, [rsi + 24]             ; NumberOfPages
-    shl     rdx, 12
+    call    map_range                   ; one that can't be isn't mapped either (mmu.asm)
+    jc      .n
+    sub     rdx, rcx
     cmp     rdx, 0x100000
     jb      .n
     cmp     r10d, MAX_REGIONS
@@ -469,6 +503,26 @@ mem_init:
 .done:
     mov     [rel g_nregions], r10
     mov     [rel g_mem_total], r11
+    ret
+
+; map_range(rsi = a descriptor of the firmware's memory map) -> rcx = its start, rdx = its end; CF: it has no page, or some where no address
+; can be (its end can have wrapped): it isn't mapped, and says nothing about the others. Leaf; clobbers rax
+map_range:
+    mov     rcx, [rsi + 8]
+    mov     rdx, [rsi + 24]             ; pages
+    test    rdx, rdx
+    jz      .no
+    mov     rax, [rel g_addr_end]
+    sub     rax, rcx
+    jbe     .no
+    shr     rax, 12
+    cmp     rax, rdx
+    jb      .no
+    shl     rdx, 12
+    add     rdx, rcx                    ; (CF = 0)
+    ret
+.no:
+    stc
     ret
 
 ; plat_mem_total() -> rax = bytes of free memory found at boot
@@ -499,6 +553,68 @@ plat_mem_piece:
 .done:
     ret
 
+; plat_keep(rdi = bytes): so many, in one piece, are out of reach of plat_alloc and
+; plat_mem_piece until plat_keep_back(): the end of a region, of the one that has
+; the least of those with room for them and 64 MiB more, else for them alone.
+; None: all of the largest one. Clobber rax, rcx, rdx, rsi, rdi, r8-r11.
+plat_keep:
+    add     rdi, 0x1FFFFF
+    and     rdi, -0x200000
+    lea     rsi, [rdi + (64 << 20)]
+    xor     r11d, r11d
+    xor     r10d, r10d                  ; the largest
+    mov     r8, -1
+.pass:
+    lea     rcx, [rel g_regions]
+    mov     rdx, [rel g_nregions]
+.r: test    rdx, rdx
+    jz      .seen
+    mov     rax, [rcx + REG_CUR]
+    add     rax, 0x1FFFFF
+    and     rax, -0x200000
+    mov     r9, [rcx + REG_END]
+    and     r9, -0x200000
+    sub     r9, rax
+    jbe     .n
+    cmp     r9, r10
+    cmova   r10, r9
+    cmp     r9, rsi
+    jb      .n
+    cmp     r9, r8
+    jae     .n
+    mov     r8, r9
+    mov     r11, rcx
+.n: add     rcx, REG_SIZE
+    dec     rdx
+    jmp     .r
+.seen:
+    test    r11, r11
+    jnz     .take
+    cmp     rsi, rdi
+    mov     rsi, rdi
+    jne     .pass
+    mov     rsi, r10
+    mov     rdi, r10
+    test    r10, r10
+    jnz     .pass
+    ret
+.take:
+    mov     [rel g_keep], r11
+    mov     rax, [r11 + REG_END]
+    mov     [rel g_keep + 8], rax
+    and     rax, -0x200000
+    sub     rax, rdi
+    mov     [r11 + REG_END], rax
+    ret
+plat_keep_back:
+    mov     rcx, [rel g_keep]
+    test    rcx, rcx
+    jz      .r
+    mov     rax, [rel g_keep + 8]
+    mov     [rcx + REG_END], rax
+    mov     qword [rel g_keep], 0
+.r: ret
+
 ; ----------------------------------------------------------------------------
 ; plat_alloc(rdi = bytes) -> rax = zeroed block (4 KiB aligned; 2 MiB aligned
 ; from 2 MiB up), or 0. Bump allocation, first region that fits.
@@ -519,6 +635,13 @@ plat_alloc_low:
     xor     r9d, r9d
     mov     rsi, 0x100000000
 alloc_below:
+    mov     rax, rdi                    ; more than there can be: a product of somebody's numbers
+    shr     rax, 47                     ; (rounded up it would wrap, and memory would be given out twice)
+    jz      .sane
+    mov     [rel g_mem_want], rdi
+    xor     eax, eax
+    ret
+.sane:
     push    rbx
     push    r12
     push    r13
@@ -691,10 +814,13 @@ plat_reset:
     cmp     qword [rel g_tdx], 0        ; a TDX guest: not through the firmware, whose
     jne     plat_reset_raw              ; own port I/O may count on its #VE handler
 %endif
+    call    pci_quiet
     call    mmu_fw_exec                 ; the firmware's code may run now
     xor     edi, edi                    ; EfiResetCold
     call    efi_reset
 plat_reset_raw:
+    and     rsp, -16
+    call    pci_quiet
     mov     dx, 0xCF9
     mov     al, 0x06
     OUTB
@@ -844,6 +970,7 @@ isr_table:
     dq      isr %+ i
 %assign i i + 1
 %endrep
+s_absent:       db "a part that this image was built without was called", 0
 s_no_mem:       db "no memory for the platform stack", 0
 align 8
 null_idt:       dw 0
@@ -872,7 +999,9 @@ global g_mmu_fw
 g_mmu_fw:       resq 1                  ; 1: still on the firmware's page tables
 g_mem_lock:     resq 1
 g_nregions:     resq 1
+g_addr_end:     resq 1                  ; no address from here on (mem_init)
 g_mem_total:    resq 1
 g_mem_used:     resq 1                  ; bytes handed out and not given back
+g_keep:         resq 2                  ; plat_keep: the region, or 0, and its own end
 g_mem_want:     resq 1                  ; the last allocation there was no room for, or 0
 g_regions:      resb MAX_REGIONS * REG_SIZE

@@ -54,14 +54,14 @@ func TestStartImage(t *testing.T) {
 		}
 	}
 	t.Setenv("TIE_TEST_NITRO_ROOT", filepath.Join(dir, "root.pem"))
-	t.Setenv("TIE_TOKEN", "of another server")
+	t.Setenv("TIE_API_KEY", "of another server")
 
 	w := newWorld(t, up)
 	w.write("tpm", "v2.0")
 	w.write("machine", id+" "+public)
 	w.write("serve", filepath.Join(dir, "user-data"))
 	serverURL, pollEvery, upWithin, lookAfter = func(*start.Server) string { return "https://" + at }, 200*time.Millisecond, 4*time.Minute, time.Hour
-	ok, out, errs := w.run(cmdStart, "", "aws", "--gpu", "g6.xlarge", "--region", "us-west-2", "--image", "tie-x", "--expect", expect,
+	ok, out, errs := w.run(cmdStart, "", "aws", "--gpu", "g6.xlarge", "--region", "us-west-2", "--image", "ami-07070707", "--expect", expect,
 		"--allow", "203.0.113.5", "--yes", "--account", "111122223333", "--name", "tie-i")
 	if !ok {
 		t.Fatalf("start:\n%s%s", out, errs)
@@ -96,8 +96,8 @@ func TestStartImage(t *testing.T) {
 	}
 	// another machine's evidence, however good, is not this one's
 	w.write("machine", "i-0fedcba9876543210 "+public)
-	s.Machine = "i-0fedcba9876543210"
-	save(s)
+	s.Machine, s.Instance = "i-0fedcba9876543210", "i-0fedcba9876543210"
+	saveServer(s)
 	if ok, out, _ := w.run(again, ""); ok || !strings.Contains(out, "FAIL") || strings.Contains(out, "The answer: ") {
 		t.Errorf("another machine: %v\n%s", ok, out)
 	}
@@ -191,7 +191,7 @@ func TestStartGPUCCImage(t *testing.T) {
 	}
 	// another VM's evidence, however good, is not this one's: no token for it, and no question
 	s.Machine = "123/us-central1-f/457"
-	save(s)
+	saveServer(s)
 	if ok, out, _ := w.run(again, ""); ok || !strings.Contains(out, "FAIL") || strings.Contains(out, "The answer: ") {
 		t.Errorf("another machine: %v\n%s", ok, out)
 	}

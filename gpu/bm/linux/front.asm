@@ -2,7 +2,8 @@
 ; gpu/bm/linux/front.asm -- the GPU engine's front end (gpu/bm/front.asm) as a
 ; Linux program, for its test (gpu/vfio/front_test.py): the no-OS image's
 ; conversations as token ids, without a GPU or an image to boot.
-;   front MODEL.gguf   writes a u32, FI_THINK; then on stdin, any number of
+;   front MODEL.gguf   writes a u32, FI_THINK, then what READY says of the chat template (fe_ready), its bytes
+;       (u32) in front of it; then on stdin, any number of
 ;       {u32 messages, u32 think, messages x {u32 role (0 system, 1 user,
 ;       2 assistant), u32 bytes, text}}
 ;   and on stdout for each: {i32 ids, or -1 (too long), -2 (refused)}, ids
@@ -45,12 +46,16 @@ _start:
     lea rbx,[rel fe_base]
     mov rdi,r12
     mov rsi,r13
+    xor edx,edx
+    xor ecx,ecx
     call [rbx+FE_INIT]
     test rax,rax
     jz .ready
     lea rbx,[rel fe_q35]
     mov rdi,r12
     mov rsi,r13
+    xor edx,edx
+    xor ecx,ecx
     call [rbx+FE_INIT]
     test rax,rax
     jz .ready
@@ -70,9 +75,22 @@ _start:
     mov eax,231
     syscall
 .ready:
+    mov edi,ROOM                        ; its buffers, for a context of so many ids, as the engine asks for them
+    xor esi,esi
+    call [rbx+FE_ROOM]
+    test rax,rax
+    jz .bad
     mov rsi,[rbx+FE_DATA]
     add rsi,FI_THINK
     mov edx,4
+    mov edi,1
+    mov eax,1
+    syscall
+    lea rdi,[rel told+4]
+    call [rbx+FE_READY]
+    mov [rel told],eax
+    lea edx,[rax+4]
+    lea rsi,[rel told]
     mov edi,1
     mov eax,1
     syscall
@@ -81,6 +99,8 @@ _start:
     mov esi,8
     call get
     jc .end
+    cmp dword [rel head],MAX_MSGS       ; (what there is room for)
+    ja .bad
     xor r12d,r12d
     lea r13,[rel text]
 .m: cmp r12d,[rel head]
@@ -99,6 +119,9 @@ _start:
     mov [r14+16],rsi
     mov rdi,r13
     add r13,rsi
+    lea rax,[rel text+TEXT_MAX]
+    cmp r13,rax
+    ja .bad
     call get
     jc .bad
     inc r12d
@@ -179,6 +202,7 @@ plat_alloc:                             ; (rdi = bytes) -> zeroed memory
     ret
 
 section .bss
+told:           resb 64                 ; the bytes, and at most ten numbers
 stat:   resb 144
 head:   resd 2
 mhead:  resd 2

@@ -155,7 +155,8 @@ func TestWorker(t *testing.T) {
 		}
 	}
 	var direct, served []string
-	r := engine(t, true, func(r *run) { r.d.launch = record(r.d, &direct) },
+	// (with the runtime that is in the worker: cut.py has left out what no model reaches, and the kernels lie elsewhere)
+	r := program(t, "build/gpu/bm/nvidia-cc/cut/tieops", true, func(r *run) { r.d.launch = record(r.d, &direct) },
 		built(t, "build/gguf/synth-g4-mix.gguf"), "ids", ids(t, "1 5 9 200 77"), itoa(n))
 	if r.err != nil || r.ended != nil {
 		t.Fatalf("%v, %v\n%s", r.err, r.ended, r.out)

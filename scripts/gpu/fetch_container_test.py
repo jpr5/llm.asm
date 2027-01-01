@@ -127,16 +127,19 @@ class Try:
             b = Files.files[v]
             settings += ["-e", "%s_URL=https://localhost:%d/%s/%s" % (v, self.httpd.server_port, way, v), "-e", "%s_SHA256=%s" % (v, hashlib.sha256(b).hexdigest()),
                          "-e", "%s_SIZE=%d" % (v, len(b))]
+        if self.env.get("TIE_MTP_URL"):          # (the made files have no guessing layer: server/fetch_test.go has what happens without one)
+            settings += ["-e", "TIE_MTP_URL=", "-e", "TIE_MTP_PATH="]
         self.port += 1
-        c = docker("run", "-d", "--network", "host", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "-e", "NO_API_KEY=1",
-                   "-e", "LISTEN=127.0.0.1:%d" % self.port, "-e", "SSL_CERT_FILE=/test/cert.pem", "-v", self.tmp + "/cert.pem:/test/cert.pem:ro",
+        c = docker("run", "-d", "--network", "host", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "-e", "TIE_NO_API_KEY=1",
+                   "-e", "TIE_LISTEN=127.0.0.1:%d" % self.port, "-e", "SSL_CERT_FILE=/test/cert.pem", "-v", self.tmp + "/cert.pem:/test/cert.pem:ro",
                    *settings, *models, self.a.image).split("\n")[-1]
         self.made.append(c)
         return c
 
     def until(self, c, text, wait=90):
         """The container's log once it has text or the container has ended"""
-        for _ in range(wait * 2):
+        end = time.monotonic() + wait
+        while time.monotonic() < end:
             log = docker("logs", c)
             if text in log or docker("inspect", "-f", "{{.State.Running}}", c) != "true":
                 return docker("logs", c)
@@ -176,7 +179,8 @@ class Try:
 
         part = self.volume()
         c = self.start("slow", ["-v", part + ":/models"])
-        for _ in range(60):
+        end = time.monotonic() + 12
+        while time.monotonic() < end:
             status, said = self.asks("/v1/models")
             if status == 503 and "downloading the model file" in said and " 0 of" not in said:
                 break
@@ -190,7 +194,7 @@ class Try:
         first = Files.seen[n:][:1]
         self.check("the next start goes on with the part", SAYS in log and first and first[0][2] not in (None, "bytes=0-"), (first, log))
 
-        for way, says in (("wrong", "expected"), ("long", "larger than MODEL_SIZE")):
+        for way, says in (("wrong", "expected"), ("long", "larger than TIE_MODEL_SIZE")):
             v = self.volume()
             c = self.start(way, ["-v", v + ":/models"])
             log = self.until(c, "no such line")

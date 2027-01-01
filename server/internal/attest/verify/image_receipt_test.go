@@ -30,7 +30,7 @@ func weightsCRC() []byte {
 
 // receiptCfg: with these lines of LLM.CFG the image gives receipts.
 func receiptCfg() string {
-	return fmt.Sprintf("engine=--exact\nmodel_sha256=%s\nmodel_crc=%08x\nengine_version=1.2.3\nengine_commit=abc\n",
+	return fmt.Sprintf("engine_args=--exact\nmodel_sha256=%s\nmodel_crc=%08x\nengine_version=1.2.3\nengine_commit=abc\n",
 		hexSHA("weights"), binary.LittleEndian.Uint32(weightsCRC()[28:]))
 }
 

@@ -73,15 +73,16 @@ type Options struct {
 	// Its evidence has no platform report and proves nothing about hardware.
 	AllowNoAzure bool
 
+	// GPU has the machine's NVIDIA GPU, in confidential mode, sign a report over 32 bytes: it
+	// goes with the evidence of every platform. Called at Open and for every request. nil: there is none.
+	GPU func(nonce []byte) (*GPUReport, error)
+
 	// The rest is for OpenGoogleVTPM (google.go).
 	// EventLog: the firmware's boot log.
 	EventLog []byte
 	// CACert gets a CA certificate (DER or PEM) from the address that a
 	// certificate names for its issuer.
 	CACert func(url string) ([]byte, error)
-	// GPU has the GPU sign a report over 32 bytes. Called at Open and for
-	// every request.
-	GPU func(nonce []byte) (*GPUReport, error)
 }
 
 // Device is an open TPM with TIE's measurements recorded.
@@ -232,25 +233,50 @@ func openTPM(t transport.TPMCloser, opt Options, openKey func(*Device) error) (d
 	if err := openKey(d); err != nil {
 		return nil, err
 	}
-	return d, nil
+	return d, d.tryGPU()
 }
 
 // AzurePlatform is the Platform.Type on an Azure confidential VM, else "".
 func (d *Device) AzurePlatform() string { return d.azure }
 
 // HasAzureKey: the TPM has Azure's attestation key and report, so this is a confidential VM of Azure's. It only reads.
-func HasAzureKey(t transport.TPM) bool {
-	if _, err := (tpm2.ReadPublic{ObjectHandle: tpm2.TPMHandle(AzureAKHandle)}).Execute(t); err != nil {
-		return false
+func HasAzureKey(t transport.TPM) (bool, error) {
+	_, err := tpm2.ReadPublic{ObjectHandle: tpm2.TPMHandle(AzureAKHandle)}.Execute(t)
+	if there, err := isThere(err); !there {
+		return false, err
 	}
-	_, err := (tpm2.NVReadPublic{NVIndex: tpm2.TPMHandle(AzureReportIndex)}).Execute(t)
-	return err == nil
+	return hasIndex(t, AzureReportIndex)
+}
+
+// isThere: what a question about a key or an index says of it.  Only "there is no such handle" is the TPM's no; any other error leaves it unknown.
+func isThere(err error) (bool, error) {
+	if errors.Is(err, tpm2.TPMRCHandle) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+func hasIndex(t transport.TPM, index uint32) (bool, error) {
+	_, err := tpm2.NVReadPublic{NVIndex: tpm2.TPMHandle(index)}.Execute(t)
+	there, err := isThere(err)
+	if err != nil {
+		return false, fmt.Errorf("NV 0x%08x: %w", index, err)
+	}
+	return there, nil
 }
 
 func (d *Device) openAK() error {
 	r, err := tpm2.ReadPublic{ObjectHandle: tpm2.TPMHandle(AzureAKHandle)}.Execute(d.t)
-	if err == nil {
-		if _, err := (tpm2.NVReadPublic{NVIndex: tpm2.TPMHandle(AzureReportIndex)}).Execute(d.t); err == nil {
+	key, err := isThere(err)
+	if err != nil {
+		return fmt.Errorf("the key at 0x%08x: %w", uint32(AzureAKHandle), err)
+	}
+	if key {
+		report, err := hasIndex(d.t, AzureReportIndex)
+		if err != nil {
+			return err
+		}
+		if report {
 			pub, err := r.OutPublic.Contents()
 			if err != nil {
 				return err
@@ -261,14 +287,24 @@ func (d *Device) openAK() error {
 			d.ak = tpm2.NamedHandle{Handle: tpm2.TPMHandle(AzureAKHandle), Name: r.Name}
 			d.akPub = *pub
 			d.akHandle = "0x81000003"
-			if c, err := nvRead(d.t, AzureAKCertIndex); err == nil {
+			if cert, err := hasIndex(d.t, AzureAKCertIndex); err != nil {
+				return err
+			} else if cert {
+				c, err := nvRead(d.t, AzureAKCertIndex)
+				if err != nil {
+					return fmt.Errorf("the attestation key's certificate: %w", err)
+				}
 				d.akCert = firstDER(c) // the index is larger than the certificate
 			}
 			return d.openAzure()
 		}
 	}
 	if !d.opt.AllowNoAzure {
-		if _, err := (tpm2.NVReadPublic{NVIndex: tpm2.TPMHandle(GoogleAKCertIndex)}).Execute(d.t); err == nil {
+		google, err := hasIndex(d.t, GoogleAKCertIndex)
+		if err != nil {
+			return err
+		}
+		if google {
 			return errors.New("this is a Google Cloud VM without SEV-SNP or Intel TDX: no CPU vendor signs for it. " +
 				"With an NVIDIA GPU in confidential mode there is google-vtpm, if Google's word is enough (docs/ATTESTATION.md)")
 		}
@@ -385,7 +421,11 @@ func nvRead(t transport.TPM, index uint32) ([]byte, error) {
 // guest's to define).
 func nvWrite(t transport.TPM, index uint32, data []byte) error {
 	rp, err := tpm2.NVReadPublic{NVIndex: tpm2.TPMHandle(index)}.Execute(t)
+	there, err := isThere(err)
 	if err != nil {
+		return fmt.Errorf("NV 0x%08x: %w", index, err)
+	}
+	if !there {
 		_, err = tpm2.NVDefineSpace{
 			AuthHandle: tpm2.AuthHandle{Handle: tpm2.TPMRHOwner, Auth: tpm2.PasswordAuth(nil)},
 			PublicInfo: tpm2.New2B(tpm2.TPMSNVPublic{
@@ -428,16 +468,35 @@ func nvWrite(t transport.TPM, index uint32, data []byte) error {
 func (d *Device) Evidence(nonce []byte, build []byte) (*Evidence, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if len(nonce) > MaxNonce { // WithGPU counts on it
+		return nil, fmt.Errorf("a nonce of %d bytes: %d at the most", len(nonce), MaxNonce)
+	}
+	if d.opt.GPU == nil {
+		return d.evidence(nonce, QualifyingData(nonce), build)
+	}
+	gpu, err := d.gpuReport(nonce) // first: the platform signs which report it was
+	if err != nil {
+		return nil, err
+	}
+	ev, err := d.evidence(nonce, WithGPU(nonce, gpu), build)
+	if err != nil {
+		return nil, err
+	}
+	ev.GPU = gpu
+	return ev, nil
+}
+
+// evidence: signed is what the platform signs for the nonce.
+func (d *Device) evidence(nonce, signed, build []byte) (*Evidence, error) {
 	if d.snp != nil {
-		return d.snpEvidence(nonce, build)
+		return d.snpEvidence(nonce, signed, build)
 	}
 	if d.tdx != nil {
-		return d.tdxEvidence(nonce, build)
+		return d.tdxEvidence(nonce, signed, build)
 	}
 	if d.nitro != nil {
 		return d.nitroEvidence(nonce, build)
 	}
-	qd := QualifyingData(nonce)
 	ev := &Evidence{
 		Schema: Schema, Nonce: hex.EncodeToString(nonce), Arch: d.opt.Arch, Mode: d.opt.Mode,
 		PCR: d.opt.PCR, PCRBase: hex.EncodeToString(d.base), Events: d.Events(), PCRs: map[string]string{},
@@ -456,9 +515,7 @@ func (d *Device) Evidence(nonce []byte, build []byte) (*Evidence, error) {
 	quoted := QuotedPCRs
 	if d.google != nil {
 		quoted = GooglePCRs
-		if err := d.googleEvidence(ev, nonce); err != nil {
-			return nil, err
-		}
+		d.googleEvidence(ev)
 	}
 	pcrs := append([]int(nil), quoted...)
 	if !slices.Contains(pcrs, d.opt.PCR) {
@@ -473,7 +530,7 @@ func (d *Device) Evidence(nonce []byte, build []byte) (*Evidence, error) {
 	}
 	q, err := tpm2.Quote{
 		SignHandle:     tpm2.AuthHandle{Handle: d.ak.Handle, Name: d.ak.Name, Auth: tpm2.PasswordAuth(nil)},
-		QualifyingData: tpm2.TPM2BData{Buffer: qd},
+		QualifyingData: tpm2.TPM2BData{Buffer: signed},
 		InScheme:       tpm2.TPMTSigScheme{Scheme: tpm2.TPMAlgNull},
 		PCRSelect:      pcrSelection(pcrs...),
 	}.Execute(d.t)

@@ -28,6 +28,9 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"llm-asm/server/internal/once"
+	"llm-asm/server/internal/shown"
 )
 
 const (
@@ -147,7 +150,7 @@ func askHost(ctx context.Context, method, url string, body []byte, answer any) e
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, method, url, bytes.NewReader(body))
 	if err != nil {
-		return err
+		return shown.Error(err)
 	}
 	req.Header.Set("Metadata", "true")
 	if body != nil {
@@ -158,7 +161,7 @@ func askHost(ctx context.Context, method, url string, body []byte, answer any) e
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	resp, err := c.Do(req)
 	if err != nil {
-		return err
+		return shown.Error(err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -183,7 +186,7 @@ func (d *Device) azureReport(userData []byte) ([]byte, *HCLReport, error) {
 			return nil, nil, err
 		}
 		var rt RuntimeData
-		if userData == nil || try == 8 || (json.Unmarshal(h.RuntimeData, &rt) == nil && strings.EqualFold(rt.UserData, hex.EncodeToString(userData))) {
+		if userData == nil || try == 8 || (once.Unmarshal(h.RuntimeData, &rt) == nil && strings.EqualFold(rt.UserData, hex.EncodeToString(userData))) {
 			return raw, h, nil
 		}
 		time.Sleep(500 * time.Millisecond)

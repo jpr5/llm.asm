@@ -14,9 +14,9 @@ it frames, back pressure and malformed input; the fuzz mode then writes
 seeded random packets, transfers, RNDIS messages, shutdown-channel messages,
 channel messages and ring indexes where the host writes them, checking after
 each batch that the guest still receives and that the shutdown channel still
-works (--seed, --fuzz-iters). --cvm adds the cases only the confidential VM
-image's objects handle (several shutdown channels, a channel rescinded and
-offered again after start). --tdx is the same image as an Azure guest on Intel
+works (--seed, --fuzz-iters). Several shutdown channels, and one rescinded and
+offered again after start, are cases of their own.
+--tdx is the confidential VM image as an Azure guest on Intel
 TDX under a paravisor: the host reaches only the pages the guest made visible,
 and the SynIC, HvPostMessage and HvSignalEvent are the hypervisor's, asked for by
 TDCALL (hv_mock.asm; [linux] v6.12 arch/x86/hyperv/ivm.c, drivers/hv).
@@ -1047,7 +1047,7 @@ def run_relid(args, name, opt):
         return False
 
 
-CVM_MODES = {
+CHANNEL_MODES = {
     # two channels of the shutdown type: both opened, the stop comes on the second
     "multi": {"power": 1, "more_offers": [dict(guid=SHUTDOWN_GUID, relid=4, conn=0x2004, sub=0)]},
     # after start the host rescinds the shutdown channel and offers another
@@ -1055,8 +1055,8 @@ CVM_MODES = {
 }
 
 
-def run_cvm(args, name, opt):
-    """The confidential VM image's own cases (its objects; --cvm)."""
+def run_channels(args, name, opt):
+    """Shutdown channels that come and go."""
     g = Guest(args, opt)
     host, ic = g.host, g.host.ic
     try:
@@ -1082,10 +1082,15 @@ def run_cvm(args, name, opt):
             host.offer_late(dict(guid=HEARTBEAT_GUID, relid=6, conn=0x2006, sub=0, dedicated=1))
             host.offer_late(dict(guid=SHUTDOWN_GUID, relid=7, conn=0x2007, sub=1, dedicated=1))
             check(poll() == 0 and sorted(host.channels) == [5, 10], "channels open: %s" % sorted(host.channels))
+            for n in range(40):         # again and again: more often than there is room for offers
+                host.rescind(5 if n == 0 else 0x40 + n - 1)
+                check(poll() == 0, "a stop reported after rescind %d" % n)
+                host.offer_late(dict(guid=SHUTDOWN_GUID, relid=0x40 + n, conn=0x2040 + n, sub=0, dedicated=1))
+                check(poll() == 0 and 0x40 + n in host.channels, "shutdown channel offered again, %d times: not opened" % (n + 1))
             ic.shutdown(1, 22)
         check(poll() == 1 and ic.answers[-1][:2] == (3, 0), "the stop request: answers %s" % ic.answers[-1:])
         check(host.eoms == host.delivered and not host.msgs, "%d messages delivered, EOM written %d times" % (host.delivered, host.eoms))
-        check(g.cmd(8)[0] == 1, "plat_exit did not ask for poweroff")
+        check(g.cmd(8)[0] == (1 if g.x86 else 0x84000008), "no poweroff was asked for")
         g.p.stdin.write(struct.pack("<3Q", 0, 0, 0))
         g.p.stdin.flush()
         g.p.wait()
@@ -1265,7 +1270,6 @@ def main():
     ap.add_argument("--mode", action="append")
     ap.add_argument("--trace", action="store_true", help="trace=1 in the guest, its console on stderr")
     ap.add_argument("--arch", choices=("a64", "x86"), default="a64")
-    ap.add_argument("--cvm", action="store_true", help="the confidential VM image's objects: its own cases too")
     ap.add_argument("--tdx", action="store_true", help="the same objects as an Azure guest on Intel TDX (hv_mock_tdx)")
     ap.add_argument("--seed", type=int, default=1, help="fuzz mode: the random seed")
     ap.add_argument("--fuzz-iters", type=int, default=4000, help="fuzz mode: inputs written")
@@ -1273,14 +1277,13 @@ def main():
     modes = dict(X86_MODES if args.arch == "x86" else MODES)
     modes["relid"] = {}
     modes["fuzz"] = {"power": 1}
-    if args.cvm or args.tdx:
-        modes.update(CVM_MODES)
+    modes.update(CHANNEL_MODES)
     if args.tdx:                        # no interrupt page the host can read, so no version before 5.0
         del modes["v40"]
         modes = {k: dict(v, tdx=1) for k, v in modes.items()}
     ok = True
     for name in args.mode or list(modes):
-        run = run_fuzz if name == "fuzz" else run_relid if name == "relid" else run_cvm if name in CVM_MODES else run_mode
+        run = run_fuzz if name == "fuzz" else run_relid if name == "relid" else run_channels if name in CHANNEL_MODES else run_mode
         ok &= run(args, name, modes[name])
     sys.exit(0 if ok else 1)
 

@@ -5,7 +5,8 @@
 #
 # Builds the image natively, records what the Linux binary answers with the
 # same model (the expected output of the HTTP test), then writes the disk
-# image to the EBS volume that 2-make-ami.sh attaches, and says so in S3.
+# image to the EBS volume that 2-make-ami.sh makes, names in S3 and attaches,
+# and says so in S3.
 set -uxo pipefail
 RUN=@RUN@ BUCKET=@BUCKET@ PREFIX=@PREFIX@ MODEL_KEY=@MODEL_KEY@
 PROMPT=@PROMPT@ MAX_TOKENS=@MAX_TOKENS@
@@ -35,11 +36,11 @@ aws s3 cp "$S3/llm.cfg" llm.cfg
 aws s3 cp "s3://$BUCKET/$MODEL_KEY" model.asmbin
 mkdir -p src && tar -xzf src.tgz -C src && cd src
 
-make baremetal-a64 inference-a64-fast
+make baremetal-a64 inference-a64
 make test-ena-a64 || echo "ena unit test failed (continuing; see log)"
 
 # what the same engine answers under Linux, for 5-http-test.sh
-build/a64/fast/asm-llm -m ../model.asmbin -p "$PROMPT" -n "$MAX_TOKENS" > ../expected.txt 2> ../expected.err
+build/a64/dual/asm-llm -m ../model.asmbin -p "$PROMPT" -n "$MAX_TOKENS" > ../expected.txt 2> ../expected.err
 aws s3 cp ../expected.txt "$S3/expected.txt"
 aws s3 cp ../expected.err "$S3/expected.err"
 
@@ -49,15 +50,24 @@ ls -l $IMG build/a64/bm/asmllm-dual/BOOTAA64.EFI
 sha256sum $IMG build/a64/bm/asmllm-dual/BOOTAA64.EFI
 echo image-built | aws s3 cp - "$S3/status"
 
-# the target volume: the NVMe disk that is not the root disk
-ROOT=$(lsblk -no PKNAME "$(findmnt -no SOURCE /)")
-DEV=""
-for i in $(seq 1 180); do
-	DEV=$(lsblk -dn -o NAME,TYPE | awk '$2 == "disk" {print $1}' | grep -v "^$ROOT\$" | head -1 || true)
-	[ -n "$DEV" ] && break
+# the target volume: the one whose id 2-make-ami.sh wrote down, which is the device's serial number (without its dash). This machine
+# may have other disks (HELPER_ID), and those are never written to
+VOL="" DEV=""
+END=$(($(date +%s) + 900))
+while [ "$(date +%s)" -lt $END ]; do
+	[ -n "$VOL" ] || VOL=$(aws s3 cp "$S3/volume" - 2> /dev/null || true)
+	if [ -n "$VOL" ]; then
+		echo "$VOL" | grep -qxE 'vol-[0-9a-f]+' || { echo "$S3/volume has no volume's id"; false; }
+		DISKS=$(lsblk -dn -o NAME,TYPE,SERIAL)
+		DEV=$(echo "$DISKS" | awk -v s="$(echo "$VOL" | tr -d -)" '$2 == "disk" && $3 == s {print $1}')
+		[ -z "$DEV" ] || break
+	fi
 	sleep 5
 done
-[ -n "$DEV" ] || { echo "no second volume appeared in 15 minutes"; false; }
+[ -n "$DEV" ] || { echo "the volume ${VOL:-without a name} didn't appear in 15 minutes"; false; }
+[ "$(echo "$DEV" | wc -l)" -eq 1 ] || { echo "more than one disk says that it is $VOL"; false; }
+USED=$(lsblk -n -o MOUNTPOINT "/dev/$DEV" | tr -d ' \n')
+[ -z "$USED" ] || { echo "/dev/$DEV is in use at $USED"; false; }
 dd if=$IMG of=/dev/$DEV bs=4M conv=fsync status=none
 sgdisk -e /dev/$DEV
 sync

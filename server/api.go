@@ -54,6 +54,9 @@ func NewServer(cfg Config, eng Engine, log *slog.Logger) *Server {
 	if p, ok := eng.(interface{ Slots() int }); ok {
 		slots = p.Slots()
 	}
+	if cfg.modelFiles == nil {
+		cfg.modelFiles = statModel(cfg)
+	}
 	s := &Server{cfg: cfg, eng: eng, queue: NewQueueSlots(cfg.QueueSize, slots), metrics: NewMetrics(), log: log, started: time.Now(),
 		pending: newPlaces(pendingLimit(cfg), cfg.QueueSize), receipts: newReceiptFacts(cfg), evidence: newTurns(evidenceWaiting)}
 	if cfg.AnswerMemory == 0 {
@@ -61,7 +64,7 @@ func NewServer(cfg Config, eng Engine, log *slog.Logger) *Server {
 	}
 	s.answers = newAnswerBudget(cfg.AnswerMemory)
 	if cfg.QueueTimeout <= 0 {
-		s.queue.yieldAfter = 0 // REQUEST_TIMEOUT is the operator's: nothing ends before it
+		s.queue.yieldAfter = 0 // TIE_REQUEST_TIMEOUT is the operator's: nothing ends before it
 	}
 	if c, ok := eng.(interface{ Capacity() int }); ok {
 		s.queue.capacity = c.Capacity
@@ -69,72 +72,27 @@ func NewServer(cfg Config, eng Engine, log *slog.Logger) *Server {
 	if n, ok := eng.(interface{ OnChange(func()) }); ok {
 		n.OnChange(s.queue.Kick)
 	}
-	s.metrics.InFlight = s.queue.InFlight
-	s.metrics.QueueDepth = s.queue.Depth
-	s.metrics.EngineUp = eng.Ready
-	s.metrics.PromptMode = cfg.PromptMode
-	s.metrics.ModelCheck = cfg.ModelCheck
-	if b, ok := eng.(interface{ SlotsBusy() int }); ok {
-		s.metrics.SlotsBusy = b.SlotsBusy
-	}
-	if u, ok := eng.(interface{ UseMetrics(*Metrics) }); ok {
-		u.UseMetrics(s.metrics)
-	}
-	if p, ok := eng.(*Pool); ok {
-		s.metrics.Workers = p.Slots()
-		s.metrics.WorkersUp = p.Up
-	}
-	s.metrics.Restarts = func() uint64 {
-		if r, ok := eng.(interface{ Restarts() uint64 }); ok {
-			return r.Restarts()
-		}
-		return 0
-	}
+	s.gauges(eng)
 	return s
 }
 
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("/v1/chat/completions", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			w.Header().Set("Allow", "POST")
-			writeError(w, http.StatusMethodNotAllowed, "invalid_request_error", "method_not_allowed", "", "use POST")
-			return
+	// the routes that have the engine work
+	work := func(handle, busy, loading http.HandlerFunc) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodPost {
+				s.notAllowed(w, r, http.MethodPost)
+				return
+			}
+			s.whenReady(s.admit(handle, busy), loading)(w, r)
 		}
-		s.whenReady(s.admit(s.handleChat, s.busyAPI), s.loadingAPI)(w, r)
-	})
-	mux.HandleFunc("/v1/decide", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			w.Header().Set("Allow", "POST")
-			writeError(w, http.StatusMethodNotAllowed, "invalid_request_error", "method_not_allowed", "", "use POST")
-			return
-		}
-		s.whenReady(s.admit(s.handleDecide, s.busyAPI), s.loadingAPI)(w, r)
-	})
-	mux.HandleFunc("/v1/systemone", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			w.Header().Set("Allow", "POST")
-			writeError(w, http.StatusMethodNotAllowed, "invalid_request_error", "method_not_allowed", "", "use POST")
-			return
-		}
-		s.whenReady(s.admit(s.handleSystemOne, s.busyKev), s.loadingKev)(w, r)
-	})
-	mux.HandleFunc("/v1/embeddings", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			w.Header().Set("Allow", "POST")
-			writeError(w, http.StatusMethodNotAllowed, "invalid_request_error", "method_not_allowed", "", "use POST")
-			return
-		}
-		s.whenReady(s.admit(s.handleEmbeddings, s.busyAPI), s.loadingAPI)(w, r)
-	})
-	mux.HandleFunc("/v1/rerank", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			w.Header().Set("Allow", "POST")
-			writeError(w, http.StatusMethodNotAllowed, "invalid_request_error", "method_not_allowed", "", "use POST")
-			return
-		}
-		s.whenReady(s.admit(s.handleRerank, s.busyAPI), s.loadingAPI)(w, r)
-	})
+	}
+	mux.HandleFunc("/v1/chat/completions", work(s.handleChat, s.busyAPI, s.loadingAPI))
+	mux.HandleFunc("/v1/decide", work(s.handleDecide, s.busyAPI, s.loadingAPI))
+	mux.HandleFunc("/v1/systemone", work(s.handleSystemOne, s.busyKev, s.loadingKev))
+	mux.HandleFunc("/v1/embeddings", work(s.handleEmbeddings, s.busyAPI, s.loadingAPI))
+	mux.HandleFunc("/v1/rerank", work(s.handleRerank, s.busyAPI, s.loadingAPI))
 	mux.HandleFunc("GET /v1/models", s.output(s.handleModels))
 	mux.HandleFunc("GET /v1/build", s.output(s.handleBuild))
 	mux.HandleFunc("GET /v1/attestation", s.output(s.handleAttestation))
@@ -143,12 +101,15 @@ func (s *Server) Handler() http.Handler {
 		io.WriteString(w, "ok\n")
 	})
 	mux.HandleFunc("GET /readyz", s.handleReady)
-	mux.HandleFunc("GET /metrics", s.output(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
-		s.metrics.Write(w)
-	}))
+	mux.HandleFunc("GET /metrics", s.output(s.handleMetrics))
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		writeError(w, http.StatusNotFound, "invalid_request_error", "not_found", "", "unknown path "+r.URL.Path)
+		get := *r
+		get.Method = http.MethodGet
+		if _, route := mux.Handler(&get); route != "/" { // it is there, for GET
+			s.notAllowed(w, r, "GET, HEAD")
+			return
+		}
+		s.fail(w, r, &apiError{http.StatusNotFound, "invalid_request_error", "not_found", "", "unknown path " + r.URL.Path})
 	})
 	var h http.Handler = mux
 	if s.cfg.APIKey != "" {
@@ -156,12 +117,17 @@ func (s *Server) Handler() http.Handler {
 		if s.cfg.AttestOpen {
 			open = &evidenceLimit{}
 		}
-		h = requireAPIKey(s.cfg.APIKey, open, h)
+		h = s.requireAPIKey(s.cfg.APIKey, open, h)
 	}
 	if s.cfg.TLSClientCA != "" {
-		h = requireClientCert(h)
+		h = s.requireClientCert(h)
 	}
 	return s.logRequests(h)
+}
+
+func (s *Server) notAllowed(w http.ResponseWriter, r *http.Request, methods string) {
+	w.Header().Set("Allow", methods)
+	s.fail(w, r, &apiError{http.StatusMethodNotAllowed, "invalid_request_error", "method_not_allowed", "", "use " + strings.Split(methods, ",")[0]})
 }
 
 func (s *Server) handleReady(w http.ResponseWriter, r *http.Request) {
@@ -179,13 +145,13 @@ func (s *Server) handleReady(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
-	out := map[string]any{
-		"object": "list",
-		"data": []map[string]any{{
-			"id": s.cfg.ModelName, "object": "model", "created": s.started.Unix(), "owned_by": "llm.asm",
-			"context_length": s.eng.Info().MaxSeq, "max_model_len": s.eng.Info().MaxSeq,
-		}},
+	card := map[string]any{"id": s.cfg.ModelName, "object": "model", "created": s.started.Unix(), "owned_by": "llm.asm"}
+	if info := s.eng.Info(); info.MaxSeq > 0 { // (until the engine has been ready once nobody knows)
+		card["context_length"], card["max_model_len"], card["tool_format"] = info.MaxSeq, info.MaxSeq, toolFormat(info)
 	}
+	s.cfg.steerCard(card)
+	s.cardFiles(r.Context(), card)
+	out := map[string]any{"object": "list", "data": []map[string]any{card}}
 	if h := s.kev; h != nil { // the list in the shape of Kev's server: both names answer /v1/systemone
 		out["models"] = h.cards()
 	}
@@ -197,6 +163,7 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 type logInfo struct {
 	promptTokens, genTokens int
 	stop                    string
+	queued                  bool // it has asked for the engine
 	queueWait               time.Duration
 	stream                  bool
 	errCode                 string
@@ -210,12 +177,12 @@ type statusWriter struct {
 	http.ResponseWriter
 	status  int
 	bytes   int64
-	timeout time.Duration // limit for one piece to the client (WRITE_TIMEOUT)
+	timeout time.Duration // limit for one piece to the client (TIE_WRITE_TIMEOUT)
 	waited  time.Duration // for the client, in all writes so far
 	use     *connUse
 }
 
-// An answer goes out in pieces of writePiece. Each has WRITE_TIMEOUT to reach the client's
+// An answer goes out in pieces of writePiece. Each has TIE_WRITE_TIMEOUT to reach the client's
 // socket, so that a long answer on a slow line isn't cut off, and all of them together have
 // that and the time they take at writeRate bytes a second, so that a client can't make one
 // last for ever by reading a little now and then. Only the time in which the server waits
@@ -300,14 +267,19 @@ func (s *Server) logRequests(next http.Handler) http.Handler {
 		info := &logInfo{use: use}
 		r = r.WithContext(context.WithValue(r.Context(), ctxKey{}, info))
 		defer func() {
+			cut := false
 			defer sw.arm() // for what the HTTP server still has in its buffers
 			if v := recover(); v != nil {
 				if v == http.ErrAbortHandler {
 					panic(v)
 				}
 				s.log.Error("handler panic", "path", r.URL.Path, "panic", fmt.Sprint(v))
-				if sw.status == 0 {
-					writeError(sw, http.StatusInternalServerError, "server_error", "internal_error", "", "internal error")
+				if sw.status != 0 { // a part of the answer is out: the connection is cut, or that would look like all of it
+					info.errCode = errInternal.code
+					s.metrics.Request(errInternal.status)
+					cut = true
+				} else {
+					s.fail(sw, r, errInternal)
 				}
 			}
 			status := sw.status
@@ -316,21 +288,25 @@ func (s *Server) logRequests(next http.Handler) http.Handler {
 			}
 			attrs := []any{"method", r.Method, "path", r.URL.Path, "status", status,
 				"ms", time.Since(t0).Milliseconds(), "bytes", sw.bytes, "remote", r.RemoteAddr}
-			if r.URL.Path == "/v1/chat/completions" {
-				attrs = append(attrs, "stream", info.stream, "prompt_tokens", info.promptTokens,
-					"gen_tokens", info.genTokens, "stop", info.stop, "queue_ms", info.queueWait.Milliseconds())
-				if info.errCode != "" {
-					attrs = append(attrs, "error", info.errCode)
-				}
+			if c := s.clientBehind(r); c != "" {
+				attrs = append(attrs, "client", c)
 			}
-			if r.URL.Path == "/v1/decide" {
-				attrs = append(attrs, "questions", info.questions, "prompt_tokens", info.promptTokens,
-					"queue_ms", info.queueWait.Milliseconds())
-				if info.errCode != "" {
-					attrs = append(attrs, "error", info.errCode)
-				}
+			if r.URL.Path == "/v1/chat/completions" {
+				attrs = append(attrs, "stream", info.stream, "gen_tokens", info.genTokens, "stop", info.stop)
+			}
+			if info.questions > 0 {
+				attrs = append(attrs, "questions", info.questions)
+			}
+			if info.queued {
+				attrs = append(attrs, "prompt_tokens", info.promptTokens, "queue_ms", info.queueWait.Milliseconds())
+			}
+			if info.errCode != "" {
+				attrs = append(attrs, "error", info.errCode)
 			}
 			s.log.Info("request", attrs...)
+			if cut {
+				panic(http.ErrAbortHandler)
+			}
 		}()
 		next.ServeHTTP(sw, r)
 	})
@@ -348,10 +324,30 @@ type apiError struct {
 
 func (e *apiError) Error() string { return e.msg }
 
+var errInternal = &apiError{http.StatusInternalServerError, "server_error", "internal_error", "", "internal error"}
+
 var errShuttingDown = &apiError{http.StatusServiceUnavailable, "server_error", "shutting_down", "", "server is shutting down"}
 
 func badRequest(param, code, format string, a ...any) *apiError {
-	return &apiError{http.StatusBadRequest, "invalid_request_error", code, param, fmt.Sprintf(format, a...)}
+	return &apiError{http.StatusBadRequest, "invalid_request_error", code, param, fmt.Sprintf(format, briefly(a)...)}
+}
+
+// quoteMost is how much of a text of the client's a message about it says.
+var quoteMost = 256
+
+// briefly shortens what a message quotes: quoted, and in JSON, a text gets several times as long as it was.
+func briefly(a []any) []any {
+	out := slices.Clone(a)
+	for i, x := range a {
+		s, ok := x.(string)
+		if e, is := x.(error); is && e != nil {
+			s, ok = e.Error(), true
+		}
+		if ok && len(s) > quoteMost {
+			out[i] = strings.ToValidUTF8(s[:quoteMost], "") + "..."
+		}
+	}
+	return out
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
@@ -361,6 +357,11 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 }
 
 func writeError(w http.ResponseWriter, status int, typ, code, param, msg string) {
+	writeJSON(w, status, errorBody(typ, code, param, msg))
+}
+
+// errorBody is an error in OpenAI's form, as an answer or in a stream.
+func errorBody(typ, code, param, msg string) map[string]any {
 	e := map[string]any{"message": msg, "type": typ, "param": nil, "code": nil}
 	if param != "" {
 		e["param"] = param
@@ -368,13 +369,13 @@ func writeError(w http.ResponseWriter, status int, typ, code, param, msg string)
 	if code != "" {
 		e["code"] = code
 	}
-	writeJSON(w, status, map[string]any{"error": e})
+	return map[string]any{"error": e}
 }
 
 // retryAfter is when to come back, in seconds: after the wait that there would be now, as far as it's
-// known, at least RETRY_AFTER and at most retryMost.
+// known, at least TIE_RETRY_AFTER and at most retryMost.
 func (s *Server) retryAfter(r *http.Request) string {
-	wait := int(math.Ceil(min(s.queue.Expected(s.clientOf(r)), retryMost).Seconds()))
+	wait := int(math.Ceil(min(s.queue.Expected(s.clientOf(r).turn()), retryMost).Seconds()))
 	return strconv.Itoa(max(wait, s.cfg.RetryAfter))
 }
 
@@ -383,7 +384,7 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, e *apiError) {
 		info.errCode = e.code
 	}
 	s.metrics.Request(e.status)
-	if e.status == http.StatusServiceUnavailable || e.status == http.StatusTooManyRequests {
+	if (e.status == http.StatusServiceUnavailable || e.status == http.StatusTooManyRequests) && w.Header().Get("Retry-After") == "" {
 		w.Header().Set("Retry-After", s.retryAfter(r))
 	}
 	writeError(w, e.status, e.typ, e.code, e.param, e.msg)
@@ -394,7 +395,6 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, e *apiError) {
 type chatMessage struct {
 	Role    string          `json:"role"`
 	Content json.RawMessage `json:"content"`
-	Name    string          `json:"name,omitempty"`
 	// tools (toolcalls.go)
 	ToolCalls        []messageCall `json:"tool_calls"`
 	ToolCallID       string        `json:"tool_call_id"`
@@ -427,9 +427,13 @@ type chatRequest struct {
 	PromptDate          *string             `json:"prompt_date"`      // extension, gpt-oss and Muse Glimmer: the date its prompt carries, YYYY-MM-DD (default today)
 	Receipt             *bool               `json:"receipt"`          // extension: a replay receipt with the answer (receipt.go)
 	PromptCacheKey      *string             `json:"prompt_cache_key"` // whose prompt it is: its start is kept for the next request with the same key (keep.go)
+	User                json.RawMessage     `json:"user"`             // what the request says of its user: kept prompts are parted by it, and nothing else is made of it (keep.go)
+	SafetyIdentifier    json.RawMessage     `json:"safety_identifier"`
+	Steering            json.RawMessage     `json:"steering"` // extension: the steering file that the request picks, and its strength (steer.go)
 	ChatTemplateKwargs  *struct {
-		EnableThinking *bool `json:"enable_thinking"`
-	} `json:"chat_template_kwargs"` // vLLM-style switch, same effect as think
+		EnableThinking   *bool `json:"enable_thinking"`   // vLLM-style switch, same effect as think
+		PreserveThinking *bool `json:"preserve_thinking"` // earlier answers keep their thoughts (preserve)
+	} `json:"chat_template_kwargs"`
 }
 
 type streamOptions struct {
@@ -443,11 +447,14 @@ type parsedChat struct {
 	logprobs     bool
 	trimSpace    bool        // drop the leading space of the reply's first piece (TrimsReplySpace)
 	filter       replyFilter // the template's (gpt-oss), or nil
+	stop         *stopRun    // the request's stop texts, or nil
 	tools        *toolRun    // a conversation with tools: the answer's calls and texts; nil: without
 	date         string      // the date in the prompt, for templates that carry one
 	effort       string      // the reasoning effort, for templates that have one
 	receipt      *receiptRun // nil: none asked for
+	steer        *picked     // what steers the answer (steer.go)
 	model        string
+	unused       string // a field that the model has no use for (unused.go)
 	openEnd      bool   // the request names no length, so its time can end the answer (timeUp)
 	sent         uint32 // tokens of the answer so far
 }
@@ -465,6 +472,11 @@ func isNullOrEmpty(raw json.RawMessage) bool {
 	return t == "" || t == "null" || t == "[]" || t == `""`
 }
 
+type contentPart struct {
+	Type string  `json:"type"`
+	Text *string `json:"text"`
+}
+
 // contentText accepts a string or an array of {"type":"text","text":...} parts.
 func contentText(raw json.RawMessage, i int) (string, *apiError) {
 	param := fmt.Sprintf("messages[%d].content", i)
@@ -478,10 +490,7 @@ func contentText(raw json.RawMessage, i int) (string, *apiError) {
 		}
 		return s, nil
 	}
-	var parts []struct {
-		Type string  `json:"type"`
-		Text *string `json:"text"`
-	}
+	var parts []contentPart
 	if err := json.Unmarshal(raw, &parts); err != nil {
 		return "", badRequest(param, "invalid_value", "%s must be a string or an array of text parts", param)
 	}
@@ -504,12 +513,11 @@ func contentText(raw json.RawMessage, i int) (string, *apiError) {
 
 // checkModel: the request's model is empty or the one served.
 func (s *Server) checkModel(model string) *apiError {
-	switch model {
-	case "", s.cfg.ModelName:
+	if model == "" || model == s.cfg.ModelName || model == s.cfg.AlsoNamed {
 		return nil
 	}
 	return &apiError{http.StatusNotFound, "invalid_request_error", "model_not_found", "model",
-		fmt.Sprintf("model %q does not exist; this server serves %q", model, s.cfg.ModelName)}
+		fmt.Sprintf("model %q does not exist; this server serves %q", briefly([]any{model, s.cfg.ModelName})...)}
 }
 
 // parseMessages validates the messages of a request; the last must be a user turn.
@@ -517,8 +525,8 @@ func (s *Server) parseMessages(in []chatMessage) ([]Message, *apiError) {
 	if len(in) == 0 {
 		return nil, badRequest("messages", "invalid_value", "messages must not be empty")
 	}
-	if len(in) > s.cfg.MaxMessages {
-		return nil, badRequest("messages", "invalid_value", "at most %d messages are allowed", s.cfg.MaxMessages)
+	if most := s.messagesMost(); len(in) > most {
+		return nil, badRequest("messages", "invalid_value", "at most %d messages are allowed", most)
 	}
 	msgs := make([]Message, len(in))
 	for i, m := range in {
@@ -551,7 +559,7 @@ func parseBias(in map[string]*float64, vocab uint32) ([]TokenBias, *apiError) {
 	out := make([]TokenBias, 0, len(in))
 	for k, v := range in {
 		id, err := strconv.ParseUint(k, 10, 32)
-		if err != nil || (vocab != 0 && id >= uint64(vocab)) {
+		if err != nil || (vocab != 0 && id >= uint64(vocab)) || k != strconv.FormatUint(id, 10) { // (one spelling: a token in two would be added to in any order)
 			return nil, badRequest("logit_bias", "invalid_value", "logit_bias key %q is not a token id of this model", k)
 		}
 		if v == nil || math.IsNaN(*v) || *v < -100 || *v > 100 {
@@ -568,19 +576,9 @@ func (s *Server) parseChat(req *chatRequest) (*parsedChat, *apiError) {
 	if e := s.checkModel(req.Model); e != nil {
 		return nil, e
 	}
-	if e := toolFields(req); e != nil {
-		return nil, e
-	}
 	var msgs []Message
-	var turns []toolTurn
-	var tools *toolSet
-	var e *apiError
-	if usesTools(req) {
-		left := maxToolValues
-		if tools, e = parseTools(req, &left); e == nil {
-			turns, e = s.parseToolTurns(req.Messages, &left)
-		}
-	} else {
+	tools, e := s.readTools(req)
+	if e == nil && tools == nil {
 		msgs, e = s.parseMessages(req.Messages)
 	}
 	if e != nil {
@@ -592,6 +590,11 @@ func (s *Server) parseChat(req *chatRequest) (*parsedChat, *apiError) {
 	if e := templateError(info); e != nil {
 		return nil, e
 	}
+	unused := ""
+	if req.ChatTemplateKwargs != nil && !s.preserve(&info, req.ChatTemplateKwargs.PreserveThinking) {
+		unused = "chat_template_kwargs.preserve_thinking"
+	}
+	withReasoning(&info, msgs, req.Messages)
 	canOn, canOff, think := info.thinking()
 	asked, switchName := req.Think, "think"
 	if req.ChatTemplateKwargs != nil && req.ChatTemplateKwargs.EnableThinking != nil {
@@ -617,7 +620,8 @@ func (s *Server) parseChat(req *chatRequest) (*parsedChat, *apiError) {
 	if e := messagesError(info, msgs, "messages"); e != nil {
 		return nil, e
 	}
-	if e := parseStop(req.Stop, endTexts(info)); e != nil {
+	stops, e := parseStop(req.Stop)
+	if e != nil {
 		return nil, e
 	}
 	logprobs := req.Logprobs != nil && *req.Logprobs
@@ -707,7 +711,7 @@ func (s *Server) parseChat(req *chatRequest) (*parsedChat, *apiError) {
 	if effortNone && think {
 		return nil, badRequest("reasoning_effort", "invalid_value", "reasoning_effort none contradicts the think switch")
 	}
-	if req.ReasoningEffort != nil && !effortNone && !sysEffort && (info.Arch == nil || info.Arch.Kind != tplGptOss && info.Arch.Kind != tplQwen4 && info.Arch.Kind != tplMuse && info.Arch.Kind != tplInkling) {
+	if req.ReasoningEffort != nil && !effortNone && !sysEffort && (info.Arch == nil || info.Arch.Kind != tplGptOss && info.Arch.Kind != tplQwen4 && info.Arch.Kind != tplMuse && info.Arch.Kind != tplInkling && info.Arch.Kind != tplDeepSeek) {
 		if !canOn {
 			return nil, badRequest("reasoning_effort", "unsupported_parameter", "thinking cannot be turned on for this model")
 		}
@@ -749,6 +753,17 @@ func (s *Server) parseChat(req *chatRequest) (*parsedChat, *apiError) {
 		a.Effort = *req.ReasoningEffort
 		info.Arch = &a
 	}
+	if req.ReasoningEffort != nil && !effortNone && info.Arch != nil && info.Arch.Kind == tplDeepSeek {
+		if e := *req.ReasoningEffort; e == "" || deepseekEfforts[e] == "" {
+			return nil, badRequest("reasoning_effort", "invalid_value", "reasoning_effort must be none, minimal, low, medium, high, xhigh or max")
+		}
+		if !think {
+			return nil, badRequest("reasoning_effort", "invalid_value", "reasoning_effort %s contradicts the think switch: thinking is off", *req.ReasoningEffort)
+		}
+		a := *info.Arch
+		a.Effort = *req.ReasoningEffort
+		info.Arch = &a
+	}
 	if req.ReasoningEffort != nil && info.Arch != nil && info.Arch.Kind == tplGptOss {
 		switch e := *req.ReasoningEffort; e {
 		case "low", "medium", "high":
@@ -766,40 +781,22 @@ func (s *Server) parseChat(req *chatRequest) (*parsedChat, *apiError) {
 		a.Answer = true
 		info.Arch = &a
 	}
-	date := ""
-	if info.Arch != nil && info.Arch.hasDate() {
-		a := *info.Arch
-		if req.PromptDate != nil {
-			if _, err := time.Parse(time.DateOnly, *req.PromptDate); err != nil {
-				return nil, badRequest("prompt_date", "invalid_value", "prompt_date must be a date, YYYY-MM-DD")
-			}
-			a.Date = *req.PromptDate
-		} else {
-			a.Date = harmonyDate() // once: the prompt and its receipt name the same day
-		}
-		date = a.Date
-		info.Arch = &a
-	} else if req.PromptDate != nil {
-		return nil, badRequest("prompt_date", "unsupported_parameter", "this model's prompt carries no date")
+	date, e := promptDate(&info, req.PromptDate)
+	if e != nil {
+		return nil, e
 	}
 	var segs []Segment
 	var program *toolProgram
 	if tools != nil {
-		var ok bool
-		var err error
-		if segs, program, ok, err = toolPrompt(info, tools, turns, think); !ok {
-			return nil, badRequest("tools", "unsupported_parameter", "tools are not supported for this model")
-		} else if e := (*apiError)(nil); errors.As(err, &e) {
+		if segs, program, e = toolPrompt(tools, info, think); e != nil {
 			return nil, e
-		} else if err != nil {
-			return nil, badRequest("messages", "invalid_value", "the calls in messages: %v", err)
 		}
-		grammar = &Grammar{Kind: grammarTools, Schema: program.pack(tools.funcs)}
+		grammar = &Grammar{Kind: grammarTools, Schema: program.pack()}
 	} else {
 		segs = BuildPromptFor(info, msgs, think)
 	}
 	p := &parsedChat{
-		date: date, effort: effort, openEnd: openEnd,
+		date: date, effort: effort, openEnd: openEnd, unused: unused,
 		gen: GenRequest{
 			Segments: segs, MaxTokens: uint32(maxTokens),
 			Temperature: float32(temp), TopP: float32(topP), Seed: seed, UseSeed: true,
@@ -808,54 +805,32 @@ func (s *Server) parseChat(req *chatRequest) (*parsedChat, *apiError) {
 		},
 		stream: req.Stream, logprobs: logprobs, model: s.cfg.ModelName,
 		trimSpace: info.Arch != nil && info.Arch.TrimsReplySpace(),
+		stop:      newStopRun(stops),
 	}
 	if info.Arch != nil {
 		p.filter = info.Arch.NewFilter(think)
-		if info.Arch.Kind == tplQwen4 || info.Arch.Kind == tplInkling || info.Arch.hasDate() {
+		if info.Arch.Kind == tplQwen4 || info.Arch.Kind == tplInkling || info.Arch.Kind == tplDeepSeek && think || info.Arch.hasDate() {
 			p.effort = info.Arch.effort()
 		}
 	}
 	if tools != nil {
-		p.filter, p.tools = nil, newToolRun(tools, program)
+		p.filter, p.tools = nil, newToolRun(tools.get("funcs"), program)
 		p.gen.OnNotes = func(s string) { p.tools.notes = s }
 		p.gen.OnCall = func(e []CallEvent) { p.tools.next = e }
 	}
 	if req.StreamOptions != nil {
 		p.includeUsage = req.StreamOptions.IncludeUsage
 	}
-	if len(p.gen.Segments) > maxSegments {
-		if tools != nil && len(tools.defs) > 0 {
-			return nil, badRequest("messages", "invalid_value", "too many messages or functions")
-		}
-		return nil, badRequest("messages", "invalid_value", "too many messages")
+	if _, err := p.gen.Encode(info.room()); err != nil && tools != nil { // (what is in the way may be the outline)
+		p.gen.Segments = withoutOutline(segs)
 	}
-	if _, err := p.gen.Encode(); err != nil {
+	if promptIDs(withoutOutline(segs)) > int(max(info.MaxPrompt, info.MaxSeq)) {
+		return nil, badRequest("messages", "context_length_exceeded", "the prompt does not fit the context (%d tokens)", info.MaxSeq)
+	}
+	if _, err := p.gen.Encode(info.room()); err != nil {
 		return nil, badRequest("messages", "context_length_exceeded", "the prompt is too long")
 	}
 	return p, nil
-}
-
-// parseStop: OpenAI's stop, a string or an array of strings. The engine ends
-// a reply at the model's end-of-turn tokens, so a stop that lists only their
-// texts changes nothing and is accepted; any other stop is refused.
-func parseStop(raw json.RawMessage, ends []string) *apiError {
-	if isNullOrEmpty(raw) {
-		return nil
-	}
-	var list []string
-	var one string
-	if json.Unmarshal(raw, &one) == nil {
-		list = []string{one}
-	} else if json.Unmarshal(raw, &list) != nil {
-		return badRequest("stop", "unsupported_parameter", "stop sequences are not supported")
-	}
-	for _, st := range list {
-		if !slices.Contains(ends, st) {
-			return badRequest("stop", "unsupported_parameter",
-				"stop sequences are not supported; the reply ends at the model's end of turn (%s)", strings.Join(ends, ", "))
-		}
-	}
-	return nil
 }
 
 func finishReason(stop uint32) string {
@@ -881,9 +856,7 @@ func (p *parsedChat) timeUp(ctx context.Context, r *http.Request, done *Done, er
 		return
 	}
 	done.Stop, done.NGen = stopMaxTokens, p.sent // (not those that came after the cancel)
-	if p.receipt != nil {
-		p.receipt.r.Settings.MaxTokens = p.sent
-	}
+	p.receipt.sent(p.sent)
 }
 
 // engineFailure maps a Generate error to an HTTP error.
@@ -899,6 +872,8 @@ func (s *Server) engineFailure(ctx context.Context, err error) *apiError {
 			"the prompt does not fit the context (%d tokens) or the engine's prompt buffer", s.eng.Info().MaxSeq)
 	case errors.As(err, &ee) && ee.Code == errSchema:
 		return schemaError(ee.Msg)
+	case errors.As(err, &ee) && ee.Code == errType && strings.Contains(ee.Msg, "built without"): // the engine lacks a module (docs/build-your-own.md)
+		return &apiError{http.StatusNotFound, "invalid_request_error", "not_supported", "", ee.Msg}
 	case errors.As(err, &ee) && ee.BadRequest():
 		return badRequest("messages", "invalid_value", "engine rejected the request: %s", ee.Msg)
 	case errors.As(err, &ee) && ee.Code == errNotFinite:
@@ -987,39 +962,75 @@ func (s *Server) decodeBody(w http.ResponseWriter, r *http.Request, v any) bool 
 // decodeRaw is decodeBody that also returns the body as received.
 func (s *Server) decodeRaw(w http.ResponseWriter, r *http.Request, v any) ([]byte, bool) {
 	raw, err := s.readBody(w, r)
-	if errors.Is(err, errOverShare) {
-		w.Header().Set("Connection", "close")
-		s.fail(w, r, errOthersWait)
-		return nil, false
-	}
-	var se *shapeError
-	if errors.As(err, &se) {
-		s.fail(w, r, badRequest("", "body_too_complex", "request body too complex: %s", se.msg))
-		return nil, false
-	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec := json.NewDecoder(bytes.NewBuffer(raw)) // (of a Buffer it makes no copy)
 	if err == nil {
 		err = dec.Decode(v)
 	}
-	if err != nil {
-		var mbe *http.MaxBytesError
-		if errors.As(err, &mbe) {
-			s.fail(w, r, &apiError{http.StatusRequestEntityTooLarge, "invalid_request_error", "body_too_large", "",
-				fmt.Sprintf("request body exceeds %d bytes", s.cfg.MaxBodyBytes)})
-			return nil, false
-		}
-		if errors.Is(err, os.ErrDeadlineExceeded) {
-			s.fail(w, r, errBodyTooSlow)
-			return nil, false
-		}
-		s.fail(w, r, badRequest("", "invalid_json", "invalid JSON body: %v", err))
+	var kind *json.UnmarshalTypeError
+	if err != nil && !errors.As(err, &kind) {
+		s.fail(w, r, s.bodyFailure(w, err))
 		return nil, false
 	}
 	if _, err := dec.Token(); err != io.EOF {
 		s.fail(w, r, badRequest("", "invalid_json", "unexpected data after the JSON object"))
 		return nil, false
 	}
+	names, err := readOnce(raw, v, err)
+	if err != nil {
+		s.fail(w, r, s.bodyFailure(w, err))
+		return nil, false
+	}
+	sayUnused(w.Header(), names)
 	return raw, true
+}
+
+// bodyFailure is what the client hears of a body that can't be read, or isn't what it has to be.
+func (s *Server) bodyFailure(w http.ResponseWriter, err error) *apiError {
+	var se *shapeError
+	var mbe *http.MaxBytesError
+	switch {
+	case errors.Is(err, errOverShare):
+		w.Header().Set("Connection", "close")
+		return errOthersWait
+	case errors.As(err, &se):
+		return badRequest("", "body_too_complex", "request body too complex: %s", se.msg)
+	case errors.As(err, &mbe):
+		return &apiError{http.StatusRequestEntityTooLarge, "invalid_request_error", "body_too_large", "",
+			fmt.Sprintf("request body exceeds %d bytes", s.bodyMost())}
+	case errors.Is(err, os.ErrDeadlineExceeded):
+		return errBodyTooSlow
+	case errors.Is(err, errTwice):
+		return badRequest("", "invalid_json", "%v", err)
+	case errors.Is(err, errNotUTF8):
+		return badRequest("", "invalid_json", "%v", err)
+	}
+	return badRequest("", "invalid_json", "invalid JSON body: %v", err)
+}
+
+// noAnswer: what the engine was asked for a whole answer has failed, or was given up, and the client hears why, if it is still
+// there. param is the field of the request that has the text.
+func (s *Server) noAnswer(ctx context.Context, w http.ResponseWriter, r *http.Request, info *logInfo, param string, err error) {
+	s.noAnswerFor(ctx, r, info, err, func(e *apiError) {
+		if e.param == "messages" {
+			e.param = param
+		}
+		s.fail(w, r, e)
+	})
+}
+
+func (s *Server) noAnswerFor(ctx context.Context, r *http.Request, info *logInfo, err error, refuse func(*apiError)) {
+	if r.Context().Err() == nil || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		e := *s.engineFailure(ctx, err)
+		refuse(&e)
+		return
+	}
+	info.stop = "cancelled"
+	if s.draining.Load() { // cancelled by the end of the server, and the client is still there
+		refuse(errShuttingDown)
+		return
+	}
+	info.errCode = "client_closed"
+	s.metrics.Request(499)
 }
 
 // acquire waits for the engine, and reserves the answer's memory: the caller hands the
@@ -1037,8 +1048,8 @@ var apiTooLong = &apiError{http.StatusServiceUnavailable, "server_error", "wait_
 func (s *Server) acquireFor(ctx context.Context, r *http.Request, info *logInfo, sign func() error, refuse func(*apiError)) (release func(), ans *answer) {
 	admitted(r)
 	tq := time.Now()
-	release, err := s.queue.AcquireSign(ctx, s.clientOf(r), sign)
-	info.queueWait = time.Since(tq)
+	release, err := s.queue.AcquireSign(ctx, s.clientOf(r).turn(), sign)
+	info.queued, info.queueWait = true, time.Since(tq)
 	if err != nil {
 		var e *apiError
 		switch {
@@ -1063,7 +1074,7 @@ func (s *Server) acquireFor(ctx context.Context, r *http.Request, info *logInfo,
 		refuse(s.engineFailure(ctx, errEngineUnavailable))
 		return nil, nil
 	}
-	if ans = s.answers.open(s.clientOf(r)); ans == nil {
+	if ans = s.answers.open(s.clientOf(r).turn()); ans == nil {
 		release()
 		refuse(apiAnswersFull)
 		return nil, nil
@@ -1125,7 +1136,9 @@ func logprobSize(tok []byte, lp *TokenLogprob) int {
 type logprobList struct {
 	ans     *answer
 	entries []json.RawMessage
-	size    int
+	costs   []int
+	ends    []int // with stop texts: where each token ends in the text (stopRun.got)
+	from    int   // and where the first one begins
 	buf     []byte
 }
 
@@ -1141,13 +1154,39 @@ func (l *logprobList) add(tok []byte, lp *TokenLogprob) error {
 	l.entries = append(l.entries, bytes.Clone(l.buf))
 	n := min(len(l.buf)+64, most) // and what the slice and the copy cost
 	l.ans.give(most - n)
-	l.size += n
+	l.costs = append(l.costs, n)
 	return nil
 }
 
-func (l *logprobList) clear() {
-	l.ans.give(l.size)
-	l.entries, l.size = nil, 0
+// mark: the text of the tokens so far has been given to s.
+func (l *logprobList) mark(s *stopRun) {
+	for s != nil && len(l.ends) < len(l.entries) {
+		l.ends = append(l.ends, s.got)
+	}
+}
+
+// ready are the entries of the tokens whose text has gone out.  A stop text ends the list with the last token that
+// has a part in the text before it.
+func (l *logprobList) ready(s *stopRun) []json.RawMessage {
+	n := len(l.entries)
+	if s != nil {
+		n = 0
+		for at := l.from; n < len(l.ends) && (l.ends[n] <= s.gone && s.hit == "" || at < s.gone && s.hit != ""); n++ {
+			at = l.ends[n]
+		}
+	}
+	return l.entries[:n]
+}
+
+// sent drops the first n entries.
+func (l *logprobList) sent(n int) {
+	for _, c := range l.costs[:n] {
+		l.ans.give(c)
+	}
+	l.entries, l.costs = l.entries[n:], l.costs[n:]
+	if n > 0 && len(l.ends) > 0 {
+		l.from, l.ends = l.ends[n-1], l.ends[n:]
+	}
 }
 
 // textCost is what a byte of an answer's text may take until it is written: the bytes, the
@@ -1210,7 +1249,17 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	}
 	p, e := s.parseChat(&req)
 	if e == nil {
-		p.gen.Owner, e = s.ownerOf(r, req.PromptCacheKey)
+		p.steer, e = s.pickSteering(req.Steering)
+	}
+	if e == nil {
+		p.gen.Steer = p.steer.block
+		p.gen.Owner, e = s.ownerOf(r, req.PromptCacheKey, req.User, req.SafetyIdentifier)
+		p.gen.Owner = p.steer.owner(p.gen.Owner)
+		p.gen.Share = s.shareOf(r)
+		p.gen.Keyed = p.gen.Owner != nil && req.PromptCacheKey != nil && *req.PromptCacheKey != ""
+	}
+	if e == nil {
+		sayUnused(w.Header(), p.unused)
 	}
 	ctx, cancel := s.requestTime(r.Context())
 	defer cancel()
@@ -1254,7 +1303,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		for _, d := range ds {
 			switch d.kind {
 			case 'c':
-				out = append(out, d.text...)
+				out = append(out, p.stop.push([]byte(d.text))...)
 			case 'r':
 				reasoning.WriteString(d.text)
 			}
@@ -1271,20 +1320,25 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 			return over
 		}
 		if p.tools != nil {
-			ds, shown := p.tools.token(b)
+			ds, shown := p.tools.token(trim.cut(b))
 			if take(ds); !shown {
 				pending = nil
 			}
 		} else {
-			out = append(out, p.cut(&trim, id, b)...)
+			out = append(out, p.stop.push(p.cut(&trim, id, b))...)
 		}
 		if pending != nil {
 			over = logprobs.add(b, pending)
 			pending = nil
 		}
+		logprobs.mark(p.stop)
+		if over == nil {
+			return p.stop.err()
+		}
 		return over
 	})
 	release() // the answer is in memory: a slow client must not hold the engine
+	p.stopText(done, err)
 	p.timeUp(ctx, r, done, err, over)
 	if done != nil {
 		s.metrics.Generation(done)
@@ -1322,6 +1376,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		ds, reason = p.tools.end(done.Stop)
 		take(ds)
 	}
+	out = append(out, p.stop.rest()...)
 	info.stop = reason
 	s.metrics.Request(http.StatusOK)
 	text := validUTF8(out)
@@ -1355,9 +1410,9 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		"usage":   usage(done),
 	}
 	if p.receipt != nil {
-		answer["receipt"] = p.receipt.finish(created, reason, p.tools)
+		answer["receipt"] = p.receipt.finish(created, reason, p.stop, p.tools)
 	}
-	writeAnswer(w, answer, logprobs.entries)
+	writeAnswer(w, answer, logprobs.ready(p.stop))
 }
 
 func usage(d *Done) map[string]any {
@@ -1406,7 +1461,7 @@ var sseDone = []byte("data: [DONE]\n\n")
 
 // sseError is the event of an error whose stream has begun.
 func sseError(e *apiError) []byte {
-	b, _ := json.Marshal(map[string]any{"error": map[string]any{"message": e.msg, "type": e.typ, "code": e.code}})
+	b, _ := json.Marshal(errorBody(e.typ, e.code, e.param, e.msg))
 	return append(append([]byte("data: "), b...), '\n', '\n')
 }
 
@@ -1527,8 +1582,9 @@ func (s *Server) streamChat(ctx context.Context, w http.ResponseWriter, r *http.
 		if !p.logprobs {
 			return sseChunk(id, created, p.model, map[string]any{"content": text}, nil, nil)
 		}
-		b := sseChunkLogprobs(id, created, p.model, text, logprobs.entries)
-		logprobs.clear()
+		ready := logprobs.ready(p.stop)
+		b := sseChunkLogprobs(id, created, p.model, text, ready)
+		logprobs.sent(len(ready))
 		return b
 	}
 	p.gen.OnLogprobs = func(t *TokenLogprob) { pending = t }
@@ -1537,8 +1593,13 @@ func (s *Server) streamChat(ctx context.Context, w http.ResponseWriter, r *http.
 		for _, d := range ds {
 			b := []byte(nil)
 			if d.kind == 'c' {
-				p.receipt.text(d.text)
-				b = content(d.text)
+				text := string(p.stop.push([]byte(d.text)))
+				logprobs.mark(p.stop)
+				if text == "" {
+					continue
+				}
+				p.receipt.text(text)
+				b = content(text)
 			} else {
 				b = sseChunk(id, created, p.model, p.tools.delta(d), nil, nil)
 			}
@@ -1556,14 +1617,18 @@ func (s *Server) streamChat(ctx context.Context, w http.ResponseWriter, r *http.
 			if over = ans.take(2*len(b) + 2*callCost(p.tools.next)); over != nil {
 				return over
 			}
-			ds, shown := p.tools.token(b)
+			ds, shown := p.tools.token(trim.cut(b))
 			if shown && pending != nil {
 				over = logprobs.add(b, pending)
 			}
 			if pending = nil; over != nil {
 				return over
 			}
-			return pass(ds)
+			if err := pass(ds); err != nil {
+				return err
+			}
+			logprobs.mark(p.stop)
+			return p.stop.err()
 		}
 		if pending != nil {
 			over = logprobs.add(b, pending)
@@ -1571,13 +1636,18 @@ func (s *Server) streamChat(ctx context.Context, w http.ResponseWriter, r *http.
 				return over
 			}
 		}
-		if text := u.push(p.cut(&trim, id, b)); text != "" {
+		text := u.push(p.stop.push(p.cut(&trim, id, b)))
+		logprobs.mark(p.stop)
+		if text != "" {
 			p.receipt.text(text)
-			return send(content(text))
+			if err := send(content(text)); err != nil {
+				return err
+			}
 		}
-		return nil
+		return p.stop.err()
 	})
 	release() // the rest goes from memory
+	p.stopText(done, err)
 	p.timeUp(ctx, r, done, err, over)
 	if done != nil {
 		s.metrics.Generation(done)
@@ -1631,18 +1701,26 @@ func (s *Server) streamChat(ctx context.Context, w http.ResponseWriter, r *http.
 		ds, reason = p.tools.end(done.Stop)
 		_ = pass(ds)
 	}
-	if text := u.flush(); text != "" || len(logprobs.entries) > 0 {
+	if text := u.push(p.stop.rest()) + u.flush(); text != "" || len(logprobs.ready(p.stop)) > 0 {
 		p.receipt.text(text)
 		_ = send(content(text))
 	}
 	info.stop = reason
-	s.metrics.Request(http.StatusOK)
+	lost := p.receipt != nil && !p.receipt.complete(done) // the answer is out: all that can be said is that it has no receipt
+	if lost {
+		info.errCode = errNoPromptIDs.code
+		s.metrics.Request(errNoPromptIDs.status)
+	} else {
+		s.metrics.Request(http.StatusOK)
+	}
 	_ = send(sseChunk(id, created, p.model, map[string]any{}, reason, nil))
 	if p.includeUsage {
 		_ = send(sseChunk(id, created, p.model, nil, nil, usage(done)))
 	}
-	if p.receipt != nil && p.receipt.complete(done) {
-		_ = send(sseReceipt(id, created, p.model, p.receipt.finish(created, reason, p.tools)))
+	if lost {
+		_ = send(sseError(errNoPromptIDs))
+	} else if p.receipt != nil {
+		_ = send(sseReceipt(id, created, p.model, p.receipt.finish(created, reason, p.stop, p.tools)))
 	}
 	_ = send(sseDone)
 }

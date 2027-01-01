@@ -40,7 +40,7 @@ cosign verify-blob --bundle $F.sigstore.json $F \
 ## What start does
 
 1. It shows the account, the region, the machine, who may connect and the price an hour.  Then it asks.  Only `yes` creates anything.
-2. It creates the machine and everything it needs under one name.  On Azure that is a resource group of its own, on Google Cloud a network of its own, on AWS a security group.  Each carries the mark `tie-start=NAME`, and a second one, `tie-run=NUMBER`, that no other start has.  On Azure the group is called NAME and the start of that number.
+2. It creates the machine and everything it needs under one name.  On Azure that is a resource group of its own, on Google Cloud a network of its own, on AWS a security group.  Each carries the mark `tie-start=NAME`, and a second one, `tie-run=NUMBER`, that no other start has.  On Azure the group is called NAME and the start of that number.  Marks only help to find these things, because others in the account can write them too: `tie` knows what is its own by the ids that the cloud gave them, which it keeps in `~/.tie/NAME`, or by what a cloud never changes once a thing is made.
 3. The machine installs Docker and starts the image.  Port 8443 (https) is open to your address only.  There is no ssh and no user to log in as.  The TLS key is made in the machine, in memory.
 4. It checks the proof, as `tie verify --attest` does ([what is checked](ATTESTATION.md#verifying)): a genuine AMD chip vouches for a VM, that VM says it runs this engine, this server and this model, your connection ends in it, and [it is the VM that `start` created](ATTESTATION.md#whose-machine-it-is).  Only then does it send the access token.
 5. It asks a question, and checks that the signed answer is this server's.
@@ -48,7 +48,7 @@ cosign verify-blob --bundle $F.sigstore.json $F \
 
 If anything fails on the way, `start` deletes what it created.  If it can't, it names what is still there.  With `--keep` the machine stays when a check fails, so that you can look into it.
 
-**It costs money until you run `tie stop`,** or until [the time that you give it](#a-machine-that-ends-by-itself) is over.  `start` says what an hour and a day cost.  `stop` deletes everything with the server's marks, and nothing that only has its name, looks again, and says that nothing is left, or what is.  AWS can take several minutes to end a machine with a GPU, and `stop` waits for it.  It never touches anything without that mark.
+**It costs money until you run `tie stop`,** or until [the time that you give it](#a-machine-that-ends-by-itself) is over.  `start` says what an hour and a day cost.  `stop` deletes what `start` made for this server, and nothing that only has its name or a copy of its marks, looks again, and says that nothing is left, or what is.  AWS can take several minutes to end a machine with a GPU, and `stop` waits for it.  What it leaves alone, it names.
 
 | cloud | machine | about | default place |
 |---|---|---|---|
@@ -86,7 +86,7 @@ tie start aws --model qwen3-4b --gpu auto --region eu-central-1 --copy-image
 - **What happens:** AWS copies the image into your own account in that region.  Then the machine starts from the copy.  Before you say yes, `start` shows the size and what the copy costs a month.
 - **What it costs:** AWS's price for a snapshot, by the GB, for as long as the copy is there.  In eu-central-1 that's $0.054 a GB each month: at most $0.16 for Qwen3-4B (3 GB) and $0.92 for Gemma 4 26B-A4B (17 GB).
 - **It stays.**  `tie stop` deletes the server and leaves the copy, and the next `start` there takes it, without `--copy-image`.  `stop` prints the command that deletes it.  A newer release needs a copy of its own.
-- **You don't have to trust the copy.**  The machine proves what it runs, against the values of our release that are built into `tie`.
+- **You don't have to trust the copy.**  The machine proves what it runs, against the values of our release that are built into `tie`.  And `start` takes an image in your account only when AWS says that it was copied from ours: the machine has its access token before it proves anything, and an image with the same name could be anybody's who may make images there.
 
 Without a copy, `--no-proof` runs in every region that has the machine.  Or [build the image yourself](build-your-own.md) as an AMI in your region (`tie build --ami`), and start it with `--image`.
 
@@ -170,6 +170,7 @@ This starts [the GPU container](../gpu/README.md#images-that-download-their-mode
 | Start | about a minute | about 2 to 5 minutes, most of it the model's download |
 
 - **You still know whose machine answers.**  The machine makes its TLS key itself and shows its fingerprint on its console, which only your AWS account can read.  `start` compares it with the connection before it sends the token, and `curl.conf` holds it.  `tie verify NAME` does the same again, says `NOT verified` and ends with status 1: status 0 is for a proof that passed.
+- **The machine is the one whose id AWS gave to `start`,** not one that has its name.  A server from `--dry-run`, or from `tie` v0.9.3 or before, has no id here: `tie verify NAME --instance i-…`, with the id that the command `run-instances` printed or AWS's console shows.
 - **You trust your account and the image.**  `start` names the image by its digest, so nobody can swap it in the registry.  Nothing shows what runs on the machine later.
 - There is no ssh and no login here either.  The model stays on the machine's disk.
 - Without `--gpu TYPE` it takes these machines:
@@ -316,10 +317,13 @@ The last part covers only what has the mark `tie-start`.  `Create` lets its hold
 ## An image of your own
 
 ```bash
+export TIE_PROJECT=tie TIE_OWNER=me TIE_COPYRIGHT_NOTICE='Copyright (c) 2026 NAME'     # --row needs them, a model of your own doesn't
 tie build --row qwen3-4b-q4_k_m --form server       # or a model of your own
 tie start azure --image REGISTRY/NAME@sha256:… --manifest BUILD.JSON [--server-sha256 HEX]
 ```
 
-The machine has to be able to pull the image without a login.  The first command only writes a file: `--push` puts the image into the registry that `REGISTRY`, `OWNER` and `IMAGE_NAME` name, or for a model of your own `--push REGISTRY/OWNER/NAME`.
+The machine has to be able to pull the image without a login.  The first command only writes a file: `--push` puts the image into the registry that `TIE_REGISTRY`, `TIE_OWNER` and `TIE_IMAGE_NAME` name, or for a model of your own `--push REGISTRY/OWNER/NAME`.
 
-Without an operating system, `--image` is your cloud's name for the image (on Google Cloud `PROJECT/IMAGE`, on AWS the AMI's id), and `--expect IMAGE.img.expect.json` says what it has to be ([how to make that file](ATTESTATION.md#on-awss-gpu-instances)).
+A container needs its digest, and an image on AWS its id: under a name alone there could be another image by now, and the machine has its access token before it proves what it runs.
+
+Without an operating system, `--image` is your cloud's name for the image (on Google Cloud `PROJECT/IMAGE`, which doesn't go with `--token-of`, on AWS the AMI's id), and `--expect IMAGE.img.expect.json` says what it has to be ([how to make that file](ATTESTATION.md#on-awss-gpu-instances)).

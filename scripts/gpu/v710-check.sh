@@ -22,12 +22,13 @@
 # The deadline holds three times: here, in a process of its own on this
 # computer, and on the machine, whose identity may delete the resource group
 # and nothing else. Port 22 is open to this computer's address alone, with a key
-# made for the run. Needs az (signed in), gh, ssh and python3.
+# made for the run; the machine's own key is made here too, and ssh takes no
+# other. Needs az (signed in), gh, ssh and python3.
 set -eu
 top=$(cd "$(dirname "$0")/../.." && pwd)
 die() { echo "v710-check.sh: $*" >&2; exit 1; }
 say() { echo "$(date '+%-I:%M:%S %p') $*"; }
-[ $# -eq 2 ] || { sed -n '2,30p' "$0"; exit 2; }
+[ $# -eq 2 ] || { sed -n '2,31p' "$0"; exit 2; }
 RUN=$1 COMMIT=$2
 : "${SUBSCRIPTION:?the Azure subscription id}" "${GH_REPO:?OWNER/NAME on GitHub}" "${LOCATION:=westus}" "${TRIES:=4}" "${MINUTES:=23}" "${PRICE:=2.60}" "${CAP:=1.20}" "${LOG:=/dev/null}"
 case $COMMIT in *[!0-9a-f]*) die "COMMIT is 40 hex digits" ;; esac
@@ -127,12 +128,14 @@ RG=$NAME
 say "resource group $RG"
 az_ group create -n "$RG" -l "$LOCATION" --tags purpose=v710-check -o none
 ssh-keygen -q -t rsa -b 3072 -N '' -f "$D/key"
+ssh-keygen -q -t ed25519 -N '' -C '' -f "$D/host"
 az_ network nsg create -g "$RG" -n nsg -o none
 az_ network nsg rule create -g "$RG" --nsg-name nsg -n ssh --priority 1000 --access Allow --protocol Tcp --source-address-prefixes "$MYIP/32" --destination-port-ranges 22 -o none
 az_ network vnet create -g "$RG" -n vnet --address-prefixes 10.0.0.0/24 --subnet-name s --subnet-prefixes 10.0.0.0/25 -o none
 az_ network public-ip create -g "$RG" -n ip --sku Standard -o none
 az_ network nic create -g "$RG" -n nic --vnet-name vnet --subnet s --network-security-group nsg --public-ip-address ip -o none
 IP=$(az_ network public-ip show -g "$RG" -n ip --query ipAddress -o tsv)
+echo "$IP $(cat "$D/host.pub")" > "$D/known"
 az_ identity create -g "$RG" -n selfdelete -o none
 WHO=$(az_ identity show -g "$RG" -n selfdelete --query principalId -o tsv)
 ID=$(az_ identity show -g "$RG" -n selfdelete --query id -o tsv)
@@ -156,6 +159,14 @@ BACKSTOP=$!
 say "the deadline is $(python3 -c 'import sys, time; print(time.strftime("%-I:%M:%S %p", time.localtime(int(sys.argv[1]))))' "$END"); backstop process $BACKSTOP"
 cat > "$D/boot.sh" <<BOOT
 #!/bin/sh
+# the machine's own key, before anything else: until it is there nobody here talks to the machine
+umask 077
+cat > /etc/ssh/ssh_host_ed25519_key <<'K'
+$(cat "$D/host")
+K
+umask 022
+echo '$(cat "$D/host.pub")' > /etc/ssh/ssh_host_ed25519_key.pub
+systemctl restart ssh
 cat > /root/end.sh <<'E'
 while :; do
 	T=\$(curl -s -H Metadata:true 'http://169.254.169.254/metadata/identity/oauth2/token?api-version=2018-02-01&resource=https%3A%2F%2Fmanagement.azure.com%2F&client_id=$CLIENT' | python3 -c 'import json,sys; print(json.load(sys.stdin)["access_token"])')
@@ -169,7 +180,7 @@ mkdir -p /w && mount -t tmpfs -o size=40g tmpfs /w
 chmod 0777 /w
 BOOT
 
-on() { ssh -i "$D/key" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=5 -o ServerAliveInterval=10 "tie@$IP" "$@"; }
+on() { ssh -i "$D/key" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$D/known" -o GlobalKnownHostsFile=/dev/null -o HostKeyAlgorithms=ssh-ed25519 -o LogLevel=ERROR -o ConnectTimeout=5 -o ServerAliveInterval=10 "tie@$IP" "$@"; }
 N=0
 while :; do
 	N=$((N + 1))

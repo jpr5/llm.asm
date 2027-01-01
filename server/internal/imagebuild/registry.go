@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -22,6 +21,10 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"llm-asm/server/internal/once"
+	"llm-asm/server/internal/settings"
+	"llm-asm/server/internal/shown"
 )
 
 // A container registry, as the OCI distribution specification has it: blobs read by
@@ -58,8 +61,8 @@ func newRegistry(name string, login bool) (*registry, error) {
 		return nil, refuse("%q is no repository: want REGISTRY/OWNER/NAME, in lower case", name)
 	}
 	r := &registry{host: host, repo: repo, login: login}
-	r.http = &http.Client{Transport: &http.Transport{
-		Proxy: r.proxy, ResponseHeaderTimeout: 10 * time.Minute, TLSHandshakeTimeout: 30 * time.Second, DialContext: r.dial},
+	r.http = &http.Client{Transport: ending{&http.Transport{
+		Proxy: r.proxy, ResponseHeaderTimeout: 10 * time.Minute, TLSHandshakeTimeout: 30 * time.Second, DialContext: r.dial}},
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			req.Header.Del("Referer") // an upload's address can have a signature in it
 			if req.URL.Host != via[0].URL.Host {
@@ -176,7 +179,7 @@ func (r *registry) do(method, address string, header map[string]string, size int
 		}
 		req, err := http.NewRequest(method, address, nil)
 		if err != nil {
-			return nil, err
+			return nil, shown.Error(err)
 		}
 		if b != nil {
 			req.Body, req.ContentLength, req.GetBody = b, size, func() (io.ReadCloser, error) { return body(), nil }
@@ -190,7 +193,7 @@ func (r *registry) do(method, address string, header map[string]string, size int
 		}
 		resp, err := r.http.Do(req)
 		if err != nil {
-			return nil, err
+			return nil, shown.Error(err)
 		}
 		if resp.StatusCode != http.StatusUnauthorized || try > 0 {
 			return resp, nil
@@ -211,7 +214,7 @@ var loginHosts = map[string]string{"docker.io": "auth.docker.io", "registry.gitl
 // loginAt: the registry's login may go to this host: its own, the one that is known for it, or
 // the one that the user names.
 func (r *registry) loginAt(host string) bool {
-	return host == r.at() || host == loginHosts[r.host] || host == os.Getenv("TIE_REGISTRY_LOGIN_AT")
+	return host == r.at() || host == loginHosts[r.host] || host == settings.Get("TIE_REGISTRY_LOGIN_AT")
 }
 
 // authorize gets what the registry's challenge asks for.
@@ -256,14 +259,14 @@ func (r *registry) authorize(challenge string) error {
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, "GET", u.String(), nil)
 	if err != nil {
-		return err
+		return shown.Error(err)
 	}
 	if user != "" {
 		req.Header.Set("Authorization", basic)
 	}
 	resp, err := r.http.Do(req)
 	if err != nil {
-		return err
+		return shown.Error(err)
 	}
 	defer resp.Body.Close()
 	b, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
@@ -271,10 +274,10 @@ func (r *registry) authorize(challenge string) error {
 		return err
 	}
 	var t struct {
-		Token  string
+		Token  string `json:"token"`
 		Access string `json:"access_token"`
 	}
-	if resp.StatusCode != http.StatusOK || json.Unmarshal(b, &t) != nil || t.Token+t.Access == "" {
+	if resp.StatusCode != http.StatusOK || once.Unmarshal(b, &t) != nil || t.Token+t.Access == "" {
 		return fmt.Errorf("%s gives no access to %s: %s (docker login %s)", r.host, r.repo, resp.Status, r.host)
 	}
 	if t.Token == "" {
@@ -298,15 +301,20 @@ func storedLogin(host string) (user, secret string, err error) {
 		filepath.Join(os.Getenv("XDG_RUNTIME_DIR"), "containers", "auth.json"), filepath.Join(home, ".config", "containers", "auth.json")}
 	for _, f := range files {
 		b, err := os.ReadFile(f)
-		if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
+		if err != nil {
+			return "", "", fmt.Errorf("the login for %s may be there, and can't be read: %w", host, err)
+		}
 		var c struct {
-			Auths      map[string]struct{ Auth string }
-			CredsStore string
+			Auths map[string]struct {
+				Auth string `json:"auth"`
+			} `json:"auths"`
+			CredsStore string            `json:"credsStore"`
 			Helpers    map[string]string `json:"credHelpers"`
 		}
-		if err := json.Unmarshal(b, &c); err != nil {
+		if err := once.Unmarshal(b, &c); err != nil {
 			return "", "", fmt.Errorf("%s: %v", f, err)
 		}
 		names := []string{host, "https://" + host}
@@ -330,8 +338,11 @@ func storedLogin(host string) (user, secret string, err error) {
 				x := exec.Command("docker-credential-"+helper, "get")
 				x.Stdin = strings.NewReader(n)
 				out, err := x.Output()
-				var got struct{ Username, Secret string }
-				if err == nil && json.Unmarshal(out, &got) == nil && got.Username != "" && got.Username != "<token>" {
+				var got struct {
+					Username string `json:"Username"`
+					Secret   string `json:"Secret"`
+				}
+				if err == nil && once.Unmarshal(out, &got) == nil && got.Username != "" && got.Username != "<token>" {
 					return got.Username, got.Secret, nil
 				}
 			}
@@ -344,7 +355,10 @@ func storedLogin(host string) (user, secret string, err error) {
 func failure(resp *http.Response) error {
 	b, _ := io.ReadAll(io.LimitReader(resp.Body, 2000))
 	resp.Body.Close()
-	return fmt.Errorf("%s %s: %s %s", resp.Request.Method, resp.Request.URL.Redacted(), resp.Status, strings.TrimSpace(string(b)))
+	if resp.Request.URL.RawQuery != "" { // storage repeats the signature that was in the address
+		b = nil
+	}
+	return fmt.Errorf("%s %s: %s %s", resp.Request.Method, shown.URL(resp.Request.URL.String()), resp.Status, strings.TrimSpace(string(b)))
 }
 
 // again tries what a registry can fail at for a moment.

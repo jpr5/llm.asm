@@ -4,7 +4,7 @@
 ;
 ; After DHCP and before the HTTP server starts, md_token asks the metadata
 ; service of the cloud the network card belongs to for the instance's user
-; data and takes the token from a line "TIE_TOKEN=<token>" in it:
+; data and takes the token from a line "TIE_API_KEY=<token>" in it:
 ;
 ;   ena    AWS    PUT /latest/api/token (IMDSv2 session), then
 ;                 GET /latest/user-data with X-aws-ec2-metadata-token
@@ -19,18 +19,19 @@
 ; unless metadata= in LLM.CFG names a cloud.
 ;
 ; Which token the server requires, first match wins:
-;   1. TIE_TOKEN in the user data (empty or not 1 to 256 printable
+;   1. TIE_API_KEY in the user data (empty or not 1 to 256 printable
 ;      characters: every /v1/ request is refused);
-;   2. token= in LLM.CFG;
+;   2. api_key= in LLM.CFG;
 ;   3. none: every /v1/ request is refused. A cloud instance never serves
 ;      without a token unless LLM.CFG says metadata=off.
-; The confidential VM image (BM_CVM) does not start with token= in LLM.CFG
-; (efi.asm): LLM.CFG is measured, so there the token is only TIE_TOKEN.
+; The confidential VM image (BM_CVM) does not start with api_key= in LLM.CFG
+; (efi.asm): LLM.CFG is measured, so there the token is only TIE_API_KEY.
 ; The token is never printed. A line TIE_ALLOW_UNPROTECTED_MEMORY=1 lets the image
 ; serve without memory protection (md_allow, main.asm); TIE_TCP_PEER_CONNS=N
 ; and TIE_ALLOW_UNPROTECTED_TCP=1 set the TCP per-peer cap (md_tcp, tcp.asm),
 ; TIE_WATCHDOG=N the watchdog (watchdog.asm), TIE_ATTEST_OPEN=1 lets an image that
-; gives evidence give it without the token (http.asm).
+; gives evidence give it without the token (http.asm), TIE_PROMPT_CACHE=key or off
+; keeps prompts for fewer than LLM.CFG says (keep.asm).
 ; In the GPU image (ENGINE_LATE, main.asm) TIE_EXACT=1 asks for exact mode, any
 ; other value for fast mode, and TIE_OFF_AFTER=MINUTES a power-off that long after
 ; the start (md_gpu; power.asm).
@@ -63,6 +64,7 @@
 %define REQ_MAX         768
 %endif
 %define TOKEN_MAX       256
+%define KEY_LEN         12              ; "TIE_API_KEY="
 %define ALLOW_LEN       29              ; "TIE_ALLOW_UNPROTECTED_MEMORY="
 %define SESS_MAX        128
 %define ATTEMPTS        3
@@ -262,7 +264,7 @@ md_token:
     KPUTS   " user data"
     jmp     .ms
 .unusable:
-    KPUTS   "metadata: TIE_TOKEN in the "
+    KPUTS   "metadata: TIE_API_KEY in the "
     call    put_cloud
     KPUTS   " user data is not 1 to 256 printable characters: every /v1/ request is refused"
     jmp     .ms
@@ -270,7 +272,7 @@ md_token:
     cmp     r14d, R_NONE
     jne     .fail
 .none:
-    KPUTS   "metadata: no TIE_TOKEN in the "
+    KPUTS   "metadata: no TIE_API_KEY in the "
     call    put_cloud
     KPUTS   " user data"
     jmp     .disk
@@ -291,12 +293,12 @@ md_token:
 .disk:
     cmp     qword [rbx + CFG_TOKEN], 0
     je      .nodisk
-    KPUTS   "; the token= of LLM.CFG is used"
+    KPUTS   "; the api_key= of LLM.CFG is used"
     jmp     .ms
 .nodisk:
     lea     rax, [rel s_empty]          ; an empty token matches no request (http.asm)
     mov     [rbx + CFG_TOKEN], rax
-    KPUTS   "; no token= in LLM.CFG: every /v1/ request is refused"
+    KPUTS   "; no api_key= in LLM.CFG: every /v1/ request is refused"
 .ms:
     cmp     qword [rel g_md_v1], 0
     je      .took
@@ -407,8 +409,11 @@ md_fetch:
     mov     ebx, edi
     mov     qword [rel g_md_why], 0
     mov     qword [rel g_md_status], 0
+%if WITH_AWS
+%if WITH_AZURE || WITH_GCP
     cmp     ebx, C_AWS
     jne     .azure
+%endif
     ; IMDSv2: a session token first; without one, IMDSv1 may still answer
     call    rq_reset
     lea     rdi, [rel s_aws_put]
@@ -462,10 +467,14 @@ md_fetch:
     call    rq_s
     call    md_get
     jmp     .plain
+%endif
 
 .azure:
+%if WITH_AZURE
+%if WITH_GCP
     cmp     ebx, C_AZURE
     jne     .gcp
+%endif
     call    rq_reset
     lea     rdi, [rel s_az_get]
     call    rq_s
@@ -491,12 +500,15 @@ md_fetch:
 .not_b64:
     mov     qword [rel g_md_why], 3
     jmp     .failed
+%endif
 
 .gcp:
+%if WITH_GCP
     call    rq_reset
     lea     rdi, [rel s_gcp_get]
     call    rq_s
     call    md_get
+%endif
 .plain:
     test    rax, rax
     jz      .failed
@@ -1789,12 +1801,13 @@ md_line:
     pop     rbx
     ret
 
+extern keep_word
 ; md_tcp(rdi = user data, rsi = length): TIE_TCP_PEER_CONNS= sets g_md_tcp_cap
 ; (N, or -1 if not 1 to 32), TIE_ALLOW_UNPROTECTED_TCP= sets g_md_tcp_off (1
 ; if "1", else 2); the last such line of each counts, none leaves 0 (tcp.asm,
 ; tcp_cap_note). TIE_WATCHDOG= sets g_md_wd (its seconds, or -1) and
 ; g_md_wd_set (watchdog.asm, wd_start), TIE_ATTEST_OPEN= g_md_attest_open (1 if "1",
-; else 2; http.asm). As metadata.s on ARM.
+; else 2; http.asm), TIE_PROMPT_CACHE= g_md_keep (KEEP_*, or -1; keep.asm). As metadata.s on ARM.
 md_tcp:
     push    rbx
     push    r12
@@ -1843,6 +1856,18 @@ md_tcp:
 .oset:
     mov     [rel g_md_attest_open], rcx
 .wd1:
+    mov     rdi, rbx
+    mov     rsi, r12
+    lea     rdx, [rel s_keep]
+    mov     ecx, 17
+    call    md_line
+    test    rax, rax
+    jz      .wd2
+    mov     rdi, rax
+    mov     rsi, rdx
+    call    keep_word
+    mov     [rel g_md_keep], rax
+.wd2:
     mov     rdi, rbx
     mov     rsi, r12
     lea     rdx, [rel s_wd]
@@ -1922,7 +1947,7 @@ md_gpu:
 %endif
 
 ; md_userdata(rdi = user data, rsi = length) -> rax = 0 if no line starts with
-; TIE_TOKEN=, 1 if the last such line holds a usable token (now in
+; TIE_API_KEY=, 1 if the last such line holds a usable token (now in
 ; g_md_token), 2 if it does not (g_md_token is empty)
 ; rbx = line start, r12 = end, r13 = value, r14 = its length, r15 = found,
 ; rbp = line end
@@ -1953,16 +1978,16 @@ md_userdata:
 .have:
     mov     rax, rbp
     sub     rax, rbx
-    cmp     rax, 10
+    cmp     rax, KEY_LEN
     jb      .next
     mov     rdi, rbx
     lea     rsi, [rel s_key]
-    mov     edx, 10
+    mov     edx, KEY_LEN
     call    k_memeq
     test    eax, eax
     jz      .next
     mov     r15d, 1
-    lea     r13, [rbx + 10]
+    lea     r13, [rbx + KEY_LEN]
     mov     rcx, rbp                    ; trailing CR and blanks are not the token's
 .trim:
     cmp     rcx, r13
@@ -2035,11 +2060,12 @@ s_w_status:     db "HTTP status ", 0
 s_w_big:        db "answer larger than 256 KiB", 0
 s_w_b64:        db "user data not base64", 0
 s_w_arp:        db "no ARP answer from the next hop", 0
-s_key:          db "TIE_TOKEN="
+s_key:          db "TIE_API_KEY="
 s_allow:        db "TIE_ALLOW_UNPROTECTED_MEMORY="
 s_tcp_cap:      db "TIE_TCP_PEER_CONNS="
 s_wd:           db "TIE_WATCHDOG="
 s_open:         db "TIE_ATTEST_OPEN="
+s_keep:         db "TIE_PROMPT_CACHE="
 %ifdef ENGINE_LATE
 s_exact:        db "TIE_EXACT="
 s_off_after:    db "TIE_OFF_AFTER="
@@ -2074,9 +2100,11 @@ s_az_quote:     db `POST /acc/tdquote HTTP/1.1\r\nHost: 169.254.169.254\r\nMetad
                 db `Content-Type: application/json\r\nContent-Length: 1379\r\nConnection: close\r\n\r\n`
 .body:          db `{"report":"`, 0
 s_az_quote_end: db `"}`, 0
-%if QT_B64 + (s_az_quote_end - s_az_quote.body - 1) + 2 != 1379
-%error "md_quote_start's Content-Length"
-%endif
+; md_quote_start's Content-Length: another length makes one of these two negative, which is an error
+; (no %if: scripts/nasm_split.py runs the preprocessor alone, which knows no labels)
+AZ_QUOTE_LEN    equ QT_B64 + (s_az_quote_end - s_az_quote.body - 1) + 2
+                times 1379 - AZ_QUOTE_LEN db 0
+                times AZ_QUOTE_LEN - 1379 db 0
 s_quote:        db '"quote"', 0         ; (its NUL is never compared)
 b64url:         db "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
 %endif
@@ -2091,8 +2119,9 @@ why_text:       dq s_w_none, s_w_status, s_w_big, s_w_b64, s_w_arp
 
 section .bss
 alignb 8
-global g_md_tcp_cap, g_md_tcp_off, g_md_wd, g_md_wd_set, g_md_attest_open, g_md_disk_token
-g_md_disk_token: resq 1                 ; not 0: LLM.CFG has a token= with something in it
+global g_md_tcp_cap, g_md_tcp_off, g_md_wd, g_md_wd_set, g_md_attest_open, g_md_disk_token, g_md_keep
+g_md_keep:      resq 1                  ; TIE_PROMPT_CACHE: KEEP_*, -1 none of the words, 0 no line (md_tcp)
+g_md_disk_token: resq 1                 ; not 0: LLM.CFG has an api_key= with something in it
 g_md_attest_open: resq 1                ; TIE_ATTEST_OPEN: 1 open, 2 not, 0 no line (md_tcp)
 g_md_wd:        resq 1                  ; TIE_WATCHDOG (md_tcp)
 g_md_wd_set:    resq 1

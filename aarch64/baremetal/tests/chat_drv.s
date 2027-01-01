@@ -2,16 +2,24 @@
 // test-chat-a64). What it reads and writes: x86/baremetal/tests/chat_drv.asm.
         .include "chat.inc"
         .equ    IN_MAX, 4 << 20
+        .equ    OUT_MAX, 1 << 20
+        .equ    MSGS_MAX, 4096
         .global _start
+        .include "test_in.inc"
 _start:
-.Lcase: CT_ADDR x1, in
-        mov     x2, #8
-        bl      read_all
-        cbnz    x0, .Lend
-        CT_ADDR x1, in
-        ldr     x2, [x1]
-        bl      read_all
-        cbnz    x0, .Lend
+.Lcase: CT_ADDR x0, in
+        mov     x1, #8
+        add     x2, x0, #IN_MAX
+        mov     w3, #0
+        bl      test_in
+        CT_ADDR x0, in
+        ldr     x1, [x0]
+        cmp     x1, #80
+        b.lo    test_large
+        add     x28, x0, x1                     // the case's end
+        add     x2, x0, #IN_MAX
+        mov     w3, #TEST_SHORT
+        bl      test_in
         CT_ADDR x20, in
         CT_ADDR x19, args
         ldp     x9, x10, [x20]
@@ -19,6 +27,7 @@ _start:
         str     x10, [x19, #CR_FLAGS]
         ldr     x21, [x20, #16]
         str     x21, [x19, #CR_NMSG]
+        FITS    x21, MSGS_MAX, x9
         add     x9, x20, #24
         str     x9, [x19, #CR_IDS]
         add     x9, x20, #64
@@ -27,16 +36,21 @@ _start:
         add     x11, x10, x21, lsl #4           // the texts
         CT_ADDR x12, msgs
         str     x12, [x19, #CR_MSGS]
+        cmp     x11, x28
+        b.hi    test_large
 1:      cbz     x21, 2f
         ldp     x13, x14, [x10], #16
         stp     x13, x11, [x12]
         str     x14, [x12, #CM_LEN]
+        sub     x15, x28, x11
+        cmp     x14, x15
+        b.hi    test_large
         add     x11, x11, x14
         add     x12, x12, #CM_SIZE
         sub     x21, x21, #1
         b       1b
 2:      CT_ADDR x22, out
-        add     x9, x22, #1 << 20
+        add     x9, x22, #OUT_MAX
         stp     x22, x9, [x19, #CR_OUT]
         ldr     w9, [x19, #CR_KIND]
         tbnz    w9, #8, .Lreply
@@ -56,6 +70,11 @@ _start:
         b       4b
 5:      CT_ADDR x1, head
         ldr     x9, [x19, #CR_SEGS]
+        ldr     w10, [x19, #CR_FLAGS]
+        tbz     w10, #4, 51f                    // CRF_SPLIT
+        ldr     x10, [x19, #CR_SPLITN]
+        orr     x9, x9, x10, lsl #32
+51:
         stp     x0, x9, [x1]
         str     x23, [x1, #16]
         mov     x2, #24
@@ -78,11 +97,17 @@ _start:
         str     xzr, [x24, #8]
         mov     x25, x22
         ldp     x26, x27, [x19, #CR_MSGS]
+        cbz     x27, test_large
 6:      mov     x0, x24
         ldr     w3, [x26, #CM_ROLE]
         ldp     x1, x2, [x26, #CM_TEXT]
         ldr     x4, [x19, #CR_IDS]
         bl      chat_reply
+        add     x9, x25, #4
+        add     x9, x9, x2
+        add     x10, x22, #OUT_MAX
+        cmp     x9, x10
+        b.hi    test_large
         str     w2, [x25], #4
 7:      cbz     x2, 8f
         ldrb    w9, [x1], #1
@@ -95,23 +120,6 @@ _start:
         sub     x23, x25, x22
         mov     x0, #1
         b       5b
-.Lend:  mov     x0, #0
-        mov     x8, #93
-        svc     #0
-read_all:                                       // x1, x2 -> x0 = 1: the end
-        cbz     x2, 1f
-        mov     x0, #0
-        mov     x8, #63
-        svc     #0
-        cmp     x0, #0
-        b.le    2f
-        add     x1, x1, x0
-        sub     x2, x2, x0
-        b       read_all
-1:      mov     x0, #0
-        ret
-2:      mov     x0, #1
-        ret
 write_all:
         cbz     x2, 1f
         mov     x0, #1
@@ -129,6 +137,6 @@ args:   .skip   CR_SIZE
 head:   .skip   24
 filt:   .skip   CF_SIZE
         .balign 16
-msgs:   .skip   CM_SIZE * 4096
+msgs:   .skip   CM_SIZE * MSGS_MAX
 in:     .skip   IN_MAX
-out:    .skip   (1 << 20) + 64
+out:    .skip   OUT_MAX + 64

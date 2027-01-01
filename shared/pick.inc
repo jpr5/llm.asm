@@ -16,24 +16,25 @@
 ;   pick_logprobs        its LOGPROBS frame
 ;   pick_lp_prep, pick_lp    ln p of any token
 ; ============================================================================
-%define JG_ERR              1536        ; jgram.asm: the message of a refused schema
 %ifdef QWEN35
 %define CTX_SCORE_N         CTX_SAMPLE_N    ; ids the engine can generate
 %else
 %define CTX_SCORE_N         CTX_VOCAB_SIZE
 %endif
 
-extern jg_vocab, jg_new, jg_compile, jg_mask, jg_check, jg_accept, jg_maskbuf
-extern jg_events, jg_notes, jg_find_token
-extern argmax_f32, all_finite, softmax_avx2, log_f64, sample_top_p
+extern jg_find_token
+%if STRUCTURED
+extern jg_events, jg_notes
+%endif
+extern argmax_f32, result_ok, result_differs, softmax_avx2, log_f64, sample_top_p
 
 %ifdef PICK_FAST                        ; the GPU engine's: the same bytes with fewer passes over the logits
 %include "pickfast.inc"
-%define PICK_FINITE         pf_finite
+%define PICK_FINITE         pf_ok
 %define PICK_ARGMAX         pf_argmax
 %define PICK_SAMPLE         pf_sample
 %else
-%define PICK_FINITE         all_finite
+%define PICK_FINITE         result_ok
 %define PICK_ARGMAX         argmax_f32
 %define PICK_SAMPLE         sample_top_p
 %endif
@@ -145,75 +146,11 @@ pick_fields:
     pop     rbx
     ret
 
-; ----------------------------------------------------------------------------
-; uint32 pick_grammar(rdi = record, esi = kind, rdx = schema text, rcx = its
-; bytes) -> eax = 0 with PK_GRAM set, WE_SCHEMA with rdx = the message (in the
-; arena), or WE_NOMEM. The arena is made the first time and kept in PK_ARENA;
-; jgram.asm's vocabulary tables are made with the first grammar of the process.
-; ----------------------------------------------------------------------------
-pick_grammar:
-    push    rbx
-    push    r12
-    push    r13
-    push    r14
-    sub     rsp, 88
-    mov     rbx, rdi
-    mov     r12d, esi
-    mov     r13, rdx
-    mov     r14, rcx
-    lea     rcx, [rel g_ctx]            ; the vocabulary descriptor
-    mov     rax, [rcx + CTX_TOK_OFFS_PTR]
-    mov     [rsp], rax
-    mov     rax, [rcx + CTX_TOK_BYTES_PTR]
-    mov     [rsp + 8], rax
-    mov     rax, [rcx + CTX_VOCAB_SIZE]
-    mov     [rsp + 16], rax
-    mov     rax, [rcx + CTX_SCORE_N]
-    mov     [rsp + 24], rax
-    mov     rax, [rcx + CTX_EOS_1]
-    mov     [rsp + 32], rax
-    mov     [rsp + 48], rax             ; no more excluded ids: eos1 again
-    mov     [rsp + 56], rax
-    mov     [rsp + 64], rax
-    mov     [rsp + 72], rax
-    mov     rax, [rcx + CTX_EOS_2]
-    mov     [rsp + 40], rax
-    mov     rdi, rsp
-    call    jg_vocab
-    test    rax, rax
-    js      .nomem
-    mov     rax, [rbx + PK_ARENA]
-    test    rax, rax
-    jnz     .have
-    call    jg_new
-    test    rax, rax
-    jz      .nomem
-    mov     [rbx + PK_ARENA], rax
-.have:
-    mov     rdi, rax
-    mov     esi, r12d
-    mov     rdx, r13
-    mov     rcx, r14
-    call    jg_compile
-    mov     rdx, [rbx + PK_ARENA]
-    test    rax, rax
-    js      .refused
-    mov     [rbx + PK_GRAM], rdx
-    xor     eax, eax
-    jmp     .ret
-.refused:
-    add     rdx, JG_ERR
-    mov     eax, WE_SCHEMA
-    jmp     .ret
-.nomem:
-    mov     eax, WE_NOMEM
-.ret:
-    add     rsp, 88
-    pop     r14
-    pop     r13
-    pop     r12
-    pop     rbx
-    ret
+%if STRUCTURED
+%include "jgmake.inc"                    ; pick_grammar
+%else
+%include "jgnone.inc"
+%endif
 
 ; ----------------------------------------------------------------------------
 ; pick_named(rdi = a text, rsi = its bytes) -> rax = the first token that is
@@ -234,17 +171,19 @@ pick_named:
 ; ----------------------------------------------------------------------------
 pick_told:
     xor     edx, edx
+%if STRUCTURED
     mov     rdi, [rdi + PK_GRAM]
     test    rdi, rdi
     jz      .r
     test    esi, esi
     jz      jg_events
     jmp     jg_notes
+%endif
 .r: ret
 
 ; ----------------------------------------------------------------------------
 ; uint32 pick_finite(rdi = record): eax = 1 when the logits, over the ids the
-; engine can generate, are all finite, else 0 (docs/EXACT.md, "Results that are
+; engine can generate, are all finite and not all one number, else 0 (docs/EXACT.md, "Results that are
 ; not finite")
 ; ----------------------------------------------------------------------------
 pick_finite:
@@ -289,8 +228,10 @@ pick_token:
 .nobias:
     mov     rdi, rbx
     pop     rbx
+%if STRUCTURED
     cmp     qword [rdi + PK_GRAM], 0
     jne     pick_gram
+%endif
     vmovss  xmm0, [rdi + PK_TEMP]
     vxorps  xmm1, xmm1, xmm1
     vucomiss xmm0, xmm1
@@ -340,113 +281,9 @@ pick_tee:                               ; (rbx = record)
     ret
 %endif
 
-; ----------------------------------------------------------------------------
-; pick_gram (the bias already added): the next token under the request's
-; grammar (jgram.asm), as aarch64/main.s does it. Greedy without LOGPROBS:
-; the model's own pick when the grammar allows it (the argmax of the masked
-; logits is then the same id), else the mask; otherwise the mask first (the
-; logits of refused ids -> -inf), then the usual pick. The token is fed to
-; the grammar. rax = the token, or -2: the mask is empty, or the grammar refused
-; the pick.
-; ----------------------------------------------------------------------------
-pick_gram:
-    push    rbx
-    push    r12
-    push    r13
-    push    r14
-    push    r15
-    mov     r12, rdi
-    mov     rbx, [r12 + PK_GRAM]
-    xor     r14d, r14d                  ; sampling
-    vmovss  xmm0, [r12 + PK_TEMP]
-    vxorps  xmm1, xmm1, xmm1
-    vucomiss xmm0, xmm1
-    seta    r14b
-    mov     eax, [r12 + PK_LP]
-    or      eax, r14d
-    jnz     .mask
-    mov     rdi, [r12 + PK_LOGITS]
-    mov     rsi, [rel g_ctx + CTX_SCORE_N]
-    call    PICK_ARGMAX
-    mov     r13, rax
-    mov     rdi, rbx
-    mov     esi, r13d
-    call    jg_check
-    test    eax, eax
-    jnz     .accept
-.mask:
-    call    jg_maskbuf
-    mov     r15, rax
-    mov     rdi, rbx
-    mov     rsi, rax
-    call    jg_mask
-    mov     rdi, [r12 + PK_LOGITS]      ; refused ids: -inf
-    mov     rsi, [rel g_ctx + CTX_SCORE_N]
-    xor     ecx, ecx                    ; first id of the word
-    xor     r13d, r13d                  ; the ids allowed, all words together
-    vbroadcastss ymm0, [rel gram_ninf]
-.w: cmp     rcx, rsi
-    jae     .pick
-    mov     rdx, [r15]
-    add     r15, 8
-    or      r13, rdx
-    not     rdx
-    cmp     rdx, -1                     ; 64 refused ids: 8 stores
-    jne     .b
-    lea     rax, [rcx + 64]
-    cmp     rax, rsi
-    ja      .b
-    lea     rax, [rdi + rcx*4]
-%assign i 0
-%rep 8
-    vmovups [rax + i], ymm0
-%assign i i+32
-%endrep
-    jmp     .wn
-.b: test    rdx, rdx
-    jz      .wn
-    bsf     rax, rdx
-    add     rax, rcx
-    cmp     rax, rsi
-    jae     .wn
-    mov     dword [rdi + rax*4], 0xFF800000
-    lea     rax, [rdx - 1]
-    and     rdx, rax
-    jmp     .b
-.wn:
-    add     rcx, 64
-    jmp     .w
-.pick:
-    test    r13, r13                    ; none: the logits are all -inf
-    jz      .none
-    test    r14d, r14d
-    jnz     .sample
-    mov     rdi, [r12 + PK_LOGITS]
-    mov     rsi, [rel g_ctx + CTX_SCORE_N]
-    call    PICK_ARGMAX
-    jmp     .picked
-.sample:
-    mov     rdi, r12
-    call    pick_sample
-.picked:
-    mov     r13, rax
-.accept:
-    mov     rdi, rbx
-    mov     esi, r13d
-    call    jg_accept
-    test    eax, eax
-    jnz     .none
-    mov     rax, r13
-.r:
-    pop     r15
-    pop     r14
-    pop     r13
-    pop     r12
-    pop     rbx
-    ret
-.none:
-    mov     rax, -2
-    jmp     .r
+%if STRUCTURED
+%include "jgpick.inc"                    ; pick_gram
+%endif
 
 ; ----------------------------------------------------------------------------
 ; void pick_lp_prep(rdi = record): from its logits, over the ids the engine can
@@ -619,10 +456,6 @@ pick_logprobs:
     pop     rbp
     pop     rbx
     ret
-
-section .rodata
-align 4
-gram_ninf:      dd 0xFF800000           ; -inf: refused ids (pick_gram)
 
 section .bss
 alignb 8

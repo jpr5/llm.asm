@@ -7,6 +7,7 @@ import (
 	"debug/buildinfo"
 	"debug/elf"
 	"debug/pe"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime/debug"
@@ -14,6 +15,7 @@ import (
 	"strings"
 
 	"llm-asm/server/internal/attest/verify"
+	"llm-asm/server/internal/onefile"
 )
 
 // Programs that the user compiled, in place of the release's (--engine, --server): each
@@ -61,11 +63,11 @@ func ownPart(path string, b []byte, name, machine string, more ...layerFile) (*P
 }
 
 func ownFile(path string) ([]byte, error) {
-	st, err := os.Stat(path)
-	if err != nil || !st.Mode().IsRegular() || st.Size() > partMax {
+	b, err := onefile.Read(path, partMax)
+	if err != nil {
 		return nil, refuse("%s is no program", path)
 	}
-	return os.ReadFile(path)
+	return b, nil
 }
 
 // marked is the list for one image, which has the programs of these names, and says so in its BUILD.JSON: with one of
@@ -90,6 +92,9 @@ func (p *Parts) marked(m *Object, names ...string) *Parts {
 func (b *Build) own(p *Parts) (*Object, error) {
 	said := &Object{}
 	add := func(path string, data []byte, machine string, names ...string) error {
+		if err := b.hasModules(path, data, names); err != nil {
+			return err
+		}
 		for _, n := range names {
 			x, err := ownPart(path, data, n, machine)
 			if err != nil {
@@ -201,8 +206,11 @@ func checkoutFirmware() (*Part, error) {
 	version, _ := pin.Get("version").(string)
 	dir := filepath.Join(root, "build", "gpu", "firmware", version)
 	gsp, err := os.ReadFile(filepath.Join(dir, "gsp_ga10x.bin"))
-	if err != nil {
+	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
+	}
+	if err != nil {
+		return nil, err
 	}
 	license, err := os.ReadFile(filepath.Join(dir, "LICENSE"))
 	if err != nil {

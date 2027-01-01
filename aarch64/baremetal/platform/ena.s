@@ -133,7 +133,8 @@
         .equ    E_TX_N,         216             // TX ring size in use (power of two)
         .equ    E_TX_IDS,       224             // TX_MAX bytes
         .equ    E_RX_IDS,       480             // RX_COUNT * 2 bytes
-        .equ    E_SIZE,         736
+        .equ    E_DONE,         736             // the last admin completion, out of the card's reach
+        .equ    E_SIZE,         800
 
         .text
         .global ena_probe, ena_start, ena_tx, ena_rx, ena_mac, g_ena
@@ -230,12 +231,22 @@ ena_probe:
         mov     x0, #2
         b       9f
 2:      mov     x0, x19
+        mov     w1, #0
+        bl      pci_bar_size
+        mov     x23, x0
+        mov     x0, x19
+        mov     w1, #2
+        bl      pci_bar_size
+        mov     x24, x0
+        mov     x0, x19
         bl      pci_enable
         mov     x0, x20                         // DMA must reach our memory
         bl      smmu_bypass
         mov     x0, x21
         mov     x1, x22
         mov     x2, x20
+        mov     x3, x23
+        mov     x4, x24
         bl      ena_start
         cbz     x0, 9f
         mov     x0, #2
@@ -268,7 +279,7 @@ ena_cmd_new:
         str     x9, [x19, #E_AQ_PROD]
         ret
 
-// ena_cmd_run(x0 = command) -> x0 = completion, or 0 (reason printed)
+// ena_cmd_run(x0 = command) -> x0 = completion (until the next command), or 0 (reason printed)
         .type ena_cmd_run, %function
 ena_cmd_run:
         stp     x29, x30, [sp, #-48]!
@@ -311,7 +322,17 @@ ena_cmd_run:
         bl      ena_say
         mov     x0, #0
         b       9f
-2:      ldr     x9, [x19, #E_ACQ_CONS]
+2:      DEV_SEEN
+        ldp     x0, x1, [x21]                   // a copy: the card can write to its queue at any time, and what
+        ldp     x2, x3, [x21, #16]              // has been checked has to stay as it was
+        ldp     x9, x10, [x21, #32]
+        ldp     x11, x12, [x21, #48]
+        add     x21, x19, #E_DONE
+        stp     x0, x1, [x21]
+        stp     x2, x3, [x21, #16]
+        stp     x9, x10, [x21, #32]
+        stp     x11, x12, [x21, #48]
+        ldr     x9, [x19, #E_ACQ_CONS]
         add     x9, x9, #1
         str     x9, [x19, #E_ACQ_CONS]
         tst     x9, #AQ_COUNT - 1
@@ -420,7 +441,7 @@ ena_wait_reset:
         .ltorg
 
 // ----------------------------------------------------------------------------
-// ena_start(x0 = register BAR, x1 = memory BAR or 0, x2 = PCI bus/dev/fn)
+// ena_start(x0 = register BAR, x1 = memory BAR or 0, x2 = PCI bus/dev/fn, x3 = the first one's bytes, x4 = the second's)
 //   -> 0 when the card can send and receive, 1 otherwise (reason printed)
 // ----------------------------------------------------------------------------
         .type ena_start, %function
@@ -430,6 +451,8 @@ ena_start:
         mov     x20, x0
         mov     x21, x1
         mov     x22, x2
+        STG     x3, g_ena_regs_size, x9
+        STG     x4, g_ena_mem_size, x9
         mov     x0, x19
         mov     w1, #0
         mov     x2, #E_SIZE
@@ -716,11 +739,19 @@ ena_start:
         add     x27, x27, #1
         b       .Lrung
 8:      ldr     w9, [x0, #12]                   // sq_doorbell_offset
+        LDG     x10, g_ena_regs_size
+        add     x11, x9, #4
+        cmp     x11, x10
+        b.hi    .Lfar
         str     x9, [x19, #E_TX_DB]
         str     x24, [x19, #E_TX_N]
         mov     x26, x25                        // what is in use
         cbz     x25, 9f
         ldr     w9, [x0, #16]                   // llq_descriptors_offset
+        LDG     x10, g_ena_mem_size
+        add     x11, x9, x24, lsl #7            // LLQ_ENTRY each
+        cmp     x11, x10
+        b.hi    .Lfar
         add     x9, x21, x9
         str     x9, [x19, #E_LLQ]
 9:      mov     x9, #1
@@ -770,6 +801,10 @@ ena_start:
         cbnz    x0, 12f
         FAIL    "FAILED: create RX queue", xzr
 12:     ldr     w9, [x0, #12]
+        LDG     x10, g_ena_regs_size
+        add     x11, x9, #4
+        cmp     x11, x10
+        b.hi    .Lfar
         str     x9, [x19, #E_RX_DB]
         mov     x0, #RX_COUNT * BUF_SIZE
         bl      ena_page
@@ -799,6 +834,7 @@ ena_start:
         bl      ena_say
         mov     x0, #0
         b       .Lret
+.Lfar:  FAIL    "FAILED: the card names a place outside its memory:", x9
 .Lnomem:
         ADRL    x0, s_nomem
         mov     x1, #0
@@ -954,6 +990,7 @@ ena_rx:
         ldr     x14, [x19, #E_RX_CQ_PHASE]
         eor     w15, w13, w14
         tbnz    w15, #0, 9f                     // not written yet
+        DEV_SEEN
         add     x9, x9, #1
         str     x9, [x19, #E_RX_CONS]
         tst     x9, x10
@@ -1115,6 +1152,7 @@ ena_tx_done:
         ldr     x14, [x19, #E_TX_CQ_PHASE]
         eor     w13, w13, w14
         tbnz    w13, #0, 3f
+        DEV_SEEN
         add     x9, x9, #1
         str     x9, [x19, #E_TX_CONS]
         tst     x9, x10
@@ -1157,4 +1195,6 @@ s_host_name:    .ascii "llm.asm\0\0\0\0\0\0\0\0\0"
         .bss
         .balign 16
 ena_mac:        .skip 8
+g_ena_regs_size: .skip 8                        // bytes of the register BAR and of the memory BAR
+g_ena_mem_size: .skip 8
 g_ena:          .skip E_SIZE

@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -42,6 +43,8 @@ import (
 
 	"llm-asm/server/internal/attest"
 	"llm-asm/server/internal/attest/nitrotest"
+	"llm-asm/server/internal/gpucc/gpucctest"
+	"llm-asm/server/internal/steer"
 )
 
 // nitroDevice sends what NitroTPM has beyond a TPM to nitrotest, the rest to sim.
@@ -92,9 +95,7 @@ func TestNitroImage(t *testing.T) {
 // bootNitro is boot on AWS, or on a machine of oem's, with dev as its TPM.
 func bootNitro(t *testing.T, dir, image, cfg, oem string, dev nitroDevice, mu *sync.Mutex, args ...string) *qemuGuest {
 	t.Helper()
-	short := must(os.MkdirTemp("/tmp", "tie")) // (a socket's name has 107 bytes at most)
-	t.Cleanup(func() { os.RemoveAll(short) })
-	sock, arm, tpm := filepath.Join(short, "tpm"), os.Getenv("TIE_ARCH") == "arm64", "tpm-crb"
+	sock, arm, tpm := filepath.Join(gpucctest.SocketDir(t), "tpm"), os.Getenv("TIE_ARCH") == "arm64", "tpm-crb"
 	if arm {
 		tpm = "tpm-tis-device"
 	}
@@ -168,7 +169,7 @@ func testNitroImage(t *testing.T, path string, gpu bool) {
 		return []byte(fmt.Sprintf(`{"model":{"sha256":"%s"},"gpu":{"firmware":{"file":"GSP.DAT","sha256":"%s"}}}`, hexSHA(model), hexSHA(firmware)))
 	}
 	nonce := bytes.Repeat([]byte{0x5A}, 32)
-	cfg := "mode=server\nmodel=MODEL.BIN\nport=8080\nip=10.0.2.15/24\ngw=10.0.2.2\nmetadata=off\ntoken=secret\n"
+	cfg := "mode=server\nmodel_path=MODEL.BIN\nport=8080\nip=10.0.2.15/24\ngw=10.0.2.2\nmetadata=off\napi_key=secret\n"
 	type disk struct {
 		image           []byte
 		cfg             string
@@ -339,7 +340,7 @@ func testNitroImage(t *testing.T, path string, gpu bool) {
 			case "PUT /latest/api/token":
 				io.WriteString(w, "session")
 			case "GET /latest/user-data":
-				io.WriteString(w, "TIE_TOKEN=secret\nTIE_ATTEST_OPEN=1\n")
+				io.WriteString(w, "TIE_API_KEY=secret\nTIE_ATTEST_OPEN=1\n")
 			case "GET /latest/meta-data/public-ipv4":
 				if r.Header.Get("X-aws-ec2-metadata-token") != "session" {
 					t.Error("asked for outside the session")
@@ -348,7 +349,7 @@ func testNitroImage(t *testing.T, path string, gpu bool) {
 			}
 		}))
 		defer meta.Close()
-		d.cfg = strings.Replace(cfg, "metadata=off\ntoken=secret\n", fmt.Sprintf("metadata=aws\nmetadata_addr=10.0.2.2:%d\n",
+		d.cfg = strings.Replace(cfg, "metadata=off\napi_key=secret\n", fmt.Sprintf("metadata=aws\nmetadata_addr=10.0.2.2:%d\n",
 			meta.Listener.Addr().(*net.TCPAddr).Port), 1)
 		m, fake, mu := start(t, d)
 		if m.cert != nil { // the certificate names both of its addresses
@@ -371,7 +372,7 @@ func testNitroImage(t *testing.T, path string, gpu bool) {
 		d := right
 		d.cfg += "attest_open=1\n"
 		m, _, _ := start(t, d)
-		m.says("because token= is in LLM.CFG")
+		m.says("because api_key= is in LLM.CFG")
 		resp := must(m.client.Get(m.url + "/v1/attestation?nonce=" + hex.EncodeToString(nonce)))
 		resp.Body.Close()
 		if resp.StatusCode != 401 || strings.Contains(m.text(), "needs no token") {
@@ -404,7 +405,7 @@ func testNitroImage(t *testing.T, path string, gpu bool) {
 	}
 	t.Run("changed: LLM.CFG", func(t *testing.T) {
 		d := right
-		d.cfg += "name=other\n"
+		d.cfg += "model_name=other\n"
 		m, _, _ := start(t, d)
 		onlyFail(t, verifyBody(t, m.fetch(ctx, t, hex.EncodeToString(nonce), 200), expect(right)), "LLM.CFG is the expected")
 	})
@@ -452,7 +453,7 @@ func testNitroImage(t *testing.T, path string, gpu bool) {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv("IMAGE_MIB", mib)
 			d := right
-			d.cfg += "ple=PLE.BIN\n"
+			d.cfg += "ple_path=PLE.BIN\n"
 			d.ple = "table"
 			d.build = []byte(fmt.Sprintf(`{"model":{"sha256":"%s","ple":{"sha256":"%s"}},"gpu":{"firmware":{"file":"GSP.DAT","sha256":"%s"}}}`,
 				hexSHA("weights"), hexSHA("table"), hexSHA("firmware")))
@@ -548,8 +549,34 @@ func testNitroImage(t *testing.T, path string, gpu bool) {
 
 // The CPU's image with its engine and a GGUF file, of which the engine makes an image of
 // its own: what is measured is the file, in memory, and that copy is given back.
+func steerCfg(pack []byte) string {
+	return "steering=1\nsteer=STEER.BIN\nsteer_sha256=" + hexSHA(string(pack)) + "\n"
+}
+
+// glpFile takes one direction out behind a layer (docs/STEERING.md).
+func glpFile(kind string, width, layer int, alpha float32) []byte {
+	le := binary.LittleEndian
+	b := append([]byte("GGUF"), 3, 0, 0, 0)
+	b = le.AppendUint64(le.AppendUint64(b, 1), 6)
+	text := func(s string) { b = append(le.AppendUint64(b, uint64(len(s))), s...) }
+	for _, kv := range [][2]string{{"general.architecture", "controlvector"}, {"controlvector.model_hint", kind}, {"glp.mode", "project"}, {"glp.hook_point", "residual_stream_post_layer"}} {
+		text(kv[0])
+		b = le.AppendUint32(b, 8)
+		text(kv[1])
+	}
+	text("glp.spec_version")
+	b = le.AppendUint32(le.AppendUint32(b, 4), 1)
+	text("glp.alpha_default")
+	b = le.AppendUint32(le.AppendUint32(b, 6), math.Float32bits(alpha))
+	text(fmt.Sprintf("direction.%d", layer))
+	b = le.AppendUint64(le.AppendUint32(le.AppendUint64(le.AppendUint32(b, 1), uint64(width)), 0), 0)
+	b = append(b, make([]byte, -len(b)&31)...)
+	return append(le.AppendUint32(b, math.Float32bits(1)), make([]byte, 4*width-4)...)
+}
+
 func TestNitroEngine(t *testing.T) {
 	path, gguf := os.Getenv("TIE_NITRO_ENGINE_IMAGE"), os.Getenv("TIE_NITRO_GGUF")
+	gpu := os.Getenv("TIE_NITRO_ENGINE_GPU") != "" // scripts/gpu/bm.sh null's, without a GPU: -run /steered
 	if path == "" || gguf == "" {
 		t.Skip("make test-baremetal-nitro-x86 and -a64 run it")
 	}
@@ -557,10 +584,16 @@ func TestNitroEngine(t *testing.T) {
 	defer cancel()
 	signer := must(nitrotest.NewSigner(time.Now()))
 	nonce := bytes.Repeat([]byte{0x5A}, 32)
-	cfg := "mode=server\nmodel=MODEL.BIN\nport=8080\nip=10.0.2.15/24\ngw=10.0.2.2\nmetadata=off\ntoken=secret\n"
-	start := func(t *testing.T, gguf string, args ...string) (*qemuGuest, []byte) {
+	cfg := "mode=server\nmodel_path=MODEL.BIN\nport=8080\nip=10.0.2.15/24\ngw=10.0.2.2\nmetadata=off\napi_key=secret\n"
+	pack := []byte(nil) // STEER.BIN
+	on := func(t *testing.T, gguf string, args ...string) (*qemuGuest, []byte) {
 		dir := t.TempDir()
 		dev := nitroDevice{sim: openSim(t), fake: &nitrotest.TPM{Signer: signer, Now: time.Now()}}
+		cfg := cfg
+		if pack != nil {
+			writeFile(t, filepath.Join(dir, "ROOT", "STEER.BIN"), pack)
+			cfg += steerCfg(pack)
+		}
 		dev.fake.Real = dev.sim
 		weights := must(os.ReadFile(gguf))
 		build := []byte(fmt.Sprintf(`{"model":{"sha256":"%s"}}`, hexSHA(string(weights))))
@@ -568,6 +601,10 @@ func TestNitroEngine(t *testing.T) {
 		writeFile(t, filepath.Join(dir, "weights"), weights)
 		m := bootNitro(t, dir, path, cfg, "AMAZON", dev, new(sync.Mutex), args...)
 		m.token = "secret"
+		return m, build
+	}
+	start := func(t *testing.T, gguf string, args ...string) (*qemuGuest, []byte) {
+		m, build := on(t, gguf, args...)
 		m.says("http: listening on")
 		m.https(t)
 		return m, build
@@ -578,21 +615,89 @@ func TestNitroEngine(t *testing.T) {
 		wantNone(t, verifyBody(t, m.fetch(ctx, t, hex.EncodeToString(nonce), 200), Expect{Nonce: nonce, Platforms: []string{"nitrotpm"},
 			nitroRoots: signer.Roots(), Manifest: build, ImageDigests: must(ImageDigestsFile(path)), ImageHTTPS: imageHTTPS(path), ConfigSHA256: hexSHA(cfg)}))
 	})
-	// the file and the engine's own copy don't both fit: it starts as without a TPM, and proves nothing
-	t.Run("no room", func(t *testing.T) {
-		large, mem, _ := strings.Cut(os.Getenv("TIE_NITRO_LARGE"), " ")
-		if mem == "" {
-			t.Skip("only on x86-64")
+	// what steers it is measured after the model, and passes only when it is named (docs/STEERING.md)
+	t.Run("steered", func(t *testing.T) {
+		m := must(steer.ReadModel(gguf))
+		file := func(at int, alpha float32) *steer.File {
+			f := must(steer.Parse(glpFile(m.Arch, m.Width, at, alpha)))
+			if err := f.For(m, steer.CPU); err != nil {
+				t.Fatal(err)
+			}
+			return f
 		}
-		m, _ := start(t, large, "-m", mem)
-		m.says("attest: no room to measure the model")
-		m.fetch(ctx, t, hex.EncodeToString(nonce), 404)
-		req := must(http.NewRequestWithContext(ctx, "POST", m.url+"/v1/chat/completions", strings.NewReader(`{"messages":[{"role":"user","content":"a"}],"max_tokens":1}`)))
-		req.Header.Set("Authorization", "Bearer secret")
-		resp := must(m.client.Do(req))
-		resp.Body.Close()
-		if resp.StatusCode != 200 {
-			t.Errorf("a chat: %s", resp.Status)
+		a, b := file(0, 1), file(1, 2)
+		dir := t.TempDir()
+		writeFile(t, filepath.Join(dir, "a.gguf"), glpFile(m.Arch, m.Width, 0, 1))
+		writeFile(t, filepath.Join(dir, "b.gguf"), glpFile(m.Arch, m.Width, 1, 2))
+		two := must(steer.ReadList(dir, m, steer.CPU, "", ""))
+		for name, c := range map[string]struct {
+			pack  []byte
+			named []SteerFile
+			fails string // when nothing is named
+		}{
+			"every request": {must(steer.Image(steer.One(a, 0.5, m), nil)), []SteerFile{{a.SHA256, "0.5"}}, "the model is STEERED"},
+			"a choice":      {must(steer.Image(two.Loaded, two.List)), []SteerFile{{a.SHA256, ""}, {b.SHA256, ""}}, "can choose to be STEERED"},
+		} {
+			t.Run(name, func(t *testing.T) {
+				pack = c.pack
+				defer func() { pack = nil }()
+				g, build := start(t, gguf)
+				exp := Expect{Nonce: nonce, Platforms: []string{"nitrotpm"}, nitroRoots: signer.Roots(), Manifest: build, ImageDigests: must(ImageDigestsFile(path)),
+					ImageHTTPS: imageHTTPS(path), ConfigSHA256: hexSHA(cfg + steerCfg(pack)), Steer: c.named}
+				body := g.fetch(ctx, t, hex.EncodeToString(nonce), 200)
+				r := verifyBody(t, body, exp)
+				wantNone(t, r)
+				files := "config, manifest, model"
+				if gpu {
+					files += ", firmware"
+				}
+				hasCheck(t, r, "ok", "events: "+files+", steer")
+				unnamed := exp
+				unnamed.Steer = nil
+				mustFail(t, verifyBody(t, body, unnamed), c.fails)
+				var ev attest.Evidence
+				json.Unmarshal(body, &ev)
+				ev.Steering, ev.SteeringFiles = nil, nil
+				mustFail(t, Verify(&ev, exp), "the evidence doesn't say by what")
+				for i := range ev.Events { // nor does it pass as what a GPU's image measures there
+					if ev.Events[i].Name == attest.SteerEvent {
+						ev.Events[i].Name = "ple"
+						mustFail(t, Verify(&ev, unnamed), "compared with nothing")
+						ev.Events[i].Name = "firmware"
+						mustFail(t, Verify(&ev, unnamed), "")
+						ev.Events[i].Name = attest.SteerEvent
+					}
+				}
+				ev.Events = slices.DeleteFunc(ev.Events, func(e attest.Event) bool { return e.Name == attest.SteerEvent })
+				mustFail(t, Verify(&ev, unnamed), "events replay to the signed PCR 15")
+			})
 		}
 	})
+	// the file, or the file and the engine's own copy, don't fit: it starts as without a TPM, and proves nothing.  The model's file is
+	// made longer for it, so that it doesn't hang on how much memory an image needs to serve
+	for _, c := range []struct {
+		name string
+		mib  int64
+	}{{"no room for the engine beside the file", 356}, {"no room for the file", 470}} {
+		t.Run(c.name, func(t *testing.T) {
+			large := os.Getenv("TIE_NITRO_LARGE")
+			if large == "" {
+				t.Skip("only on x86-64")
+			}
+			long := writeFile(t, filepath.Join(t.TempDir(), "long.gguf"), must(os.ReadFile(large)))
+			if err := os.Truncate(long, c.mib<<20); err != nil {
+				t.Fatal(err)
+			}
+			m, _ := start(t, long, "-m", "512M") // the firmware leaves 417 MiB of it, and the engine takes 89
+			m.says("attest: no room to measure the model")
+			m.fetch(ctx, t, hex.EncodeToString(nonce), 404)
+			req := must(http.NewRequestWithContext(ctx, "POST", m.url+"/v1/chat/completions", strings.NewReader(`{"messages":[{"role":"user","content":"a"}],"max_tokens":1}`)))
+			req.Header.Set("Authorization", "Bearer secret")
+			resp := must(m.client.Do(req))
+			resp.Body.Close()
+			if resp.StatusCode != 200 {
+				t.Errorf("a chat: %s", resp.Status)
+			}
+		})
+	}
 }

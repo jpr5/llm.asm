@@ -3,9 +3,11 @@ package imagebuild
 import (
 	"bufio"
 	"cmp"
+	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
+	"hash"
 	"hash/crc32"
 	"io"
 	"os"
@@ -38,18 +40,46 @@ func diskBytes(dir, name string, b []byte) diskFile {
 	return diskFile{dir, name, int64(len(b)), func() (io.ReadCloser, error) { return io.NopCloser(strings.NewReader(string(b))), nil }}
 }
 
-// diskPiece is a stretch of a file of this machine.
-func diskPiece(name, path string, at, size int64) diskFile {
+// wholeFile is a file of this machine that goes onto a disk, in one piece or several.  Its sha256 has been said already, in the manifest and
+// in LLM.CFG, by an earlier reading: so the pieces are read in their order, and have to be that file together.
+type wholeFile struct {
+	path, sum string
+	size, at  int64
+	h         hash.Hash
+}
+
+// piece is a stretch of the file.
+func (w *wholeFile) piece(name string, at, size int64) diskFile {
 	return diskFile{"", name, size, func() (io.ReadCloser, error) {
-		f, err := os.Open(path)
+		if at == 0 {
+			w.at, w.h = 0, sha256.New()
+		}
+		if at != w.at {
+			return nil, fmt.Errorf("%s: its pieces aren't read in their order", w.path)
+		}
+		f, err := os.Open(w.path)
 		if err != nil {
 			return nil, err
 		}
 		return struct {
 			io.Reader
 			io.Closer
-		}{io.NewSectionReader(f, at, size), f}, nil
+		}{&heldReader{w, io.NewSectionReader(f, at, size)}, f}, nil
 	}}
+}
+
+type heldReader struct {
+	of *wholeFile
+	r  io.Reader
+}
+
+func (r *heldReader) Read(b []byte) (int, error) {
+	n, err := r.r.Read(b)
+	r.of.h.Write(b[:n])
+	if r.of.at += int64(n); n > 0 && r.of.at == r.of.size && hex.EncodeToString(r.of.h.Sum(nil)) != r.of.sum {
+		return n, refuse("%s changed while the image was written", r.of.path)
+	}
+	return n, err
 }
 
 type fatDir struct {
@@ -122,6 +152,9 @@ func newFatDisk(bytes int64, id [16]byte, when time.Time) *fatDisk {
 	d.table = []uint32{0x0ffffff8, 0x0fffffff}
 	return d
 }
+
+// length is the whole disk's.
+func (d *fatDisk) length() int64 { return (d.mib + 2) * mebi }
 
 func (d *fatDisk) clusterBytes() int64 { return d.perCluster * sector }
 
@@ -448,7 +481,7 @@ func (d *fatDisk) tables() (first, last []byte) {
 }
 
 // write writes the whole disk, front to back.
-func (d *fatDisk) write(out io.Writer) error {
+func (d *fatDisk) write(out io.Writer) error { // length() bytes
 	w := bufio.NewWriterSize(out, mebi)
 	at := int64(0)
 	put := func(b []byte) error { n, err := w.Write(b); at += int64(n); return err }
@@ -511,7 +544,7 @@ func (d *fatDisk) write(out io.Writer) error {
 			return err
 		}
 	}
-	total := (d.mib + 2) * mebi
+	total := d.length()
 	if err := fill(total - int64(len(last))); err != nil {
 		return err
 	}

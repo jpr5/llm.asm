@@ -15,6 +15,7 @@ mode) must give each other's logits byte for byte.
                      width 128, 3 per token, NVFP4 with a scale per expert, the last two layers' Q8_0 without
   synth-ink-z.gguf   NVFP4 scale bytes of every exponent, 0 and 0x7F (zero) among them; blocks of zero codes; the
                      log-scaled positions begin at 8; a loop that runs twice
+  synth-ink-t.gguf   a small one in whose first rows are NVFP4 scale bytes with a sign, which nobody reads, 0xFF among them, and 0x7F
   synth-ink-v.gguf   (--vocab-from, a real file or its first megabytes) the real vocabulary and template
 
   logits  --dump-all-logits of prompts of 30 and 90 tokens against the numpy forward pass with matmul inputs rounded
@@ -40,6 +41,7 @@ sys.path.insert(0, HERE)
 import arch_ref  # noqa: E402
 import gguf_to_asmbin as ga  # noqa: E402
 import gptoss_test as gt  # noqa: E402
+import refusal  # noqa: E402  (gptoss_test has its folder)
 from gen_gguf import ARR, F32, I32, STR, T_BF16, T_F32, T_Q8_0, U32, kv, q8_tensor, s  # noqa: E402
 from gptoss_test import KVALUES, TOK_TEXTS, act_quant, compare, engine_logits, print_tokens, real_vocabulary, rms, run  # noqa: E402
 
@@ -67,18 +69,20 @@ def vocabulary(rng):
 def ue4m3(b):
     """NVFP4's scale bytes as ggml reads them: half of 2^(e - 7) (1 + m / 8), e > 0; m 2^-9 at e 0; 0 for 0x7F."""
     b = np.asarray(b, np.int64)
+    b = np.where(b == 0x7F, 0, b & 0x7F)
     e, m = (b >> 3) & 15, b & 7
     v = np.where(e == 0, np.ldexp(m.astype(np.float64), -9), np.ldexp(1 + m / 8.0, e - 7))
-    return np.where((b == 0) | (b == 0x7F), 0.0, v * 0.5)
+    return np.where(b == 0, 0.0, v * 0.5)
 
 
-def nvfp4_tensor(rng, M, K, edge=False):
+def nvfp4_tensor(rng, M, K, edge=False, first=()):
     """Random NVFP4 blocks of 64 weights: 4 scale bytes (one per 16), 32 bytes of codes."""
     n = K // 64
     if edge:
         d = rng.integers(0, 128, (M, n, 4), dtype=np.uint8)
     else:
         d = rng.integers(8 * 3, 8 * 4, (M, n, 4), dtype=np.uint8)
+    d[:len(first), 0, 0] = first[:M]            # (scale bytes of the first rows)
     q = rng.integers(0, 256, (M, n, 32), dtype=np.uint8)
     if edge:
         q[(np.arange(M * n).reshape(M, n) % 7) == 3] = 0
@@ -86,7 +90,7 @@ def nvfp4_tensor(rng, M, K, edge=False):
 
 
 def build(rng, dim=192, heads=4, kvh=2, hd=64, layers=8, block=2, core=(2, 6), passes=3, rank=16, experts=8, used=3, ffn=128, window=24,
-          extent=40, nrel=16, floor=8192, vocab=None, template=TEMPLATE, edge=False, drop_key=None, key_as_string=None, change=None,
+          extent=40, nrel=16, floor=8192, vocab=None, template=TEMPLATE, edge=False, first=(), drop_key=None, key_as_string=None, change=None,
           drop_tensor=None, retype=None, q8_from=6, soft=30.0, padded=PADDED, floats=False, blank=False):
     """An inkling2_loop GGUF file in bytes. blank: the matrices are zeros and not made, and the experts' gate and up are Q5_K
     where they are not NVFP4, as in Unsloth's file: (the file up to its tensors, [(offset, bytes)] of the rest, its size)."""
@@ -166,11 +170,11 @@ def build(rng, dim=192, heads=4, kvh=2, hd=64, layers=8, block=2, core=(2, 6), p
             v = np.asarray(v, np.float32)
             data += v.tobytes() if t == T_F32 else (v.view(np.uint32) >> 16).astype(np.uint16).tobytes()
         elif t == T_NVFP4:
-            data += nvfp4_tensor(rng, dims[1] * dims[2], dims[0], edge)
+            data += nvfp4_tensor(rng, dims[1] * dims[2], dims[0], edge, first)
         else:
             data += q8_tensor(rng, int(np.prod(dims[1:])), dims[0])
         infos += s(name.encode()) + struct.pack("<I", len(dims)) + b"".join(struct.pack("<Q", d) for d in dims)
-        infos += struct.pack("<IQ", 39 if name == retype else t, off)
+        infos += struct.pack("<IQ", 34 if name == retype else t, off)     # (34: a type that no loader reads)
     head = b"GGUF" + struct.pack("<IQQ", 3, len(tens), len(keys)) + b"".join(kv(*k) for k in keys) + infos
     head += b"\0" * (-len(head) % 32)
     if blank:
@@ -347,26 +351,23 @@ KEY = "error: GGUF metadata key " + P_ + "%s is missing or has an unexpected typ
 SHAPE = "error: Inkling 2 shapes the engine does not run (widths, the loop, blocks, clips, vocabulary)"
 REFUSE = {
     "bad-ink-nokey.gguf": (dict(drop_key=P_ + "attn_res.block_size"), KEY % "attn_res.block_size"),
-    "bad-ink-keytype.gguf": (dict(key_as_string=P_ + "loop.count"), KEY % "loop.count"),
+    "bad-ink-keytype.gguf": (dict(key_as_string=P_ + "loop.count"), "gate:KEYTYPE"),
     "bad-ink-varying.gguf": (dict(change={P_ + "loop.varying": True}), SHAPE),
     "bad-ink-loop.gguf": (dict(change={P_ + "loop.end": 9}), SHAPE),
     "bad-ink-block.gguf": (dict(core=(3, 6)), SHAPE),
     "bad-ink-visits.gguf": (dict(change={P_ + "loop.count": 40}), SHAPE),
     "bad-ink-heads.gguf": (dict(change={P_ + "attention.head_count_kv": (U32, [2] * 7 + [1])}), SHAPE),
     "bad-ink-rope.gguf": (dict(change={P_ + "rope.dimension_count": 64}), SHAPE),
-    "bad-ink-clip.gguf": (dict(change={P_ + "attention.qk_clip": float("nan")}), SHAPE),
+    "bad-ink-clip.gguf": (dict(change={P_ + "attention.qk_clip": float("nan")}), "gate:RANGE"),
     "bad-ink-vocab.gguf": (dict(change={P_ + "vocab_size_unpadded": 1000}), SHAPE),
-    "bad-ink-experts.gguf": (dict(change={P_ + "expert_used_count": 40}),
-                             "error: unsupported mixture of experts (needs 1 to 512 experts, 1 to 32 of them per token, "
-                             "expert widths a multiple of 64 up to 4096)"),
+    "bad-ink-experts.gguf": (dict(change={P_ + "expert_used_count": 40}), "gate:RANGE"),
     "bad-ink-tab.gguf": (dict(drop_tensor="blk.1.attn_rel_bias.weight"), "error: GGUF tensor blk.1.attn_rel_bias.weight is missing"),
     "bad-ink-msg.gguf": (dict(drop_tensor="blk.4.loop_msg_query.weight"), "error: GGUF tensor blk.4.loop_msg_query.weight is missing"),
     "bad-ink-oq.gguf": (dict(drop_tensor="output_res_query.weight"), "error: GGUF tensor output_res_query.weight is missing"),
-    "bad-ink-type.gguf": (dict(retype="blk.0.attn_sink_proj.weight"),
-                          "error: GGUF tensor blk.0.attn_sink_proj.weight has type MXFP4, which is not supported"),
+    "bad-ink-type.gguf": (dict(retype="blk.0.attn_sink_proj.weight"), "gate:BLOCKS"),  # (TQ1_0's blocks have 256 weights)
     "bad-ink-template.gguf": (dict(template=b"{% for m in messages %}{{ m['content'] }}{% endfor %}"),
                               "error: the chat template in the GGUF file is none the engine knows (Llama 3, ChatML, DeepSeek-R1, "
-                              "Mistral, Granite, Phi-4-mini, gpt-oss, Muse Glimmer, Inkling 2)"),
+                              "Mistral, Granite, Phi-4-mini, gpt-oss, Muse Glimmer, Inkling 2): its form, if TIE has it, is --chat-form N (docs/USAGE.md)"),
 }
 
 
@@ -386,7 +387,8 @@ def main():
     rng = np.random.default_rng(5)
     vocab, files, fails = vocabulary(rng), {}, 0
     for key, kw in (("ink", {}), ("ink-z", dict(edge=True, floor=8, passes=2)),
-                    ("ink-s", dict(layers=2, core=(0, 2), passes=2, experts=4, used=4, q8_from=1)), ("ink-v", None)):
+                    ("ink-s", dict(layers=2, core=(0, 2), passes=2, experts=4, used=4, q8_from=1)),
+                    ("ink-t", dict(layers=2, core=(0, 2), passes=2, experts=4, used=4, q8_from=1, first=(0xFF, 0x80, 0x9B, 0x7F))), ("ink-v", None)):
         if kw is None:
             if not a.vocab_from:
                 continue
@@ -422,12 +424,15 @@ def main():
                     got = print_tokens(eng, files[key], text, raw=False)
                     check(got == exp, "chat %s %s %r: %d ids%s" % (key, name, text, len(got), "" if got == exp else " %s, want %s" % (got, exp)))
     if want("logits"):                          # (ink-s: few visits, no choice of experts: rounding stays small)
-        g, ids = G(files["ink-s"]), list(np.random.default_rng(11).integers(256, 900, 30))
-        ref = forward(g, ids)
-        for name, eng in bins:
-            lg = engine_logits(eng, files["ink-s"], ids, os.path.join(a.out, "lg-ink-s-%s.f32" % name))[0]
-            d, most = float(np.abs(lg.reshape(ref.shape) - ref).max()), 0.3 if name.startswith("fast") else 1e-3
-            check(d < most, "logits %s ink-s n=30: %.1e from the reference at most (bound %g)" % (name, d, most))
+        for key in "ink-s", "ink-t":            # (ink-t: the large scale makes much of a rounding, too much of fast mode's; a scale read wrongly is 3 away)
+            g, ids = G(files[key]), list(np.random.default_rng(11).integers(256, 900, 30))
+            ref = forward(g, ids)
+            for name, eng in bins:
+                if key == "ink-t" and name.startswith("fast"):
+                    continue
+                lg = engine_logits(eng, files[key], ids, os.path.join(a.out, "lg-%s-%s.f32" % (key, name)))[0]
+                d, most = float(np.abs(lg.reshape(ref.shape) - ref).max()), 0.3 if name.startswith("fast") else 0.5 if key == "ink-t" else 1e-3
+                check(d < most, "logits %s %s n=30: %.1e from the reference at most (bound %g)" % (name, key, d, most))
         for key, n in (("ink", 30), ("ink", 90), ("ink-z", 30), ("ink-z", 90)):
             g, ids = G(files[key]), list(np.random.default_rng(11).integers(256, 900, n))
             ref = forward(g, ids)
@@ -465,7 +470,8 @@ def main():
             for name, eng in bins:
                 rc, so, se = run(eng + ["-m", p, "-p", "x", "-n", "1"])
                 msg = se.decode(errors="replace").strip()
-                check(rc == 2 and msg.splitlines()[-1:] == [line], "refuse %s %s%s" % (fname, name, "" if msg.endswith(line) else ": exit %d, %r (want %r)" % (rc, msg[-300:], line)))
+                good = rc == 2 and refusal.is_((msg.splitlines() or [""])[-1], line)
+                check(good, "refuse %s %s%s" % (fname, name, "" if good else ": exit %d, %r (want %r)" % (rc, msg[-300:], line)))
     print("FAILED" if fails else "PASS", fails)
     sys.exit(1 if fails else 0)
 

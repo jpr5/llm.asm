@@ -39,6 +39,8 @@ default rel
 %define DB_TX           0x200
 %define DB_RX           0x204
 %define LLQ_OFFSET      0x1000
+%define REGS_SIZE       0x2000          ; of its two BARs
+%define MEM_SIZE        (LLQ_OFFSET + 32 * 128)
 
 extern ena_start, ena_tx, ena_rx, ena_mac, k_memcpy
 
@@ -92,6 +94,14 @@ plat_ncpus:
     mov     eax, 4
     ret
 kputs:                                  ; console -> stderr
+    cmp     qword [rel m_again], 0
+    je      .say
+    mov     rdx, [rel m_aq + 8]         ; the depth that a queue's answer names, in both slots
+    test    rdx, rdx
+    jz      .say
+    mov     word [rdx + 10], 0xFFFF
+    mov     word [rdx + 64 + 10], 0xFFFF
+.say:
     xor     edx, edx
 .l: cmp     byte [rdi + rdx], 0
     je      .w
@@ -423,6 +433,14 @@ ena_wr32:
     mov     [rel m_txpol], rcx
     mov     dword [rbp + 12], DB_TX
     mov     dword [rbp + 16], LLQ_OFFSET
+    cmp     qword [rel m_far], 1
+    jne     .far2
+    mov     dword [rbp + 12], REGS_SIZE - 2
+.far2:
+    cmp     qword [rel m_far], 2
+    jne     .near
+    mov     dword [rbp + 16], LLQ_OFFSET + 128
+.near:
     jmp     .phase
 .sqrx:
     cmp     eax, 0x40
@@ -436,6 +454,10 @@ ena_wr32:
     mov     [rel m_rxsq], rsi
     mov     word [rbp + 8], 1
     mov     dword [rbp + 12], DB_RX
+    cmp     qword [rel m_far], 3
+    jne     .rxnear
+    mov     dword [rbp + 12], REGS_SIZE
+.rxnear:
     jmp     .phase
 .refuse:
     mov     byte [rbp + 2], 6           ; ENA_ADMIN_UNKNOWN_ERROR, as seen
@@ -563,6 +585,18 @@ _start:
     mov     [rel m_depth], rax
     jmp     .mode
 .nd:
+    cmp     byte [r12], 'a'             ; again
+    jne     .na
+    mov     qword [rel m_again], 1
+.na:
+    cmp     byte [r12], 'f'             ; farN: offers an LLQ
+    jne     .nf
+    movzx   eax, byte [r12 + 3]
+    sub     eax, '0'
+    mov     [rel m_far], rax
+    mov     r13d, 1
+    jmp     .mode
+.nf:
     cmp     byte [r12], 'l'
     jne     .mode
     mov     r13d, 1
@@ -580,6 +614,12 @@ _start:
     mov     edi, 0x10000
     lea     rsi, [rel m_devmem]
     mov     edx, 0x0500
+    mov     ecx, REGS_SIZE
+    mov     r8d, MEM_SIZE
+    test    r13d, 4
+    jz      .sized
+    mov     r8d, LLQ_OFFSET + 256 * 128 ; llq256
+.sized:
     call    ena_start
     mov     r14, rax
     mov     edi, REC_RESULT
@@ -724,6 +764,8 @@ g_nic_trace:    resq 1
 m_logp:         resq 1
 m_heap:         resq 1
 m_clock:        resq 1
+m_far:          resq 1                  ; farN
+m_again:        resq 1
 m_mode:         resq 1                  ; bit 0 LLQ offered, 1 hold TX completions, 2 LLQ needs 256 entries, 3 LLQ refused
 m_sts:          resq 1
 m_aq:           resq 2                  ; admin queue base, completion queue base

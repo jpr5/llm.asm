@@ -5,11 +5,12 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"strings"
+
+	"llm-asm/server/internal/once"
 )
 
 // Whose machine it is. The hardware says what a machine runs and not which machine
@@ -56,7 +57,7 @@ func ReadMachineSecret(file string) ([]byte, error) {
 		var kept struct {
 			Secret string `json:"machine_secret"`
 		}
-		if json.Unmarshal(b, &kept) != nil || kept.Secret == "" {
+		if once.Unmarshal(b, &kept) != nil || kept.Secret == "" {
 			return nil, errors.New(file + ": there is no machine_secret in it (a server started by an earlier tie?)")
 		}
 		s = kept.Secret

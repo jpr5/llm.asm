@@ -49,6 +49,7 @@
         .equ    KIND_HV,        3
         .equ    POLL_NS,        5000000
         .equ    DEF_STOP_MS,    2000
+        .equ    MAX_STOP_MS,    1000000000      // 11 days (in ns it fits)
         .equ    LATE_NS,        1000000000
         .equ    MAX_PINS,       8
         .equ    GPIODIR,        0x400
@@ -384,7 +385,9 @@ power_init:
         ldr     x0, [x19, #CFG_STOP_MS]
         cbz     x0, 1f
         bl      k_atou
-        mov     x20, x0
+        ldr     x9, =MAX_STOP_MS
+        cmp     x0, x9
+        csel    x20, x0, x9, lo
 1:      ldr     x9, =1000000
         mul     x20, x20, x9
         STG     x20, g_power_grace
@@ -433,6 +436,7 @@ power_init:
         b       .Lpi_ret
 
 .Lpi_scan:
+.if WITH_AZURE
         bl      hv_detect                       // Hyper-V: its shutdown channel
         cbz     x0, 29f
         bl      hv_ic_init
@@ -443,6 +447,7 @@ power_init:
         mov     x20, #KIND_HV
         mov     x22, #0
         b       .Lpi_arm
+.endif
 29:                                             // the DSDT, then every SSDT
         ldr     w0, =0x50434146                 // "FACP"
         bl      acpi_find
@@ -605,12 +610,14 @@ power_poll:
         STG     x0, g_power_last
         LDG     x10, g_power_base
         LDG     x9, g_power_kind
+.if WITH_AZURE
         cmp     x9, #KIND_HV
         b.ne    7f
         bl      hv_ic_poll                      // 1: shutdown, 2: restart
         cbz     x0, 3f
         add     w0, w0, #WHY_HV_OFF - 1
         b       21f
+.endif
 7:      cmp     x9, #KIND_GED
         b.ne    1f
         ldr     w11, [x10]                      // read clears
@@ -816,10 +823,9 @@ power_off:
         LDG     x9, g_power_bye
         cbz     x9, 6f
         blr     x9                              // (tpm.s)
-6:      ldr     x0, =0x84000008                 // SYSTEM_OFF
-        cbz     x20, 4f
-        ldr     x0, =0x84000009                 // SYSTEM_RESET
-4:      bl      psci_call
+6:      cbnz    x20, plat_reset                 // (which cuts the devices off first)
+        ldr     x0, =0x84000008                 // SYSTEM_OFF
+        bl      psci_call
 5:      wfi
         b       5b
         .size power_off, . - power_off
@@ -870,7 +876,6 @@ g_sleep_pin:    .quad 0
 g_sleep_reset:  .quad 0                         // 1: the sleep button reboots
 g_power_why:    .quad 0                         // WHY_* of the request
 g_power_reset:  .quad 0                         // 1: reset instead of power off
-g_power_bye:    .quad 0                         // who wants to know before that, or 0: the TPM's driver, once it has one
 g_power_last:   .quad 0
 g_power_other:  .quad 0                         // event register reads without the power bit, counted
 g_power_grace:  .quad 0
@@ -879,3 +884,8 @@ g_power_cut:    .quad 0                         // 1: the stop cut a generation 
 g_npins:        .quad 0
 g_pins:         .skip 8 * MAX_PINS
 g_mname:        .skip 8
+
+// what says which function runs next: in front of every buffer (link.ld)
+        .section .bss.front, "aw", %nobits
+        .balign 64
+g_power_bye:    .quad 0                         // who wants to know before that, or 0: the TPM's driver, once it has one

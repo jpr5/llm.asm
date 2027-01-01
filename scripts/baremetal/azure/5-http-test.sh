@@ -1,7 +1,7 @@
 #!/bin/sh
-# 5-http-test.sh -- the requests against the VM. ENGINE=echo: the answer must
+# 5-http-test.sh -- the requests against the VM. TIE_IMAGE_ENGINE=echo: the answer must
 # be the prompt in upper case. Otherwise the chat answer is compared, byte for
-# byte, with EXPECTED=file (what the Linux binary printed for the same model,
+# byte, with TIE_EXPECTED=file (what the Linux binary printed for the same model,
 # PROMPT and MAX_TOKENS; ../out/expected.txt of the EC2 rig is such a file)
 # when that is given, and only printed when it is not. Exit status 0 only if
 # every check passes.

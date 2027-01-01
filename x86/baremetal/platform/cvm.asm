@@ -65,6 +65,9 @@
 %define TDX_RDMSR       31              ; GHCI's sub-functions
 %define TDX_WRMSR       32
 %define ALIAS_TOP       46              ; the highest slot of the shared mapping
+%if (1 << ALIAS_TOP) != MMIO_VA
+%error the shared mapping has no part of the address space of its own (bm.inc)
+%endif
 
 ; VMGEXIT: rep vmmcall
 %macro  VMGEXIT 0

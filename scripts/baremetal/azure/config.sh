@@ -3,17 +3,23 @@
 #
 # Order of use (docs/BAREMETAL.md, "Azure scripts"):
 #   0-check.sh        1-make-vhd.sh   2-upload.sh   3-launch.sh [SIZE]
-# ARCH=x64 for the x86-64 image (default arm64).
+# TIE_ARCH=x64 for the x86-64 image (default arm64).
 #   4-console.sh      5-http-test.sh  6-cleanup.sh
 # Stop and restart requests: 7-stop-test.sh (stoptest.py)
-# CVM=1: the confidential VM image (make baremetal-image-x86-cvm: x64, an
-# AMD SEV-SNP size, or VM_SIZE=Standard_DC2es_v6 for Intel TDX, booted through a Compute Gallery image definition of
+# TIE_CVM=1: the confidential VM image (make baremetal-image-x86-cvm: x64, an
+# AMD SEV-SNP size, or TIE_VM_SIZE=Standard_DC2es_v6 for Intel TDX, booted through a Compute Gallery image definition of
 # security type ConfidentialVMSupported, the token in the user data).
 #
 # Everything the scripts create lives in one resource group, which 2-upload.sh makes
 # under a name that no other run has ($RG, a hyphen and 16 hex digits) and 6-cleanup.sh
 # deletes: that group, if it still has this run's number as a tag, and no other.
 set -eu
+# what the environment says: every setting has TIE_ in front there (config.local.sh has them without)
+SUBSCRIPTION=${TIE_SUBSCRIPTION:-} LOCATION=${TIE_LOCATION:-} RG=${TIE_RG:-} VM_SIZE=${TIE_VM_SIZE:-} VM_SIZES=${TIE_VM_SIZES:-}
+DISK_CONTROLLER=${TIE_DISK_CONTROLLER:-} SECURITY_TYPE=${TIE_SECURITY_TYPE:-} CVM=${TIE_CVM:-} ARCH=${TIE_ARCH:-} ENGINE=${TIE_IMAGE_ENGINE:-}
+MODEL=${TIE_MODEL:-} MODEL_NAME=${TIE_MODEL_NAME:-} PROMPT=${TIE_PROMPT:-} MAX_TOKENS=${TIE_MAX_TOKENS:-} HTTPS=${TIE_HTTPS:-}
+HTTP_PORT=${TIE_HTTP_PORT:-} TOKEN=${TIE_API_KEY:-} TOKEN_FROM=${TIE_TOKEN_FROM:-} USERDATA=${TIE_USERDATA:-} EXPECTED=${TIE_EXPECTED:-}
+BUILD=${TIE_BUILD:-} DOCKER_IMAGE=${TIE_DOCKER_IMAGE:-} LICENSES_DIR=${TIE_LICENSES_DIR:-} MYIP=${TIE_MYIP:-}
 
 # Account settings (AZURE_CONFIG_DIR, SUBSCRIPTION) come from the environment
 # or from config.local.sh beside this file, which is not in the repository.
@@ -25,7 +31,7 @@ if [ "$CVM" = 1 ]; then
 	: "${SECURITY_TYPE:=ConfidentialVM}"
 fi
 : "${AZURE_CONFIG_DIR:=$HOME/.azure}"
-: "${SUBSCRIPTION:?set SUBSCRIPTION: the Azure subscription id (environment or config.local.sh)}"
+: "${SUBSCRIPTION:?set TIE_SUBSCRIPTION: the Azure subscription id, or SUBSCRIPTION in config.local.sh}"
 : "${LOCATION:=westus2}"
 : "${RG:=llm-asm-baremetal}"                     # the start of the group's name; from 2-upload.sh on, its name
 : "${ARCH:=arm64}"                              # arm64 or x64: which image, which VM sizes
@@ -33,7 +39,7 @@ fi
 case $ARCH in
 arm64) : "${VM_SIZES:=Standard_D2pls_v7 Standard_D2pls_v6 Standard_D2pls_v5}" ;;   # Cobalt 200, Cobalt 100, then Ampere: 2 vCPU, 4 GiB each
 x64)   : "${VM_SIZES:=Standard_D2s_v7 Standard_D2as_v7 Standard_D2s_v5 Standard_D2as_v5}" ;;  # Intel, then AMD: 2 vCPU, 8 GiB each
-*)     echo "ARCH is arm64 or x64" >&2; exit 1 ;;
+*)     echo "TIE_ARCH is arm64 or x64" >&2; exit 1 ;;
 esac
 [ "$ARCH" = x64 ] && AZ_ARCH=x64 || AZ_ARCH=Arm64
 : "${SECURITY_TYPE:=Standard}"                  # not Trusted Launch: the image is not signed for Secure Boot
@@ -95,7 +101,7 @@ pick_size() {
 		     --query "[?name=='$_s' && length(restrictions)==\`0\`].name | [0]" -o tsv)
 		if [ "$_n" = "$_s" ]; then printf '%s\n' "$_s"; return; fi
 	done
-	echo "none of $VM_SIZES is offered in $LOCATION: set VM_SIZE= or LOCATION=" >&2
+	echo "none of $VM_SIZES is offered in $LOCATION: set TIE_VM_SIZE= or TIE_LOCATION=" >&2
 	return 1
 }
 

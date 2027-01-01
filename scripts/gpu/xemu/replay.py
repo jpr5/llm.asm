@@ -44,9 +44,13 @@ against the CPU engine on a small file.
   --host-reads        what the kernels read from the computer's memory (allocations a card reaches over PCIe), by kernel:
                       launches, CTAs, loads (an instruction of one warp) and the 32-byte pieces they ask for; the same
                       for memory of the card that the CPU writes. A launch that writes into either without being an
-                      argmax is an error
+                      argmax is an error, or a look at a prompt's rows (k_x_fin), which has two words there (looked)
   --bounds            a kernel that reads or writes a byte that no allocation was asked for is an error, also when a card's
-                      pages, or the next allocation, would have it: with a trace of link.sh's TRACE_GUARD=1
+                      pages, or the next allocation, would have it: with a trace of link.sh's TRACE_GUARD=1, where it is so without a word
+                      unless there are more --jobs than one (--no-bounds: not)
+  --places FILE       where each request's own memory is, a line for each piece: address, bytes, the first request, how many (tieops
+                      slots says it).  A launch that touches another request's than those it is for (the trace has them), or two
+                      requests' at once, is an error
   --short N           each allocation counts as N bytes shorter there, which has to be found (the check's own test)
   --names             run nothing: each launch's kernel and grid up to the argmax; with --host-reads also which have
                       an address in the CPU's state block among their constants
@@ -94,8 +98,19 @@ def exact_prompt():
 
 
 def fast_experts():
-    """the sm_86 form of moe_fast.inc's kernels"""
-    return xemu.Kernels(*xemu.assemble('%include "exact_kernels.inc"\n%include "moe_fast.inc"\n'))
+    """the sm_86 form of moe_fast.inc's kernels, and of a token's that Blackwell's pack alone has (exact_gemvr.inc, gate120.inc)"""
+    return xemu.Kernels(*xemu.assemble("".join('%%include "%s.inc"\n' % n for n in (
+        "exact_kernels", "exact_gemm", "exact_attn", "exact_cv", "exact_cv5", "exact_moe", "exact_gemmg", "exact_gemvg", "exact_q35", "exact_gemvr", "gate120", "exact_elem", "moe_fast"))))
+
+
+def one_token():
+    """the sm_86 form of gemv120.inc's kernels"""
+    return xemu.Kernels(*xemu.assemble('%include "exact_ext.inc"\n%include "gemv120.inc"\n'))
+
+
+def half_tiles():
+    """the sm_86 form of kq128.inc's kernels for matrices of 128 k + 64 rows"""
+    return xemu.Kernels(*xemu.assemble('%macro S_PAD_256 0\nalign 256\n%endmacro\n%define KH_HALVES\n%include "kq128.inc"\n', [("F32_ZERO", "0")]))
 
 
 def delta_chunks():
@@ -125,12 +140,20 @@ def code_of(engine):
     images = {}
 
     def find(name):
+        if name == "q35_k_swiglu_batch_f32" and name not in syms:
+            name = "k_swiglu_batch_f32"                         # upstream's Blackwell copy: the same constants and work
         va = syms.get(name)
         if name.startswith("k_fx_"):                            # no sm_86 build has them
             if "k_fx" not in images:
                 k = fast_experts()
                 images["k_fx"] = k, dict(k.syms)                # (a launch puts its own there)
             return images["k_fx"][0], images["k_fx"][1][name]
+        own = next((f for f in (one_token, half_tiles) if name.startswith("k_fg_") and f is one_token or name.endswith("_128h") and f is half_tiles), None)
+        if own:                                                 # nor these
+            if own not in images:
+                k = own()
+                images[own] = k, dict(k.syms)
+            return images[own][0], images[own][1][name]
         if name in EXACT120:
             if "x120" not in images:
                 k = exact_prompt()
@@ -162,6 +185,21 @@ def code_of(engine):
     return find
 
 
+with open(os.path.join(HERE, "../../../gpu/bm/runtime/ops/ops.inc")) as _f:
+    _s = _f.read()
+ST_FIN, ST_LOOKS, ST_LOOKS_N = (int(re.search(r"^%%define %s\s+(\d+)" % n, _s, re.M)[1]) for n in ("ST_FIN", "ST_LOOKS", "ST_LOOKS_N"))
+
+
+def looked(params, mem):
+    """k_x_fin answers in the state block, as an argmax does (ops.inc OP_FINITE): the addresses of its two words of 32 bits, ST_FIN and the one
+    of ST_LOOKS that is its own; () if what it was given isn't that"""
+    fin, look = struct.unpack_from("<Q", params, 8)[0], struct.unpack_from("<Q", params, 0x18)[0]
+    for a, e, _ in mem.watch:
+        if e - a == STATE_BLOCK and fin == a + ST_FIN and look in range(a + ST_LOOKS, a + ST_LOOKS + 4 * ST_LOOKS_N, 4):
+            return fin, look
+    return ()
+
+
 def is_argmax(name):
     """the first launch of an argmax (the dense image's, exact mode's, upstream qwen35's)"""
     return name.startswith(("k_argmax_p1", "k_x_argmax_p1", "q35_k_argmax_fast_p1"))
@@ -177,6 +215,18 @@ class DevMemory(xemu.Memory):
         self.ranges = []
         self.exact, self.out = None, {}         # --bounds: the allocations' first bytes and ends, sorted; what lies outside
         self.watch, self.count = [], None       # --host-reads: (first, end, which), and [loads, pieces, writes] of each
+        self.put = set()                        # and where a launch wrote there: (address, bytes)
+        self.places, self.whose = None, {}      # --places: the pieces' first bytes, ends, a request's bytes, first requests; whose a launch touched
+
+    def owner(self, va, n):
+        a, e, by, first = self.places
+        i = np.searchsorted(a, va, "right") - 1
+        i, va = i[i >= 0], va[i >= 0]
+        for x in 0, n - 1:
+            hit = va + x < e[i]
+            who = first[i[hit]] + (va[hit] + x - a[i[hit]]) // by[i[hit]]
+            for w in np.unique(who):
+                self.whose.setdefault(int(w), int(va[hit][who == w][0]))
 
     def loaded(self, va, n, cta):
         """one load of a warp of each of the CTAs that the emulator runs at once: the lanes' addresses and CTAs"""
@@ -198,15 +248,29 @@ class DevMemory(xemu.Memory):
     def gather(self, va, n):
         if self.exact is not None:
             self.inside(va, n, "reads")
+        if self.places is not None:
+            self.owner(va, n)
         return super().gather(va, n)
 
     def scatter(self, va, n, val):
         if self.exact is not None:
             self.inside(va, n, "writes")
+        if self.places is not None:
+            self.owner(va, n)
         for a, e, which in self.watch if self.count is not None else ():
-            if ((va >= a) & (va < e)).any():
+            hit = (va >= a) & (va < e)
+            if hit.any():
                 self.count[which][2] += 1
+                self.put.update((int(x), n) for x in va[hit])
         super().scatter(va, n, val)
+
+    def fill(self, va, n, word):
+        """n bytes of one 32-bit word over and over"""
+        while n:
+            p, o = divmod(va, self.PAGE)
+            k = min(n, self.PAGE - o)
+            np.frombuffer(self._page(p), np.uint32)[o // 4:(o + k) // 4] = word
+            va, n = va + k, n - k
 
     def read(self, va, n):
         for a, size in self.ranges:
@@ -440,7 +504,7 @@ def records(b, last_first, tell=True):
         del held[:]
     while p < len(b):
         t = chr(b[p])
-        if t in "ADSWH":
+        if t in "ADSWHF":
             flush()
             out.append((p, None))
             y = struct.unpack_from("<Q", b, p + 8)[0], struct.unpack_from("<Q", b, p + 16)[0]
@@ -459,7 +523,7 @@ def records(b, last_first, tell=True):
                         group += 1
                     i += 1 + n
                 roots.reverse()
-                now = None
+                now = off = None
         elif t == "L":
             branch, va = struct.unpack_from("<IQ", b, p + 4)
             if branch != was and branch != 2:           # (Blackwell's, in one submit: trace_nvrm.asm walk)
@@ -467,7 +531,9 @@ def records(b, last_first, tell=True):
             if branch and branch != was:
                 held.append([])
             was = branch
-            if roots and va == roots[-1][0]:
+            if roots and off is None:                   # (Blackwell's channel starts a launch's v05 form, 1,024 bytes behind the one recorded)
+                off = 1024 if roots[-1][0] == va + 1024 else 0
+            if roots and va + off == roots[-1][0]:
                 g = roots.pop()[1]
                 if g != now:
                     flush()
@@ -542,6 +608,11 @@ def identity(engine, trace, stop_n, code):
             i = bisect.bisect_left(starts, x)
             starts.insert(i, x)
             allocs.insert(i, (x, y, z))
+        elif t == "F":
+            al = of(x)
+            if al is None:
+                return None, "bytes outside every allocation"
+            out.append((t, name_of(al), x - al[0], y, z))
         elif t in "DH":
             d, al = b[p + 32:p + 32 + y], of(x)
             if al is None:
@@ -660,6 +731,13 @@ def run():
     bounds, short = "--bounds" in sys.argv, opt("--short", 0, int)
     if bounds and jobs > 1:
         raise SystemExit("replay: --bounds looks in one process")
+    unsaid = not bounds and jobs == 1 and "--no-bounds" not in sys.argv
+    places = opt("--places", None, str)
+    if places:
+        x = np.array(sorted(tuple(map(int, line.split())) for line in open(places)), np.int64).reshape(-1, 4)
+        places = x[:, 0], x[:, 0] + x[:, 1] * x[:, 3], x[:, 1], x[:, 2]
+        if jobs > 1:
+            raise SystemExit("replay: --places looks in one process")
     seen, wrong, asked = {}, 0, []
     skip = opt("--skip", "", str).split(",") if "--skip" in sys.argv else []
     syms = []
@@ -712,13 +790,13 @@ def run():
     # --head-ctas: the launch before each argmax to the stop's (the LM head; a
     # logit scale or soft cap between them, granite's and gemma4's, is passed over), found by a
     # first walk over the trace (allocations and launches only)
-    heads = set()
+    heads, vocab = set(), set()
     if head_ctas:
         q = n = 0
         last = -1
         while q < len(b):
             t = chr(b[q])
-            if t in "ADSWH":
+            if t in "ADSWHF":
                 x, y, z = struct.unpack_from("<QQQ", b, q + 8)
                 q += 32
                 if t == "A":
@@ -736,6 +814,7 @@ def run():
                 if is_argmax(nm):
                     n += 1
                     heads.add(last)                     # (by where its record is)
+                    vocab |= set(struct.unpack_from("<I", b, at + 16 + 256 + 0x170))   # (the values it looks through)
                     if n == stop_n:
                         break
                 elif not nm.startswith(("k_x_scale", "k_x_softcap")):
@@ -747,19 +826,23 @@ def run():
     beside, pair, clash = Side(), None, 0
     for p, lane in records(b, "--last-first" in sys.argv):
         t, at = chr(b[p]), p
-        if t in "ADSWH":
+        if t in "ADSWHF":
             x, y, z = struct.unpack_from("<QQQ", b, p + 8)
             p += 32
             if t == "A":
                 allocs.append((x, y))
                 allocs.sort()
                 mem.ranges.append((x, y))
+                bounds |= unsaid and z >> 31 & 1 == 1
                 if bounds:
                     asked.append((x, x + y - (z >> 32) - short))
                     asked.sort()
                     ends = np.array(asked, np.int64)
                 if z & 3:                               # system memory; the card's that the CPU writes
                     mem.watch.append((x, x + y, not z & 1))
+            elif t == "F":
+                if not names:
+                    mem.fill(x, y, z)
             elif t in "DH":
                 if not names:
                     mem.write(x, b[p:p + y])
@@ -767,6 +850,7 @@ def run():
             elif t == "S":
                 p += 4 * x
         elif t == "L":
+            mine = struct.unpack_from("<H", b, p + 2)[0]
             q = struct.unpack_from("<64I", b, p + 16)
             cb = b[p + 16 + 256:p + 16 + 1024]
             p += 16 + 1024
@@ -784,6 +868,9 @@ def run():
                 print(name, q[12], q[13] & 0xffff, q[14] & 0xffff, far)
                 continue
             k, off, name = kernels_at(pa)
+            # the constants stand in memory too, where a kernel may read a block of its own launch's as any other's (qwen35_args.inc
+            # q_flash_ends): an allocation of more than 8 MiB has no H record (trace_nvrm.asm)
+            mem.write(q[32] | (q[33] & 0x1ffff) << 32, cb)
             if is_argmax(name):
                 nargmax += 1
                 if out or nargmax == stop_n:
@@ -815,7 +902,7 @@ def run():
             rows = range(grid[0])
             cv = name.startswith("k_x_cv_") and name.endswith(("kg", "bf16"))
             ip = name == "k_x_ip_q80"       # (made where they are)
-            if ids is not None and (cv or ip) and grid[0] > 65535:
+            if ids is not None and (cv or ip) and grid[0] in vocab:     # (256 experts have as many rows, and need them all)
                 rows = sorted(ids | set(range((16 if name == "k_x_cv_q4kg" else 4) * head_ctas)))
                 print("replay: (launch %d %s: the ids' and the head's %d of %d rows)" % (nl + 1, name, len(rows), grid[0]),
                       flush=True)
@@ -862,9 +949,12 @@ def run():
                     beside.add(*x)
                 own = [lane[1]]
             if host_reads:
-                mem.count = [[0, 0, 0], [0, 0, 0]]
+                mem.count, mem.put = [[0, 0, 0], [0, 0, 0]], set()
+                answer = looked(cb[0x160:0x300], mem) if name == "k_x_fin" else ()
+                was = mem.get(answer[1], np.int32, 1)[0] if answer else None
             if bounds:
                 mem.exact = ends[:, 0], ends[:, 1]
+            mem.places, mem.whose = places, {}
             wrote, hits = run_launch(k, jobs, order, mem, beside if lane and lane[1] else None, log=bool(lane), kind=name, name="e", grid=grid, block=block,
                                      params=bytes(cb[0x160:0x300]), shmem=(smem + 255) & ~255,
                                      audit=audit and name.startswith(("k_x_", "k_h_")))
@@ -872,10 +962,21 @@ def run():
                 wrong += 1
                 print("replay: launch %d %s grid %s %s %d words outside every allocation, the first at %#x, %d bytes behind the end of the one before" % (
                     nl + 1, name, grid, how, n, va, past), flush=True)
-            mem.exact, mem.out = None, {}
+            mem.exact, mem.out, mem.places = None, {}, None
+            if mem.whose and (len(mem.whose) > 1 or any(not mine >> w & 1 for w in mem.whose)):
+                wrong += 1
+                print("replay: launch %d %s grid %s is for the requests %s and touches the memory of %s" % (
+                    nl + 1, name, grid, [w for w in range(16) if mine >> w & 1], ", ".join("request %d at %#x" % x for x in sorted(mem.whose.items()))), flush=True)
             if host_reads:
                 c, mem.count = mem.count, None
-                if (c[1][2] or c[0][2]) and "argmax" not in name:
+                if name == "k_x_fin":
+                    # (its finding: 0, or 1 and the number of a group of four values, of as many as it was given)
+                    found, ran = [mem.get(x, np.uint32, 1)[0] for x in answer] or (0, 0)
+                    if not answer or was != -2 or ran != 1 or found > struct.unpack_from("<I", cb, 0x170)[0] or not mem.put <= {(x, 4) for x in answer}:
+                        wrong += 1
+                        print("replay: launch %d %s writes into other places than its two words of the state block, or doesn't say that it ran: %s, given %s, whose word was %s" % (
+                            nl + 1, name, sorted(mem.put)[:4], answer, was), flush=True)
+                elif (c[1][2] or c[0][2]) and "argmax" not in name:
                     wrong += 1
                     print("replay: launch %d %s writes into %s" % (nl + 1, name, "the card's memory that the CPU writes" if c[1][2] else "the computer's memory"), flush=True)
                 r = seen.setdefault(name, [0] * 6)

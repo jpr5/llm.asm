@@ -42,7 +42,8 @@
 #      another id.
 #   6. every thread count in -t gives the same stdout
 # Then verify_real_model.sh prints the hashes and the FINGERPRINT line.
-# Exit status 0 only if everything passed.
+# Exit status 0 only if everything passed; the last line names the checks that
+# were left out.
 #
 # Requires bash, python3 (+ numpy for the export and for check 4), sha256sum.
 # ============================================================================
@@ -54,10 +55,10 @@ while getopts "e:m:d:fs:Vt:n:x:o:r:G:Sh" o; do
         e) ENGINE=$OPTARG ;; m) MODEL=$OPTARG ;; d) HFDIR=$OPTARG ;; f) FORCE=1 ;; s) SCALE=$OPTARG ;;
         V) VERIFY=1 ;; t) THREADS=$OPTARG ;; n) NGEN=$OPTARG ;; x) EXTRA=$OPTARG ;; o) OUT=$OPTARG ;;
         r) REF=$OPTARG ;; G) GOLD=$OPTARG ;; S) SKIPHASH=1 ;;
-        *) sed -n '2,46p' "$0"; exit 2 ;;
+        *) sed -n '2,47p' "$0"; exit 2 ;;
     esac
 done
-[ -n "$ENGINE" ] && [ -n "$MODEL" ] || { sed -n '2,46p' "$0"; exit 2; }
+[ -n "$ENGINE" ] && [ -n "$MODEL" ] || { sed -n '2,47p' "$0"; exit 2; }
 HERE=$(cd "$(dirname "$0")" && pwd)
 DEFAULT_GOLD=$HERE/qwen35/golden_2b.json
 GOLD=${GOLD:-$DEFAULT_GOLD}
@@ -74,17 +75,19 @@ host=$(uname -m)-$(hostname -s 2>/dev/null || echo host)
 OUT=${OUT:-verify-$(basename "$MODEL" .asmbin)-$(basename "$ENGINE")-$host}
 mkdir -p "$OUT"
 status=0
+LEFT="$OUT/left-out.txt"
+: > "$LEFT"
 size=$(stat -c %s "$MODEL")
 model_sha=$(sha256sum "$MODEL" | cut -d' ' -f1)
 echo "== model  $MODEL  $size bytes  sha256 $model_sha"
 echo "== engine $ENGINE  $(sha256sum "$ENGINE" | cut -d' ' -f1)  extra args: ${EXTRA:-none}"
 if [ "$GOLD" != "$DEFAULT_GOLD" ]; then
-    echo "SKIP 1 file size (not the Qwen3.5-2B golden file)"
+    echo "SKIP 1 file size (not the Qwen3.5-2B golden file)" | tee -a "$LEFT"
 elif [ "$SCALE" = fp16 ]; then
     if [ "$size" = 2015746176 ]; then echo "PASS 1 file size 2,015,746,176 bytes (ASMBIN_V3.md)"
     else echo "FAIL 1 file size $size, ASMBIN_V3.md gives 2,015,746,176 for Qwen3.5-2B (fp16 scales, max_seq_len 4096)"; status=1; fi
 else
-    echo "SKIP 1 file size (ASMBIN_V3.md gives the fp16 size only)"
+    echo "SKIP 1 file size (ASMBIN_V3.md gives the fp16 size only)" | tee -a "$LEFT"
 fi
 
 if [ "$VERIFY" = 1 ]; then
@@ -113,6 +116,11 @@ def check(n, ok, msg):
     global bad
     bad += not ok
     print(f"{'PASS' if ok else 'FAIL'} {n} {msg}")
+
+def skip(line):
+    print("SKIP " + line)
+    with open(f"{out}/left-out.txt", "a") as f:
+        f.write("SKIP " + line + "\n")
 
 def run(args, tag):
     r = subprocess.run([engine, "-m", model, "--print-tokens"] + args + extra, stdout=subprocess.PIPE,
@@ -154,7 +162,7 @@ for t in ts:
             print(f"       id {r['id']:>6} {r['token']!r:>12}: float32 {r['logit']:9.4f}  engine {float(lg[r['id']]):9.4f}"
                   f"  diff {float(lg[r['id']]) - r['logit']:+.4f}")
     except ImportError:
-        print("SKIP 4 logits of the first position (numpy not installed)")
+        skip("4 logits of the first position (numpy not installed)")
 
 # 5. each golden id from the golden tokens before it (argmax of the dumped
 # logits over the ids below the header's sampling limit: an EOS id is not
@@ -176,12 +184,15 @@ try:
         got = int(np.argmax(lg[:limit or lg.size]))
         if got != want_all[k]:
             wrong.append((k, got, want_all[k]))
-    check(5, not wrong, f"{len(want_all)} golden ids, each from the golden tokens before it" if not wrong
+    check(5, want_all and not wrong, f"{len(want_all)} golden ids, each from the golden tokens before it" if not wrong
           else "steps that differ (step, engine, golden): " + str(wrong))
 except ImportError:
-    print("SKIP 5 golden ids step by step (numpy not installed)")
+    skip("5 golden ids step by step (numpy not installed)")
 same = all(outs.get(t) == outs.get(ts[0]) for t in ts)
-check(6, same and len(outs) == len(ts), f"same stdout at -t {' '.join(ts)}")
+if len(set(ts)) > 1:
+    check(6, same and len(outs) == len(ts), f"same stdout at -t {' '.join(ts)}")
+else:
+    skip("6 thread counts against each other (-t names one alone)")
 sys.exit(1 if bad else 0)
 PY
 
@@ -192,5 +203,7 @@ if [ "$SKIPHASH" = 0 ]; then
     [ -n "$REF" ] && args+=(-r "$REF")
     bash "$HERE/verify_real_model.sh" "${args[@]}" || status=1
 fi
-echo "== $([ $status = 0 ] && echo "ALL PASS" || echo "FAILED")"
+if [ $status != 0 ]; then echo "== FAILED"
+elif [ -s "$LEFT" ]; then echo "== PASS, without the checks $(cut -d' ' -f2 "$LEFT" | sort -nu | tr '\n' ' ')(SKIP above)"
+else echo "== ALL PASS"; fi
 exit $status

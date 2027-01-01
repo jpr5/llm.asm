@@ -308,7 +308,8 @@ plat_event_wake:
 // the caller and 1.. for pool cores. The pool takes every core that is free
 // at the first call. One caller at a time.
 // Job word: generation << 32 | next index; claims are compare-and-swap on the
-// whole word, so a core late for an old job cannot claim from a new one.
+// whole word. It has no index left while the job's fields change, so a core
+// late for an old job cannot claim from it with the new job's number.
 // ----------------------------------------------------------------------------
         .equ    PF_WORD,        0
         .equ    PF_DONE,        8
@@ -335,7 +336,10 @@ plat_parallel_for:
         tbnz    x0, #63, 2f
         add     x23, x23, #1
         b       1b
-2:      stp     x19, x20, [x22, #PF_FN]
+2:      mov     w9, #-1                         // (all of the old job's are done: nobody changes it)
+        str     w9, [x22, #PF_WORD]
+        dmb     ishst
+        stp     x19, x20, [x22, #PF_FN]
         str     x21, [x22, #PF_N]
         str     xzr, [x22, #PF_DONE]
         ldr     x9, [x22, #PF_WORD]
@@ -407,11 +411,16 @@ pf_worker:
         .bss
         .balign 64
         .global g_cpus, g_ncpus
-g_pf:           .skip 64
 g_event_seq:    .quad 0
 g_cpu_lock:     .quad 0
 g_ncpus:        .quad 0
 g_psci_ok:      .quad 0
 g_pf_started:   .quad 0
+        .balign 64
+
+// what says which function runs next: in front of every buffer (link.ld)
+        .section .bss.front, "aw", %nobits
+        .balign 64
+g_pf:           .skip 64
         .balign 64
 g_cpus:         .skip MAX_CPUS * CPU_SIZE

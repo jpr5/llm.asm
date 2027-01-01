@@ -45,7 +45,8 @@ type layerFile struct {
 	b    []byte
 	path string
 	size int64
-	mode int64 // 0: 0644
+	mode int64  // 0: 0644
+	sum  string // what the bytes of path have to be, where that has been said already
 }
 
 func writeLayer(w io.Writer, dir string, files []layerFile, when time.Time, also io.Writer) error {
@@ -75,8 +76,15 @@ func writeLayer(w io.Writer, dir string, files []layerFile, when time.Time, also
 		if also != nil {
 			to = io.MultiWriter(t, also)
 		}
+		h := sha256.New()
+		if f.sum != "" {
+			to = io.MultiWriter(to, h)
+		}
 		if _, err := io.CopyBuffer(struct{ io.Writer }{to}, struct{ io.Reader }{r}, make([]byte, 1<<20)); err != nil {
 			return err
+		}
+		if f.sum != "" && hex.EncodeToString(h.Sum(nil)) != f.sum {
+			return refuse("%s changed while the image was written", f.path)
 		}
 	}
 	return t.Close()

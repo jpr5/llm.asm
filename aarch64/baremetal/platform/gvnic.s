@@ -106,7 +106,7 @@
 
         // driver state (g_gv)
         .equ    G_CFG,          0               // register BAR
-        .equ    G_DB,           8               // doorbell BAR and its size (0: not known)
+        .equ    G_DB,           8               // doorbell BAR and its size
         .equ    G_DBSIZE,       16
         .equ    G_ADMIN,        24
         .equ    G_APROD,        32              // commands issued
@@ -417,7 +417,7 @@ gv_cmd_run:
         ADRL    x0, s_admin_to
         bl      gv_say
         b       7f
-2:      dmb     ish
+2:      DEV_SEEN
         ldr     w21, [x20, #4]
         rev     w21, w21
         LDG     x9, g_nic_trace
@@ -633,11 +633,10 @@ gv_dbaddr:
         rev     w0, w0
         lsl     x0, x0, #2
         ldr     x9, [x19, #G_DBSIZE]
-        cbz     x9, 1f
         add     x10, x0, #4
         cmp     x10, x9
         b.hi    2f
-1:      ldr     x9, [x19, #G_DB]
+        ldr     x9, [x19, #G_DB]
         add     x0, x9, x0
         ret
 2:      mov     x0, #0
@@ -1054,7 +1053,7 @@ gv_reap:
         cset    w9, ne                          // odd pass over the ring
         cmp     w16, w9
         b.eq    9f                              // not written yet
-        dmb     ish
+        DEV_SEEN
         add     x12, x12, #1
         ubfx    w15, w15, #3, #3                // type
         ldrh    w16, [x14, #2]                  // tag
@@ -1306,7 +1305,7 @@ gvnic_rx:
         ldr     x15, [x19, #G_RX_SEQ]
         cmp     w14, w15
         b.ne    .Lr_idle
-        dmb     ish
+        DEV_SEEN
         add     w15, w15, #1
         cmp     w15, #8
         mov     w14, #1
@@ -1334,7 +1333,7 @@ gvnic_rx:
         cset    w15, ne
         cmp     w14, w15
         b.eq    .Lr_idle
-        dmb     ish
+        DEV_SEEN
         add     x10, x10, #1
         str     x10, [x19, #G_RX_DONE]
         ldrh    w24, [x12, #12]                 // buffer number
@@ -1662,7 +1661,7 @@ gvnic_retry:
         .size gvnic_retry, . - gvnic_retry
 
 // ----------------------------------------------------------------------------
-// gvnic_start(x0 = register BAR, x1 = doorbell BAR, x2 = its size or 0)
+// gvnic_start(x0 = register BAR, x1 = doorbell BAR, x2 = its size)
 //   -> 0 when the card can send and receive, 1 otherwise (reason printed)
 // ----------------------------------------------------------------------------
         .type gvnic_start, %function
@@ -1755,7 +1754,7 @@ gvnic_start:
 // ----------------------------------------------------------------------------
 // gv_its() -> x0 = address of the first ITS's translation register
 // (GITS_TRANSLATER, 0x10040 into the ITS named by a MADT entry of type 15),
-// or 0. Clobbers x9-x13.
+// or 0. Clobbers x1, x9-x13.
 // ----------------------------------------------------------------------------
 gv_its: stp     x29, x30, [sp, #-16]!
         mov     x29, sp
@@ -1783,6 +1782,10 @@ gv_its: stp     x29, x30, [sp, #-16]!
         b.lo    2f
         ldr     x0, [x9, #8]
         cbz     x0, 2f
+        mov     x1, #0x20000                    // (none in memory)
+        bl      fw_regs
+        cbz     x0, 2f
+        ldr     x0, [x9, #8]
         add     x0, x0, #0x10000
         add     x0, x0, #0x40
         b       9f
@@ -1844,7 +1847,7 @@ gv_msix:
         mov     x0, #4096
         bl      plat_alloc
         mov     x27, x0
-        cbz     x27, 9f
+        cbz     x27, .Lms_nomem
         SAY     "no ITS in the MADT: MSI-X messages go to a spare page at", x27
         b       5f
 4:      SAY     "MSI-X messages go to the ITS translation register at", x27
@@ -1874,6 +1877,9 @@ gv_msix:
 .Lm_none:
         ldrh    w9, [x20, #6]
         SAY     "no MSI-X capability: DQO completions may arrive late. PCI status", x9
+        b       9f
+.Lms_nomem:
+        SAY     "no memory for MSI-X: DQO completions may arrive late. Vectors", x25
 9:      LEAVE
         .size gv_msix, . - gv_msix
 
@@ -1915,7 +1921,9 @@ gvnic_probe:
 3:      mov     x0, x19
         mov     w1, #2
         bl      pci_bar_size
-        mov     x23, x0
+        cmp     x0, #0
+        mov     x23, #1 << 20                   // no size: no doorbell is further away than this
+        csel    x23, x23, x0, eq
         TRACE   "doorbell BAR size", x23
         mov     x0, x19
         bl      pci_enable

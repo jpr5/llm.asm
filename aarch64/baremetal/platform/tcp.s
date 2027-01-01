@@ -43,8 +43,9 @@
         .equ    RST_LINES,      16              // resets that the console tells of after a start: nobody gets more out of it
 
         .text
+        .global big_init, big_of, big_take, big_drop
         .global tcp_init, tcp_input, tcp_timers, tcp_write, tcp_send_all
-        .global tcp_close, tcp_abort, tcp_flush, g_tcbs, g_tcp_port, g_tcp_why
+        .global tcp_close, tcp_abort, tcp_flush, g_tcbs, g_tcp_port, g_tcp_why, g_steps_ns
         .ifdef BM_TLS
         .global tcp_reset
         .endif
@@ -159,9 +160,10 @@ tcp_xmit:
 1:      lsl     w9, w24, #2                     // data offset in the high nibble
         strb    w9, [x23, #12]
         strb    w20, [x23, #13]
-        ldr     x9, [x19, #T_RX_LEN]            // window: room left for the request
-        mov     x10, #TCP_RAW_SIZE
-        sub     x9, x10, x9
+        mov     x0, x19                         // window: room left for the request
+        bl      tcp_room
+        ldr     x9, [x19, #T_RX_LEN]
+        sub     x9, x0, x9
         mov     x10, #0xFFFF
         cmp     x9, x10
         csel    x9, x9, x10, lo
@@ -241,6 +243,26 @@ tcp_tell:
         ret
         .size tcp_tell, . - tcp_tell
         .ltorg
+
+// tcp_syn_numbers(x19 = tcb, x22 = the SYN's TCP header, w26 = its sequence number, x24 = its header's length): what
+// the record takes from a SYN, and our own first sequence number. Clobbers x0-x2, x9-x17.
+tcp_syn_numbers:
+        stp     x29, x30, [sp, #-16]!
+        mov     x29, sp
+        add     w9, w26, #1
+        str     w9, [x19, #T_RCV_NXT]
+        ldrh    w9, [x22, #14]
+        rev16   w9, w9
+        str     w9, [x19, #T_SND_WND]
+        mov     x0, x22
+        mov     x1, x24
+        bl      tcp_syn_mss
+        str     w0, [x19, #T_MSS]
+        mov     x0, x19
+        bl      tcp_isn
+        str     w0, [x19, #T_SND_UNA]
+        ldp     x29, x30, [sp], #16
+        ret
 
 // tcp_arm(x19 = tcb): (re)start the retransmission timer. Clobbers x0, x9-x12.
 tcp_arm:
@@ -433,6 +455,8 @@ tcp_input:
         mov     x19, x0
 .Lti_new:                                       // x19 = the record this SYN gets
         NSTAT   NS_TCP_ACCEPT
+        mov     x0, x19
+        bl      big_drop
         ldp     x13, x14, [x19, #T_RX]          // keep the buffers
         ldr     x15, [x19, #T_TX]
         stp     xzr, xzr, [x19, #0]
@@ -455,18 +479,7 @@ tcp_input:
         ldrh    w10, [x20, #10]
         str     w9, [x19, #T_MAC]
         strh    w10, [x19, #T_MAC + 4]
-        add     w9, w26, #1
-        str     w9, [x19, #T_RCV_NXT]
-        ldrh    w9, [x22, #14]
-        rev16   w9, w9
-        str     w9, [x19, #T_SND_WND]
-        mov     x0, x22
-        mov     x1, x24
-        bl      tcp_syn_mss
-        str     w0, [x19, #T_MSS]
-        mov     x0, x19
-        bl      tcp_isn
-        str     w0, [x19, #T_SND_UNA]
+        bl      tcp_syn_numbers
         bl      plat_clock_ns
         str     x0, [x19, #T_SEEN_AT]
 .Lti_synack:
@@ -581,6 +594,8 @@ tcp_input:
 53:     mov     x19, x0
         NSTAT   NS_TCP_COOKIE_OK
         NSTAT   NS_TCP_ACCEPT
+        mov     x0, x19
+        bl      big_drop
         ldp     x13, x14, [x19, #T_RX]          // keep the buffers
         ldr     x15, [x19, #T_TX]
         stp     xzr, xzr, [x19, #0]
@@ -686,17 +701,19 @@ tcp_input:
         b.ne    12f
         cmp     w9, #1
         b.ne    11f
-        NSTAT   NS_TCP_SYN_AGAIN                // the same SYN: answer again, but keep
-        mov     x0, x19                         // the record's age and timer, so a peer
-        mov     w1, #(F_SYN | F_ACK)            // sending its SYN again and again cannot
-        mov     x3, #0                          // keep a half-open record from giving way
+        NSTAT   NS_TCP_SYN_AGAIN                // the same SYN: answer again
+14:                                             // but keep the record's age and timer, so a
+        mov     x0, x19                         // peer sending SYNs again and again, the same
+        mov     w1, #(F_SYN | F_ACK)            // or others, cannot keep a half-open record
+        mov     x3, #0                          // from giving way
         ldr     w4, [x19, #T_SND_UNA]
         bl      tcp_xmit
         b       .Lti_ret
 11:     LDG     x9, g_power_at                  // another one: the peer started over,
-        cbnz    x9, .Lti_ret                    // and so do we
+        cbnz    x9, .Lti_ret                    // and so do we, with its numbers
         NSTAT   NS_TCP_REUSED
-        b       .Lti_new
+        bl      tcp_syn_numbers
+        b       14b
 12:     sub     w9, w9, #1
         ldr     w11, =LATE_SYN
         cmp     w9, w11
@@ -714,11 +731,9 @@ tcp_input:
         tbnz    w12, #4, .Lti_ret               // dead, about to be let go: the client's retry
         NSTAT   NS_TCP_SYN_OPEN                 // in use: say where the old connection stands;
         b       .Lti_ack                        // a peer that forgot it answers with RST
-10:     bl      plat_clock_ns
-        str     x0, [x19, #T_SEEN_AT]
-        ldr     w9, [x19, #T_STATE]
+10:     ldr     w9, [x19, #T_STATE]
         cmp     w9, #TS_SYN_RCVD
-        b.ne    .Lti_open
+        b.ne    15f
         tbz     w25, #4, .Lti_ret
         ldr     w9, [x19, #T_SND_UNA]
         add     w9, w9, #1
@@ -729,6 +744,8 @@ tcp_input:
         str     w9, [x19, #T_STATE]
         str     xzr, [x19, #T_RTO_AT]
         str     wzr, [x19, #T_BACKOFF]
+15:     bl      plat_clock_ns                   // (a handshake's age counts from its SYN)
+        str     x0, [x19, #T_SEEN_AT]
 
 .Lti_open:
         ldr     w9, [x19, #T_FLAGS]
@@ -783,8 +800,10 @@ tcp_input:
         cmp     x10, x28
         b.hs    .Lti_ack                        // old data, or a gap before it
         sub     x11, x28, x10                   // new bytes
+        mov     x0, x19
+        bl      tcp_room
+        mov     x13, x0
         ldr     x12, [x19, #T_RX_LEN]
-        mov     x13, #TCP_RAW_SIZE
         sub     x13, x13, x12                   // room
         cmp     x11, x13
         csel    x11, x11, x13, lo
@@ -940,6 +959,121 @@ tcp_cap_note:
         KPUTS   "can hold every connection. /readyz reports it.\n"
 9:      LEAVE
         .size tcp_cap_note, . - tcp_cap_note
+
+// ----------------------------------------------------------------------------
+// A request of more than TCP_RX_SIZE, which only a context of more than 65,536 tokens has room for (g_more), goes into one
+// of BIGS buffers for such ones, and stays there for as long as its connection has its place.  Everybody else's place has
+// the buffers it always had, so what they take together doesn't grow with the context by 32 times.  As x86's tcp.asm.
+// big_init(): get them, once g_more is known; no memory for all of them: fewer, or none
+// big_take(x0 = record) -> x0 = a buffer of its own, x1 = its size; or x0 = 0: others have them all, or its peer has
+// its share: of the buffers as much as the per-peer cap gives it of the connections. Leaf
+// big_of(x0) -> x0, x1 = the one it has, or x0 = 0. Leaf; clobbers x13, x14 too
+// big_drop(x0): it has none any more, and its T_RX is its place's again. Leaf; clobbers x13-x15
+// tcp_room(x0) -> x0 = bytes that its T_RX has room for. Leaf; clobbers x1, x13, x14
+// ----------------------------------------------------------------------------
+        .equ    BIGS, 8                         // {the buffer, whose it is or 0, that record's T_RX of before}
+        .equ    BIG_ENTRY, 24
+big_init:
+        LDG     x9, g_more
+        cbz     x9, 9f
+        stp     x29, x30, [sp, #-32]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        SIZE_OF x9, TCP_RX_SIZE, 0
+        STG     x9, g_big_size
+        ADRL    x19, g_bigs
+        mov     x20, #BIGS
+1:      LDG     x0, g_big_size
+        bl      plat_alloc
+        cbz     x0, 2f
+        str     x0, [x19], #BIG_ENTRY
+        subs    x20, x20, #1
+        b.ne    1b
+2:      ldp     x19, x20, [sp, #16]
+        ldp     x29, x30, [sp], #32
+9:      ret
+
+big_of:
+        LDG     x1, g_big_size
+        cbz     x1, 8f
+        ADRL    x13, g_bigs
+        add     x14, x13, #(BIGS * BIG_ENTRY)
+1:      ldr     x16, [x13, #8]
+        cmp     x16, x0
+        b.eq    2f
+        add     x13, x13, #BIG_ENTRY
+        cmp     x13, x14
+        b.lo    1b
+8:      mov     x0, #0
+        ret
+2:      ldr     x0, [x13]
+        ret
+
+big_take:
+        ADRL    x13, g_bigs
+        add     x14, x13, #(BIGS * BIG_ENTRY)
+        ldr     w11, [x0, #T_PEER_IP]
+        mov     x12, #0                         // the peer's
+4:      ldr     x9, [x13, #8]
+        cbz     x9, 5f
+        ldr     w10, [x9, #T_STATE]
+        cmp     w10, #TS_FREE
+        b.eq    5f
+        ldr     w10, [x9, #T_PEER_IP]
+        cmp     w10, w11
+        b.ne    5f
+        add     x12, x12, #(TCP_MAX_CONN / BIGS)
+5:      add     x13, x13, #BIG_ENTRY
+        cmp     x13, x14
+        b.lo    4b
+        ADRL    x13, g_bigs
+        LDG     x9, g_tcp_peer_max
+        cmp     x12, x9
+        b.hs    6f
+1:      ldr     x15, [x13]
+        cbz     x15, 3f
+        ldr     x9, [x13, #8]
+        cbz     x9, 2f
+        ldr     w10, [x9, #T_STATE]             // its connection is over, and nobody has the place yet
+        cmp     w10, #TS_FREE
+        b.ne    3f
+        ldr     x10, [x13, #16]
+        str     x10, [x9, #T_RX]
+2:      ldr     x10, [x0, #T_RX]
+        stp     x0, x10, [x13, #8]
+        mov     x0, x15
+        LDG     x1, g_big_size
+        ret
+3:      add     x13, x13, #BIG_ENTRY
+        cmp     x13, x14
+        b.lo    1b
+6:      mov     x0, #0
+        ret
+
+big_drop:
+        ADRL    x13, g_bigs
+        add     x14, x13, #(BIGS * BIG_ENTRY)
+1:      ldp     x15, x16, [x13, #8]
+        cmp     x15, x0
+        b.ne    2f
+        str     xzr, [x13, #8]
+        str     x16, [x0, #T_RX]
+2:      add     x13, x13, #BIG_ENTRY
+        cmp     x13, x14
+        b.lo    1b
+        ret
+
+tcp_room:
+        .ifndef BM_TLS                          // (there the request is a copy, tls_room)
+        str     x30, [sp, #-16]!
+        bl      big_of
+        ldr     x30, [sp], #16
+        cbz     x0, 1f
+        mov     x0, x1
+        ret
+        .endif
+1:      mov     x0, #TCP_RAW_SIZE
+        ret
 
 // ----------------------------------------------------------------------------
 // tcp_take_record(w0 = peer address, raw) -> x0 = a record for that peer, 0:
@@ -1142,6 +1276,8 @@ tcp_timers:
         ldr     x9, [x19, #T_CLOSED_AT]         // or still not done CLOSE_MAX_NS after the
         cbz     x9, 3f                          // close, however often it acknowledges
         sub     x9, x20, x9
+        LDG     x10, g_steps_ns
+        sub     x9, x9, x10
         ldr     x10, =CLOSE_MAX_NS
         cmp     x9, x10
         b.lo    3f
@@ -1241,6 +1377,18 @@ tcp_reset:
         ret
         .size tcp_reset, . - tcp_reset
 
+        .ifdef BM_TLS
+// plat_client_ns() -> x0 = CLIENT_NS, for shared/tls, which begins a request's time anew (H_START)
+        .global plat_client_ns
+        .type plat_client_ns, %function
+plat_client_ns:
+        stp     x29, x30, [sp, #-16]!
+        CLIENT_NS
+        ldp     x29, x30, [sp], #16
+        ret
+        .size plat_client_ns, . - plat_client_ns
+        .endif
+
 // tcp_abort(x0 = tcb): reset the connection; the application is done with it
         .type tcp_abort, %function
 tcp_abort:
@@ -1275,9 +1423,11 @@ tcp_close:
         str     x19, [sp, #16]
         mov     x19, x0
         bl      plat_clock_ns
-        str     x0, [x19, #T_CLOSED_AT]
         str     x0, [x19, #T_SEEN_AT]           // the peer's silence counts from here: a
-        mov     x0, x19                         // request that waited its turn was quiet
+        LDG     x9, g_steps_ns                  // request that waited its turn was quiet
+        sub     x0, x0, x9
+        str     x0, [x19, #T_CLOSED_AT]         // (CLIENT_NS)
+        mov     x0, x19
         ldr     x19, [sp, #16]
         ldp     x29, x30, [sp], #32
         b       tcp_flush
@@ -1390,20 +1540,25 @@ s_why7:         .asciz "the TLS code gave up in the handshake: other"
 s_why8:         .asciz "the TLS code gave up after the handshake: no memory"
 s_why9:         .asciz "the TLS code gave up after the handshake: no random number"
 s_why10:        .asciz "the TLS code gave up after the handshake: other"
+s_why11:        .asciz "its client did not take the answer in time"
+s_why12:        .asciz "its request did not come to its end in time"
 
         .data
         .balign 8
 tcp_states:     .quad s_state0, s_state1, s_state2      // TS_*
-tcp_whys:       .quad s_why0, s_why1, s_why2, s_why3, s_why4, s_why5, s_why6, s_why7, s_why8, s_why9, s_why10
+tcp_whys:       .quad s_why0, s_why1, s_why2, s_why3, s_why4, s_why5, s_why6, s_why7, s_why8, s_why9, s_why10, s_why11, s_why12
 
         .bss
         .balign 16
+g_steps_ns:     .quad 0                         // the engine's steps, without the first STEP_COUNTS_NS of each (CLIENT_NS)
 g_tcp_port:     .quad 0                         // listen port, network byte order
 g_tcp_why:      .word 0                         // WHY_*, for the next reset
 g_tcp_told:     .word 0                         // lines about resets so far
 g_cookie_slot:  .quad 0                         // the last time slot in which a SYN cookie was sent, + 1
 g_tcp_scratch:  .skip T_SIZE
 g_tcbs:         .skip TCP_MAX_CONN * T_SIZE
+g_big_size:     .quad 0                         // 0: there are none
+g_bigs:         .skip BIGS * BIG_ENTRY
 g_tcp_peer_max: .quad 0                         // records per peer, the cap in force
 g_tcp_cap:      .quad 0                         // its size, 1..TCP_MAX_CONN
 g_tcp_cap_off:  .quad 0                         // 1: no cap

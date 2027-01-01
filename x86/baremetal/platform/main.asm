@@ -17,17 +17,29 @@ extern con_readline, g_power_console
 %define LINE_MAX        4096
 %define NO_NET_EXIT     4               ; [exit 4]: no network
 
-extern tcp_cap_note
+extern tcp_cap_note, keep_note
 extern net_start, http_serve, md_token, power_poll, power_expired
 extern kputs, kputu, kputx, kwrite, kputc, plat_exit, plat_ncpus, plat_mem_total
-extern g_mem_used, g_mem_want
+extern g_mem_used, g_mem_want, plat_keep, plat_keep_back, plat_fatal
 extern boot_mark, boot_mem_mark, boot_print, k_strlen, k_atou
-extern engine_init, engine_info, engine_generate
+extern engine_init, engine_info, engine_generate, g_st_pack, g_st_taken
 %ifdef ENGINE_LATE
 ; The GPU image (scripts/gpu/bm.sh): a server starts the network and reads the
 ; cloud's user data before engine_init, so that TIE_EXACT there chooses the
 ; mode the engine starts in (g_exact_ask, gpu/bm/engine.asm).
 extern g_md_exact, g_exact_ask
+%ifndef BM_CVM                          ; (a confidential card's evidence, google.asm, has no place for what steers a model:
+%if STEERING
+%define GPU_STEER                       ; that image stops at steer=)
+extern g_steer, g_steer_choice, g_steer_of, engine_steer, st_size, st_block
+%endif
+%macro KP_NOTE 0-1+
+%endmacro
+%macro KP_RULE 2
+%xdefine %1 %2
+%endmacro
+%include "steer_rules.inc"
+%endif
 %endif
 %ifdef BM_SELFTEST
 extern selftest_run
@@ -48,6 +60,41 @@ global plat_main, env_fill, cfg_num, g_engine_info, g_unprot, g_allow_unprot
 ; allow_unprotected_memory=1 in LLM.CFG. Allowed, it serves with a warning, and
 ; /readyz names what is missing.
 ; ----------------------------------------------------------------------------
+
+%ifdef GPU_STEER
+; gpu_steer(): steer= of LLM.CFG for the GPU engine: the list in that file (steer.asm), and who says what a request gets of it
+gpu_steer:
+    mov     rcx, [rel g_st_pack]
+    test    rcx, rcx
+    jz      .r
+    mov     rax, [rcx + SK_LIST]
+    add     rax, rcx
+    mov     [rel g_steer], rax
+    mov     rax, [rcx + SK_LIST_LEN]
+    mov     [rel g_steer + 8], rax
+    mov     dword [rel g_steer_choice], 1
+    lea     rax, [rel .of]
+    mov     [rel g_steer_of], rax
+.r: ret
+.of:                                    ; (rbx = request) -> eax = 0, or not: refused
+    sub     rsp, 8
+    mov     rdi, rbx
+    call    st_size
+    xor     esi, esi                    ; no file
+    test    eax, eax
+    jz      .set
+    lea     rdi, [rel g_st_block]
+    mov     rsi, rbx
+    call    st_block                    ; the strengths, how many, the file (steer_rules.inc)
+    mov     esi, [rax - 4]
+    mov     ecx, [rax - 8]
+    lea     rdx, [rel g_st_block]
+.set:
+    mov     edi, -1
+    call    engine_steer
+    add     rsp, 8
+    ret
+%endif
 
 ; prot_note(): what is missing, in g_unprot (0: nothing)
 prot_note:
@@ -115,8 +162,9 @@ prot_gate:
     jmp     plat_exit
 
 ; mem_note(rdi = the allocation there was no room for, or 0): after a failed
-; start, what was missing. The weights are one allocation, and memory below and
-; above 4 GiB are two pieces.
+; start, what was missing, with what the server has to have beside the engine
+; (g_mem_kept). The weights are one allocation, and memory below and above
+; 4 GiB are two pieces.
 mem_note:
     test    rdi, rdi
     jz      .r
@@ -124,7 +172,8 @@ mem_note:
     mov     rbx, rdi
     KPUTS   "memory: at least "
     mov     rdi, [rel g_mem_used]
-    add     rdi, rbx
+    add     rdi, [rel g_mem_kept]
+    lea     rdi, [rdi + rbx + 0xFFFFF]
     call    .mib
     KPUTS   " MiB needed, "
     call    plat_mem_total
@@ -142,6 +191,20 @@ mem_note:
     add     rdi, [rel g_load + LOAD_MEM]
     shr     rdi, 20
     jmp     kputu
+
+; plat_no_mem(rdi = message): the server has no room for something that it can't
+; do without: the figures, and the machine stops
+global plat_no_mem, g_mem_kept
+plat_no_mem:
+    and     rsp, -16
+    push    rdi
+    push    rdi
+    mov     qword [rel g_mem_kept], 0
+    mov     rdi, [rel g_mem_want]
+    call    mem_note
+    pop     rdi
+    pop     rdi
+    jmp     plat_fatal
 
 plat_main:
     push    rbx
@@ -225,16 +288,28 @@ plat_main:
     test    rax, rax
     jnz     .late                       ; said and handled after engine_init
     mov     qword [rel g_net_up], 1
-    call    md_token                    ; TIE_TOKEN and TIE_EXACT from the user data
+    call    md_token                    ; TIE_API_KEY and TIE_EXACT from the user data
     mov     eax, [rel g_md_exact]
     mov     [rel g_exact_ask], eax
 .late:
 %endif
     mov     edi, MEM_ENGINE0
     call    boot_mem_mark
+    mov     rdi, [r13 + ENV_SLOTS]      ; what the server needs after the engine has
+    mov     edx, BM_DEF_SLOTS           ; started stays out of its reach: answer buffers
+    test    rdi, rdi                    ; for the slots asked for, connections, a margin
+    cmovz   rdi, rdx
+    imul    rdi, rdi, MEM_PER_SLOT
+    add     rdi, MEM_SPARE
+    mov     [rel g_mem_kept], rdi
+    call    plat_keep
     mov     rdi, r13
+%ifdef GPU_STEER
+    call    gpu_steer
+%endif
     call    engine_init
     mov     r14, rax
+    call    plat_keep_back
     mov     edi, MEM_ENGINE1
     call    boot_mem_mark
     mov     edi, BOOT_ENGINE
@@ -247,10 +322,22 @@ plat_main:
     mov     edi, 2
     call    plat_exit
 .info:
+%ifdef GPU_STEER
+    cmp     qword [rel g_steer], 0      ; its runtime has checked the list and has it on the card, or this start had ended
+    setne   [rel g_st_taken]
+%endif
+    cmp     qword [rel g_st_pack], 0    ; steer=, and an engine that hasn't taken it: it never runs without its steering
+    je      .steered
+    cmp     qword [rel g_st_taken], 0
+    jne     .steered
+    KPUTS   `error: steer= in LLM.CFG: the engine of this image has no steering\n`
+    mov     edi, 2
+    call    plat_exit
+.steered:
     lea     r14, [rel g_engine_info]
     mov     rdi, r14
     call    engine_info
-    mov     rax, [r12 + CFG_NAME]       ; name= overrides the model id
+    mov     rax, [r12 + CFG_NAME]       ; model_name= overrides the model id
     test    rax, rax
     jz      .say
     mov     [r14 + EI_NAME], rax
@@ -276,10 +363,11 @@ plat_main:
     call    net_start
     test    rax, rax
     jnz     .no_net
-    call    md_token                    ; TIE_TOKEN from the cloud's user data
+    call    md_token                    ; TIE_API_KEY from the cloud's user data
 %endif
     call    prot_gate
     call    tcp_cap_note                ; the TCP per-peer cap (tcp.asm)
+    call    keep_note                   ; for whom prompts are kept (keep.asm)
 %ifdef BM_PROMPT
     mov     qword [rel g_power_console], 1 ; Ctrl-D asks for a stop
 %endif
@@ -481,17 +569,26 @@ s_no_pt_nx:     db "no page tables, no NX", 0
 s_one:          db "1", 0
 
 section .bss
+%ifdef GPU_STEER
+alignb 16
+g_st_block:     resb 4095 * 4 + 12      ; (a file's directions at most: steer.asm)
+%endif
 alignb 8
+g_mem_kept:     resq 1                  ; what the server has to have beside the engine
 g_unprot:       resq 1                  ; what memory protection is missing (text), 0: none
 g_allow_unprot: resq 1                  ; TIE_ALLOW_UNPROTECTED_MEMORY in the user data: 1 = "1", 2 = other
 %ifdef ENGINE_LATE
 g_net_up:       resq 1
 %endif
 alignb 16
-g_env:          resb ENV_SIZE
 g_engine_info:  resb EI_SIZE
 %ifdef BM_PROMPT
-g_req:          resb GR_SIZE
 g_msg:          resb MSG_SIZE
 g_line:         resb LINE_MAX
 %endif
+
+; what says which function runs next: in front of every buffer (link.ld)
+section .bss.front nobits alloc noexec write align=64
+alignb 64
+g_req:          resb GR_SIZE
+g_env:          resb ENV_SIZE

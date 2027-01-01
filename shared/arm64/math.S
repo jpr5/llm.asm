@@ -88,7 +88,8 @@ fast_sincos_f64:
     load_mc d2, D_PIO2_LO
     fmsub   d0, d1, d2, d0
     fmul    d2, d0, d0                      /* r^2 */
-    load_mc d3, D_SIN_S5             /* Horner evaluation in r^2 */
+    /* Horner evaluation in r^2 */
+    load_mc d3, D_SIN_S5
     load_mc d4, D_SIN_S4
     fmadd   d3, d3, d2, d4
     load_mc d4, D_SIN_S3

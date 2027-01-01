@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Exercise UEFI loader cleanup when OVMF retries a failed boot option.
+"""Exercise UEFI loader cleanup when OVMF starts the loader again after it failed.
 
 Builds a tiny valid .asmbin ESP, removes only MODEL.000 from its FAT32 directory,
 then boots the same EFI image under OVMF. The loader must release the kernel's
-fixed physical range before returning EFI_LOAD_ERROR, allowing OVMF's retry to
+fixed physical range before returning EFI_LOAD_ERROR, allowing the next start to
 reach the expected missing-model diagnostic again instead of failing with
-"kernel physical range (1 MiB) is not free".
+"kernel physical range (1 MiB) is not free". The machine has the disk twice: OVMF
+2025.11 tries a disk again by itself, 2024.02 (Ubuntu 24.04) goes on to the next.
 """
 from __future__ import annotations
 
@@ -19,6 +20,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
+from qemu_file import qemu_file  # noqa: E402
 from test_model_check import make_asmbin  # noqa: E402
 
 PARTITION_OFFSET = 1 << 20
@@ -95,9 +97,9 @@ def run(args: argparse.Namespace) -> None:
             "-m", "512M", "-smp", "1", "-display", "none",
             "-serial", f"file:{serial}", "-monitor", "none", "-nic", "none",
             "-no-reboot",
-            "-drive", f"if=pflash,format=raw,unit=0,readonly=on,file={code}",
-            "-drive", f"if=pflash,format=raw,unit=1,file={vars_copy}",
-            "-drive", f"if=virtio,format=raw,file={image}",
+            "-drive", f"if=pflash,format=raw,unit=0,readonly=on,file={qemu_file(code)}",
+            "-drive", f"if=pflash,format=raw,unit=1,file={qemu_file(vars_copy)}",
+            *("-drive", f"if=virtio,format=raw,snapshot=on,file={qemu_file(image)}") * 2,
         ]
         vm = subprocess.Popen(cmd, cwd=ROOT, stdout=subprocess.DEVNULL,
                               stderr=subprocess.STDOUT)

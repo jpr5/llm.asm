@@ -144,6 +144,8 @@ def run(tokens, merges, kinds, bpe):
     ids = {}
     for i, t in enumerate(raw):
         ids.setdefault(t, i)
+    if "\ufffd".encode() in ids:                          # (its token as the character itself: gg_mlookup)
+        ids.setdefault("\u00ef\u00bf\u00bd".encode(), ids["\ufffd".encode()])
     out = [longest([fnv(t) & (1 << 21) - 1 for t in ids], 1 << 21)]
     pairs = []
     for m in merges:
@@ -279,7 +281,7 @@ def main():
         want = []
         if os.path.exists(pins):
             with open(pins) as f:
-                want = [tuple(l.split("\t")[:3]) for l in f if not l.startswith("#") and ".gguf" in l]
+                want = [tuple(l.split("\t")[:3]) for l in f if not l.startswith("#") and ".gguf" in l and "\tmtp" not in l]     # (not a guessing layer: no model)
         if not want:
             if r[7] not in trees:
                 trees[r[7]] = [x["path"] for x in json.loads(get(HF + "api/models/%s/tree/main?recursive=1" % r[7])[0])]

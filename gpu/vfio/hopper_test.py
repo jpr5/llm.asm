@@ -30,7 +30,7 @@ import volta_test as v  # noqa: E402
 sys.path.insert(0, os.path.join(v.ROOT, "scripts", "gpu"))
 from longer import longer  # noqa: E402
 
-v.OPS, v.ELF = os.path.join(v.B, "tieops90"), os.path.join(v.B, "gpu", "ops_sm90", "tops.elf")
+v.OPS, v.ELF = os.path.join(v.B, "tieops90"), v.linked("cut90")
 GPU = os.path.join(v.B, "tie-gpu90")
 bad = 0
 
@@ -49,6 +49,19 @@ def shipped(gpu):
                            text=True, errors="replace", timeout=120, env=dict(os.environ, **env))
         check("the program that we ship, %s: does not start, and says why" % (env or "without the switch"),
               r.returncode != 0 and "TIE's kernels for it are not in this program" in r.stderr and "kernel pack" not in r.stderr, "%d" % r.returncode)
+    print("hopper_test: %s" % ("%d FAILED" % bad if bad else "ok"))
+    return 1 if bad else 0
+
+
+def starts(gpu):
+    """a build that takes the card without the switch, as somebody would run it: an answer, by the sm90 pack"""
+    os.environ.pop("TIE_HOPPER", None)
+    model = os.path.join(v.B, "gguf", "synth-g4-mix.gguf")
+    with tempfile.TemporaryDirectory() as td:
+        for mode in ("--fast", "--exact"):
+            rc, types, log = v.run(gpu, model, mode, [i % 500 for i in v.ids_of(9)], td)
+            check("the build that needs no switch, %s: answers" % mode, rc == 0 and types[:1] == [v.READY] and types[-1:] == [v.DONE]
+                  and "kernel pack sm90" in log and "TIE_HOPPER=t: trying" not in log, "" if rc == 0 else "%d: %s" % (rc, log[-300:]))
     print("hopper_test: %s" % ("%d FAILED" % bad if bad else "ok"))
     return 1 if bad else 0
 
@@ -100,4 +113,4 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(shipped(os.path.abspath(sys.argv[2])) if sys.argv[1:2] == ["--shipped"] else main())
+    sys.exit(shipped(os.path.abspath(sys.argv[2])) if sys.argv[1:2] == ["--shipped"] else starts(os.path.abspath(sys.argv[2])) if sys.argv[1:2] == ["--starts"] else main())

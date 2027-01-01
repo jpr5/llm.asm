@@ -1,3 +1,5 @@
+//go:build !noembeddings
+
 package main
 
 // POST /v1/embeddings: OpenAI's embeddings route on the engine's POINT
@@ -9,18 +11,18 @@ package main
 
 import (
 	"bufio"
-	"context"
+	"bytes"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"llm-asm/server/internal/decimal"
 	"math"
 	"net/http"
+	"slices"
 	"strconv"
 	"unicode/utf8"
-
-	"llm-asm/server/internal/decimal"
 )
 
 const maxEmbedInputs = 2048 // as OpenAI's route
@@ -30,7 +32,7 @@ type embeddingsRequest struct {
 	Input          json.RawMessage `json:"input"`
 	EncodingFormat string          `json:"encoding_format"`
 	Dimensions     *int            `json:"dimensions"`
-	User           string          `json:"user"`
+	Steering       json.RawMessage `json:"steering"` // refused (steer.go)
 }
 
 // embedInputs parses input: a string, an array of strings, an array of token
@@ -62,6 +64,9 @@ func embedInputs(raw json.RawMessage, vocab uint32) ([][]Segment, *apiError) {
 		}
 		return []Segment{{Kind: segTokens, Tokens: ids}}, nil
 	}
+	list := func(raw []byte) (t []int64, ok bool) { // null would come out as the token 0; no number has an n in it
+		return t, json.Unmarshal(raw, &t) == nil && bytes.IndexByte(raw, 'n') < 0
+	}
 	var one string
 	if json.Unmarshal(raw, &one) == nil {
 		s, e := text(one, 0)
@@ -71,8 +76,8 @@ func embedInputs(raw json.RawMessage, vocab uint32) ([][]Segment, *apiError) {
 		return [][]Segment{s}, nil
 	}
 	if n := arrayLen(raw); n > maxEmbedInputs { // only one input given as token ids can be this long
-		var t []int64
-		if json.Unmarshal(raw, &t) != nil {
+		t, ok := list(raw)
+		if !ok {
 			return nil, bad("input holds %d items; at most %d", n, maxEmbedInputs)
 		}
 		s, e := toks(t, 0)
@@ -92,9 +97,9 @@ func embedInputs(raw json.RawMessage, vocab uint32) ([][]Segment, *apiError) {
 		return nil, bad("input holds %d items; at most %d", len(arr), maxEmbedInputs)
 	}
 	var first int64
-	if json.Unmarshal(arr[0], &first) == nil { // one input given as token ids
-		var t []int64
-		if json.Unmarshal(raw, &t) != nil {
+	if string(arr[0]) != "null" && json.Unmarshal(arr[0], &first) == nil { // one input given as token ids
+		t, ok := list(raw)
+		if !ok {
 			return nil, bad("input mixes token ids with other values")
 		}
 		s, e := toks(t, 0)
@@ -106,13 +111,13 @@ func embedInputs(raw json.RawMessage, vocab uint32) ([][]Segment, *apiError) {
 	out := make([][]Segment, 0, len(arr))
 	for i, a := range arr {
 		var s string
-		var t []int64
 		var seg []Segment
 		var e *apiError
+		t, ok := list(a)
 		switch {
-		case json.Unmarshal(a, &s) == nil:
+		case string(a) != "null" && json.Unmarshal(a, &s) == nil:
 			seg, e = text(s, i)
-		case json.Unmarshal(a, &t) == nil:
+		case ok:
 			seg, e = toks(t, i)
 		default:
 			e = bad("input[%d] must be a string or an array of token ids", i)
@@ -127,23 +132,24 @@ func embedInputs(raw json.RawMessage, vocab uint32) ([][]Segment, *apiError) {
 
 // embedFrames packs the inputs into as few POINT requests as fit one engine
 // frame each; first[k] is the index of the first input of frame k.
-func embedFrames(inputs [][]Segment, eos uint32) ([]*PointRequest, []int, *apiError) {
+func embedFrames(inputs [][]Segment, eos uint32, by *SteerBlock, room int) ([]*PointRequest, []int, *apiError) {
 	var frames []*PointRequest
 	var first []int
-	cur := &PointRequest{}
-	var used frameCost
+	cur := &PointRequest{Steer: by}
+	empty := frameCost{bytes: by.size()}
+	used := empty
 	for i, in := range inputs {
 		group := [][]Segment{append(append([]Segment{}, in...), Segment{Kind: segTokens, Tokens: []uint32{eos}})}
-		cost := pointCost(group)
-		if !cost.fits() {
-			return nil, nil, badRequest("input", "context_length_exceeded",
-				"input[%d] is too long for one engine request (%d bytes)", i, maxRequestPayload)
-		}
-		next := used
+		cost, next := pointCost(group), used
 		next.add(cost)
-		if !next.fits() {
+		cost.add(empty)
+		if !cost.fits(room) {
+			return nil, nil, badRequest("input", "context_length_exceeded",
+				"input[%d] is too long for one engine request (%d bytes)", i, room)
+		}
+		if !next.fits(room) {
 			frames = append(frames, cur)
-			cur, next = &PointRequest{}, cost
+			cur, next = &PointRequest{Steer: by}, cost
 		}
 		used = next
 		cur.Groups = append(cur.Groups, group)
@@ -195,18 +201,27 @@ func (s *Server) handleEmbeddings(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, badRequest("encoding_format", "invalid_value", "encoding_format must be float or base64"))
 		return
 	}
+	if d, dim := req.Dimensions, s.embedDim.Load(); d != nil && dim > 0 && (*d < 1 || int64(*d) > dim) { // (the first answer shows how many there are)
+		s.fail(w, r, badRequest("dimensions", "invalid_value", "dimensions must be between 1 and %d", dim))
+		return
+	}
 	ri := s.eng.Info()
 	inputs, e := embedInputs(req.Input, ri.Vocab)
 	if e != nil {
 		s.fail(w, r, e)
 		return
 	}
-	frames, first, e := embedFrames(inputs, ri.EOS2)
+	by, e := s.steerRest(req.Steering)
 	if e != nil {
 		s.fail(w, r, e)
 		return
 	}
-	info.questions = len(inputs)
+	frames, first, e := embedFrames(inputs, ri.EOS2, by, ri.room())
+	if e != nil {
+		s.fail(w, r, e)
+		return
+	}
+	info.questions, req.Input = len(inputs), nil // (a request that waits keeps its prompt alone)
 
 	ctx, cancel := s.requestTime(r.Context())
 	defer cancel()
@@ -235,11 +250,19 @@ func (s *Server) handleEmbeddings(w http.ResponseWriter, r *http.Request) {
 	vecs := make([][]float32, len(inputs))
 	var nPrompt uint32
 	var err error
-	for k, f := range frames {
+	for k := 0; k < len(frames); k++ {
+		f := frames[k]
 		var hidden []Hidden
 		var done *Done
 		f.Keep = keep
 		hidden, done, err = s.eng.Point(ctx, f)
+		if n := len(f.Groups) / 2; n > 0 && promptTooLong(err) { // together they are; each by itself may not be
+			a, b := *f, *f
+			a.Groups, b.Groups = f.Groups[:n], f.Groups[n:]
+			frames, first = slices.Replace(frames, k, k+1, &a, &b), slices.Insert(first, k+1, first[k]+n)
+			k--
+			continue
+		}
 		if done != nil {
 			s.metrics.Decision(done, len(f.Groups))
 			nPrompt += done.NPrompt
@@ -272,21 +295,7 @@ func (s *Server) handleEmbeddings(w http.ResponseWriter, r *http.Request) {
 	release()
 	info.promptTokens = int(nPrompt)
 	if err != nil {
-		if r.Context().Err() != nil && !errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			info.stop = "cancelled"
-			if s.draining.Load() {
-				s.fail(w, r, errShuttingDown)
-				return
-			}
-			info.errCode = "client_closed"
-			s.metrics.Request(499)
-			return
-		}
-		ae := s.engineFailure(ctx, err)
-		if ae.param == "messages" {
-			ae.param = "input"
-		}
-		s.fail(w, r, ae)
+		s.noAnswer(ctx, w, r, info, "input", err)
 		return
 	}
 	dim := len(vecs[0])

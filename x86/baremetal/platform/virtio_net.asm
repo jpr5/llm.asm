@@ -43,6 +43,9 @@
 %define C_QDESC         0x20
 %define C_QAVAIL        0x28
 %define C_QUSED         0x30
+%define C_BYTES         0x38
+%define CAPS_MAX        48              ; a function's 192 bytes have no more
+%define RESET_WAIT_NS   5000000000
 ; queue record
 %define Q_DESC          0
 %define Q_AVAIL         8
@@ -55,7 +58,7 @@
 %define Q_INDEX         64              ; queue number, written to notify
 %define Q_SIZE          72
 
-extern pci_find, pci_enable, pci_enable_io, pci_bar, pci_bar_io, plat_alloc, plat_map_mmio
+extern pci_find, pci_enable, pci_enable_io, pci_bar, pci_bar_size, pci_bar_io, plat_alloc, plat_clock_ns, plat_map_mmio
 extern k_memcpy, kputs, kputx, g_nic_trace
 
 section .text
@@ -85,27 +88,56 @@ virtio_net_probe:
     test    word [rbx + 6], 0x10        ; capability list
     jz      .caps_done
     movzx   ebp, byte [rbx + 0x34]
+    mov     dword [rel g_caps], CAPS_MAX
 .cap:
     and     ebp, 0xFC
     jz      .caps_done
+    sub     dword [rel g_caps], 1       ; (a list that goes round)
+    jb      .caps_done
     lea     r15, [rbx + rbp]
     cmp     byte [r15], 0x09            ; vendor specific
     jne     .cap_next
+    movzx   esi, byte [r15 + 4]         ; (each field is read once: the host can change it at any time)
+    push    rsi
+    push    rsi
     mov     rdi, rbx
-    movzx   esi, byte [r15 + 4]
     call    pci_bar
+    pop     rsi
+    pop     rsi
     test    rax, rax
     jz      .cap_next
-    mov     ecx, [r15 + 8]
+    push    rax
+    push    rax
+    mov     rdi, rbx
+    call    pci_bar_size
+    mov     rdx, rax
+    pop     rax
+    pop     rax
+    mov     ecx, [r15 + 8]              ; the structure's place in it and its length
+    mov     esi, [r15 + 12]
+    lea     rdi, [rcx + rsi]
+    cmp     rdi, rdx
+    ja      .cap_next                   ; beyond it: none
+    mov     edi, 6                      ; what is used of each
+    mov     edx, C_BYTES
+    movzx   r8d, byte [r15 + 3]         ; cfg_type
+    cmp     r8d, 1
+    cmove   edi, edx
+    cmp     esi, edi
+    jb      .cap_next
     add     rax, rcx                    ; the structure's address
     push    rax
-    push    rax
+    push    rsi
+    push    r8
+    push    r8
     mov     rdi, rax
-    mov     esi, [r15 + 12]             ; its length
     call    plat_map_mmio
+    test    rax, rax
+    pop     rcx
+    pop     rcx                         ; cfg_type
+    pop     rsi                         ; its length
     pop     rax
-    pop     rax
-    movzx   ecx, byte [r15 + 3]         ; cfg_type
+    jnz     .cap_next
     cmp     ecx, 1
     cmove   r12, rax
     cmp     ecx, 4
@@ -113,6 +145,7 @@ virtio_net_probe:
     cmp     ecx, 2
     jne     .cap_next
     mov     r13, rax
+    mov     [rel g_notify_len], rsi
     mov     ecx, [r15 + 16]
     mov     [rsp], rcx
 .cap_next:
@@ -141,9 +174,18 @@ virtio_net_probe:
     KPUTS   `\n`
 .reset0:
     mov     byte [r12 + C_STATUS], 0    ; reset
+    call    plat_clock_ns
+    mov     rbp, RESET_WAIT_NS
+    add     rbp, rax
 .reset:
     cmp     byte [r12 + C_STATUS], 0
-    jne     .reset
+    je      .is_reset
+    pause
+    call    plat_clock_ns
+    cmp     rax, rbp
+    jb      .reset
+    jmp     .fail
+.is_reset:
     mov     byte [r12 + C_STATUS], 1    ; ACKNOWLEDGE
     mov     byte [r12 + C_STATUS], 3    ; + DRIVER
     mov     dword [r12 + C_DFSEL], 1    ; features 32..63: VERSION_1 (bit 32)
@@ -329,6 +371,9 @@ vn_queue:
     mov     [r13 + Q_BUFS], rax
     movzx   eax, word [rbx + C_QNOTIFY]
     imul    rax, [rel g_notify_mul]
+    lea     rcx, [rax + 2]
+    cmp     rcx, [rel g_notify_len]
+    ja      .fail
     add     rax, [rel g_notify]
     mov     [r13 + Q_NOTIFY], rax
     mov     word [rbx + C_QENABLE], 1
@@ -579,6 +624,9 @@ virtio_net_mac: resq 1
 g_common:       resq 1
 g_notify:       resq 1
 g_notify_mul:   resq 1
+g_notify_len:   resq 1                  ; bytes of the notify registers
+g_caps:         resd 1                  ; capabilities still looked at
+alignb 8
 g_legacy:       resq 1                  ; I/O base of a legacy device, 0: modern
 g_hdr:          resq 1                  ; bytes of virtio_net_hdr
 g_rxq:          resb Q_SIZE

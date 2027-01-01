@@ -103,7 +103,7 @@ PHASE, FIRST, LAST, CPL = 1 << 24, 1 << 26, 1 << 27, 1 << 28
 META = 1 << 23
 RXN = 128
 # mode -> TX queue attempts (placement, entries); the last one is accepted
-LADDER = {"host": [(1, 32)], "llq": [(3, 32)], "llq256": [(3, 32), (3, 256)],
+LADDER = {"host": [(1, 32)], "again": [(1, 32)], "llq": [(3, 32)], "llq256": [(3, 32), (3, 256)],
           "llqhost": [(3, 32), (3, 256), (1, 32)]}
 
 
@@ -126,7 +126,7 @@ def records(blob):
 
 
 def check(mode, blob):
-    offered = mode != "host"
+    offered = mode not in ("host", "again")
     ladder = LADDER[mode]
     llq = ladder[-1][0] == 3
     TXN = ladder[-1][1]
@@ -277,7 +277,7 @@ def main():
     ap.add_argument("--run", default="qemu-aarch64 -cpu max")
     args = ap.parse_args()
     fails = 0
-    for mode in ("host", "llq", "llq256", "llqhost"):
+    for mode in ("host", "llq", "llq256", "llqhost", "again"):
         r = subprocess.run(shlex.split(args.run) + [args.bin, mode], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         try:
             need(r.returncode == 0, "exit %d" % r.returncode)
@@ -291,6 +291,13 @@ def main():
     # a card that makes its completion queues longer than their memory, or of a
     # length no ring index fits, is not used. 128 is what was asked for on the receive side
     # and half of the longest one on the other
+    # one that names a doorbell or a queue outside its own memory isn't used either
+    for far in (1, 2, 3):
+        r = subprocess.run(shlex.split(args.run) + [args.bin, "far%d" % far], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        first = [struct.unpack("<II", d) for k, d in records(r.stdout) if k == RESULT][:1]
+        ok = first == [(1, 1)] and b"outside its memory" in r.stderr
+        print("%s ena far%d ena_start %s" % ("ok  " if ok else "FAIL", far, first))
+        fails += not ok
     for depth in (0, 3, 33, 100, 129, 4096, 32768, 65535, 128):
         r = subprocess.run(shlex.split(args.run) + [args.bin, "depth%d" % depth], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         first = [struct.unpack("<II", d) for k, d in records(r.stdout) if k == RESULT][:1]

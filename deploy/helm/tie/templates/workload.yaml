@@ -65,41 +65,46 @@ spec:
               containerPort: 8080
               protocol: TCP
           env:
-            - name: LISTEN
+            - name: TIE_LISTEN
               value: ":8080"
             {{- if .Values.apiKey.enabled }}
-            - name: API_KEY_FILE
+            - name: TIE_API_KEY_FILE
               value: /run/secrets/tie/api-key
             {{- else }}
             {{- $own := keys .Values.env }}
             {{- range .Values.extraEnv }}{{ $own = append $own .name }}{{ end }}
-            {{- if not (or (has "API_KEY" $own) (has "API_KEY_FILE" $own) (has "NO_API_KEY" $own)) }}
-            - name: NO_API_KEY
+            {{- if not (or (has "TIE_API_KEY" $own) (has "TIE_API_KEY_FILE" $own) (has "TIE_NO_API_KEY" $own)) }}
+            - name: TIE_NO_API_KEY
               value: "1"
             {{- end }}
             {{- end }}
             {{- with $threads }}
-            - name: THREADS
+            - name: TIE_THREADS
               value: {{ . | quote }}
             {{- end }}
             {{- with $p.startupTimeout }}
-            - name: ENGINE_STARTUP_TIMEOUT
+            - name: TIE_ENGINE_STARTUP_TIMEOUT
               value: {{ . | quote }}
             {{- end }}
             {{- with .Values.modelFile }}
             {{- if .url }}
-            - name: MODEL_URL
+            - name: TIE_MODEL_URL
               value: {{ .url | quote }}
-            - name: MODEL_SHA256
+            - name: TIE_MODEL_SHA256
               value: {{ required "modelFile.sha256 is needed with modelFile.url" .sha256 | quote }}
-            - name: MODEL_SIZE
+            - name: TIE_MODEL_SIZE
               {{- /* a number from a values file or --set arrives as a float */}}
               value: {{ required "modelFile.size is needed with modelFile.url" .size | int64 | toString | quote }}
-            - name: MODEL_PATH
+            - name: TIE_MODEL_PATH
               value: {{ printf "/models/%s" .name | quote }}
+            {{- /* the image's guessing layer is its own model's */}}
+            - name: TIE_MTP_URL
+              value: ""
+            - name: TIE_MTP_PATH
+              value: ""
             {{- end }}
             {{- with .modelName }}
-            - name: MODEL_NAME
+            - name: TIE_MODEL_NAME
               value: {{ . | quote }}
             {{- end }}
             {{- end }}

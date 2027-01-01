@@ -69,9 +69,7 @@ ram_in:
         b.lo    11f
         cmp     w14, #13
         b.ls    2f
-11:     ldr     x14, [x9, #8]                   // start
-        ldr     x15, [x9, #24]
-        add     x15, x14, x15, lsl #12          // end
+11:     MEM_RANGE x9, x14, x15, x16             // start, end
         cmp     x14, x0
         csel    x14, x14, x0, hi                // max(start, lo)
         cmp     x15, x1
@@ -545,9 +543,7 @@ mmu_fw_exec:
         ldr     w13, [x9]
         cmp     w13, #5                         // EfiRuntimeServicesCode
         b.ne    5f
-        ldr     x13, [x9, #8]                   // start
-        ldr     x14, [x9, #24]
-        add     x14, x13, x14, lsl #12          // end
+        MEM_RANGE x9, x13, x14, x15             // start, end (0: no address can be there, and none is made executable)
 2:      cmp     x13, x14
         b.hs    5f
         mov     x1, x17                         // the entry that maps it
@@ -595,7 +591,6 @@ mmu_fw_exec:
         .size mmu_fw_exec, . - mmu_fw_exec
 
         .section .rodata
-pa_bits:        .byte 32, 36, 40, 42, 44, 48
 .ifdef BM_SELFTEST
 s_st_nopt:      .asciz "no_page_tables"
 .endif

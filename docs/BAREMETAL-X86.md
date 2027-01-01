@@ -91,9 +91,9 @@ The disk image is the ARM one (`aarch64/baremetal/mkimage.sh`, with
 (on a USB stick: `./buildusb-writeusb.sh MODEL --target x86`, [USB.md](USB.md)).
 `LLM.CFG` is read by the same parser with the same keys
 ([BAREMETAL.md](BAREMETAL.md#llmcfg)); the ones that act so far are
-`mode`, `model`, `threads`, `ctx`, `name`, `prompt`, `max_tokens`, `engine`,
-`onexit`, `trace`, `uart`, `ip`, `gw`, `port`, `token`, `stop_ms`, `watchdog`,
-`sleep_button`, `metadata`, `metadata_addr`, `power` (here `off` or
+`mode`, `model_path`, `threads`, `ctx_len`, `model_name`, `prompt`, `default_max_tokens`, `engine_args`,
+`onexit`, `trace`, `uart`, `ip`, `gw`, `port`, `api_key`, `stop_ms`, `watchdog`,
+`sleep_button`, `metadata`, `metadata_addr`, `prompt_cache`, `power` (here `off` or
 `pm1:HEXPORT` instead of ARM's GED / PL061 addresses), plus two
 of this platform:
 
@@ -105,7 +105,7 @@ of this platform:
 
 `mode=server` (the default) brings the network card up (DHCP, or `ip=` /
 `gw=`), settles the bearer token (the cloud's metadata service, then
-`token=`), then serves HTTP on `port=` (8080), or HTTPS alone in an image built
+`api_key=`), then serves HTTP on `port=` (8080), or HTTPS alone in an image built
 with it, as the released ones are (`port=8443`, [tls](../shared/tls/README.md)). A stop comes from the power
 button or `POST /v1/internal/poweroff` or `/reboot` (with a token), and in an image with the
 console prompt from Ctrl-D on the serial console too; a released image doesn't read the console at all. The server finishes what is in flight and powers off
@@ -423,7 +423,7 @@ the QEMU command line ([Verified under QEMU](#verified-under-qemu)).
   `/v1/rerank` as on ARM ([BAREMETAL.md](BAREMETAL.md#embeddings-and-reranking)),
   the same bytes; the numbers with FMA3 where Go's arm64 code fuses.
 - **HTTP** (`http.asm`): the ARM routes, limits and answers (requests at
-  once in the engine's slots, `slots=` and `queue=`, answers buffered per
+  once in the engine's slots, `slots=` and `queue_size=`, answers buffered per
   request: [BAREMETAL.md](BAREMETAL.md#requests-at-once); one request
   per connection, Content-Length bodies up to the receive buffer, 16 KB of
   headers, `Expect: 100-continue`, the 30 s read deadline, the bearer token
@@ -453,7 +453,7 @@ the QEMU command line ([Verified under QEMU](#verified-under-qemu)).
   `power_off` goes through `plat_exit` with `onexit` set to power off or,
   for `/v1/internal/reboot`, to reset. The ACPI fixed power button and
   `system_powerdown` are phase 5.
-- **Not ported yet:** `md_token` (phase 5): the token comes from `token=`
+- **Not ported yet:** `md_token` (phase 5): the token comes from `api_key=`
   alone.
 
 A boot under QEMU's user network (2 cores; the firmware lines cut):
@@ -503,7 +503,7 @@ About 1,800 lines (`power.asm` 425, replacing phase 3's stand-in;
   the next hop, its own one-connection TCP client (SYN with MSS, the request
   in one segment, in-order receive, FIN or Content-Length, chunked bodies
   joined, base64 for Azure), IMDSv2 with the IMDSv1 fall-back, three
-  attempts, the `TIE_TOKEN=` line of the user data, the same console lines,
+  attempts, the `TIE_API_KEY=` line of the user data, the same console lines,
   nothing of the answer kept in memory. `net.asm` hands it ARP replies and
   the segments of its connection.
 - Hyper-V's shutdown channel came with phase 8 (VMBus).
@@ -554,7 +554,7 @@ A boot on a c7i.large (`trace=1`, the PCI list and admin dumps cut):
     ena: up, link assumed up (no link query without events), features 00000000942059f6
     net: ena, mac 0e:ff:e5:19:df:f3
     net: address 172.31.62.12 mask 255.255.240.0 gateway 172.31.48.1
-    metadata: no TIE_TOKEN in the AWS user data; the token= of LLM.CFG is used (2 ms)
+    metadata: no TIE_API_KEY in the AWS user data; the api_key= of LLM.CFG is used (2 ms)
     http: listening on 172.31.62.12:8080 (bearer token required)
 
 What ran on AWS (us-west-2, an AMI with boot mode `uefi` from a volume a
@@ -627,7 +627,7 @@ A boot on a Standard_D2ls_v7 (westus2, `trace=1`, the channel list cut):
     boot ms since entry: exit_boot_services 45 platform_up 1047 engine_ready 1060 nic_up 1089 address_bound 1865 listening 1957
 
 What ran on Azure (westus2, subscription with the default 4-vCPU quotas;
-the rig `scripts/baremetal/azure/` with `ARCH=x64`: a fixed VHD, a
+the rig `scripts/baremetal/azure/` with `TIE_ARCH=x64`: a fixed VHD, a
 generation 2 x64 managed disk, security type Standard, accelerated
 networking off, the token as user data):
 
@@ -654,16 +654,16 @@ The default images are built without it; they attest on AWS alone, with NitroTPM
 isolated guest its CVM paths stay dormant and it boots as the default image.
 What else it does differently:
 
-- **No token in `LLM.CFG`.** `LLM.CFG` is measured, so a `token=` line stops
-  the boot before boot services end (`error: token= in LLM.CFG ...`); the
-  token is `TIE_TOKEN` in the VM's user data, read after boot and not
+- **No token in `LLM.CFG`.** `LLM.CFG` is measured, so an `api_key=` line stops
+  the boot before boot services end (`error: api_key= in LLM.CFG ...`); the
+  token is `TIE_API_KEY` in the VM's user data, read after boot and not
   measured. The measurement then stays the same across deployments.
 - **The stop request.** On a confidential VM the shutdown channel opened
   at start was seen to negotiate and then never carry `az vm stop`'s
-  request. This image opens every offered channel of the shutdown type,
-  keeps reading channel messages after start (a channel of that type
+  request. The images open every offered channel of the shutdown type,
+  keep reading channel messages after start (a channel of that type
   offered later is opened; one the host rescinds is dropped and its relid
-  released, as Linux does), prints `hv_ic: shutdown channel open, relid N`
+  released, as Linux does), print `hv_ic: shutdown channel open, relid N`
   for each, and with `trace=1` every message on them (`hv_ic: relid N
   message T [flags F]`). On a Standard_DC2as_v5 confidential VM (westus,
   2026-12-10, echo engine) one shutdown channel opened (relid 4); `az vm
@@ -681,8 +681,8 @@ What else it does differently:
 - **A GGUF model** is read whole into memory, measured, and given to the engine
   from there; the copy is freed before the image leaves the firmware. The default
   image reads the file piece by piece.
-- The rig runs it with `CVM=1` (`scripts/baremetal/azure/`, [BAREMETAL.md](BAREMETAL.md#azure-scripts-scriptsbaremetalazure)):
-  an SEV-SNP size (Standard_DC2as_v5, or `VM_SIZE=Standard_DC2es_v6` for Intel TDX), a Compute Gallery image definition of
+- The rig runs it with `TIE_CVM=1` (`scripts/baremetal/azure/`, [BAREMETAL.md](BAREMETAL.md#azure-scripts-scriptsbaremetalazure)):
+  an SEV-SNP size (Standard_DC2as_v5, or `TIE_VM_SIZE=Standard_DC2es_v6` for Intel TDX), a Compute Gallery image definition of
   security type `ConfidentialVMSupported`, the token in the user data.
 
 #### Intel TDX on Azure
@@ -824,7 +824,7 @@ two ways that card may be presented:
 - **The token:** virtio-net names no cloud, so the metadata client also
   takes Google Cloud when the FADT's OEM id is "Google".
 
-The Google Cloud rig (`scripts/baremetal/gcp/`) takes `ARCH=x86_64`: an
+The Google Cloud rig (`scripts/baremetal/gcp/`) takes `TIE_ARCH=x86_64`: an
 X86_64 image with `UEFI_COMPATIBLE,GVNIC`, and the card and boot disk the
 machine type takes (`nic_type` and `disk_type` in `config.sh`).
 
@@ -844,7 +844,7 @@ comparison with the Linux binary on the same instance.
 `gvnic.asm` is the port of the ARM driver ([BAREMETAL.md](BAREMETAL.md#gvnic-driver-platformgvnics)).
 What ran, on 2026-12-23 in us-central1-a: the Qwen3-4B Q4_K_M raw image of
 `raw-image.sh` with `trace=1` (exact mode, context 2048), imported as an
-X86_64 image with `UEFI_COMPATIBLE,GVNIC`, no external address, `TIE_TOKEN`
+X86_64 image with `UEFI_COMPATIBLE,GVNIC`, no external address, `TIE_API_KEY`
 as user data, reached through an IAP tunnel.
 
 | | c3-standard-4 | c4-standard-4 | n4-standard-2 | c4d-standard-4 |
@@ -912,20 +912,20 @@ What is built (`engine/linux_abi.asm` 706 lines, `engine/asmllm.asm`
   loader on `pread` and `mmap`. The loader uses AVX2, so the platform turns
   the AVX state on before it (`cpu_vec_on`); it needs no system call.
 - An `.asmbin` file is the image already: `LOAD_WHOLE`, the payload in
-  `/v1/internal/boot`, registered under its `model=` name (compared without
+  `/v1/internal/boot`, registered under its `model_path=` name (compared without
   case: FAT names come in capitals), and the engine's `mmap` of it is the
   payload itself.
 - `asmllm.asm` is `asmllm.s` without the choice of kernels before the load
   (the x86 image has one layout; `model_init` arranges Q4_K rows for the
-  kernels in place): `engine_load` reads the mode from the `engine=` words by
+  kernels in place): `engine_load` reads the mode from the `engine_args=` words by
   the engine's own rule (`mode_settle`), since exact mode keeps Q6_K rows
   beside the Q8_0 ones, and `engine_init` starts the guest with
-  `asm-llm -m NAME [-t N] [-c N] --worker [--slots N] [engine= words]` and
+  `asm-llm -m NAME [-t N] [-c N] --worker [--slots N] [engine_args= words]` and
   runs it until READY. The x86 engine's slots (the default AVX2 build,
   Qwen3 with Q8_0 weights; one slot otherwise) run requests together as on
   ARM ([BAREMETAL.md](BAREMETAL.md#requests-at-once)); each slot's KV cache
   is its own, so memory grows with `slots=`.
-- The mode comes from `engine=` as on ARM: `--exact` (the engine's
+- The mode comes from `engine_args=` as on ARM: `--exact` (the engine's
   default), `--fast` or `--fast-prompt`. The platform turns on the AVX-512
   state in XCR0, so the fast kernels run on CPUs with AVX-512 VNNI; AMX
   stays off (the guest's `arch_prctl` answers `-ENOSYS`), and the VNNI
@@ -1088,10 +1088,10 @@ Each row of the ARM verification tables
 | stop request: `system_powerdown` over QMP, power routes, `stop_ms` | `test-baremetal-power-x86`: `bm_test.py power --arch x86` (q35's power button is the ACPI fixed event) | 5 | passes (an intermittent loss, see [limits](#not-tested-and-limits)) |
 | ARP, DHCP, ICMP | DHCP under QEMU user networking; ping from a peer on a QEMU socket network (user networking does not carry pings to the guest) | 2 | passes |
 | ENA, gVNIC, Hyper-V against device models | the Python decoders with x86 mock programs: `test-ena-x86`, `test-gvnic-x86`, `test-hyperv-x86` (`hv_mock.asm`, rdmsr / wrmsr trapped and sent to the model; the ARM checks and a seeded fuzz pass), `test-hyperv-cvm-x86` (the confidential VM image's objects, plus several shutdown channels and a rescinded one offered again) | 6, 7, 8 | pass |
-| the confidential VM image refusing `token=` | `test-baremetal-cvm-x86` | 8 | passes |
+| the confidential VM image refusing `api_key=` | `test-baremetal-cvm-x86` | 8 | passes |
 | virtio-net's legacy transport, configuration through ports 0xCF8 / 0xCFC | `test-baremetal-boot-x86`: QEMU's `pc` machine (no MCFG) and `disable-modern=on` cards, DHCP and the HTTP server | 7 | passes |
 | big model (644 MB synthetic, Q4_K 424 MB) | the same files, `--arch x86` | 4 | |
-| cloud runs (EC2, Azure, Google Cloud scripts) | x86 instance types in the same scripts | 6 to 9 | EC2 (a helper, not the rig), Azure (the rig, `ARCH=x64`) and Google Cloud (the rig, `ARCH=x86_64`) run |
+| cloud runs (EC2, Azure, Google Cloud scripts) | x86 instance types in the same scripts | 6 to 9 | EC2 (a helper, not the rig), Azure (the rig, `TIE_ARCH=x64`) and Google Cloud (the rig, `TIE_ARCH=x86_64`) run |
 
 ## Phases
 
@@ -1125,15 +1125,15 @@ was printed and that QEMU exited by itself after the power-off):
 | a 3 MB payload file read whole (`LOAD_WHOLE`) | pass (`payload 3145851 bytes`) |
 | 5 GiB of RAM (3 GiB of it above 4 GiB) | identity map of 7168 MiB, 36864 bytes of tables; pass |
 | `clock=pmtimer`, `clock=pit` | picked as named; pass |
-| `max_tokens=2` | two 16-byte pieces, stop reason length |
+| `default_max_tokens=2` | two 16-byte pieces, stop reason length |
 | `mode=server` without a network card | `net: no supported network card`, boot summary, console prompt; a typed line answered; Ctrl-D powers off |
 | DHCP under QEMU's user network, with the transitional card and with a modern-only one (`disable-legacy=on`) | 10.0.2.15 / 255.255.255.0 / gateway 10.0.2.2, the ACK seen on the console; Ctrl-D powers off. Both cards' BARs at 0xC0_0000_0000, mapped by `plat_map_mmio` |
 | DHCP and the HTTP server with a legacy-only card (`disable-modern=on`: the legacy transport), and on QEMU's `pc` machine (i440FX, no MCFG table: bus 0 through ports 0xCF8 / 0xCFC) with the transitional and the legacy-only card; on `pc` with `x-oem-id=Google` the token is asked of Google's metadata service | pass (`make test-baremetal-boot-x86`) |
 | a peer on a QEMU socket network, `ip=10.0.2.15/24` (modern-only card) | ARP request answered; echo requests of 0, 56, 1000 and 1372 bytes answered with the payload, IP and ICMP checksums right and the addresses swapped; one with a broken IP checksum not answered; ARP for another address not answered; answering still after them; Ctrl-D powers off |
 | `trace=1`: HPET, PM timer and PIT within 2% of each other | pass, with up to five boots allowed (see [Clock](#clock-clockasm)); after the rebase onto 804fc26, on a host with a load average of 16, the first three boots each had one reference 2.2 to 2.7 times off |
-| `make test-baremetal-echo-x86` (4 cores): the echo engine's answer, a stream, a 119 KB answer and a 1.5 MB event stream past the 64 KB send buffer, `max_tokens`; then on a boot with `token=`, `name=`, `max_tokens=` and `ip=` / `gw=`: no DHCP, six token cases (401 with `WWW-Authenticate`), `/healthz` open and `/v1/models` closed without it, the configured default `max_tokens`, a 200 KB body, 413 over the limit, 400 for chunked bodies and a lower-case method, 431 for 17 KB of headers, a request in 7-byte pieces, `Expect: 100-continue`, six clients at once, a client gone mid-stream, an idle connection, the `/v1/internal/boot` JSON (milestones in order, memory, cpus, power, the card's counters), `POST /v1/internal/poweroff` answering a waiter on `/v1/internal/power/event` and powering off by itself; without a token the power routes refused | pass |
+| `make test-baremetal-echo-x86` (4 cores): the echo engine's answer, a stream, a 119 KB answer and a 1.5 MB event stream past the 64 KB send buffer, `max_tokens`; then on a boot with `api_key=`, `model_name=`, `default_max_tokens=` and `ip=` / `gw=`: no DHCP, six token cases (401 with `WWW-Authenticate`), `/healthz` open and `/v1/models` closed without it, the configured default `max_tokens`, a 200 KB body, 413 over the limit, 400 for chunked bodies and a lower-case method, 431 for 17 KB of headers, a request in 7-byte pieces, `Expect: 100-continue`, six clients at once, a client gone mid-stream, an idle connection, the `/v1/internal/boot` JSON (milestones in order, memory, cpus, power, the card's counters), `POST /v1/internal/poweroff` answering a waiter on `/v1/internal/power/event` and powering off by itself; without a token the power routes refused | pass |
 | `make test-baremetal-tcp-x86`: ARP, 400 requests on their own connections, a lost SYN-ACK, a SYN twice and a lost handshake ACK, a port scan, abandoned handshakes, port reuse while lingering, clients that reset or vanish, 24 connections at once; the counters | pass (slowest of 400 requests 0.035 s, 24 connections answered within 2.1 s) |
-| `make test-baremetal-sec-x86` (seed 1, 20 s of fuzz): empty `token=`, control characters in the path kept off the console, 76 malformed frames and stray segments, 34 malformed requests and 54 odd JSON bodies, slowloris reset at the 30 s deadline, a slow reader and a trickling linger given up, the fuzz pass | pass |
+| `make test-baremetal-sec-x86` (seed 1, 20 s of fuzz): empty `api_key=`, control characters in the path kept off the console, 76 malformed frames and stray segments, 34 malformed requests and 54 odd JSON bodies, slowloris reset at the 30 s deadline, a slow reader and a trickling linger given up, the fuzz pass | pass |
 | the chat API against the ARM image: 55 requests to both echo images (`threads=1`), digests compared | identical |
 | `make test-baremetal-power-x86` (phase 5): QEMU's `system_powerdown` idle at 1 and 2 cores, the poweroff route (no token 403, wrong token 401, GET 405, then off with `onexit=halt`), `/v1/internal/power` and the boot JSON's copy, a waiter on the power event told for the button, `power=pm1:0x600`, the reboot route (reset, listening again) and the poweroff route, a third waiter 503, the event route without the token 401, a stop with a stalled client (`stop_ms=500`), the console prompt, `power=off`, a port with nothing there; then with the asm-llm image: new connections refused after the stop, a JSON answer run out (`stop_ms=60000`), JSON and streamed answers cut at `stop_ms=300` and 0, each powering off after | 36 pass |
 | `make test-ena-x86` (phase 6): `ena_mock` (the device model, an x86-64 Linux program) and `ena_test.py` of the ARM driver: the four device modes (no LLQ; LLQ; LLQ under 256 entries refused; every LLQ queue refused), register order, admin commands field by field, 200 frames over each TX ring placement, a full ring with completions held, 67 received frames, ids and phase bits over several wraps | 4 modes, 426 to 442 checks each |
@@ -1144,7 +1144,7 @@ was printed and that QEMU exited by itself after the power-off):
 | `make test-baremetal-models-x86`: Q4_K (`synth-q1-q4k`) and Q4_0 (`synth-q2-q40`), the same 12 cases | 12 of 12 identical |
 | `make test-baremetal-server-x86` (4 cores, `synth-s1-v2`): `/healthz`, `/readyz`, `/v1/models`, three refused paths, the request list against the Go front end driving `build/asm-llm` (all but the two long ones, see [Hosting](#hosting-the-x86-engine-phase-4)), logprobs refused, then the HTTP-alone checks with the real engine (200 KB body refused as too long for the context, 413, 7-byte pieces, six clients, a client gone mid-stream, an idle connection, a 120-token answer twice, the boot JSON with the model read whole) and the token cases | 56 pass; the two curl cases could not run (this host's `curl` is a stub of another job) |
 | the `default max_tokens` request alone, streamed, 4 cores | 494 tokens in 1071 s, every one arriving (about 2 s each, as for the Linux binary under `qemu-x86_64`): slow under TCG, not a hang |
-| `make test-baremetal-multi-x86` (4 cores, `slots=4`, `queue=4`): the ARM image's `multi_test.py` cases with shorter answers ([BAREMETAL.md](BAREMETAL.md#verified-under-qemu)) | every answer at once the bytes it had alone, chunk for chunk; streams interleaved; health answered during generation; 503 `queue_full` past the queue; gone clients; a Q4_K model one slot; stalled and slow readers |
+| `make test-baremetal-multi-x86` (4 cores, `slots=4`, `queue_size=4`): the ARM image's `multi_test.py` cases with shorter answers ([BAREMETAL.md](BAREMETAL.md#verified-under-qemu)) | every answer at once the bytes it had alone, chunk for chunk; streams interleaved; health answered during generation; 503 `queue_full` past the queue; gone clients; a Q4_K model one slot; stalled and slow readers |
 | `make test-baremetal-boot-x86` after phase 3: the DHCP and ping cases wait for `http: listening`, and Ctrl-D (the stop stand-in) still powers off | pass |
 | `make test-baremetal-echo-a64`, and `tcp_test.py` on the ARM echo image (cases `arp`, `plain`), after the `--arch` change to the shared rigs | pass |
 | ARM images after the shared change to `mkimage.sh` | `make baremetal-a64` (fast build and echo) builds; the image's ESP still holds `\EFI\BOOT\BOOTAA64.EFI` |
@@ -1190,8 +1190,8 @@ was printed and that QEMU exited by itself after the power-off):
   passed in full on its last runs. Left for a look at QEMU's
   `virtio_net_handle_tx_bh` (`tx_waiting` left set) or a run under KVM.
 - The metadata client has met the stand-in services of `md_test.py`, the
-  AWS service with no user data (the `token=` fall-back) and the Azure and
-  Google Cloud services with a `TIE_TOKEN=` line; real AWS user data has
+  AWS service with no user data (the `api_key=` fall-back) and the Azure and
+  Google Cloud services with a `TIE_API_KEY=` line; real AWS user data has
   not run.
 - Requests at once: under TCG only, as on ARM; no load on hardware.
 - 64 cores at most (`MAX_CPUS`), as on ARM.

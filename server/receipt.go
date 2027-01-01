@@ -1,3 +1,5 @@
+//go:build !noreceipts
+
 package main
 
 // Replay receipts (docs/RECEIPTS.md): "receipt": true in a chat request adds
@@ -16,7 +18,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	_ "embed"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
@@ -26,33 +27,21 @@ import (
 	"net/http"
 	"os"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"llm-asm/server/internal/decimal"
+	"llm-asm/server/internal/modelparts"
 )
 
 const receiptSpec = "replay-receipt/0"
 
-// exactVersion is the version of the exact-mode arithmetic (docs/EXACT.md,
-// "Version"), which every build reads: 0.N, a count, until the final release and
-// a whole number from it on; tests/exact/versions ties it
-// to the golden suite.
-//
-//go:embed exact.version
-var exactVersion string
-
-func arithmeticVersion() string { return "tie-exact/" + strings.TrimSpace(exactVersion) }
-
-// maxReceiptSeed: the seeds the server picks itself stay below 2^53, which
-// every JSON reader keeps exactly.
-const maxReceiptSeed = 1<<53 - 1
-
 type receiptModel struct {
 	Name   string `json:"name"`
 	SHA256 string `json:"sha256"`
-	PLE    string `json:"ple_sha256,omitempty"` // a Qwen4 model's second file
+	besideModel
 }
 
 type receiptEngine struct {
@@ -87,13 +76,15 @@ type receiptOutput struct {
 	Tokens       uint64 `json:"tokens"`
 	FinishReason string `json:"finish_reason"`
 	Text         string `json:"text_sha256"`                // of message.content's UTF-8; receipts up to v0.8.6 have none
+	Stop         string `json:"stop_sha256,omitempty"`      // of the request's stop text that ended the answer
 	Reasoning    string `json:"reasoning_sha256,omitempty"` // of message.reasoning_content's, and
 	Calls        string `json:"calls_sha256,omitempty"`     // of message.tool_calls (toolRun.fingerprints); an answer without them has none
 }
 
-type receipt struct {
-	Spec       string          `json:"spec"`
-	Model      receiptModel    `json:"model"`
+type receiptRecord struct {
+	Spec  string       `json:"spec"`
+	Model receiptModel `json:"model"`
+	receiptSteering
 	Engine     receiptEngine   `json:"engine"`
 	Arithmetic string          `json:"arithmetic"`
 	Mode       string          `json:"mode"`
@@ -131,10 +122,11 @@ func float32Number(f float32) json.Number {
 
 // receiptRun collects one answer's facts while the engine works on it.
 type receiptRun struct {
-	r              receipt
+	r              receiptRecord
 	att            *attDevice // signs the receipt; nil: this server does not attest
 	prompt, output *tokenHash
 	words          hash.Hash // the text as the client gets it
+	beside         func(filesRead) besideModel
 }
 
 // receiptFacts are those of the server: the same in every receipt.
@@ -143,43 +135,16 @@ type receiptFacts struct {
 	done   chan struct{} // closed when the files are hashed
 	wait   chan struct{} // places for requests that wait for it
 	err    error
-	model  receiptModel
+	model  receiptModel      // without the second files: what is said of them is the engine's word (Config.beside)
+	sums   map[string]string // every file's hash, by its path
 	engine receiptEngine
 	kv     string
-	files  []modelFile // the model's files as they were at start
-}
-
-type modelFile struct {
-	path string
-	st   os.FileInfo
-}
-
-var errModelChanged = errors.New("the model file has changed since the server started, so there is no fingerprint of the one the engine loaded; restart the server")
-
-// statModel notes the model's files. main calls it before the engine opens them.
-func statModel(cfg Config) []modelFile {
-	var files []modelFile
-	for _, p := range []string{cfg.ModelPath, cfg.PLEPath} {
-		if p != "" {
-			st, _ := os.Stat(p) // nil: no receipts (unchanged)
-			files = append(files, modelFile{p, st})
-		}
-	}
-	return files
+	parts  []string    // the model's files, "" for one that wasn't there
+	files  []modelFile // those that were, the table and the guessing layer, as they were at start
 }
 
 func newReceiptFacts(cfg Config) *receiptFacts {
-	f := &receiptFacts{kv: kvMode(cfg.EngineArgs), files: cfg.modelFiles, done: make(chan struct{}), wait: make(chan struct{}, receiptWaiters)}
-	if f.files == nil {
-		f.files = statModel(cfg)
-	}
-	return f
-}
-
-// unchanged: now is the file seen at start: the same device and inode, size
-// and modification time.
-func (m modelFile) unchanged(now os.FileInfo) bool {
-	return m.st != nil && os.SameFile(m.st, now) && m.st.Size() == now.Size() && m.st.ModTime().Equal(now.ModTime())
+	return &receiptFacts{kv: kvMode(cfg.EngineArgs), files: cfg.modelFiles, parts: cfg.partsOf(cfg.ModelPath), done: make(chan struct{}), wait: make(chan struct{}, receiptWaiters)}
 }
 
 // kvMode is the KV cache's number format in exact mode: --kv, or 32-bit floats.
@@ -229,6 +194,9 @@ func (s *Server) receiptLoad(ctx context.Context, admitted func()) (*receiptFact
 	if f.err != nil {
 		return nil, f.err
 	}
+	if !slices.Equal(f.parts, s.cfg.partsOf(s.cfg.ModelPath)) {
+		return nil, errModelChanged
+	}
 	for _, m := range f.files {
 		if now, err := os.Stat(m.path); err != nil || !m.unchanged(now) {
 			return nil, errModelChanged
@@ -244,30 +212,34 @@ func (s *Server) receiptHash() {
 	t0 := time.Now()
 	f.engine = engineIdentity(s.build)
 	f.model.Name = s.cfg.ModelName
-	sums := []*string{&f.model.SHA256, &f.model.PLE}
-	for i, m := range f.files {
-		if *sums[i], f.err = m.hash(); f.err != nil {
-			return
-		}
+	for _, m := range f.files {
+		m.start()
 	}
+	of := map[string]string{}
+	for _, m := range f.files {
+		<-m.sum.done
+		f.err = errors.Join(f.err, m.sum.err)
+		of[m.path] = m.sum.sum
+	}
+	if f.err != nil {
+		return
+	}
+	sum, err := modelparts.Sum(f.parts, func(p string) ([]byte, error) {
+		if of[p] == "" { // it came after the others were noted
+			return nil, errModelChanged
+		}
+		return hex.DecodeString(of[p])
+	})
+	if err != nil {
+		f.err = err
+		return
+	}
+	f.model.SHA256, f.sums = hex.EncodeToString(sum), of
 	s.log.Info("receipts: model file hashed", "sha256", f.model.SHA256, "ms", time.Since(t0).Milliseconds())
 }
 
-func (m modelFile) hash() (string, error) {
-	file, err := os.Open(m.path)
-	if err != nil {
-		return "", err
-	}
-	defer file.Close()
-	if now, err := file.Stat(); err != nil || !m.unchanged(now) {
-		return "", errModelChanged
-	}
-	h := sha256.New()
-	if _, err := io.CopyBuffer(struct{ io.Writer }{h}, struct{ io.Reader }{file}, make([]byte, 1<<20)); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(h.Sum(nil)), nil
-}
+// sum is the hash of a file that receiptHash read
+func (f *receiptFacts) sum(path string) string { return f.sums[path] }
 
 // engineIdentity: version and commit from the image's build manifest, else
 // the commit Go stamped into the binary, else "unknown".
@@ -314,9 +286,8 @@ func (s *Server) receiptMode() *apiError {
 var errNoPromptIDs = &apiError{http.StatusBadRequest, "invalid_request_error", "receipt_unavailable", "receipt",
 	"receipts are not supported by this engine"}
 
-// startReceipt prepares a receipt for a parsed request: raw is the body as
-// received. The engine is asked for the prompt's token ids.
-func (s *Server) startReceipt(ctx context.Context, admitted func(), raw []byte, p *parsedChat) (*receiptRun, *apiError) {
+// receiptReady is receiptLoad with the answer for a request that can't have its receipt.
+func (s *Server) receiptReady(ctx context.Context, admitted func()) (*receiptFacts, *apiError) {
 	f, err := s.receiptLoad(ctx, admitted)
 	switch {
 	case errors.Is(err, errReceiptBusy):
@@ -333,10 +304,20 @@ func (s *Server) startReceipt(ctx context.Context, admitted func(), raw []byte, 
 		}
 		return nil, &apiError{http.StatusInternalServerError, "server_error", "receipt_failed", "receipt", msg}
 	}
+	return f, nil
+}
+
+// startReceipt prepares a receipt for a parsed request: raw is the body as
+// received. The engine is asked for the prompt's token ids.
+func (s *Server) startReceipt(ctx context.Context, admitted func(), raw []byte, p *parsedChat) (*receiptRun, *apiError) {
+	f, e := s.receiptReady(ctx, admitted)
+	if e != nil {
+		return nil, e
+	}
 	in := sha256.Sum256(raw)
 	g := &p.gen
-	rr := &receiptRun{att: s.att, prompt: newTokenHash(), output: newTokenHash(), words: sha256.New(), r: receipt{
-		Spec: receiptSpec, Model: f.model, Engine: f.engine, Arithmetic: arithmeticVersion(), Mode: "exact",
+	rr := &receiptRun{att: s.att, beside: func(r filesRead) besideModel { return s.cfg.beside(r, f.sum) }, prompt: newTokenHash(), output: newTokenHash(), words: sha256.New(), r: receiptRecord{
+		Spec: receiptSpec, Model: f.model, receiptSteering: p.steer.said, Engine: f.engine, Arithmetic: arithmeticVersion(), Mode: "exact",
 		Input: receiptDigest{hex.EncodeToString(in[:])},
 		Settings: receiptSettings{Temperature: float32Number(g.Temperature), TopP: float32Number(g.TopP),
 			Seed: int64(g.Seed), MaxTokens: g.MaxTokens, Thinking: g.Think, Effort: p.effort, Date: p.date,
@@ -357,6 +338,13 @@ func (rr *receiptRun) token(id uint32) {
 	}
 }
 
+// sent: the request asked for no length, its time was up, and this is what there is.
+func (rr *receiptRun) sent(n uint32) {
+	if rr != nil {
+		rr.r.Settings.MaxTokens = n
+	}
+}
+
 // text adds a piece of the answer's text, as it goes to the client.
 func (rr *receiptRun) text(s string) {
 	if rr != nil {
@@ -364,24 +352,36 @@ func (rr *receiptRun) text(s string) {
 	}
 }
 
-// complete: the engine reported the whole prompt it read.
-func (rr *receiptRun) complete(d *Done) bool { return rr.prompt.n == uint64(d.NPrompt) }
+// complete: the engine reported the whole prompt it read. What it uses of the model's second files goes into the receipt.
+func (rr *receiptRun) complete(d *Done) bool {
+	rr.r.Model.besideModel = rr.beside(d.Read)
+	return rr.prompt.n == uint64(d.NPrompt)
+}
 
 // finish is the receipt's bytes, signed on a server that attests.
-func (rr *receiptRun) finish(created int64, reason string, tools *toolRun) json.RawMessage {
+func (rr *receiptRun) finish(created int64, reason string, stop *stopRun, tools *toolRun) json.RawMessage {
 	rr.r.Prompt = rr.prompt.sum()
 	o := rr.output.sum()
 	reasoning, calls := tools.fingerprints()
 	rr.r.Output = receiptOutput{SHA256: o.SHA256, Tokens: o.Tokens, FinishReason: reason,
 		Text: hex.EncodeToString(rr.words.Sum(nil)), Reasoning: reasoning, Calls: calls}
+	if stop.err() != nil {
+		h := sha256.Sum256([]byte(stop.hit))
+		rr.r.Output.Stop = hex.EncodeToString(h[:])
+	}
 	rr.r.Created = created
+	return receiptBytes(rr.att, rr.r)
+}
+
+// receiptBytes is a receipt as it goes out, signed by a server that attests (att).
+func receiptBytes(att *attDevice, r any) json.RawMessage {
 	var b bytes.Buffer
-	if err := json.NewEncoder(&b).Encode(rr.r); err != nil {
+	if err := json.NewEncoder(&b).Encode(r); err != nil {
 		return json.RawMessage("null")
 	}
 	out := bytes.TrimSpace(b.Bytes())
-	if rr.att != nil {
-		out = rr.att.SignReceipt(out)
+	if att != nil {
+		out = att.SignReceipt(out)
 	}
 	return out
 }

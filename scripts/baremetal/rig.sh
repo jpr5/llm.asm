@@ -2,6 +2,9 @@
 # scripts/quality and scripts/load. The script that sources it has set STATE and OUT, both of its own user
 # alone (one that makes nothing in a cloud needs neither), and RIGS, this file's folder. Nothing here talks to a cloud by itself.
 
+# shellcheck source=scripts/clock.sh
+. "$RIGS/../clock.sh"
+
 # what was created: one file each in STATE. A name goes in before the thing is made, and comes out when the
 # cloud says that it is gone
 put() { printf '%s\n' "$2" > "${STATE:?}/${1:?}"; }
@@ -86,18 +89,19 @@ own_dir() {
 URL="" SCHEME=http PIN="" TUNNEL=""
 TOKEN_FILE="${STATE:-}/token"
 
-# transport: SCHEME and HTTP_PORT. HTTPS=1 is an image with HTTPS of its own, as the released ones are from
+# transport: SCHEME and HTTP_PORT. TIE_HTTPS=1 is an image with HTTPS of its own, as the released ones are from
 # v0.9.0 on. Whoever makes the image (RIG_FRESH) writes it down, and the later steps go by that
 transport() {
 	_h=""
 	[ -n "${RIG_FRESH:-}" ] || _h=$(get https)
 	: "${HTTPS:=${_h:-0}}"
-	[ -z "$_h" ] || [ "$_h" = "$HTTPS" ] || { echo "HTTPS=$HTTPS, but this run's image was made with HTTPS=$_h" >&2; exit 1; }
+	[ -z "$_h" ] || [ "$_h" = "$HTTPS" ] || { echo "TIE_HTTPS=$HTTPS, but this run's image was made with TIE_HTTPS=$_h" >&2; exit 1; }
 	case $HTTPS in
 	0) SCHEME=http; : "${HTTP_PORT:=8080}" ;;
 	1) SCHEME=https; : "${HTTP_PORT:=8443}" ;;
-	*) echo "HTTPS is 0 or 1" >&2; exit 1 ;;
+	*) echo "TIE_HTTPS is 0 or 1" >&2; exit 1 ;;
 	esac
+	number HTTP_PORT "$HTTP_PORT"
 }
 
 # console_pin: PIN from the machine's console, where the image names the key of its HTTPS and only the cloud

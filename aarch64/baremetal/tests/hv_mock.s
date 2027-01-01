@@ -48,7 +48,7 @@
         .global _start
         .global hv_hvc, acpi_find, fw_device, plat_alloc, plat_clock_ns, cfg_num
         .global kputs, kputx, kputu, kputc, g_el2, g_cfg, g_nic_trace
-        .global g_rsdp, plat_probe32, psci_call, ob_s, ob_u
+        .global g_rsdp, plat_probe32, psci_call, plat_reset, ob_s, ob_u
 
 // ---- the hypervisor ----------------------------------------------------------
 hv_hvc: stp     x29, x30, [sp, #-80]!
@@ -119,6 +119,8 @@ plat_probe32:                                   // no device memory here
         mov     x0, #0
         mov     x1, #1
         ret
+plat_reset:
+        ldr     x0, =0x84000009                 // SYSTEM_RESET
 psci_call:                                      // report the function, then stop
         mov     x1, x0
         ldr     x0, =CALL_NEXT

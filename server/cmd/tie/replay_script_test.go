@@ -8,6 +8,7 @@ import (
 	"encoding/pem"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -27,7 +29,7 @@ func replayed(t *testing.T, stdin string, args ...string) (int, string) {
 	defer cancel()
 	c := exec.CommandContext(ctx, os.Args[0], append([]string{"replay"}, args...)...)
 	c.WaitDelay = time.Second // a server that it left behind has the pipe, too
-	c.Env = append(os.Environ(), "TIE_TEST_MAIN=1", "TIE_TOKEN=")
+	c.Env = append(os.Environ(), "TIE_TEST_MAIN=1", "TIE_API_KEY=")
 	c.Stdin = strings.NewReader(stdin)
 	out, _ := c.CombinedOutput()
 	if ctx.Err() != nil {
@@ -93,7 +95,7 @@ func TestReplaySays(t *testing.T) {
 		{"a server with an engine of one's own", `"version":"0.8.6"`, `"version":"0.8.6"`, `"version":"0.8.6+own"`, 1, "The server is an image whose engine or server somebody compiled, not release 0.8.6's"},
 		{"model", `"name":"m","sha256":"00`, `"name":"m","sha256":"11`, `"name":"m","sha256":"00`, 1, "not the model file"},
 		{"the model's name", `"name":"m"`, `"name":"m"`, `"name":"other"`, 0, "MATCH"},
-		{"a cache", `"f32"`, `"f32"`, `"q8"`, 1, "ENGINE_ARGS=--kv"},
+		{"a cache", `"f32"`, `"f32"`, `"q8"`, 1, "TIE_ENGINE_ARGS=--kv"},
 		{"temperature", `"temperature":0.7`, `"temperature":0.7`, `"temperature":0.70000005`, 1, "the receipt has 0.7, the replay 0.70000005"},
 		{"whole numbers", `"top_p":1`, `"top_p":1`, `"top_p":1.0`, 0, "MATCH"},
 		{"a true for a one", `"top_p":1`, `"top_p":1`, `"top_p":true`, 0, "MATCH"},
@@ -170,7 +172,7 @@ func TestReplaySays(t *testing.T) {
 	} {
 		s.answer = `{"receipt":` + c.now + `}`
 		code, out := replayed(t, "", write(t, dir, "receipt.json", c.rec), req, "--url", s.URL)
-		if code != 1 || !strings.Contains(out, "NO MATCH: output.tokens") || strings.Contains(out, "CTX_LEN=8192") != c.says {
+		if code != 1 || !strings.Contains(out, "NO MATCH: output.tokens") || strings.Contains(out, "TIE_CTX_LEN=8192") != c.says {
 			t.Errorf("%s: exit %d\n%s", c.what, code, out)
 		}
 	}
@@ -296,7 +298,7 @@ func TestReplayStartsAServer(t *testing.T) {
 import http.server, os, signal, ssl, sys, time
 d = os.path.dirname(sys.argv[0])
 note = lambda s: open(d + "/log", "a").write(s + "\n")
-note(" ".join(a for a in sys.argv[3:]) + " " + os.environ.get("ENGINE_ARGS", "clean") + os.environ.get("TIE_TOKEN", ""))
+note(" ".join(a for a in sys.argv[3:]) + " " + os.environ.get("TIE_ENGINE_ARGS", "clean") + ("" if len(os.environ.get("TIE_API_KEY", "")) == 64 else " the user's token"))
 if os.path.exists(d + "/broken"):
     sys.exit("  no such engine\n")
 def stop(*a):
@@ -311,7 +313,7 @@ class H(http.server.BaseHTTPRequestHandler):
         self.send_response(code); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
     def do_GET(self): self.reply(200 if time.time() - start > 0.3 else 503, b"")
     def do_POST(self):
-        if self.headers.get("Authorization") != "Bearer " + os.environ["API_KEY"] or len(os.environ["API_KEY"]) != 64: return self.reply(401, b"")
+        if self.headers.get("Authorization") != "Bearer " + os.environ["TIE_API_KEY"] or len(os.environ["TIE_API_KEY"]) != 64: return self.reply(401, b"")
         self.rfile.read(int(self.headers["Content-Length"])); self.reply(200, open(d + "/answer", "rb").read())
 host, port = sys.argv[2].split(":")
 if os.path.exists(d + "/taken"): # another program has the port, and says yes to everything
@@ -324,8 +326,8 @@ if os.path.exists(d + "/taken"): # another program has the port, and says yes to
         def log_message(self, *a): pass
 s = http.server.HTTPServer((host, int(port)), H)
 if not os.path.exists(d + "/taken"):
-    if os.stat(os.path.dirname(os.environ["TLS_KEY"])).st_mode & 0o77: note("others can read the key")
-    c = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); c.load_cert_chain(os.environ["TLS_CERT"], os.environ["TLS_KEY"]); s.socket = c.wrap_socket(s.socket, server_side=True)
+    if os.stat(os.path.dirname(os.environ["TIE_TLS_KEY"])).st_mode & 0o77: note("others can read the key")
+    c = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); c.load_cert_chain(os.environ["TIE_TLS_CERT"], os.environ["TIE_TLS_KEY"]); s.socket = c.wrap_socket(s.socket, server_side=True)
 elif open(d + "/taken").read(): # with a certificate of its own
     c = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); c.load_cert_chain(d + "/taken"); s.socket = c.wrap_socket(s.socket, server_side=True)
 s.serve_forever()
@@ -333,8 +335,8 @@ s.serve_forever()
 	os.Chmod(server, 0o755)
 	write(t, dir, "answer", `{"receipt":`+receipt+`}`)
 	args := []string{write(t, dir, "receipt.json", receipt), write(t, dir, "request.json", request), "--server", server, "--engine", model, "--model", model}
-	t.Setenv("ENGINE_ARGS", "--fast")
-	t.Setenv("API_KEY", "secret")
+	t.Setenv("TIE_ENGINE_ARGS", "--fast")
+	t.Setenv("TIE_API_KEY", "secret")
 	code, out := replayed(t, "", args...)
 	if code != 0 || !strings.HasPrefix(out, "MATCH: 2 output tokens") || strings.Contains(out, "the server's word") {
 		t.Errorf("exit %d\n%s", code, out)
@@ -373,6 +375,75 @@ s.serve_forever()
 	write(t, dir, "broken", "")
 	if code, out := replayed(t, "", args...); code != 2 || out != "tie: the server stopped: no such engine\n" {
 		t.Errorf("exit %d\n%s", code, out)
+	}
+}
+
+// Two replays at once that choose the same port, and a third whose port another program has: each gets a server of its own.
+func TestReplaysAtOnce(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil || runtime.GOOS == "windows" {
+		t.Skip("a Python script stands in for the server")
+	}
+	dir := t.TempDir()
+	server := write(t, dir, "server", "#!"+python+`
+import http.server, os, signal, ssl, sys
+signal.alarm(60)
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def do_GET(self): self.send_response(200); self.send_header("Content-Length", "0"); self.end_headers()
+host, port = sys.argv[2].split(":")
+s = http.server.HTTPServer((host, int(port)), H)
+c = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); c.load_cert_chain(os.environ["TIE_TLS_CERT"], os.environ["TIE_TLS_KEY"]); s.socket = c.wrap_socket(s.socket, server_side=True)
+s.serve_forever()
+`)
+	os.Chmod(server, 0o755)
+	model := write(t, dir, "model.gguf", "weights")
+	free := freePort
+	defer func() { freePort = free }()
+	held, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	same, err := free()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var asked atomic.Int32
+	freePort = func() (string, error) { // the first three are told the same as somebody else
+		switch asked.Add(1) {
+		case 1, 2:
+			return same, nil
+		case 3:
+			return held.Addr().String(), nil
+		}
+		return free()
+	}
+	type started struct {
+		url  string
+		stop func()
+		err  error
+	}
+	got := make(chan started)
+	for range 3 {
+		go func() {
+			a := replayer{server: server, engine: model, model: model}
+			url, stop, err := a.local("f32")
+			got <- started{url, stop, err}
+		}()
+	}
+	urls := map[string]bool{}
+	for range 3 {
+		s := <-got
+		if s.err != nil {
+			t.Error(s.err)
+			continue
+		}
+		defer s.stop()
+		urls[s.url] = true
+	}
+	if len(urls) != 3 || urls["https://"+held.Addr().String()] {
+		t.Errorf("three replays at once have the servers %v", urls)
 	}
 }
 

@@ -14,10 +14,8 @@
 ;     interrupt. Its control word is written with pci_write16, which goes
 ;     through ports 0xCF8 / 0xCFC on a machine without an MCFG table (Google
 ;     Cloud's N2, G2 and C3), where configuration is a copy.
-;   - BAR sizes are probed only through ECAM (pci_bar_size writes the copy
-;     in port mode): without an MCFG table the doorbell BAR's size is not
-;     known and doorbell indices are not checked against it (as gvnic.s does
-;     with an unknown size).
+;   - BAR sizes are asked for only on a machine with an MCFG table: without
+;     one, what is mapped of the doorbell BAR is taken for its size.
 ;   - No SMMU; memory BARs the firmware left unassigned are placed by the
 ;     platform (pci_assign_bars), a no-op where they are set.
 ;
@@ -603,13 +601,10 @@ gv_dbaddr:
     bswap   edi
     mov     eax, edi
     shl     rax, 2
-    mov     rcx, [rbx + G_DBSIZE]
-    test    rcx, rcx
-    jz      .1
     lea     rdx, [rax + 4]
-    cmp     rdx, rcx
+    cmp     rdx, [rbx + G_DBSIZE]
     ja      .2
-.1: add     rax, [rbx + G_DB]
+    add     rax, [rbx + G_DB]
     ret
 .2: xor     eax, eax
     ret
@@ -1654,7 +1649,7 @@ gv_strcaseeq:
     ret
 
 ; ----------------------------------------------------------------------------
-; gvnic_start(rdi = register BAR, rsi = doorbell BAR, rdx = its size or 0)
+; gvnic_start(rdi = register BAR, rsi = doorbell BAR, rdx = its size)
 ;   -> rax = 0 when the card can send and receive, 1 otherwise (reason printed)
 ; ----------------------------------------------------------------------------
 gvnic_start:
@@ -1829,7 +1824,7 @@ gv_msix:
     shl     rsi, 4
     call    plat_map_mmio
     test    rax, rax
-    jnz     .9
+    jnz     .nomem
 %endif
     mov     rax, r13
     sub     rax, r12
@@ -1838,7 +1833,7 @@ gv_msix:
     call    DMA_ALLOC
     mov     rbp, rax
     test    rax, rax
-    jz      .9
+    jz      .nomem
     DEV_ADDR rbp
     SAY     "MSI-X messages go to a spare page at", rbp
     xor     r13d, r13d
@@ -1877,6 +1872,9 @@ gv_msix:
     call    pci_write16
     SAY     "MSI-X vectors", r14
     jmp     .9
+.nomem:
+    SAY     "no memory for MSI-X: DQO completions may arrive late. Vectors", r14
+    jmp     .9
 .none:
     movzx   eax, word [r12 + 6]
     SAY     "no MSI-X capability: DQO completions may arrive late. PCI status", rax
@@ -1892,7 +1890,7 @@ gv_msix:
 ; gvnic_probe(): NIC interface entry. -> rax = 0 if a gVNIC function is up, 1
 ; if there is none, 2 if one was found and could not be started (said why).
 ; rbx = the function's page, r12 = bus/dev/fn, r13 = register BAR,
-; r14 = doorbell BAR, r15 = its size (0: not known)
+; r14 = doorbell BAR, r15 = its size
 ; ----------------------------------------------------------------------------
 gvnic_probe:
     push    rbx
@@ -1948,12 +1946,12 @@ gvnic_probe:
     call    plat_map_mmio
     test    rax, rax
     jnz     .nomap
+    test    r15, r15                    ; no size: what is mapped of it, so that no doorbell is outside of that
+    jnz     .41
+    mov     r15d, 1 << 20
+.41:
     mov     rdi, r14
     mov     rsi, r15
-    test    rsi, rsi
-    jnz     .41
-    mov     esi, 1 << 20
-.41:
     call    plat_map_mmio
     test    rax, rax
     jnz     .nomap

@@ -65,8 +65,11 @@ def match_queue(text, queues):
 class Client:
     """One persistent HTTP/1.1 connection per worker thread."""
 
-    def __init__(self, url, token, timeout):
+    def __init__(self, url, token, timeout, plain=False):
         u = urllib.parse.urlsplit(url)
+        if token and not plain and u.scheme != "https" and u.hostname not in ("localhost", "127.0.0.1", "::1"):
+            raise SystemExit("econ.py: %s is plain HTTP, so the token could be read on the way.  It was not sent.  Use https, a tunnel "
+                             "to this computer, or --plain-http" % u.netloc)
         self.https = u.scheme == "https"
         self.host = u.hostname
         self.port = u.port or (443 if self.https else 80)
@@ -157,7 +160,7 @@ def run_phase(a, wl, items, start_index, count, conc, record):
     results = []
 
     def worker():
-        cl = Client(a.url, a.token, a.timeout)
+        cl = Client(a.url, a.token, a.timeout, a.plain_http)
         while True:
             with lock:
                 k = nxt[0]
@@ -269,8 +272,10 @@ def main():
     ap = argparse.ArgumentParser(prog="run.sh", description="Replay the fixed workload against a running endpoint.")
     ap.add_argument("--url", default=os.environ.get("TIE_URL", "http://127.0.0.1:8080"),
                     help="base URL, without /v1 (env TIE_URL; default http://127.0.0.1:8080)")
-    ap.add_argument("--token-env", default="TIE_TOKEN",
-                    help="environment variable holding the bearer token (default TIE_TOKEN; empty: none)")
+    ap.add_argument("--token-env", default="TIE_API_KEY",
+                    help="environment variable holding the bearer token (default TIE_API_KEY; empty: none)")
+    ap.add_argument("--plain-http", action="store_true",
+                    help="send the token over plain HTTP to another computer too: a network of your own")
     ap.add_argument("--workload", default="decide",
                     help="comma-separated: decide, embed, chat (default decide)")
     ap.add_argument("--concurrency", default="1,4", help="comma-separated client counts (default 1,4)")
@@ -301,6 +306,7 @@ def main():
     if not concs or min(concs) < 1 or a.requests < 1:
         ap.error("--concurrency and --requests must be positive")
 
+    Client(a.url, a.token, a.timeout, a.plain_http)         # (says so before any thread starts)
     man = manifest()
     tickets, chunks = load_jsonl("tickets-v1.jsonl"), load_jsonl("chunks-v1.jsonl")
     rows, started = [], time.strftime("%Y-%m-%dT%H:%M:%S%z")
@@ -341,7 +347,7 @@ def main():
             json.dump(report, f, indent=2)
             f.write("\n")
         print(f"\nJSON: {a.json}")
-    return 0 if all(r["errors"] == 0 for r in rows) else 1
+    return 0 if rows and all(r["errors"] == 0 for r in rows) else 1
 
 
 if __name__ == "__main__":

@@ -3,7 +3,6 @@ package nvrim
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -11,6 +10,8 @@ import (
 	"time"
 
 	"llm-asm/server/internal/attest/verify"
+	"llm-asm/server/internal/once"
+	"llm-asm/server/internal/shown"
 )
 
 // NVIDIA's public services. The first sees which driver and VBIOS are asked
@@ -52,7 +53,7 @@ func fetch(ctx context.Context, web doer, g verify.GPUFacts) (*Collateral, error
 		var a struct {
 			RIM []byte `json:"rim"`
 		}
-		if err := json.Unmarshal(b, &a); err != nil || len(a.RIM) == 0 {
+		if err := once.Unmarshal(b, &a); err != nil || len(a.RIM) == 0 {
 			return nil, errors.Join(fmt.Errorf("NVIDIA's reference values for %s: not the answer expected", ref.what), err)
 		}
 		r, err := readRIM(a.RIM, roots, g.Now)
@@ -82,14 +83,14 @@ func fetch(ctx context.Context, web doer, g verify.GPUFacts) (*Collateral, error
 func ask(ctx context.Context, web doer, method, url string, body []byte) ([]byte, error) {
 	r, err := http.NewRequestWithContext(ctx, method, url, bytes.NewReader(body))
 	if err != nil {
-		return nil, err
+		return nil, shown.Error(err)
 	}
 	if body != nil {
 		r.Header.Set("Content-Type", "application/ocsp-request")
 	}
 	a, err := web.Do(r)
 	if err != nil {
-		return nil, err
+		return nil, shown.Error(err)
 	}
 	defer a.Body.Close()
 	if a.StatusCode != http.StatusOK {

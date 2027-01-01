@@ -19,6 +19,8 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"llm-asm/server/internal/settings"
+	"llm-asm/server/internal/stdout"
 	"math"
 	"math/big"
 	"net"
@@ -34,28 +36,61 @@ import (
 	"time"
 
 	"llm-asm/server/internal/attest/verify"
+	"llm-asm/server/internal/shown"
 )
 
 const receiptSpec = "replay-receipt/0"
 
 // receiptFields are compared in this order. The names of the model and the context
-// length may differ between two servers that give the same answer, so they are not here.
+// length may differ between two servers that give the same answer, so they are not here; nor is the file with the model's guessing
+// layer (model.mtp_sha256), which changes no answer.
 var receiptFields = []string{"spec", "arithmetic", "mode", "engine.name", "engine.version", "engine.commit", "model.sha256",
+	"steering.sha256", "steering.content_sha256", "steering.alpha", "steering.layers",
 	"model.ple_sha256", "settings.temperature", "settings.top_p", "settings.seed", "settings.max_tokens",
 	"settings.thinking", "settings.reasoning_effort", "settings.prompt_date",
 	"settings.kv", "prompt.tokens", "prompt.sha256",
-	"output.tokens", "output.sha256", "output.finish_reason", "output.text_sha256", "output.reasoning_sha256", "output.calls_sha256"}
+	"output.tokens", "output.sha256", "output.finish_reason", "output.text_sha256", "output.stop_sha256", "output.reasoning_sha256", "output.calls_sha256"}
 
-var receiptMayLack = []string{"model.ple_sha256", "settings.reasoning_effort", "settings.prompt_date",
-	"output.text_sha256",                             // up to v0.8.6
-	"output.reasoning_sha256", "output.calls_sha256"} // an answer without them
+// decideFields are those of a receipt of /v1/decide.
+var decideFields = []string{"spec", "route", "arithmetic", "mode", "engine.name", "engine.version", "engine.commit", "model.sha256",
+	"steering.sha256", "steering.content_sha256", "steering.alpha", "steering.layers",
+	"model.ple_sha256", "settings.prompt_date", "settings.kv", "prompt.tokens", "output.decisions", "output.decisions_sha256"}
+
+// receiptKind is what differs between the receipts of the two routes: what the answer is made of, the fields that count
+// it and hold its fingerprint, and all that are compared.
+type receiptKind struct {
+	route, of, count, sum string
+	fields                []string
+}
+
+var (
+	chatKind   = &receiptKind{"/v1/chat/completions", "output tokens", "output.tokens", "output.sha256", receiptFields}
+	decideKind = &receiptKind{"/v1/decide", "decisions", "output.decisions", "output.decisions_sha256", decideFields}
+)
+
+// kindOf a receipt; nil: one for a route that this tool doesn't know.
+func kindOf(rec any) *receiptKind {
+	switch route := field(rec, "route"); {
+	case route == nil:
+		return chatKind
+	case equal(route, decideKind.route):
+		return decideKind
+	}
+	return nil
+}
+
+var receiptMayLack = []string{"steering.sha256", "steering.content_sha256", "steering.alpha", "steering.layers", // a model that nothing steers
+	"model.ple_sha256", "settings.reasoning_effort", "settings.prompt_date",
+	"output.text_sha256",                                                   // up to v0.8.6
+	"output.stop_sha256", "output.reasoning_sha256", "output.calls_sha256"} // an answer without them
 
 var receiptWhy = map[string]string{
 	"arithmetic":  "exact mode's arithmetic is defined differently there: replay on the release that made the receipt",
 	"engine":      "replay on the release that made the receipt",
 	"model":       "not the model file the receipt was made with",
 	"prompt":      "the model read other tokens: another chat template",
-	"settings.kv": "start the server with ENGINE_ARGS=--kv and the receipt's value",
+	"steering":    "the two answers are from a model steered differently, or only one was steered at all (docs/STEERING.md)",
+	"settings.kv": "start the server with TIE_ENGINE_ARGS=--kv and the receipt's value",
 }
 
 // correctedAt: the release that corrected an error in an arithmetic version without a
@@ -117,7 +152,7 @@ func cutShort(rec, now any) string {
 		return ""
 	}
 	return fmt.Sprintf("  this alone does not mean that the receipt or the answer was changed: the replay's answer ended where that server's\n"+
-		"  context of %.0f tokens was full, and the receipt's server had %.0f. Start the server with CTX_LEN=%.0f. If it still\n"+
+		"  context of %.0f tokens was full, and the receipt's server had %.0f. Start the server with TIE_CTX_LEN=%.0f. If it still\n"+
 		"  takes fewer, its memory or the model file's own context is the limit (docs/RECEIPTS.md)", has, had, had)
 }
 
@@ -234,9 +269,9 @@ func sameMember(a, b *object, k string) bool {
 	return inA == inB && equal(x, y)
 }
 
-// loadReceipt reads the receipt, and what the answer says when the file is the whole answer.
-// noWords: the file is an answer, or a part of one, with nothing in it to compare.
-func loadReceipt(path string) (receipt *object, says []any, noWords bool, err error) {
+// loadReceipt reads the receipt, and what the answer says when the file is the whole answer: a chat's choices, or the
+// decisions of /v1/decide. noWords: the file is an answer, or a part of one, with nothing in it to compare.
+func loadReceipt(path string) (receipt *object, says []any, decided *verify.Decisions, noWords bool, err error) {
 	var b []byte
 	if path == "-" {
 		b, err = io.ReadAll(os.Stdin)
@@ -244,18 +279,19 @@ func loadReceipt(path string) (receipt *object, says []any, noWords bool, err er
 		b, err = os.ReadFile(path)
 	}
 	if err != nil {
-		return nil, nil, false, err
+		return nil, nil, nil, false, err
 	}
 	v, err := readOnce(b)
 	if err != nil {
-		return nil, nil, false, fmt.Errorf("%s: %v", path, err)
+		return nil, nil, nil, false, fmt.Errorf("%s: %v", path, err)
 	}
 	choices, inAnswer := answerChoices(v), false
 	rec, _ := v.(*object)
+	top := rec
 	if rec != nil {
 		for _, k := range rec.keys { // Go's programs read "Choices" as choices, and would show that
 			if k != "choices" && strings.EqualFold(k, "choices") {
-				return nil, nil, false, fmt.Errorf("%s: the answer is under %s, and not under choices", path, dump(k, ", ", ": "))
+				return nil, nil, nil, false, fmt.Errorf("%s: the answer is under %s, and not under choices", path, dump(k, ", ", ": "))
 			}
 		}
 	}
@@ -264,20 +300,35 @@ func loadReceipt(path string) (receipt *object, says []any, noWords bool, err er
 		inAnswer = true
 	}
 	if rec == nil || !slices.Contains(rec.keys, "spec") {
-		return nil, nil, false, fmt.Errorf("%s holds no receipt", path)
+		return nil, nil, nil, false, fmt.Errorf("%s holds no receipt", path)
 	}
 	if spec, ok := rec.get("spec").(string); spec != receiptSpec {
 		if spec = plain(rec.get("spec")); ok {
 			spec = "'" + spec + "'"
 		}
-		return nil, nil, false, fmt.Errorf("%s: receipt format %s; this tool reads '%s'", path, spec, receiptSpec)
+		return nil, nil, nil, false, fmt.Errorf("%s: receipt format %s; this tool reads '%s'", path, spec, receiptSpec)
 	}
-	for _, f := range receiptFields {
+	kind := kindOf(rec)
+	if kind == nil {
+		return nil, nil, nil, false, fmt.Errorf("%s: a receipt for %s, which this tool doesn't know", path, dump(field(rec, "route"), ", ", ": "))
+	}
+	for _, f := range kind.fields {
 		if !slices.Contains(receiptMayLack, f) && field(rec, f) == nil {
-			return nil, nil, false, fmt.Errorf("%s: the receipt has no %s", path, f)
+			return nil, nil, nil, false, fmt.Errorf("%s: the receipt has no %s", path, f)
 		}
 	}
-	return rec, choices, inAnswer && len(choices) == 0, nil
+	if kind == decideKind {
+		if decided, err = verify.ReadDecisions(b); err != nil {
+			return nil, nil, nil, false, fmt.Errorf("%s: %v", path, err)
+		}
+		return rec, nil, decided, inAnswer && decided == nil, nil
+	}
+	for _, k := range top.keys {
+		if strings.EqualFold(k, "decisions") && inAnswer {
+			return nil, nil, nil, false, fmt.Errorf("%s: it has %s, which a chat's receipt doesn't cover", path, dump(k, ", ", ": "))
+		}
+	}
+	return rec, choices, nil, inAnswer && len(choices) == 0, nil
 }
 
 // replayBody is the request again, with every setting as the receipt has it.
@@ -294,6 +345,14 @@ func replayBody(raw []byte, rec *object) ([]byte, error) {
 		body.drop(k)
 	}
 	s := rec.get("settings").(*object) // loadReceipt has read fields of it
+	if kindOf(rec) == decideKind {
+		body.drop("prompt_date")
+		if v, ok := s.at["prompt_date"]; ok {
+			body.set("prompt_date", v)
+		}
+		body.set("receipt", true)
+		return []byte(dump(body, ", ", ": ")), nil
+	}
 	for _, k := range []string{"temperature", "top_p", "seed", "max_tokens"} {
 		body.set(k, s.get(k))
 	}
@@ -308,8 +367,10 @@ func replayBody(raw []byte, rec *object) ([]byte, error) {
 }
 
 type replayer struct {
-	url, token, engine, model, ple, server, save string
-	own                                          *x509.CertPool // of the server that local has started
+	url, token, engine, model, ple, mtp, server, save string
+	plain                                             bool           // --plain-http
+	own                                               *x509.CertPool // of the server that local has started
+	steer                                             steerFlags
 }
 
 // ownCertificate makes a key and a certificate for the server that local starts, in dir, and gives what a
@@ -345,12 +406,39 @@ func ownCertificate(dir string) (*x509.CertPool, error) {
 	return pool, nil
 }
 
+// freePort is an address on this machine that nobody has now.  Whoever gives it on has to be ready for its being taken.
+var freePort = func() (string, error) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return "", err
+	}
+	defer l.Close()
+	return l.Addr().String(), nil
+}
+
 // local starts the Go server with the given engine and model on a free local port. stop ends it.
 //
 // The port is free when it is chosen, and another program on this machine can take it before the server
 // does. So the server gets a certificate made for this one start, and nothing is asked or
 // told before whoever answers has shown that it has the key.
+// If somebody else has it by then, another port is tried: two replays at once choose the same one now and then.
 func (a *replayer) local(kv string) (url string, stop func(), err error) {
+	for range 5 {
+		if url, stop, err = a.localAt(kv); !errors.As(err, new(portTaken)) {
+			break
+		}
+	}
+	return
+}
+
+// portTaken: another program has the port that was free when it was chosen
+type portTaken string
+
+func (at portTaken) Error() string {
+	return "another program on this machine answers at " + string(at) + ", the port that the server was to have: try again"
+}
+
+func (a *replayer) localAt(kv string) (url string, stop func(), err error) {
 	server := a.server
 	if server == "" {
 		dir := ownBuild()
@@ -363,6 +451,9 @@ func (a *replayer) local(kv string) (url string, stop func(), err error) {
 	if a.ple != "" {
 		files = append(files, a.ple)
 	}
+	if a.mtp != "" {
+		files = append(files, a.mtp)
+	}
 	for _, f := range files {
 		if !exists(f) {
 			return "", nil, fmt.Errorf("%s not found (make server; make)", f)
@@ -371,12 +462,10 @@ func (a *replayer) local(kv string) (url string, stop func(), err error) {
 	if !kvName.MatchString(kv) { // it goes on the engine's command line
 		return "", nil, fmt.Errorf("the receipt's settings.kv is %s: no such cache", dump(kv, ", ", ": "))
 	}
-	l, err := net.Listen("tcp", "127.0.0.1:0")
+	addr, err := freePort()
 	if err != nil {
 		return "", nil, err
 	}
-	addr := l.Addr().String()
-	l.Close()
 	if !strings.ContainsRune(server, filepath.Separator) {
 		server = "." + string(filepath.Separator) + server // the file that was looked at, not one in PATH
 	}
@@ -402,11 +491,17 @@ func (a *replayer) local(kv string) (url string, stop func(), err error) {
 	if a.ple != "" {
 		c.Args = append(c.Args, "-ple", a.ple)
 	}
+	if a.mtp != "" {
+		c.Args = append(c.Args, "-mtp", a.mtp)
+	}
+	if a.steer.file != "" {
+		c.Args = append(c.Args, "-steering", "1", "-steer", a.steer.file, "-steer-alpha", a.steer.alpha)
+	}
 	c.Env = slices.DeleteFunc(os.Environ(), func(e string) bool {
 		k, _, _ := strings.Cut(e, "=")
-		return slices.Contains([]string{"API_KEY", "API_KEY_FILE", "NO_API_KEY", "ENGINE_ARGS", "PLE_PATH", "TLS_CERT", "TLS_KEY", "TLS_CLIENT_CA", "TIE_TOKEN"}, k)
+		return slices.Contains([]string{"TIE_API_KEY", "TIE_API_KEY_FILE", "TIE_NO_API_KEY", "TIE_ENGINE_ARGS", "TIE_PLE_PATH", "TIE_MTP_PATH", "TIE_STEERING", "TIE_STEER", "TIE_STEER_ALPHA", "TIE_STEER_DIR", "TIE_STEER_DEFAULT", "TIE_STEER_MAX", "TIE_TLS_CERT", "TIE_TLS_KEY", "TIE_TLS_CLIENT_CA", "TIE_API_KEY"}, k)
 	})
-	c.Env = append(c.Env, "API_KEY="+a.token, "TLS_CERT="+filepath.Join(keys, "tls.crt"), "TLS_KEY="+filepath.Join(keys, "tls.key"))
+	c.Env = append(c.Env, "TIE_API_KEY="+a.token, "TIE_TLS_CERT="+filepath.Join(keys, "tls.crt"), "TIE_TLS_KEY="+filepath.Join(keys, "tls.key"))
 	var stderr bytes.Buffer
 	c.Stderr = &stderr
 	if err = c.Start(); err != nil {
@@ -434,10 +529,13 @@ func (a *replayer) local(kv string) (url string, stop func(), err error) {
 		}
 		if notTLS, cert := new(tls.RecordHeaderError), new(tls.CertificateVerificationError); errors.As(e, notTLS) || errors.As(e, &cert) {
 			stop()
-			return "", nil, fmt.Errorf("another program on this machine answers at %s, the port that the server was to have: try again", addr)
+			return "", nil, portTaken(addr)
 		}
 		select {
 		case <-ended:
+			if strings.Contains(strings.ToLower(stderr.String()), "address already in use") {
+				return "", nil, portTaken(addr)
+			}
 			s := []rune(strings.TrimSpace(stderr.String()))
 			return "", nil, fmt.Errorf("the server stopped: %s", string(s[max(0, len(s)-600):]))
 		case <-time.After(100 * time.Millisecond):
@@ -446,14 +544,17 @@ func (a *replayer) local(kv string) (url string, stop func(), err error) {
 }
 
 // ask sends the request and returns the answer.
-func (a *replayer) ask(url string, body []byte) (any, error) {
-	req, err := http.NewRequest("POST", strings.TrimRight(url, "/")+"/v1/chat/completions", bytes.NewReader(body))
+func (a *replayer) ask(url, route string, body []byte) (any, error) {
+	req, err := http.NewRequest("POST", strings.TrimRight(url, "/")+route, bytes.NewReader(body))
 	if err != nil {
-		return nil, err
+		return nil, shown.Error(err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Cache-Control", "no-cache") // the whole prompt read anew: nothing kept from another request has a part in it
 	if a.token != "" {
+		if err := openWay(url, a.plain); err != nil {
+			return nil, err
+		}
 		req.Header.Set("Authorization", "Bearer "+a.token)
 	}
 	c := newClient(false).http
@@ -474,7 +575,7 @@ func (a *replayer) ask(url string, body []byte) (any, error) {
 	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse } // the token stays here
 	resp, err := c.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %v", url, err)
+		return nil, fmt.Errorf("%s: %w", shown.URL(url), shown.Error(err))
 	}
 	defer resp.Body.Close()
 	b, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
@@ -494,17 +595,20 @@ func (a *replayer) ask(url string, body []byte) (any, error) {
 func cmdReplay(args []string) (bool, error) {
 	fs := flag.NewFlagSet("replay", flag.ExitOnError)
 	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), "usage: tie replay RECEIPT REQUEST --url URL [--token T] [--model FILE] [--ple FILE] [--save FILE]\n"+
-			"       tie replay RECEIPT REQUEST --engine ASM-LLM --model FILE [--ple FILE] [--server SERVER] [--save FILE]\n"+
+		fmt.Fprintln(fs.Output(), "usage: tie replay RECEIPT REQUEST --url URL [--token T] [--model FILE] [--ple FILE] [--mtp FILE] [--save FILE]\n"+
+			"       tie replay RECEIPT REQUEST --engine ASM-LLM --model FILE [--ple FILE] [--mtp FILE] [--server SERVER] [--save FILE]\n"+
 			"RECEIPT: the receipt, or the answer that carried it (- : stdin); REQUEST: the request body as sent")
 		fs.PrintDefaults()
 	}
 	var a replayer
 	oneVar(fs, &a.url, "url", "the server to ask")
-	fs.StringVar(&a.token, "token", os.Getenv("TIE_TOKEN"), "bearer token (env TIE_TOKEN)")
+	fs.StringVar(&a.token, "token", settings.Get("TIE_API_KEY"), "bearer token (env TIE_API_KEY)")
+	fs.BoolVar(&a.plain, "plain-http", false, plainHelp)
 	oneVar(fs, &a.engine, "engine", "an asm-llm binary: start the server here with it")
 	oneVar(fs, &a.model, "model", "the model file: with --engine the one to run, with --url one that the receipt has to name")
 	oneVar(fs, &a.ple, "ple", "the same for the PLE table, a Qwen4 model's second file")
+	oneVar(fs, &a.mtp, "mtp", "the same for the file with the model's guessing layer; a replay without it gives the same answer")
+	oneVar(fs, &a.steer.file, "steer", "the steering file: with --engine the one to steer with, with --url one that the receipt has to name")
 	oneVar(fs, &a.server, "server", "with --engine: the server binary (default, for a tie that make wrote to build/: build/server/server)")
 	oneVar(fs, &a.save, "save", "write the replay's own receipt")
 	var files []string
@@ -522,14 +626,58 @@ func cmdReplay(args []string) (bool, error) {
 	return a.run(files[0], files[1])
 }
 
+// without is a JSON object's text without one of its members.
+func without(body []byte, key string) ([]byte, error) {
+	v, err := readJSON(body)
+	if err != nil {
+		return nil, err
+	}
+	o, ok := v.(*object)
+	if !ok {
+		return nil, errors.New("it is no JSON object")
+	}
+	o.drop(key)
+	return []byte(dump(o, ", ", ": ")), nil
+}
+
+// steering holds the steering file at hand to the receipt's, before anything runs.
+func (a *replayer) steering(rec *object, receipt string) (bool, error) {
+	sum := field(rec, "steering.sha256")
+	if a.steer.file == "" {
+		if sum != nil && a.url == "" {
+			stdout.Printf("NO MATCH: steering: %s is from a steered model: file %s, alpha %s, layers %s\n  without that file the answer can't be made again: --steer FILE\n", receipt,
+				plain(sum), plain(field(rec, "steering.alpha")), plain(field(rec, "steering.layers")))
+			return false, nil
+		}
+		return true, nil
+	}
+	if sum == nil {
+		stdout.Printf("NO MATCH: steering: --steer is given, and %s is from a model that nothing steered\n", receipt)
+		return false, nil
+	}
+	a.steer.alpha = plain(field(rec, "steering.alpha")) // the receipt's: the file's own may be another
+	_, i, err := a.steer.read()
+	if err != nil {
+		return false, fmt.Errorf("--steer: %v", err)
+	}
+	for _, f := range [][2]string{{"sha256", i.SHA256}, {"content_sha256", i.Content}, {"alpha", string(i.Alpha)}, {"layers", i.Layers}} {
+		if want := field(rec, "steering."+f[0]); !equal(want, f[1]) && plain(want) != f[1] {
+			stdout.Printf("NO MATCH: steering.%s: the receipt has %s, %s has %s\n  not the steering the receipt was made with\n", f[0], plain(want), a.steer.file, f[1])
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
 // run says whether they match; an error means that the replay could not be run.
 func (a *replayer) run(receipt, request string) (bool, error) {
-	say := func(format string, v ...any) { fmt.Printf(format+"\n", v...) }
+	say := func(format string, v ...any) { stdout.Printf(format+"\n", v...) }
 	js := func(v any) string { return dump(v, ", ", ": ") }
-	rec, choices, noWords, err := loadReceipt(receipt)
+	rec, choices, decided, noWords, err := loadReceipt(receipt)
 	if err != nil {
 		return false, err
 	}
+	kind := kindOf(rec)
 	raw, err := os.ReadFile(request)
 	if err != nil {
 		return false, err
@@ -541,14 +689,14 @@ func (a *replayer) run(receipt, request string) (bool, error) {
 		return false, nil
 	}
 	// the files at hand: with --url, what the server says of its own proves nothing about them
-	for _, f := range []struct{ name, file string }{{"model.sha256", a.model}, {"model.ple_sha256", a.ple}} {
+	for _, f := range []struct{ name, file string }{{"model.sha256", a.model}, {"model.ple_sha256", a.ple}, {"model.mtp_sha256", a.mtp}} {
 		if f.file == "" {
 			continue
 		}
 		if st, err := os.Stat(f.file); err != nil || !st.Mode().IsRegular() {
 			return false, fmt.Errorf("%s not found", f.file)
 		}
-		got, err := fileSHA256(f.file)
+		got, err := sumOf(f.file, a.model, a.ple)
 		if err != nil {
 			return false, err
 		}
@@ -556,18 +704,26 @@ func (a *replayer) run(receipt, request string) (bool, error) {
 			has := "none"
 			if want != nil && want != "" {
 				has = plain(want)
+			} else if is := field(rec, strings.TrimSuffix(f.name, "_sha256")); f.name != "model.sha256" && is != nil {
+				has += " (" + plain(is) + ")"
 			}
 			say("NO MATCH: %s: the receipt has %s, %s has %s", f.name, has, f.file, got)
 			say("  not the file the receipt was made with")
 			return false, nil
 		}
 	}
+	if ok, err := a.steering(rec, receipt); !ok || err != nil {
+		return ok, err
+	}
 	body, err := replayBody(raw, rec)
 	if err != nil {
 		return false, fmt.Errorf("%s: %v", request, err)
 	}
 	url := a.url
-	if url == "" {
+	if url == "" { // the server that is started here steers every request as the receipt says, so the request doesn't choose
+		if body, err = without(body, "steering"); err != nil {
+			return false, fmt.Errorf("%s: %v", request, err)
+		}
 		if a.engine == "" || a.model == "" {
 			return false, errors.New("replay needs --url, or --engine and --model")
 		}
@@ -577,7 +733,7 @@ func (a *replayer) run(receipt, request string) (bool, error) {
 		}
 		defer stop()
 	}
-	answer, err := a.ask(url, body)
+	answer, err := a.ask(url, kind.route, body)
 	if err != nil {
 		return false, err
 	}
@@ -590,7 +746,7 @@ func (a *replayer) run(receipt, request string) (bool, error) {
 			return false, err
 		}
 	}
-	for _, f := range receiptFields {
+	for _, f := range kind.fields {
 		want, have := field(rec, f), field(now, f)
 		if f == "output.text_sha256" && (want == nil || have == nil) {
 			continue // one of the two releases does not write it
@@ -619,9 +775,9 @@ func (a *replayer) run(receipt, request string) (bool, error) {
 		if why != "" {
 			say("  %s", why)
 		}
-		same := equal(field(rec, "output.sha256"), field(now, "output.sha256"))
+		same := equal(field(rec, kind.sum), field(now, kind.sum))
 		if group != "output" {
-			say("  the output tokens are %s", map[bool]string{true: "the same", false: "different"}[same])
+			say("  the %s are %s", kind.of, map[bool]string{true: "the same", false: "different"}[same])
 		}
 		if c := corrected(rec, now); !same && c != "" {
 			say("%s", c)
@@ -641,16 +797,31 @@ func (a *replayer) run(receipt, request string) (bool, error) {
 		}
 		text = ", and the same text"
 	}
-	say("MATCH: %s output tokens, sha256 %s%s", plain(field(rec, "output.tokens")), plain(field(rec, "output.sha256")), text)
-	if noWords {
+	if decided != nil {
+		if !equal(decided.SHA256, field(rec, kind.sum)) {
+			say("NO MATCH: decisions: the replay's are the receipt's, but those in %s are others", receipt)
+			say("  the answer was changed after it was made")
+			return false, nil
+		}
+		text = ", and the answer has the same"
+	}
+	say("MATCH: %s %s, sha256 %s%s", plain(field(rec, kind.count)), kind.of, plain(field(rec, kind.sum)), text)
+	switch {
+	case noWords && kind == decideKind:
+		say("  note: there are no decisions in %s to compare", receipt)
+	case noWords:
 		say("  note: only the tokens were compared: there is no text in %s", receipt)
 	}
 	if slices.ContainsFunc(choices, func(c any) bool { return field(c, "logprobs") != nil }) {
 		say("  note: the log-probabilities in %s were not compared", receipt)
 	}
 	asked, _ := readJSON(raw) // replayBody has read it
-	for _, k := range [][2]string{{"temperature", "temperature"}, {"top_p", "top_p"}, {"seed", "seed"}, {"max_tokens", "max_tokens"},
-		{"max_completion_tokens", "max_tokens"}, {"think", "thinking"}, {"prompt_date", "prompt_date"}} {
+	asks := [][2]string{{"prompt_date", "prompt_date"}, {"temperature", "temperature"}, {"top_p", "top_p"}, {"seed", "seed"}, {"max_tokens", "max_tokens"},
+		{"max_completion_tokens", "max_tokens"}, {"think", "thinking"}}
+	if kind == decideKind {
+		asks = asks[:1]
+	}
+	for _, k := range asks {
 		want, have := field(asked, k[0]), field(rec, "settings."+k[1])
 		if want != nil && !equal(want, have) && !nearly(want, have) {
 			say("  note: the request asks for %s %s, and the answer was made with %s", k[0], js(want), js(have))
@@ -660,6 +831,9 @@ func (a *replayer) run(receipt, request string) (bool, error) {
 		say("  note: that it ran this model file is the server's word: --model FILE compares yours with the receipt")
 	} else if ple := field(rec, "model.ple_sha256"); a.url != "" && ple != nil && ple != "" && a.ple == "" {
 		say("  note: that it ran this PLE table is the server's word: --ple FILE compares yours with the receipt")
+	}
+	if mtp := field(rec, "model.mtp_sha256"); mtp != nil && mtp != "" && a.mtp == "" {
+		say("  note: it was made with a guessing layer from a file of its own, sha256 %s: that changes no answer, and --mtp FILE compares yours with the receipt", plain(mtp))
 	}
 	if slices.Contains(rec.keys, "signature") {
 		say("  note: a replay does not check the receipt's signature: tie verify --receipt does")

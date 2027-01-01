@@ -52,13 +52,6 @@
 %include "bm.inc"
 %include "evidence.inc"
 
-%define ST_BOOT         96
-%define BS_ALLOC_PAGES  40
-%define F_CLOSE         16
-%define F_READ          32
-%define F_GETPOS        48
-%define F_SETPOS        56
-
 %define AK_HANDLE       0x81000003
 %define NV_REPORT       0x01400001
 %define NV_USERDATA     0x01400002
@@ -71,7 +64,7 @@
 %define QUOTE_MAX       2048
 
 extern attest_take
-extern efi_puts, efi_putu, efi_open, g_efi_systab, g_payload, g_payload_len
+extern efi_puts, efi_putu, efi_slurp, g_payload, g_payload_len
 extern g_tsc_stall_hz
 extern kputs, plat_clock_ns
 extern g_ob, ob_s, ob_u
@@ -128,7 +121,7 @@ measure:
     mov     r12, rdi
     mov     r13, rsi
     mov     rbx, [rel g_att_ndig]
-    cmp     rbx, ATT_EVENTS
+    cmp     rbx, ATT_EVENTS + 1         ; (steer)
     jae     .fail
     shl     rbx, 5
     lea     rax, [rel g_att_dig]
@@ -197,64 +190,21 @@ attest_efi_files:
     or      rax, rdx
     mov     r15, rax
     lea     rdi, [rel s_build_file]
-    call    efi_open
+    call    efi_slurp
+    cmp     rax, -1
+    je      .mfail
     test    rax, rax
     jz      .noman
-    mov     r12, rax
-    mov     rcx, r12                    ; size: seek to the end, read the position
-    mov     rdx, -1
-    call    [r12 + F_SETPOS]
-    mov     rcx, r12
-    lea     rdx, [rsp + 40]
-    call    [r12 + F_GETPOS]
-    mov     r13, [rsp + 40]
-    mov     rcx, r12
-    xor     edx, edx
-    call    [r12 + F_SETPOS]
-    cmp     r13, BUILD_MAX
+    cmp     rdx, BUILD_MAX
     ja      .mfail
-    xor     ecx, ecx                    ; AllocateAnyPages
-    mov     edx, 2                      ; EfiLoaderData: kept after ExitBootServices
-    lea     r8, [r13 + 0x1000]
-    shr     r8, 12
-    lea     r9, [rsp + 40]
-    mov     rax, [rel g_efi_systab]
-    mov     rax, [rax + ST_BOOT]
-    call    [rax + BS_ALLOC_PAGES]
-    test    rax, rax
-    js      .mfail
-    mov     r14, [rsp + 40]
-    xor     ebx, ebx
-.rd:
-    cmp     rbx, r13
-    jae     .rdok
-    mov     rax, r13
-    sub     rax, rbx
-    mov     [rsp + 40], rax
-    mov     rcx, r12
-    lea     rdx, [rsp + 40]
-    lea     r8, [r14 + rbx]
-    call    [r12 + F_READ]
-    test    rax, rax
-    js      .mfail
-    mov     rax, [rsp + 40]
-    test    rax, rax
-    jz      .mfail
-    add     rbx, rax
-    jmp     .rd
-.rdok:
-    mov     [rel g_att_build], r14
-    mov     [rel g_att_build_len], r13
-    mov     rcx, r12
-    call    [r12 + F_CLOSE]
-    mov     rdi, r14
-    mov     rsi, r13
+    mov     [rel g_att_build], rax
+    mov     [rel g_att_build_len], rdx
+    mov     rdi, rax
+    mov     rsi, rdx
     jmp     .mmeas
 .mfail:
     EPUTS   `attest: cannot read the build manifest\n`
     mov     qword [rel g_att_fail], 1
-    mov     rcx, r12
-    call    [r12 + F_CLOSE]
 .noman:
     mov     qword [rel g_att_build_absent], 1
     lea     rdi, [rel g_att_dummy]
@@ -272,6 +222,14 @@ attest_efi_files:
 .mod:
     lea     rdx, [rel ev_model]
     call    measure
+    call    st_proof                    ; steer=: what steers it
+    test    rax, rax
+    jz      .unsteered
+    mov     rdi, rax
+    mov     rsi, rdx
+    lea     rdx, [rel ev_steer]
+    call    measure
+.unsteered:
 %ifdef BM_TLS
     lea     rdi, [rel g_tls_info]
     mov     esi, TLS_INFO
@@ -420,6 +378,8 @@ tpm_userdata:
     call    tpm_nv_size
     test    rax, rax
     jz      .write
+    cmp     rax, TPM_NO_INDEX
+    jne     .r
     mov     edi, NV_USERDATA
     mov     esi, 0x02060006             ; OWNERWRITE AUTHWRITE OWNERREAD AUTHREAD NO_DA, ordinary
     mov     edx, 64
@@ -685,10 +645,12 @@ attest_http:
     mov     qword [rel g_att_akcert_len], 0
     mov     edi, NV_AKCERT
     call    tpm_nv_size
+    cmp     rax, TPM_NO_INDEX
+    je      .nocert
     test    rax, rax
-    jnz     .nocert
+    jnz     .cert_unread
     cmp     edx, AKCERT_MAX
-    ja      .nocert
+    ja      .cert_unread
     mov     ebx, edx
     mov     edi, NV_AKCERT
     mov     esi, NV_AKCERT
@@ -703,7 +665,11 @@ attest_http:
     mov     ecx, ebx
     call    tpm_nv_read
     test    rax, rax
-    jnz     .nocert
+    jz      .cert
+.cert_unread:                           ; there is one, and the evidence goes without it
+    lea     rdi, [rel s_st_cert]
+    call    tpm_say
+    jmp     .nocert
 .cert:
     mov     [rel g_att_akcert_len], rbx
 .nocert:
@@ -712,10 +678,13 @@ attest_http:
     mov     qword [rel g_att_ud_err], 0
     mov     edi, NV_REPORT
     call    tpm_nv_size
+    cmp     rax, TPM_NO_INDEX           ; only this is the TPM's no.  With anything else it stays unknown whose
+    je      .nohcl                      ; machine it is, and there is no evidence that would say so
+    lea     rdi, [rel s_st_hcl]
     test    rax, rax
-    jnz     .nohcl
+    jnz     .tpmfail
     cmp     edx, HCL_MAX
-    ja      .nohcl
+    ja      .tpmfail
     mov     [rel g_az_size], rdx
     mov     qword [rel g_az_left], HCL_TRIES
     call    tpm_userdata
@@ -1123,6 +1092,7 @@ s_st_hash:      db "TPM2_Hash", 0
 s_st_ak:        db "ReadPublic 0x81000003", 0
 s_st_ud:        db "NV 0x01400002 (report data)", 0
 s_st_hcl:       db "NV_Read 0x01400001 (HCL report)", 0
+s_st_cert:      db "NV_Read of the AK certificate", 0
 s_st_pcr:       db "PCR_Read", 0
 s_st_quote:     db "Quote", 0
 s_userdata:     db '"user-data":"'

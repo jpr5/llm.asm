@@ -30,7 +30,7 @@ import bm_test  # noqa: E402
 READ_AGAIN = b"MiB will be read from the disk again"
 WAITS = b"model: test: the disk may change now"
 CHANGED = b"the model on the disk is not the one that was read at the start"
-CFG = "mode=server\nmodel=model.bin\nport=8080\nmetadata=off\n"
+CFG = "mode=server\nmodel_path=model.bin\nport=8080\nmetadata=off\n"
 LATE = b"model: reading "
 CHECK = b"model check failed"
 UNREAD = b"the model cannot be read from the disk"

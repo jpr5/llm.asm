@@ -34,14 +34,14 @@
 # Options:
 #   --target T         as above
 #   --iso              (os) GRUB hybrid ISO, BIOS and UEFI
-#   --cmdline "..."    (os) kernel options, e.g. "ctx=2048 threads=8"
+#   --cmdline "..."    (os) kernel options, e.g. "ctx_len=2048 threads=8"
 #   --net              (os) the NET=1 kernel (e1000, i219, r8169, RTL8139,
 #                      virtio-net, USB CDC-ECM; /net)
 #   --qwen35           (os, x86) the Qwen3.5 build of the engine (os: --iso only,
 #                      the UEFI loader reads .asmbin v1 / v2 / v4)
 #   --cfg FILE         (x86, arm64, GPU) LLM.CFG to use instead of the default
-#                      (mode=server, model=, port=8080, name=; never a token)
-#   --name NAME        name= in LLM.CFG (default: the model file's name)
+#                      (mode=server, model_path=, port=8080, model_name=; never a token)
+#   --name NAME        model_name= in LLM.CFG (default: the model file's name)
 #   --out DIR          where the image goes (default build/usb)
 #   --build-only       build the image, don't write it
 #   --image IMG        write IMG (built before, on this or another machine)
@@ -243,11 +243,11 @@ fi
 # ---------------------------------------------------------------------------
 cfg_default() {   # $1 = model name on the volume
     echo "mode=server"
-    echo "model=$1"
+    echo "model_path=$1"
     echo "port=8080"
-    echo "name=$NAME"
+    echo "model_name=$NAME"
     # as raw-image.sh: amd64 exact (any AVX2 CPU), arm64 the server's pick
-    if [[ $TARGET == arm64 ]]; then echo "engine=--fast"; else echo "engine=--exact"; fi
+    if [[ $TARGET == arm64 ]]; then echo "engine_args=--fast"; else echo "engine_args=--exact"; fi
 }
 
 build() {
@@ -310,7 +310,7 @@ build() {
         trap 'rm -rf "${tmp:-}"' EXIT
         if [[ -n $CFG ]]; then cp "$CFG" "$tmp/LLM.CFG"; else cfg_default MODEL.BIN > "$tmp/LLM.CFG"; fi
         # (a line ends at CR, too)
-        tr '\r' '\n' < "$tmp/LLM.CFG" | grep '^token=' > /dev/null && info "note: LLM.CFG has token=: keep this stick private"
+        tr '\r' '\n' < "$tmp/LLM.CFG" | grep '^api_key=' > /dev/null && info "note: LLM.CFG has api_key=: keep this stick private"
         # the model check file (platform verify): a damaged stick refuses to boot the model
         crc="$tmp/MODEL.CRC"
         if command -v go >/dev/null 2>&1; then
@@ -328,11 +328,11 @@ build() {
         IMG="$OUT_DIR/tie-$TARGET-$base.img"
         local extra=""
         if [[ -n $CFG ]]; then   # image.sh writes mode, model, port and name; the rest of --cfg goes on
-            tr '\r' '\n' < "$CFG" | grep '^token=' > /dev/null && die "no token= in --cfg for a GPU image (scripts/gpu/image.sh: BAKE_TOKEN=yes TOKEN_FILE=)"
+            tr '\r' '\n' < "$CFG" | grep '^api_key=' > /dev/null && die "no api_key= in --cfg for a GPU image (scripts/gpu/image.sh: BAKE_TOKEN=yes TOKEN_FILE=)"
             extra=$(tr '\r' '\n' < "$CFG" | grep -vE '^[[:space:]]*(#|$)|^(mode|model|port|name)=' | tr '\n' ' ' || true)
         fi
         info "Building the GPU image (scripts/gpu/image.sh nvidia-$TARGET)"
-        WEIGHTS="$MODEL" MODEL_NAME="$NAME" EXTRA_CFG="$extra" NOOS_HTTPS="${NOOS_HTTPS:-0}" sh "$REPO/scripts/gpu/image.sh" "nvidia-$TARGET" "$IMG" ;;
+        WEIGHTS="$MODEL" TIE_MODEL_NAME="$NAME" EXTRA_CFG="$extra" NOOS_HTTPS="${TIE_NOOS_HTTPS:-0}" sh "$REPO/scripts/gpu/image.sh" "nvidia-$TARGET" "$IMG" ;;
     esac
     [[ -s $IMG ]] || die "no image at $IMG"
     info "Built $IMG ($(( $(fsize "$IMG") >> 20 )) MiB)"

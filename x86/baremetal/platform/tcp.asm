@@ -23,6 +23,7 @@
 ; ============================================================================
 
 %include "bm.inc"
+HAS_MORE
 
 %define F_FIN           1
 %define F_SYN           2
@@ -54,7 +55,8 @@ global tcp_reset
 
 section .text
 global tcp_init, tcp_input, tcp_timers, tcp_write, tcp_send_all
-global tcp_close, tcp_abort, tcp_flush, g_tcbs, g_tcp_port, g_tcp_why
+global big_init, big_of, big_take, big_drop
+global tcp_close, tcp_abort, tcp_flush, g_tcbs, g_tcp_port, g_tcp_why, g_steps_ns
 
 ; tcp_init() -> rax = 0; buffers for every connection record
 tcp_init:
@@ -168,7 +170,7 @@ tcp_xmit:
     shl     eax, 2                      ; data offset in the high nibble
     mov     [r14 + 12], al
     mov     [r14 + 13], r12b
-    mov     eax, TCP_RAW_SIZE           ; window: room left for the request
+    call    tcp_room                    ; window: room left for the request
     sub     rax, [rbx + T_RX_LEN]
     mov     ecx, 0xFFFF
     cmp     rax, rcx
@@ -495,6 +497,139 @@ tcp_cap_note:
     ret
 
 ; ----------------------------------------------------------------------------
+; A request of more than TCP_RX_SIZE, which only a context of more than 65,536 tokens has room for (g_more), goes into one
+; of BIGS buffers for such ones, and stays there for as long as its connection has its place.  Everybody else's place has
+; the buffers it always had, so what they take together doesn't grow with the context by 32 times.
+; big_init(): get them, once g_more is known; no memory for all of them: fewer, or none
+; big_take(rbx = record) -> rax = a buffer of its own, rdx = its size; or rax = 0: others have them all, or its peer has its
+; share: of the buffers as much as the per-peer cap gives it of the connections, half of them unless LLM.CFG says otherwise
+; big_of(rbx) -> rax, rdx = the one it has, or rax = 0. Clobbers rcx too
+; big_drop(rbx): it has none any more, and its T_RX is its place's again. Clobbers rax, rcx, rdx
+; tcp_room(rbx) -> rax = bytes that its T_RX has room for. Clobbers rcx
+; ----------------------------------------------------------------------------
+%define BIGS            8
+%define BIG_BUF         0               ; the buffer,
+%define BIG_TCB         8               ; whose it is, or 0,
+%define BIG_OWN         16              ; and that record's T_RX of before
+%define BIG_ENTRY       24
+big_init:
+    push    rbx
+    push    r12
+    push    r13
+    cmp     qword [rel g_more], 0
+    je      .r
+    SIZE_OF r12, TCP_RX_SIZE, 0
+    mov     [rel g_big_size], r12
+    lea     rbx, [rel g_bigs]
+    mov     r13d, BIGS
+.l: mov     rdi, r12
+    call    plat_alloc
+    test    rax, rax
+    jz      .r
+    mov     [rbx + BIG_BUF], rax
+    add     rbx, BIG_ENTRY
+    dec     r13d
+    jnz     .l
+.r: pop     r13
+    pop     r12
+    pop     rbx
+    ret
+
+big_of:
+    xor     eax, eax
+    mov     rdx, [rel g_big_size]
+    test    rdx, rdx
+    jz      .r
+    lea     rcx, [rel g_bigs + BIGS * BIG_ENTRY]
+.l: sub     rcx, BIG_ENTRY
+    cmp     [rcx + BIG_TCB], rbx
+    cmove   rax, [rcx + BIG_BUF]
+    je      .r
+    lea     rax, [rel g_bigs]
+    cmp     rcx, rax
+    mov     eax, 0
+    ja      .l
+.r: ret
+
+big_take:
+    push    rbx
+    xor     eax, eax                    ; the peer's
+    mov     edx, [rbx + T_PEER_IP]
+    lea     rcx, [rel g_bigs + BIGS * BIG_ENTRY]
+.count:
+    sub     rcx, BIG_ENTRY
+    mov     r8, [rcx + BIG_TCB]
+    test    r8, r8
+    jz      .count_n
+    cmp     dword [r8 + T_STATE], TS_FREE
+    je      .count_n
+    cmp     [r8 + T_PEER_IP], edx
+    jne     .count_n
+    add     eax, TCP_MAX_CONN / BIGS
+.count_n:
+    lea     r8, [rel g_bigs]
+    cmp     rcx, r8
+    ja      .count
+    cmp     rax, [rel g_tcp_peer_max]
+    jae     .none
+    mov     edx, BIGS
+.l: mov     rax, [rcx + BIG_BUF]
+    test    rax, rax
+    jz      .n
+    mov     rax, [rcx + BIG_TCB]
+    test    rax, rax
+    jz      .mine
+    cmp     dword [rax + T_STATE], TS_FREE ; its connection is over, and nobody has the place yet
+    jne     .n
+    push    rcx
+    mov     rbx, rax
+    call    big_drop
+    pop     rcx
+    mov     rbx, [rsp]
+.mine:
+    mov     [rcx + BIG_TCB], rbx
+    mov     rax, [rbx + T_RX]
+    mov     [rcx + BIG_OWN], rax
+    mov     rax, [rcx + BIG_BUF]
+    mov     rdx, [rel g_big_size]
+    pop     rbx
+    ret
+.n: add     rcx, BIG_ENTRY
+    dec     edx
+    jnz     .l
+.none:
+    xor     eax, eax
+    pop     rbx
+    ret
+
+big_drop:
+    cmp     qword [rel g_big_size], 0
+    je      .r
+    lea     rcx, [rel g_bigs]
+    mov     edx, BIGS
+.l: cmp     [rcx + BIG_TCB], rbx
+    jne     .n
+    mov     qword [rcx + BIG_TCB], 0
+    mov     rax, [rcx + BIG_OWN]
+    mov     [rbx + T_RX], rax
+.n: add     rcx, BIG_ENTRY
+    dec     edx
+    jnz     .l
+.r: ret
+
+tcp_room:
+%ifndef BM_TLS                          ; (there the request is a copy, tls_room)
+    push    rdx
+    call    big_of
+    test    rax, rax
+    mov     rax, rdx
+    pop     rdx
+    jnz     .r
+%endif
+    mov     eax, TCP_RAW_SIZE
+.r: ret
+
+; ----------------------------------------------------------------------------
 ; tcp_take_record(edi = peer address, raw) -> rax = a record for that peer, 0:
 ; none can be had, or -1: the peer holds its share (g_tcp_peer_max, the
 ; per-peer cap) already. As tcp.s on ARM: every record of the peer counts,
@@ -676,6 +811,24 @@ tcp_syn_mss:
 .r: mov     eax, r9d
     ret
 
+; tcp_syn_numbers(rbx = tcb, r14 = the SYN's TCP header, edi = its sequence number, rsi = its header's length): what
+; the record takes from a SYN, and our own first sequence number
+tcp_syn_numbers:
+    sub     rsp, 8
+    inc     edi
+    mov     [rbx + T_RCV_NXT], edi
+    movzx   eax, word [r14 + 14]
+    xchg    al, ah
+    mov     [rbx + T_SND_WND], eax
+    mov     rdi, r14
+    call    tcp_syn_mss
+    mov     [rbx + T_MSS], eax
+    mov     rdi, rbx
+    call    tcp_isn
+    mov     [rbx + T_SND_UNA], eax
+    add     rsp, 8
+    ret
+
 ; tcp_cookie(edi = peer address, esi = both ports as on the wire, edx = the
 ; SYN's sequence number, rcx = time slot) -> eax = 28 bits of SipHash-2-4 of
 ; those and our address under the cookie key (siphash.asm)
@@ -793,6 +946,7 @@ tcp_input:
     mov     rbx, rax
 .new:                                   ; rbx = the record this SYN gets
     NSTAT   NS_TCP_ACCEPT
+    call    big_drop
     mov     r9, [rbx + T_RX]            ; keep the buffers
     mov     r10, [rbx + T_TX]
     mov     rdi, rbx
@@ -811,19 +965,9 @@ tcp_input:
     mov     [rbx + T_MAC], eax
     mov     ax, [rcx + 10]
     mov     [rbx + T_MAC + 4], ax
-    mov     eax, [rsp + TI_SEQ]
-    inc     eax
-    mov     [rbx + T_RCV_NXT], eax
-    movzx   eax, word [r14 + 14]
-    xchg    al, ah
-    mov     [rbx + T_SND_WND], eax
-    mov     rdi, r14
+    mov     edi, [rsp + TI_SEQ]
     mov     rsi, [rsp + TI_HLEN]
-    call    tcp_syn_mss
-    mov     [rbx + T_MSS], eax
-    mov     rdi, rbx
-    call    tcp_isn
-    mov     [rbx + T_SND_UNA], eax
+    call    tcp_syn_numbers
     call    plat_clock_ns
     mov     [rbx + T_SEEN_AT], rax
 .synack:
@@ -941,6 +1085,7 @@ tcp_input:
     mov     rbx, rax
     NSTAT   NS_TCP_COOKIE_OK
     NSTAT   NS_TCP_ACCEPT
+    call    big_drop
     mov     r9, [rbx + T_RX]            ; keep the buffers
     mov     r10, [rbx + T_TX]
     mov     rdi, rbx
@@ -1049,18 +1194,22 @@ tcp_input:
     jne     .syn_open
     cmp     eax, 1
     jne     .syn_other
-    NSTAT   NS_TCP_SYN_AGAIN            ; the same SYN: answer again, but keep
-    mov     rdi, rbx                    ; the record's age and timer, so a peer
-    mov     esi, F_SYN | F_ACK          ; sending its SYN again and again cannot
-    xor     ecx, ecx                    ; keep a half-open record from giving way
+    NSTAT   NS_TCP_SYN_AGAIN            ; the same SYN: answer again
+.syn_answer:                            ; but keep the record's age and timer, so a
+    mov     rdi, rbx                    ; peer sending SYNs again and again, the same
+    mov     esi, F_SYN | F_ACK          ; or others, cannot keep a half-open record
+    xor     ecx, ecx                    ; from giving way
     mov     r8d, [rbx + T_SND_UNA]
     call    tcp_xmit
     jmp     .ret
 .syn_other:
     cmp     qword [rel g_power_at], 0   ; another one: the peer started over,
-    jne     .ret                        ; and so do we
+    jne     .ret                        ; and so do we, with its numbers
     NSTAT   NS_TCP_REUSED
-    jmp     .new
+    mov     edi, [rsp + TI_SEQ]
+    mov     rsi, [rsp + TI_HLEN]
+    call    tcp_syn_numbers
+    jmp     .syn_answer
 .syn_open:
     dec     eax
     cmp     eax, LATE_SYN
@@ -1080,10 +1229,8 @@ tcp_input:
     NSTAT   NS_TCP_SYN_OPEN             ; in use: say where the old connection stands;
     jmp     .ack_now                    ; a peer that forgot it answers with RST
 .seen:
-    call    plat_clock_ns
-    mov     [rbx + T_SEEN_AT], rax
     cmp     dword [rbx + T_STATE], TS_SYN_RCVD
-    jne     .open
+    jne     .alive
     test    qword [rsp + TI_FLAGS], F_ACK
     jz      .ret
     mov     eax, [rbx + T_SND_UNA]
@@ -1094,6 +1241,9 @@ tcp_input:
     mov     dword [rbx + T_STATE], TS_OPEN
     mov     qword [rbx + T_RTO_AT], 0
     mov     dword [rbx + T_BACKOFF], 0
+.alive:                                 ; (a handshake's age counts from its SYN)
+    call    plat_clock_ns
+    mov     [rbx + T_SEEN_AT], rax
 .open:
     test    dword [rbx + T_FLAGS], TF_DEAD
     jnz     .ret                        ; dead: ignore
@@ -1160,7 +1310,8 @@ tcp_input:
     mov     rbp, rax
     sub     r10, rax                    ; new bytes
     mov     r11, [rbx + T_RX_LEN]
-    mov     ecx, TCP_RAW_SIZE
+    call    tcp_room
+    mov     rcx, rax
     sub     rcx, r11                    ; room
     cmp     r10, rcx
     cmova   r10, rcx
@@ -1240,6 +1391,7 @@ tcp_timers:
     test    rax, rax                    ; close, however often it acknowledges
     jz      .rto
     mov     rcx, r12
+    sub     rcx, [rel g_steps_ns]
     sub     rcx, rax
     mov     rax, CLOSE_MAX_NS
     cmp     rcx, rax
@@ -1330,6 +1482,14 @@ tcp_reset:
     pop     rbx
     ret
 
+%ifdef BM_TLS
+; plat_client_ns() -> rax = CLIENT_NS, for shared/tls, which begins a request's time anew (H_START)
+global plat_client_ns
+plat_client_ns:
+    CLIENT_NS
+    ret
+%endif
+
 ; tcp_abort(rdi = tcb): reset the connection; the application is done with it
 tcp_abort:
     or      dword [rdi + T_FLAGS], TF_APP_DONE
@@ -1358,9 +1518,10 @@ tcp_close:
     push    rbx
     mov     rbx, rdi
     call    plat_clock_ns
-    mov     [rbx + T_CLOSED_AT], rax
     mov     [rbx + T_SEEN_AT], rax      ; the peer's silence counts from here: a
-    mov     rdi, rbx                    ; request that waited its turn was quiet
+    sub     rax, [rel g_steps_ns]       ; request that waited its turn was quiet
+    mov     [rbx + T_CLOSED_AT], rax    ; (CLIENT_NS)
+    mov     rdi, rbx
     pop     rbx
     jmp     tcp_flush
 
@@ -1473,20 +1634,26 @@ s_why7:         db "the TLS code gave up in the handshake: other", 0
 s_why8:         db "the TLS code gave up after the handshake: no memory", 0
 s_why9:         db "the TLS code gave up after the handshake: no random number", 0
 s_why10:        db "the TLS code gave up after the handshake: other", 0
+s_why11:        db "its client did not take the answer in time", 0
+s_why12:        db "its request did not come to its end in time", 0
 
 section .data
 align 8
 tcp_states:     dq s_state0, s_state1, s_state2     ; TS_*
-tcp_whys:       dq s_why0, s_why1, s_why2, s_why3, s_why4, s_why5, s_why6, s_why7, s_why8, s_why9, s_why10
+tcp_whys:       dq s_why0, s_why1, s_why2, s_why3, s_why4, s_why5, s_why6, s_why7, s_why8, s_why9, s_why10, s_why11, s_why12
 
 section .bss
 alignb 16
+g_steps_ns:     resq 1                  ; the engine's steps, without the first STEP_COUNTS_NS of each (CLIENT_NS)
 g_tcp_port:     resq 1                  ; listen port, network byte order
 g_tcp_why:      resd 1                  ; WHY_*, for the next reset
 g_tcp_told:     resd 1                  ; lines about resets so far
 g_cookie_slot:  resq 1                  ; the last time slot in which a SYN cookie was sent, + 1
 g_tcp_scratch:  resb T_SIZE
 g_tcbs:         resb TCP_MAX_CONN * T_SIZE
+alignb 8
+g_big_size:     resq 1                  ; 0: there are none
+g_bigs:         resb BIGS * BIG_ENTRY
 g_tcp_peer_max: resq 1                  ; records per peer, the cap in force
 g_tcp_cap:      resq 1                  ; its size, 1..TCP_MAX_CONN
 global g_tcp_cap_off, g_tcp_hdr

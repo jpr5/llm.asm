@@ -19,12 +19,16 @@ script builds DSDTs as AML bytes and checks what the scan finds in them:
     in the Notify target: the choice must follow the notified device, not
     the order
   * tables the scan must refuse or fall back on
+  * tables cut off at every byte, with the length of what is left: nothing is read
+    past their end (power_scan has them in front of a page that can't be read)
 
 --table FILE scans a real table (acpidump / /sys/firmware/acpi/tables/DSDT)
 and prints the result.
 """
 
 import argparse
+import concurrent.futures as cf
+import os
 import shlex
 import struct
 import subprocess
@@ -182,6 +186,26 @@ CASES = [
 ]
 
 
+# buttons as text and as numbers, two pins, an event register with two buttons
+CUT = [table(pl061(0x09030000, [3, 4], [E3P, E4S]), PWRB, SLPB), table(pl061(0x09030000, [4, 3], [E3P, E4S]), button(b"SLPB", "PNP0C0E", True), button(b"PWRB", "PNP0C0C", True)),
+       table(PWRB, SLPB, pl061(0x09030000, [3, 4], [E3P, E4S])), table(ged_google(0x09080000), PWRB, SLPB)]
+
+
+def cut_off(args):
+    """how many of the tables that end early are read past their end"""
+    def one(x):
+        data, n = x
+        r = subprocess.run(shlex.split(args.run) + [args.bin], input=data[:4] + struct.pack("<I", n) + data[8:n], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        return n, len(data), r.returncode, len(r.stdout)
+    with cf.ThreadPoolExecutor(os.cpu_count()) as pool:
+        got = list(pool.map(one, [(t, n) for t in CUT for n in range(36, len(t) + 1)]))
+    bad = [g for g in got if g[2] or g[3] != 32]
+    for n, whole, status, _ in bad[:5]:
+        print("FAIL a table of %d bytes, cut off after %d: read past its end (status %d)" % (whole, n, status))
+    print("%s %d tables cut off at every byte" % ("FAIL" if bad or len(got) < 500 else "ok  ", len(got)))
+    return len(bad) or len(got) < 500
+
+
 def scan(args, data):
     r = subprocess.run(shlex.split(args.run) + [args.bin], input=data, stdout=subprocess.PIPE,
                        stderr=subprocess.PIPE, check=True)
@@ -209,6 +233,7 @@ def main():
         if not ok:
             print("     wanted %r%s" % (want, "; " + err if err else ""))
         fails += not ok
+    fails += cut_off(args)
     print("power scan: %s" % ("all passed" if not fails else "%d FAILED" % fails))
     sys.exit(1 if fails else 0)
 

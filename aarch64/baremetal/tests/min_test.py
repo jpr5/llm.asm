@@ -124,7 +124,7 @@ class Console:
 
 
 def cfg(mode, extra=""):
-    return "mode=%s\nmodel=model.bin\nthreads=2\nmax_tokens=24\nengine=--exact\n%s" % (mode, extra)
+    return "mode=%s\nmodel_path=model.bin\nthreads=2\ndefault_max_tokens=24\nengine_args=--exact\n%s" % (mode, extra)
 
 
 def typed(args):

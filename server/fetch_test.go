@@ -3,12 +3,14 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -235,7 +237,7 @@ func TestFetchModelAnswersUntilStopped(t *testing.T) {
 	}
 	cfg := Config{Listen: ln.Addr().String(), MaxConns: 16}
 	ln.Close()
-	stop := fetchModel(cfg, []fetchSpec{{Var: "MODEL", URL: "https://example.com/model.gguf", SHA256: fetchSum(fetchBody), Size: int64(len(fetchBody)), Path: path}}, nil, quietLog())
+	stop := fetchModel(cfg, []fetchSpec{{Var: "TIE_MODEL", URL: "https://example.com/model.gguf", SHA256: fetchSum(fetchBody), Size: int64(len(fetchBody)), Path: path}}, nil, quietLog())
 	if stop == nil {
 		t.Fatal("no model")
 	}
@@ -298,7 +300,7 @@ func TestFetchModelHandsTheAddressOver(t *testing.T) {
 				t.Fatal("start ", i, ": no model, or the address is in use")
 			}
 			time.Sleep(time.Duration(min(n, 1)) * 10 * time.Millisecond)
-			next = fetchModel(cfg, []fetchSpec{{Var: "MODEL", URL: "https://example.com/model.gguf", SHA256: fetchSum(fetchBody), Size: int64(len(fetchBody)), Path: path}}, nil, quietLog())
+			next = fetchModel(cfg, []fetchSpec{{Var: "TIE_MODEL", URL: "https://example.com/model.gguf", SHA256: fetchSum(fetchBody), Size: int64(len(fetchBody)), Path: path}}, nil, quietLog())
 		}
 		stop, asked := make(chan struct{}), make(chan error, 1)
 		go func() {
@@ -344,8 +346,8 @@ func TestFetchModelHandsTheAddressOver(t *testing.T) {
 // A part of the file can be on the disk from an earlier start, and the file itself
 func TestFetchRoom(t *testing.T) {
 	dir := t.TempDir()
-	model := fetchSpec{Var: "MODEL", Size: 20e9, Path: filepath.Join(dir, "m.gguf")}
-	ple := fetchSpec{Var: "PLE", Size: 11e9, Path: filepath.Join(dir, "ple.gguf")}
+	model := fetchSpec{Var: "TIE_MODEL", Size: 20e9, Path: filepath.Join(dir, "m.gguf")}
+	ple := fetchSpec{Var: "TIE_PLE", Size: 11e9, Path: filepath.Join(dir, "ple.gguf")}
 	room := func(free int64, specs ...fetchSpec) error {
 		return roomFor(specs, func(string) (int64, error) { return free, nil })
 	}
@@ -399,4 +401,80 @@ func downloadOnce(t *testing.T, s fetchSpec, c *http.Client, p *fetchProgress) e
 	}
 	defer f.Close()
 	return download(context.Background(), s, f, c, quietLog(), p)
+}
+
+// The guessing layer is a file that the server can do without: where it can't be had, the others stay and it is left out.
+// One that is there and isn't the pinned one stops the start, as the model would.
+func TestFetchWithoutTheLayer(t *testing.T) {
+	srv, gets, _ := fileServer(t, fetchBody, 0, false)
+	plenty := func(string) (int64, error) { return 1 << 40, nil }
+	run := func(ctx context.Context, free func(string) (int64, error), change func(*fetchSpec)) (left bool, log string, err error) {
+		dir := t.TempDir()
+		var b bytes.Buffer
+		model := fetchSpec{Var: "MODEL", URL: srv.URL + "/model.gguf", SHA256: fetchSum(fetchBody), Size: int64(len(fetchBody)), Path: filepath.Join(dir, "m.gguf")}
+		layer := fetchSpec{Var: "TIE_MTP", URL: srv.URL + "/model.gguf", SHA256: fetchSum(fetchBody), Size: int64(len(fetchBody)), Path: filepath.Join(dir, "mtp-m.gguf"), without: func() { left = true }}
+		change(&layer)
+		err = getAll(ctx, []fetchSpec{model, layer}, srv.Client(), free, slog.New(slog.NewTextHandler(&b, nil)), &fetchProgress{})
+		if _, there := os.Stat(model.Path); err == nil && there != nil {
+			t.Error("the model isn't there")
+		}
+		return left, b.String(), err
+	}
+	bg := context.Background()
+	if left, _, err := run(bg, plenty, func(*fetchSpec) {}); left || err != nil {
+		t.Errorf("both files are there: left out %v, %v", left, err)
+	}
+	for what, change := range map[string]func(*fetchSpec){
+		"no such file": func(s *fetchSpec) { s.URL = srv.URL + "/nothing" },
+		"a server with a 200 for a page of its own": func(s *fetchSpec) { s.Size = 10 },
+	} {
+		if left, log, err := run(bg, plenty, change); !left || err != nil || !strings.Contains(log, "the guessing layer can't be had: starting without it") {
+			t.Errorf("%s: left out %v, %v, %s", what, left, err, log)
+		}
+	}
+	// room for the model alone
+	n := gets.Load()
+	left, log, err := run(bg, func(string) (int64, error) { return int64(len(fetchBody)) + 4<<20, nil }, func(s *fetchSpec) { s.Size = 1 << 30 })
+	if !left || err != nil || !strings.Contains(log, "no room for the guessing layer") || gets.Load() != n+1 {
+		t.Errorf("no room: left out %v, %v, %d GETs, %s", left, err, gets.Load()-n, log)
+	}
+	// not the pinned file: what came, and what is there
+	if left, _, err := run(bg, plenty, func(s *fetchSpec) { s.SHA256 = strings.Repeat("0", 64) }); left || !errors.Is(err, errOther) || !errors.Is(err, errFatal) {
+		t.Errorf("another file came: left out %v, %v", left, err)
+	}
+	if left, _, err := run(bg, plenty, func(s *fetchSpec) { os.WriteFile(s.Path, []byte("something else"), 0o644) }); left || !errors.Is(err, errOther) {
+		t.Errorf("another file is there: left out %v, %v", left, err)
+	}
+	if got := (fetchSpec{}).tries(); got != 8 || (fetchSpec{without: func() {}}).tries() >= got {
+		t.Error("the start waits as long for the layer as for the model")
+	}
+}
+
+// What is left out is left out of all that the server says of itself: the engine isn't given it, and no receipt names it
+func TestFetchFilesLeavesTheLayerOut(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "model.gguf")
+	if err := os.WriteFile(path, fetchBody, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := Config{Listen: ln.Addr().String(), MaxConns: 16, ModelPath: path, MTPPath: filepath.Join(filepath.Dir(path), "no", "such", "folder", "mtp-m.gguf")}
+	ln.Close()
+	t.Setenv("TIE_MODEL_URL", "https://example.com/model.gguf")
+	t.Setenv("TIE_MODEL_SHA256", fetchSum(fetchBody))
+	t.Setenv("TIE_MTP_URL", "https://example.com/mtp-m.gguf")
+	t.Setenv("TIE_MTP_SHA256", fetchSum(fetchBody))
+	stop, _ := fetchFiles(&cfg, nil, quietLog())
+	if stop == nil {
+		t.Fatal("the server doesn't start without the layer")
+	}
+	if cfg.MTPPath != "" {
+		t.Errorf("the layer is still named: %s", cfg.MTPPath)
+	}
+	if ln, err = stop(); err != nil {
+		t.Fatal(err)
+	}
+	ln.Close()
 }

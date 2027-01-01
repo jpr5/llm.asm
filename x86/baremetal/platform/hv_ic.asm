@@ -9,16 +9,15 @@
 ; NEGOTIATE answered with framework 3.0 (else 1.0) and message 3.2, 3.1, 3.0
 ; or 1.0; SHUTDOWN flags 0 and 1 ask for power-off, 2 and 3 for a restart.
 ;
-; The confidential VM image (BM_CVM) differs in three ways, for an Azure
-; confidential VM, where the shutdown channel opened at start was seen to
-; negotiate and then never carry the stop request:
+; The host may take a channel back and offer it again once the guest runs
+; (seen on an Azure confidential VM, where the channel opened at start
+; negotiated and then never carried the stop request), so:
 ;   - every offered channel of the shutdown type is opened (up to IC_MAX),
 ;     not only the first, and each is polled;
 ;   - channel messages that arrive after start are read on every poll: a
 ;     channel of the shutdown type offered then is opened, and when the host
 ;     rescinds one of ours it is dropped and its relid released ([linux]
-;     vmbus_onoffer_rescind, vmbus_release_relid), so a channel the host (or
-;     the paravisor) takes back and offers again is followed;
+;     vmbus_onoffer_rescind, vmbus_release_relid);
 ;   - each channel opened says so on the console, and with trace=1 every
 ;     message on the shutdown channels is shown (type, and the flags of a
 ;     shutdown request).
@@ -32,20 +31,17 @@
 %define IC_HDR          28
 %define HV_E_FAIL       0x80004005
 
-%define IC_MAX          4               ; BM_CVM: shutdown channels followed
+%define IC_MAX          4               ; shutdown channels followed
 %define MSG_OFFER       1
 %define MSG_RESCIND     2
 %define MSG_BYTES       240
 
-extern vmbus_init, vmbus_find, vmbus_open, vmbus_write, vmbus_peek, vmbus_next
-%ifdef BM_CVM
+extern vmbus_init, vmbus_open, vmbus_write, vmbus_peek, vmbus_next
 extern vmbus_late, vmbus_offer_at, vmbus_release, k_memeq, kputs, kputu, cfg_num, g_cfg
-%endif
 
 section .text
 global hv_ic_init, hv_ic_poll
 
-%ifdef BM_CVM
 ; hv_ic_init() -> rax = 0 when at least one shutdown channel is open
 hv_ic_init:
     ENTER   0
@@ -172,33 +168,6 @@ ic_rescind:
     call    kputu
     KPUTS   ` rescinded by the host\n`
     LEAVE   0
-%else
-; hv_ic_init() -> rax = 0 when the shutdown channel is open
-hv_ic_init:
-    sub     rsp, 8
-    call    vmbus_init
-    test    rax, rax
-    jnz     .no
-    lea     rdi, [rel ic_guid]
-    call    vmbus_find
-    test    rax, rax
-    jz      .no
-    mov     rsi, rax
-    lea     rdi, [rel g_ic]
-    mov     edx, IC_RING_PAGES
-    mov     ecx, IC_RING_PAGES
-    call    vmbus_open
-    test    rax, rax
-    jnz     .no
-    mov     qword [rel g_ic_open], 1
-    xor     eax, eax
-    add     rsp, 8
-    ret
-.no:
-    mov     eax, 1
-    add     rsp, 8
-    ret
-%endif
 
 ; ic_pick(rdi = versions offered, rsi = how many, rdx = versions wanted, best
 ; first, ending in 0; each a u32 {u16 major, u16 minor}) -> eax = the first
@@ -219,7 +188,6 @@ ic_pick:
 
 ; hv_ic_poll() -> rax = 0 nothing asked, 1 power off, 2 restart. Answers
 ; whatever the host has sent.
-%ifdef BM_CVM
 hv_ic_poll:
     ENTER   0
     xor     ebp, ebp                    ; result: the first request counts
@@ -292,18 +260,9 @@ ic_trace:
 
 ; ic_chan_poll(rdi = channel) -> rax as hv_ic_poll, for that channel
 ic_chan_poll:
-%else
-hv_ic_poll:
-%endif
     ENTER   32
     xor     ebp, ebp                    ; result
-%ifdef BM_CVM
     mov     r12, rdi
-%else
-    cmp     qword [rel g_ic_open], 0
-    je      .ret
-    lea     r12, [rel g_ic]
-%endif
     lea     r13, [rel g_ic_buf]
     mov     r15d, 4                     ; packets per call
 .next:
@@ -329,7 +288,6 @@ hv_ic_poll:
     ja      .drop
     sub     r14, rbx                    ; its length
     add     rbx, r13                    ; the message
-%ifdef BM_CVM
     mov     rdi, r12
     movzx   esi, word [rbx + 12]
     mov     edx, -1
@@ -339,7 +297,6 @@ hv_ic_poll:
     jb      .t
     mov     edx, [rbx + IC_HDR + 8]
 .t: call    ic_trace
-%endif
     movzx   eax, word [rbx + 12]        ; icmsgtype
     test    eax, eax
     jz      .nego
@@ -431,14 +388,9 @@ ic_sd:          dd 0x00020003, 0x00010003, 0x00000003, 0x00000001, 0
 
 section .bss
 alignb 8
-%ifdef BM_CVM
 g_ics:          resb CH_SIZE * IC_MAX   ; the shutdown channels
 g_ic_on:        resq IC_MAX             ; 1: that slot's channel is open
 g_ic_n:         resq 1
 g_ic_trace:     resq 1
 g_ic_msg:       resb MSG_BYTES          ; a channel message after start
-%else
-g_ic_open:      resq 1
-g_ic:           resb CH_SIZE
-%endif
 g_ic_buf:       resb IC_BUF

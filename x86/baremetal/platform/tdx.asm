@@ -58,9 +58,7 @@
 %define EXIT_HLT        12
 %define EXIT_EPT        48              ; a page not there: a device register the host plays
 
-; shared memory: SHARED_VA (bm.inc) + its address (PML4 slots 64..127)
-%define MMIO_VA         (1 << 46)       ; device registers: this + their address (slots 128..191)
-%define VA_ROOM         (1 << 45)       ; addresses that fit either
+; shared memory: SHARED_VA + its address, device registers: MMIO_VA + theirs (bm.inc)
 %define BLOCK           0x200000
 %define PDE_BITS        0x83            ; present, writable, 2 MiB
 %define PDE_UC          0x18

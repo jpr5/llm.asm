@@ -99,7 +99,7 @@ func fakeTool() {
 	type m = map[string]any
 	needFile := func(f string) {
 		b, err := os.ReadFile(f)
-		if err != nil || !strings.HasPrefix(string(b), "#cloud-config\n") && !strings.HasPrefix(string(b), "TIE_TOKEN=") {
+		if err != nil || !strings.HasPrefix(string(b), "#cloud-config\n") && !strings.HasPrefix(string(b), "TIE_API_KEY=") {
 			die("no user data: " + f)
 		}
 	}
@@ -130,6 +130,13 @@ func fakeTool() {
 		return
 	}
 	is := func(p string) bool { return strings.HasPrefix(all+" ", p+" ") }
+	// has is what a test has written into a file of that name, or else what is usual
+	has := func(file, usual string) string {
+		if b, err := os.ReadFile(filepath.Join(dir, file)); err == nil {
+			return string(b)
+		}
+		return usual
+	}
 
 	switch g := opt("-g", "-n"); { // az
 	case is("account show"):
@@ -179,10 +186,12 @@ func fakeTool() {
 	case is("vm create"):
 		needFile(opt("--custom-data", "--user-data"))
 		put("vm", g, "")
-	case is("network public-ip list"):
-		say([]m{{"ipAddress": "192.0.2.7"}})
 	case is("vm show"):
-		say(m{"vmId": "0a0a0a0a-1111-2222-3333-444444444444"})
+		out := m{"vmId": has("vmid", "0a0a0a0a-1111-2222-3333-444444444444")}
+		if slices.Contains(os.Args, "-d") {
+			out["publicIps"] = "192.0.2.7"
+		}
+		say(out)
 	case is("vm list"):
 		if len(list("vm")) > 0 {
 			say([]m{{"powerState": "VM running", "publicIps": "192.0.2.7"}})
@@ -196,6 +205,11 @@ func fakeTool() {
 		say(m{})
 	case is("compute regions describe"):
 		say(m{"quotas": []m{{"metric": "N2D_CPUS", "limit": 16.0, "usage": 0.0}, {"metric": "C3_CPUS", "limit": 4.0, "usage": 0.0}}})
+	case is("compute images describe"):
+		if opt("--project") == os.Getenv("FAKE_PROJECT") || opt("--project") == "test-project" { // the user's own; the image is in another one
+			die("The resource 'projects/" + opt("--project") + "/global/images/img' was not found")
+		}
+		say(m{"name": "img", "diskSizeGb": has("disk-gb", "3")})
 	case is("compute project-info describe"):
 		b, _ := os.ReadFile(filepath.Join(dir, "quota"))
 		gpus := 1
@@ -220,6 +234,9 @@ func fakeTool() {
 				needFile(f)
 				serve(dir, f)
 				put("disks", w[i+1], "")
+				if opt("--format") == "json" {
+					say([]m{{"name": w[i+1], "id": "456"}})
+				}
 			}
 		case "delete":
 			del(kind, w[i+1])
@@ -229,7 +246,8 @@ func fakeTool() {
 		case "get-serial-port-output":
 			fmt.Println("tie-server-gave-up")
 		case "describe":
-			say(m{"id": "456", "name": w[i+1], "networkInterfaces": []m{{"accessConfigs": []m{{"natIP": "192.0.2.8"}}}}})
+			b, _ := os.ReadFile(path(kind, w[i+1]))
+			say(m{"id": has("machine-id", "456"), "name": w[i+1], "labels": marks(string(b)), "networkInterfaces": []m{{"accessConfigs": []m{{"natIP": "192.0.2.8"}}}}})
 		case "list":
 			out := []m{}
 			for _, x := range list(kind) {
@@ -240,8 +258,12 @@ func fakeTool() {
 				if kind == "instances" {
 					e["labels"], e["description"] = marks(x[1]), ""
 				}
+				network := "https://x/global/networks/" + has("other-network", x[0])
 				if kind == "instances" {
-					e["networkInterfaces"] = []m{{"accessConfigs": []m{{"natIP": "192.0.2.8"}}}}
+					e["id"] = has("machine-id", "456")
+					e["networkInterfaces"] = []m{{"network": network, "accessConfigs": []m{{"natIP": "192.0.2.8"}}}}
+				} else if kind != "networks" {
+					e["network"] = network
 				}
 				if kind == "instances" || kind == "disks" {
 					e["zone"] = "https://x/zones/us-central1-a"
@@ -263,16 +285,20 @@ func fakeTool() {
 		say(m{"Account": "111122223333", "Arn": "arn:aws:iam::111122223333:user/me"})
 	case is("ec2 describe-images"):
 		tpm, _ := os.ReadFile(filepath.Join(dir, "tpm"))
-		state := "available"
-		if b, err := os.ReadFile(filepath.Join(dir, "images")); err == nil { // REGION OWNER STATE, a line each; without the file it is everywhere
+		state, source, from := "available", "", ""
+		if b, err := os.ReadFile(filepath.Join(dir, "images")); err == nil { // REGION OWNER STATE [SOURCE ITS-REGION], a line each; without the file it is everywhere
 			i := strings.Index("\n"+string(b), "\n"+opt("--region")+" "+opt("--owners")+" ")
 			if i < 0 {
 				say(m{"Images": []m{}})
 				return
 			}
-			state = strings.Fields(string(b)[i:])[2]
+			f := strings.Fields(strings.SplitN(string(b)[i:], "\n", 2)[0])
+			if state = f[2]; len(f) > 4 {
+				source, from = f[3], f[4]
+			}
 		}
-		say(m{"Images": []m{{"ImageId": "ami-77", "Name": "tie-x", "TpmSupport": string(tpm), "RootDeviceName": "/dev/xvda", "State": state,
+		say(m{"Images": []m{{"ImageId": "ami-07070707", "Name": "tie-x", "TpmSupport": string(tpm), "RootDeviceName": "/dev/xvda", "State": state,
+			"SourceImageId": source, "SourceImageRegion": from,
 			"BlockDeviceMappings": []m{{"DeviceName": "/dev/sdb", "Ebs": m{"VolumeSize": 500}}, {"DeviceName": "/dev/xvda", "Ebs": m{"VolumeSize": 13, "SnapshotId": "snap-1"}}}}}})
 	case is("ec2 describe-snapshots"):
 		if _, err := os.Stat(filepath.Join(dir, "open")); err != nil || opt("--region") != "us-west-2" {
@@ -281,7 +307,7 @@ func fakeTool() {
 		say(m{"Snapshots": []m{{"SnapshotId": opt("--snapshot-ids")}}})
 	case is("ec2 copy-image"):
 		f, _ := os.OpenFile(filepath.Join(dir, "images"), os.O_APPEND|os.O_WRONLY, 0o644)
-		fmt.Fprintln(f, opt("--region"), "self available")
+		fmt.Fprintln(f, opt("--region"), "self available", opt("--source-image-id"), opt("--source-region"))
 		f.Close()
 		fmt.Println("ami-0c0c0c0c")
 	case is("configure get region"):
@@ -318,9 +344,8 @@ func fakeTool() {
 			{"Associations": []m{{"Main": true}}, "Routes": []m{{"DestinationCidrBlock": "10.0.0.0/16", "GatewayId": "local"}, {"DestinationCidrBlock": "0.0.0.0/0", "GatewayId": "igw-1", "State": "active"}}}}})
 	case is("ec2 create-security-group"):
 		put("sg", opt("--group-name"), awsMarks(all))
-		if opt("--vpc-id") != "" {
-			fmt.Println("sg-0c0c0c0c")
-		}
+		os.WriteFile(filepath.Join(dir, "group-says"), []byte(opt("--description")), 0o644)
+		fmt.Println("sg-0c0c0c0c")
 	case is("ec2 authorize-security-group-ingress"):
 	case is("ec2 run-instances"):
 		if strings.HasPrefix(opt("--image-id"), "TIE-") {
@@ -328,39 +353,51 @@ func fakeTool() {
 		}
 		needFile(strings.TrimPrefix(opt("--user-data"), "file://"))
 		serve(dir, strings.TrimPrefix(opt("--user-data"), "file://"))
-		if g := opt("--security-group-ids"); g != "" {
-			if g != "sg-0c0c0c0c" || opt("--subnet-id") == "" {
-				die("InvalidGroup.NotFound: " + g)
-			}
-			put("ec2", list("sg")[0][0], awsMarks(all))
-			return
+		if g := opt("--security-group-ids"); g != "sg-0c0c0c0c" {
+			die("InvalidGroup.NotFound: " + g)
 		}
-		put("ec2", opt("--security-groups"), awsMarks(all))
+		put("ec2", list("sg")[0][0], awsMarks(all))
+		os.WriteFile(filepath.Join(dir, "launch-token"), []byte(opt("--client-token")), 0o644)
+		fmt.Println(machineIn(dir)[0])
 	case is("ec2 describe-instances"):
 		in, state := []m{}, "running"
 		if _, err := os.Stat(filepath.Join(dir, "ending")); err == nil {
 			state = "shutting-down"
 		}
 		for _, x := range list("ec2") {
-			id, address := "i-1", "192.0.2.9"
-			if b, err := os.ReadFile(filepath.Join(dir, "machine")); err == nil {
-				id, address, _ = strings.Cut(string(b), " ")
-			}
+			id, address := machineIn(dir)[0], machineIn(dir)[1]
 			if _, err := os.Stat(filepath.Join(dir, "off")); err == nil {
 				address = ""
 			}
-			in = append(in, m{"InstanceId": id, "PublicIpAddress": address, "State": m{"Name": state}, "Tags": awsTags(x[1])})
+			if _, err := os.Stat(filepath.Join(dir, "twin")); err == nil { // somebody else's, with the same marks
+				in = append(in, m{"InstanceId": "i-0b0b0b0b", "PublicIpAddress": "192.0.2.66", "State": m{"Name": "running"}, "Tags": awsTags(x[1])})
+			}
+			in = append(in, m{"InstanceId": id, "PublicIpAddress": address, "State": m{"Name": state}, "Tags": awsTags(x[1]), "ClientToken": has("launch-token", "their-own"),
+				"SecurityGroups": []m{{"GroupId": "sg-0c0c0c0c"}}, "RootDeviceName": "/dev/sda1", "BlockDeviceMappings": []m{{"DeviceName": "/dev/sdb", "Ebs": m{"VolumeId": "vol-0b0b0b0b"}}, {"DeviceName": "/dev/sda1", "Ebs": m{"VolumeId": "vol-0a0a0a0a"}}}})
 		}
 		say(m{"Reservations": []m{{"Instances": in}}})
 	case is("ec2 get-console-output"):
-		b, _ := os.ReadFile(filepath.Join(dir, "console"))
+		b, _ := os.ReadFile(filepath.Join(dir, "console"+map[bool]string{true: "-twin"}[opt("--instance-id") == "i-0b0b0b0b"]))
 		os.Stdout.Write(b)
 	case is("ec2 describe-volumes"):
-		say(m{"Volumes": []m{}})
+		out := []m{}
+		for _, x := range list("volume") {
+			out = append(out, m{"VolumeId": x[0], "Tags": awsTags(x[1])})
+		}
+		for _, x := range list("ec2") { // the machine's own
+			out = append(out, m{"VolumeId": "vol-0a0a0a0a", "Tags": awsTags(x[1]), "Attachments": []m{{"InstanceId": machineIn(dir)[0]}}})
+		}
+		say(m{"Volumes": out})
+	case is("ec2 delete-volume"):
+		del("volume", opt("--volume-id"))
 	case is("ec2 describe-security-groups"):
 		out := []m{}
 		for _, x := range list("sg") {
-			out = append(out, m{"GroupId": "sg-1", "GroupName": x[0], "Tags": awsTags(x[1])})
+			id, name := "sg-0c0c0c0c", x[0]
+			if n, ok := strings.CutPrefix(name, "sg-0d0d0d0d."); ok { // (a test's own, in another network)
+				id, name = "sg-0d0d0d0d", n
+			}
+			out = append(out, m{"GroupId": id, "GroupName": name, "Tags": awsTags(x[1]), "Description": map[bool]string{true: has("group-says", "theirs"), false: "theirs"}[id == "sg-0c0c0c0c"]})
 		}
 		say(m{"SecurityGroups": out})
 	case is("ec2 terminate-instances"):
@@ -370,7 +407,9 @@ func fakeTool() {
 	case is("ec2 wait"):
 	case is("ec2 delete-security-group"):
 		for _, x := range list("sg") {
-			del("sg", x[0])
+			if strings.HasPrefix(x[0], "sg-0d0d0d0d.") == (opt("--group-id") == "sg-0d0d0d0d") {
+				del("sg", x[0])
+			}
 		}
 	default:
 		die("the stand-in knows no " + all)
@@ -497,8 +536,27 @@ func (w *world) run(f func([]string) (bool, error), stdin string, args ...string
 	return ok, string(o), string(e)
 }
 
+const aDigest = "@sha256:0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
+
 func (w *world) own(cloud string, more ...string) []string {
-	return append([]string{cloud, "--image", "ghcr.io/x/y:1", "--manifest", w.build, "--allow", "203.0.113.5"}, more...)
+	return append([]string{cloud, "--image", "ghcr.io/x/y:1" + aDigest, "--manifest", w.build, "--allow", "203.0.113.5"}, more...)
+}
+
+// machineIn is the machine that the stand-in for AWS makes: its id and its address
+func machineIn(dir string) [2]string {
+	if b, err := os.ReadFile(filepath.Join(dir, "machine")); err == nil {
+		id, address, _ := strings.Cut(string(b), " ")
+		return [2]string{id, address}
+	}
+	return [2]string{"i-0a0a0a0a", "192.0.2.9"}
+}
+
+// imageIn is a machine's image of one's own, as each cloud names it.
+func imageIn(cloud string) string {
+	if cloud == "aws" {
+		return "ami-07070707"
+	}
+	return "proj/img"
 }
 
 func wants(t *testing.T, what, got string, want ...string) {
@@ -532,6 +590,9 @@ func TestStartDryRun(t *testing.T) {
 		wants(t, id, errs, accounts[id], "203.0.113.5/32", "tie stop tie-a", "$0.10")
 		tool := map[string]string{"azure": "az ", "google": "gcloud ", "aws": "aws "}[id]
 		for _, l := range strings.Split(strings.TrimSpace(out), "\n") {
+			if id == "aws" { // the shell keeps the id of the security group
+				l = strings.TrimPrefix(strings.TrimPrefix(l, "TIE_GROUP=$("), "$TIE_GROUP = ")
+			}
 			if !strings.HasPrefix(l, tool) { // nothing but commands: it can be pasted
 				t.Errorf("%s: %q is no command", id, l)
 			}
@@ -568,21 +629,21 @@ func TestStartAfterDryRun(t *testing.T) {
 		}
 		other := *s
 		other.Account = "another"
-		if err := save(&other); err != nil {
+		if err := saveServer(&other); err != nil {
 			t.Fatal(err)
 		}
 		if ok, _, errs := w.run(cmdStart, "no\n", args...); ok || !strings.Contains(errs, "already, for the account another") {
 			t.Errorf("%s: another account's: %v\n%s", id, ok, errs)
 		}
 		s.Address, s.Stopped = "192.0.2.7", time.Time{}
-		if err := save(s); err != nil {
+		if err := saveServer(s); err != nil {
 			t.Fatal(err)
 		}
 		if ok, _, errs := w.run(cmdStart, "no\n", args...); ok || !strings.Contains(errs, "there is a tie-a already") {
 			t.Errorf("%s: one that runs: %v\n%s", id, ok, errs)
 		}
 		s.Stopped = time.Now()
-		if err := save(s); err != nil {
+		if err := saveServer(s); err != nil {
 			t.Fatal(err)
 		}
 		if ok, _, errs := w.run(cmdStart, "no\n", args...); ok || !strings.Contains(errs, "proofs and answers are in "+filepath.Join(w.home, "tie-a")) {
@@ -734,10 +795,8 @@ func TestListAndStop(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, a := range cmds { // as if they had been pasted
-			if _, err := runner.Run(t.Context(), a...); err != nil {
-				t.Fatal(err)
-			}
+		if err := byHand(t, s, cmds); err != nil {
+			t.Fatal(err)
 		}
 		_, out, errs := w.run(cmdList, "")
 		wants(t, id+" list", out+errs, "tie-d", "running", "192.0.2.", accounts[id])
@@ -791,17 +850,18 @@ func TestTwoStartsOfOneName(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, a := range cmds {
-				if _, err := runner.Run(t.Context(), a...); err != nil {
-					return true
-				}
-			}
-			return false
+			return byHand(t, s, cmds) != nil
 		}
 		if make(both[0]) {
 			t.Fatalf("%s: the first one failed\n%s", id, w.log())
 		}
 		first := w.things()
+		if id != "azure" { // a third start names the first one's machine, and no command that deletes its disk
+			ok, _, errs := w.run(cmdStart, "", w.own(id, "--account", accounts[id], "--name", "tie-r", "--yes")...)
+			if ok || w.things() != first || !strings.Contains(errs, "there is a machine") || strings.Contains(errs, "yours to delete") {
+				t.Errorf("%s: beside a running one: %v %s", id, ok, errs)
+			}
+		}
 		if failed := make(both[1]); failed == (id == "azure") { // (there each has a resource group of its own)
 			t.Errorf("%s: the second one failed: %v", id, failed)
 		}
@@ -989,7 +1049,7 @@ func TestStartSaysWhatToDo(t *testing.T) {
 
 // The images without an operating system: what is created, what is said, and what is
 // refused. That their proof passes is checked with recorded evidence (internal/attest/verify)
-// and on the clouds.
+// bothErrs on the clouds.
 func TestStartNoOS(t *testing.T) {
 	read := func(n string) string {
 		b, err := os.ReadFile(testdata + "nitrotpm-bm-" + n)
@@ -998,9 +1058,14 @@ func TestStartNoOS(t *testing.T) {
 		}
 		return string(b)
 	}
-	e := verify.ImageExpect{ImageDigest: strings.Repeat("5a", 48), ImageDigest256: strings.Repeat("5a", 32), Config: read("LLM.CFG") + "engine=--exact\n", Manifest: read("BUILD.JSON")}
+	e := verify.ImageExpect{ImageDigest: strings.Repeat("5a", 48), ImageDigest256: strings.Repeat("5a", 32), Config: read("LLM.CFG") + "engine_args=--exact\n", Manifest: read("BUILD.JSON")}
 	fast := e
 	fast.Config = read("LLM.CFG")
+	// what a comment says, or a line that a later one replaces, the image doesn't do (verify.Settings)
+	remark, replaced, elsewhere := fast, e, e
+	remark.Config += "# was: engine_args= --exact\n"
+	replaced.Config += "engine_args=\n"
+	elsewhere.HTTPS, elsewhere.Config = true, e.Config+"port=8443\nport=8080\n# port=8443\n"
 	healthy := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/healthz" {
 			http.Error(w, "no", http.StatusNotFound)
@@ -1017,10 +1082,10 @@ func TestStartNoOS(t *testing.T) {
 		{"azure", "azure", e, []string{"--no-os", "--dry-run"}, true, []string{"port 8080", "NOT ENCRYPTED: the token and the chats can be read on the way", "no operating system"},
 			[]string{"--specialized", "--enable-secure-boot false", "--user-data ", "--destination-port-ranges 8080"}},
 		{"google", "google", e, []string{"--no-os", "--dry-run"}, true, []string{"Intel TDX", "c3-standard-4", "$0.23"},
-			[]string{"--confidential-compute-type=TDX", "nic-type=GVNIC", "--image=img", "--image-project=proj", "--rules=tcp:8080"}},
+			[]string{"--confidential-compute-type=TDX", "--boot-disk-size=10GB", "nic-type=GVNIC", "--image=img", "--image-project=proj", "--rules=tcp:8080"}},
 		{"g4", "google", fast, []string{"--gpu", "g4-standard-48", "--off-after", "2h", "--dry-run"}, true,
 			[]string{"NVIDIA RTX PRO 6000 Blackwell, 96 GB, in confidential mode, no operating system", "a confidential VM on AMD SEV", "us-central1-f", "about $5.03 an hour, $121 a day", "Google Cloud deletes it 2 hours after its start"},
-			[]string{"--machine-type=g4-standard-48", "--zone=us-central1-f", "--confidential-compute-type=SEV", "--shielded-vtpm", "--boot-disk-type=hyperdisk-balanced", "--image=img", "--image-project=proj", "--max-run-duration=120m --instance-termination-action=DELETE", "--rules=tcp:8080"}},
+			[]string{"--machine-type=g4-standard-48", "--zone=us-central1-f", "--confidential-compute-type=SEV", "--shielded-vtpm", "--boot-disk-type=hyperdisk-balanced", "--boot-disk-size=10GB", "--image=img", "--image-project=proj", "--max-run-duration=120m --instance-termination-action=DELETE", "--rules=tcp:8080"}},
 		{"g4, Spot", "google", fast, []string{"--gpu", "g4-standard-48", "--spot", "--zone", "us-east4-b", "--dry-run"}, true, []string{"Google can take it back at any time", "us-east4-b", "not known"},
 			[]string{"--provisioning-model=SPOT --instance-termination-action=DELETE"}},
 		{"g4, a zone without", "google", fast, []string{"--gpu", "g4-standard-48", "--zone", "us-central1-b", "--dry-run"}, false, []string{"no g4-standard-48 with its GPU in confidential mode in us-central1-b.  It has them in us-central1-f, "}, nil},
@@ -1031,7 +1096,7 @@ func TestStartNoOS(t *testing.T) {
 		{"no TIE server", "google", fast, []string{"--gpu", "g4-standard-48", "--yes", "--account", "test-project"}, false, []string{"404", "Nothing of it is left"}, nil},
 		{"aws", "aws", e, []string{"--no-os", "--dry-run"}, false, []string{"on aws there is --gpu"}, nil},
 		{"g6.xlarge", "aws", fast, []string{"--gpu", "g6.xlarge", "--dry-run"}, true, []string{"NVIDIA L4", "not a confidential VM", "us-west-2", "about $0.84 an hour, $20 a day (AWS's list price of December 2026, with the address and the disk at 600 MB/s)", "  once     about $0.05, for AWS to fetch the image's disk quickly (13 GB)"},
-			[]string{"--image-id ami-77", "DeviceName=/dev/xvda,Ebs={VolumeInitializationRate=300,VolumeType=gp3,Throughput=600,DeleteOnTermination=true}", "--instance-type g6.xlarge", "HttpTokens=required"}},
+			[]string{"--image-id ami-07070707", "DeviceName=/dev/xvda,Ebs={VolumeInitializationRate=300,VolumeType=gp3,Throughput=600,DeleteOnTermination=true}", "--instance-type g6.xlarge", "HttpTokens=required"}},
 		{"g5.xlarge", "aws", fast, []string{"--gpu", "g5.xlarge", "--dry-run"}, true, []string{"NVIDIA A10G, 24 GB, no operating system.  It is not a confidential VM\n", "$1.03"}, []string{"g5.xlarge", "Throughput=437"}},
 		{"g6e.xlarge", "aws", fast, []string{"--gpu", "g6e.xlarge", "--dry-run"}, true, []string{"NVIDIA L40S, 48 GB, no operating system.  It is not a confidential VM\n", "$1.89"}, []string{"g6e.xlarge", "Throughput=600"}},
 		{"g7.2xlarge", "aws", fast, []string{"--gpu", "g7.2xlarge", "--dry-run"}, true, []string{"NVIDIA RTX PRO 4500 Blackwell, 32 GB, no operating system.  It is not a confidential VM\n", "$2.55"}, []string{"g7.2xlarge", "Throughput=600"}},
@@ -1042,6 +1107,9 @@ func TestStartNoOS(t *testing.T) {
 		{"on azure", "azure", fast, []string{"--gpu", "g6.xlarge", "--dry-run"}, false, []string{"--gpu is for aws"}, nil},
 		{"both", "aws", fast, []string{"--gpu", "g6.xlarge", "--no-os"}, false, []string{"leave out --no-os"}, nil},
 		{"fast mode", "azure", fast, []string{"--no-os", "--dry-run"}, false, []string{"does not run in exact mode"}, nil},
+		{"exact mode in a comment", "azure", remark, []string{"--no-os", "--dry-run"}, false, []string{"does not run in exact mode"}, nil},
+		{"exact mode, and then not", "azure", replaced, []string{"--no-os", "--dry-run"}, false, []string{"does not run in exact mode"}, nil},
+		{"another port behind that one", "azure", elsewhere, []string{"--no-os", "--dry-run"}, false, []string{"doesn't listen where this program looks for it"}, nil},
 		{"no TIE server", "azure", e, []string{"--no-os", "--yes", "--account", "Test Sub"}, false, []string{"404", "Nothing of it is left"}, nil},
 		{"no TIE server", "google", e, []string{"--no-os", "--yes", "--account", "test-project"}, false, []string{"404", "Nothing of it is left"}, nil},
 		{"no TIE server", "aws", fast, []string{"--gpu", "g6.xlarge", "--yes", "--account", "111122223333"}, false, []string{"404", "Nothing of it is left"}, nil},
@@ -1052,7 +1120,7 @@ func TestStartNoOS(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		args := append([]string{c.cloud, "--image", "proj/img", "--expect", w.write("x.expect.json", string(b)), "--allow", "203.0.113.5", "--plain-http"}, c.args...)
+		args := append([]string{c.cloud, "--image", imageIn(c.cloud), "--expect", w.write("x.expect.json", string(b)), "--allow", "203.0.113.5", "--plain-http"}, c.args...)
 		ok, out, errs := w.run(cmdStart, "", args...)
 		if ok != c.code || w.things() != "" {
 			t.Errorf("%s, %s: %v, left %q\n%s", c.cloud, c.what, ok, w.things(), errs)
@@ -1062,7 +1130,7 @@ func TestStartNoOS(t *testing.T) {
 	}
 	b, _ := fast.JSON()
 	args := func(w *world) []string {
-		return []string{"aws", "--gpu", "g6.xlarge", "--plain-http", "--dry-run", "--allow", "203.0.113.5", "--image", "tie-x", "--expect", w.write("x.expect.json", string(b))}
+		return []string{"aws", "--gpu", "g6.xlarge", "--plain-http", "--dry-run", "--allow", "203.0.113.5", "--image", "ami-07070707", "--expect", w.write("x.expect.json", string(b))}
 	}
 	// a G4: what Google says no to, before anything is made and after
 	for _, c := range []struct{ file, text, want string }{
@@ -1076,6 +1144,12 @@ func TestStartNoOS(t *testing.T) {
 			"--expect", w.write("x.expect.json", string(b))); ok || w.things() != "" || !strings.Contains(errs, c.want) {
 			t.Errorf("%s: %v, left %q\n%s", c.want, ok, w.things(), errs)
 		}
+	}
+	large := newWorld(t, healthy) // an image that is larger than the least disk
+	large.write("disk-gb", "19")
+	if ok, out, errs := large.run(cmdStart, "", "google", "--gpu", "g4-standard-48", "--plain-http", "--dry-run", "--allow", "203.0.113.5", "--image", "proj/img",
+		"--expect", large.write("x.expect.json", string(b))); !ok || !strings.Contains(out, "--boot-disk-size=19GB") {
+		t.Errorf("an image of 19 GB: %v\n%s%s", ok, out, errs)
 	}
 	w := newWorld(t, healthy) // an AMI from before
 	if ok, _, errs := w.run(cmdStart, "", args(w)...); ok || !strings.Contains(errs, "has no TPM, so it can't prove anything") {
@@ -1103,14 +1177,14 @@ func TestStartNoOS(t *testing.T) {
 // for whoever asks, so that the token can wait for the check.
 func TestStartNoOSWithHTTPS(t *testing.T) {
 	image := func(config string) string {
-		b, _ := (&verify.ImageExpect{ImageDigest: strings.Repeat("5a", 48), Config: "engine=--exact\n" + config, Manifest: "{}", HTTPS: true}).JSON()
+		b, _ := (&verify.ImageExpect{ImageDigest: strings.Repeat("5a", 48), Config: "engine_args=--exact\n" + config, Manifest: "{}", HTTPS: true}).JSON()
 		return string(b)
 	}
 	for cloud, kind := range map[string][]string{"azure": {"--no-os"}, "google": {"--no-os"}, "aws": {"--gpu", "g6.xlarge"}, "google ": {"--gpu", "g4-standard-48"}} {
 		cloud = strings.TrimSpace(cloud)
 		w := newWorld(t, up)
 		w.write("tpm", "v2.0")
-		args := append([]string{cloud, "--dry-run", "--name", "tie-n", "--allow", "203.0.113.5", "--image", "proj/img", "--expect", w.write("e", image("port=8443\n"))}, kind...)
+		args := append([]string{cloud, "--dry-run", "--name", "tie-n", "--allow", "203.0.113.5", "--image", imageIn(cloud), "--expect", w.write("e", image("port=8443\n"))}, kind...)
 		ok, out, errs := w.run(cmdStart, "", args...)
 		if !ok || strings.Contains(errs, "NOT ENCRYPTED") {
 			t.Errorf("%s: %v\n%s", cloud, ok, errs)
@@ -1124,7 +1198,7 @@ func TestStartNoOSWithHTTPS(t *testing.T) {
 		if s.Address = "203.0.113.9"; s.URL() != "https://203.0.113.9:8443" {
 			t.Error(s.URL())
 		}
-		if _, b, _ := s.UserData(); string(b) != "TIE_TOKEN="+s.Token+map[bool]string{true: "\nTIE_EXACT=1"}[kind[0] == "--gpu"]+"\nTIE_ATTEST_OPEN=1\n" {
+		if _, b, _ := s.UserData(); string(b) != "TIE_API_KEY="+s.Token+map[bool]string{true: "\nTIE_EXACT=1"}[kind[0] == "--gpu"]+"\nTIE_ATTEST_OPEN=1\n" {
 			t.Errorf("%q", b)
 		}
 		os.RemoveAll(filepath.Join(w.home, "tie-n"))
@@ -1199,7 +1273,7 @@ func TestStartNoProof(t *testing.T) {
 			t.Fatal(err)
 		}
 		s.TLSKey = strings.Repeat("0b", 32)
-		save(s)
+		saveServer(s)
 		w.write("console", c.console)
 		before := tokens
 		if ok, _, errs := w.run(verify, ""); ok || !strings.Contains(errs, c.want) || tokens != before {
@@ -1240,7 +1314,7 @@ func TestStartNoProof(t *testing.T) {
 
 // A place whose firmware TIE has not seen is named before the question, not after the check.
 func TestStartSaysUntested(t *testing.T) {
-	e, _ := (&verify.ImageExpect{ImageDigest: strings.Repeat("5a", 48), Config: "engine=--exact\n", Manifest: "{}"}).JSON()
+	e, _ := (&verify.ImageExpect{ImageDigest: strings.Repeat("5a", 48), Config: "engine_args=--exact\n", Manifest: "{}"}).JSON()
 	hex48 := strings.Repeat("5a", 48)
 	for _, c := range []struct {
 		args []string
@@ -1255,7 +1329,11 @@ func TestStartSaysUntested(t *testing.T) {
 		{[]string{"aws"}, ""},
 	} {
 		w := newWorld(t, up)
-		args := append(c.args, "--allow", "203.0.113.5", "--image", "x/y")
+		image := "x/y"
+		if !slices.Contains(c.args, "--no-os") {
+			image += aDigest
+		}
+		args := append(c.args, "--allow", "203.0.113.5", "--image", image)
 		if slices.Contains(args, "--no-os") {
 			args = append(args, "--plain-http", "--expect", w.write("e", string(e)))
 		} else {
@@ -1303,7 +1381,7 @@ func TestVerifyFindsTheAddress(t *testing.T) {
 	}
 	verify := func(args []string) (bool, error) { return verifyNamed("tie-i", args) }
 	s.Address = "192.0.2.8"
-	save(s)
+	saveServer(s)
 	_, _, errs := w.run(verify, "")
 	wants(t, "another address", errs, "No answer from 192.0.2.8", "another address now, 192.0.2.9", "404")
 	if s, err := load("tie-i"); err != nil || s.Address != "192.0.2.9" {
@@ -1314,26 +1392,26 @@ func TestVerifyFindsTheAddress(t *testing.T) {
 	}
 	// the machine is where it was, and this computer isn't: say so, and how to let it in
 	s.Address = "192.0.2.8"
-	save(s)
+	saveServer(s)
 	w.write("myaddress", "198.51.100.7\n")
 	_, _, errs = w.run(verify, "")
 	wants(t, "a computer that has moved", errs, "is 198.51.100.7/32 now, and the port is open to 203.0.113.5/32 only",
-		"aws ec2 authorize-security-group-ingress --group-name tie-i --protocol tcp --port 8443 --cidr 198.51.100.7/32")
+		"aws ec2 authorize-security-group-ingress --group-id sg-0c0c0c0c --protocol tcp --port 8443 --cidr 198.51.100.7/32")
 	s.Address = "192.0.2.8"
 	s.Allow = "198.51.0.0/16"
-	save(s)
+	saveServer(s)
 	if _, _, errs = w.run(verify, ""); strings.Contains(errs, "This computer's address") {
 		t.Errorf("an address in the range:\n%s", errs)
 	}
 	s.Address = "192.0.2.9"
-	save(s)
+	saveServer(s)
 	// where it answers, nobody is asked
 	w.log()
 	if _, _, errs := w.run(verify, ""); strings.Contains(errs, "No answer") || w.log() != "" {
 		t.Errorf("a server that answers: %s", errs)
 	}
 	s.Address = "192.0.2.8"
-	save(s)
+	saveServer(s)
 	w.write("off", "")
 	if ok, _, errs := w.run(verify, ""); ok || !strings.Contains(errs, "no address yet.  It may be turned off") {
 		t.Errorf("turned off: %v %s", ok, errs)
@@ -1341,7 +1419,7 @@ func TestVerifyFindsTheAddress(t *testing.T) {
 	// it has ended by itself
 	w.write("ending", "")
 	s.OffAfter = 120
-	save(s)
+	saveServer(s)
 	if ok, _, errs := w.run(verify, ""); ok || !strings.Contains(errs, "AWS is deleting the machine.  It may be turned off, or gone: tie list.  It was started with --off-after, to end after 2 hours") {
 		t.Errorf("ended: %v %s", ok, errs)
 	}
@@ -1593,10 +1671,21 @@ func TestCopyImageOnAWS(t *testing.T) {
 	w.write("quota", "")
 	refused("no quota, then no copy", copying, "may have 0 vCPUs of G machines in eu-central-1")
 	w.write("quota", "4")
-	w.write("images", here+"eu-central-1 self pending\n")
+	w.write("images", here+"eu-central-1 self pending ami-07070707 us-west-2\n")
 	refused("a copy on its way", copying, "isn't finished yet")
-	w.write("images", here+"eu-central-1 self failed\n")
-	refused("a copy that failed", copying, "didn't become usable (failed)", "deregister-image --image-id ami-77 --delete-associated-snapshots --region eu-central-1")
+	w.write("images", here+"eu-central-1 self failed ami-07070707 us-west-2\n")
+	refused("a copy that failed", copying, "didn't become usable (failed)", "deregister-image --image-id ami-07070707 --delete-associated-snapshots --region eu-central-1")
+	const its = "eu-central-1 self available "
+	for source, want := range map[string]string{
+		"":                              "AWS doesn't say what it was copied from",
+		"ami-0b0b0b0b us-west-2":        "it isn't a copy of TIE's: AWS says that it was made of ami-0b0b0b0b",
+		"ami-07070707 eu-central-1":     "it isn't a copy of TIE's: AWS says that it was made in eu-central-1",
+		"ami-0b0b0b0b ap-northeast-1 x": "it isn't a copy of TIE's: AWS says that it was made in ap-northeast-1",
+	} {
+		w.write("images", here+its+source+"\n")
+		refused("an image with the copy's name, made of "+source, args, "your account has an image named tie-x in eu-central-1, ami-07070707", want, "nothing was created")
+		refused("the same, with --copy-image", copying, want)
+	}
 	w.write("images", here)
 	refused("not for a container", []string{"aws", "--model", "big", "--copy-image"}, "--copy-image is for aws with --gpu")
 
@@ -1605,7 +1694,7 @@ func TestCopyImageOnAWS(t *testing.T) {
 		t.Errorf("dry run: %v\n%s", ok, errs)
 	}
 	if runtime.GOOS != "windows" {
-		wants(t, "dry run", out, "TIE_IMAGE=$(aws ec2 copy-image --source-region us-west-2 --source-image-id ami-77 --name tie-x ", "--image-ids $TIE_IMAGE ", "--image-id $TIE_IMAGE ")
+		wants(t, "dry run", out, "TIE_IMAGE=$(aws ec2 copy-image --source-region us-west-2 --source-image-id ami-07070707 --name tie-x ", "--image-ids $TIE_IMAGE ", "--image-id $TIE_IMAGE ")
 	}
 	// ("up" is no TIE server, so the server goes again, and the copy stays)
 	w.write("fail", "ec2 wait image-available|once: Waiter ImageAvailable failed: Max attempts exceeded")
@@ -1619,7 +1708,7 @@ func TestCopyImageOnAWS(t *testing.T) {
 	}
 	args[9] = "tie-d"
 	_, _, errs = w.run(cmdStart, "", args...)
-	wants(t, "the copy that is there", errs, "it runs from your account's own copy of the image, ami-77, which is there already and costs about $0.70 a month")
+	wants(t, "the copy that is there", errs, "it runs from your account's own copy of the image, ami-07070707, which is there already and costs about $0.70 a month")
 	if strings.Contains(w.log(), "copy-image") {
 		t.Error("copied again")
 	}

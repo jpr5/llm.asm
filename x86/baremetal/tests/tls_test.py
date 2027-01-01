@@ -113,12 +113,12 @@ def over_sockets():
     def init(self, args, cfg, *a, **k):
         p = k.get("net_port")
         PORTS.update(p if isinstance(p, tuple) else (p,) if p else ())
-        token = re.search("^token=(.+)\n", cfg, re.M)
+        token = re.search("^api_key=(.+)\n", cfg, re.M)
         if token:
             web = http.server.ThreadingHTTPServer(("127.0.0.1", 0), md_test.H)
             web.daemon_threads = True
             threading.Thread(target=web.serve_forever, daemon=True).start()
-            md_test.Meta.userdata = b"TIE_TOKEN=%s\n" % token.group(1).encode()
+            md_test.Meta.userdata = b"TIE_API_KEY=%s\n" % token.group(1).encode()
             cfg = cfg.replace(token.group(0), "metadata=aws\nmetadata_addr=10.0.2.2:%d\n" % web.server_port)
         machine_init(self, args, cfg, *a, **k)
 
@@ -223,7 +223,7 @@ def over_segments():
 
 # ------------------------------------------------------------------ https ----
 
-CFG = "mode=server\nport=8080\nmodel=LLM.CFG\nip=10.0.2.15/24\ngw=10.0.2.2\nqueue=32\n"
+CFG = "mode=server\nport=8080\nmodel_path=LLM.CFG\nip=10.0.2.15/24\ngw=10.0.2.2\nqueue_size=32\n"
 HEALTH = b"GET /healthz HTTP/1.1\r\nHost: x\r\n\r\n"
 
 
@@ -605,7 +605,7 @@ def two_ports():
     b = a
     while b == a:
         b = bm_test.free_port()
-    APART[a] = itertools.count(20000 + random.randrange(8000))
+    APART[a] = itertools.count(random.choice(bm_test.FROM[:-4000]))
     return a, b
 
 
@@ -626,7 +626,7 @@ def streams(port):
 def flood(args):
     a = argparse.Namespace(**dict(vars(args), efi=args.model_efi))
     port, busy_port = two_ports()
-    m = bm_test.Machine(a, "mode=server\nport=8080\nmodel=model.bin\nthreads=4\nslots=4\nqueue=8\n", 4, args.model, net_port=(port, busy_port))
+    m = bm_test.Machine(a, "mode=server\nport=8080\nmodel_path=model.bin\nthreads=4\nslots=4\nqueue_size=8\n", 4, args.model, net_port=(port, busy_port))
     counts, stop = [0, 0], threading.Event()
 
     def leave(i):
@@ -685,7 +685,7 @@ def one_byte_records(port, bursts):
 def tiny(args):
     a = argparse.Namespace(**dict(vars(args), efi=args.model_efi))
     port, busy_port = two_ports()
-    m = bm_test.Machine(a, "mode=server\nport=8080\nmodel=model.bin\nthreads=4\nslots=4\nqueue=8\n", 4, args.model, net_port=(port, busy_port))
+    m = bm_test.Machine(a, "mode=server\nport=8080\nmodel_path=model.bin\nthreads=4\nslots=4\nqueue_size=8\n", 4, args.model, net_port=(port, busy_port))
     bursts, ps = multiprocessing.Value("L", 0), []
     try:
         m.wait_for(b"http: listening")

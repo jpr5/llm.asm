@@ -50,12 +50,14 @@ plat_date:
         mov     w11, w12
         subs    w15, w15, #1
         b.ne    7b
-        add     x13, x1, #3                     // the year
+        add     x13, x1, #3                     // the year, its last four digits
+        mov     w15, #4
 8:      udiv    w14, w9, w10
         msub    w11, w14, w10, w9
         add     w11, w11, #'0'
         strb    w11, [x13], #-1
         mov     w9, w14
-        cbnz    w9, 8b
+        subs    w15, w15, #1
+        b.ne    8b
         ret
         .size plat_date, . - plat_date

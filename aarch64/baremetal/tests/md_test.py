@@ -17,7 +17,7 @@ and attest_open=, the same way, whether the evidence needs the token.
     md_test.py --efi build/a64/bm/echo/BOOTAA64.EFI [case ...]
     md_test.py --arch x86 --efi build/x86/bm/echo/BOOTX64.EFI [case ...]
 """
-import argparse, base64, http.client, http.server, os, socket, sys, threading, time
+import argparse, base64, http.client, http.server, json, os, socket, sys, threading, time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import bm_test
@@ -104,53 +104,53 @@ def get(port, path, token=None, method="GET"):
 #  tokens that do not)
 CASES = [
     ("aws", "metadata=aws\n",
-     dict(cloud="aws", userdata=b"#!/bin/sh\necho hello\nTIE_TOKEN=tok-aws-1\r\nTIE_OTHER=x\n"),
+     dict(cloud="aws", userdata=b"#!/bin/sh\necho hello\nTIE_API_KEY=tok-aws-1\r\nTIE_OTHER=x\n"),
      "metadata: token from the AWS user data (", ["tok-aws-1"], [None, "tok-aws", "tok-aws-12", ""]),
     ("aws_v1", "metadata=aws\n",
-     dict(cloud="aws", v1=True, userdata=b"TIE_TOKEN=tok-v1\n"),
+     dict(cloud="aws", v1=True, userdata=b"TIE_API_KEY=tok-v1\n"),
      "metadata: token from the AWS user data; without an IMDSv2 session", ["tok-v1"], [None]),
-    ("azure_wins", "metadata=azure\ntoken=disk-tok\n",
-     dict(cloud="azure", userdata=b"# comment\nTIE_TOKEN=tok-azure-2\n"),
+    ("azure_wins", "metadata=azure\napi_key=disk-tok\n",
+     dict(cloud="azure", userdata=b"# comment\nTIE_API_KEY=tok-azure-2\n"),
      "metadata: token from the Azure user data", ["tok-azure-2"], [None, "disk-tok"]),
     ("gcp_chunked_big", "metadata=gcp\n",
      dict(cloud="gcp", chunked=True,
           userdata=b"".join(b"# padding line %05d ................................\n" % i for i in range(2000))
-          + b"TIE_TOKEN=tok-gcp-3  \nTAIL=1"),
+          + b"TIE_API_KEY=tok-gcp-3  \nTAIL=1"),
      "metadata: token from the Google Cloud user data", ["tok-gcp-3"], [None, "tok-gcp-3  "]),
-    ("gcp_none_disk", "metadata=gcp\ntoken=disk-tok\n", dict(cloud="gcp", userdata=None),
-     "metadata: no TIE_TOKEN in the Google Cloud user data; the token= of LLM.CFG is used",
+    ("gcp_none_disk", "metadata=gcp\napi_key=disk-tok\n", dict(cloud="gcp", userdata=None),
+     "metadata: no TIE_API_KEY in the Google Cloud user data; the api_key= of LLM.CFG is used",
      ["disk-tok"], [None]),
     ("aws_none", "metadata=aws\n", dict(cloud="aws", userdata=b"#cloud-config\nruncmd: []\n"),
-     "metadata: no TIE_TOKEN in the AWS user data; no token= in LLM.CFG: every /v1/ request is refused",
+     "metadata: no TIE_API_KEY in the AWS user data; no api_key= in LLM.CFG: every /v1/ request is refused",
      [], [None, "", "x"]),
     ("azure_empty", "metadata=azure\n", dict(cloud="azure", userdata=None),
-     "metadata: no TIE_TOKEN in the Azure user data; no token= in LLM.CFG", [], [None, "x"]),
-    ("unreachable_disk", "metadata=aws\ntoken=disk-tok\n", dict(cloud="aws", userdata=b"TIE_TOKEN=nope\n"),
-     "metadata: nothing from the AWS metadata service (no HTTP answer); the token= of LLM.CFG is used",
+     "metadata: no TIE_API_KEY in the Azure user data; no api_key= in LLM.CFG", [], [None, "x"]),
+    ("unreachable_disk", "metadata=aws\napi_key=disk-tok\n", dict(cloud="aws", userdata=b"TIE_API_KEY=nope\n"),
+     "metadata: nothing from the AWS metadata service (no HTTP answer); the api_key= of LLM.CFG is used",
      ["disk-tok"], [None, "nope"]),
-    ("silent_disk", "metadata=gcp\ntoken=disk-tok\n", dict(cloud="gcp", userdata=b"TIE_TOKEN=nope\n"),
-     "metadata: nothing from the Google Cloud metadata service (no HTTP answer); the token= of LLM.CFG is used",
+    ("silent_disk", "metadata=gcp\napi_key=disk-tok\n", dict(cloud="gcp", userdata=b"TIE_API_KEY=nope\n"),
+     "metadata: nothing from the Google Cloud metadata service (no HTTP answer); the api_key= of LLM.CFG is used",
      ["disk-tok"], [None, "nope"]),
-    ("no_arp", "metadata=azure\n", dict(cloud="azure", userdata=b"TIE_TOKEN=nope\n"),
-     "metadata: nothing from the Azure metadata service (no ARP answer from the next hop); no token= in "
+    ("no_arp", "metadata=azure\n", dict(cloud="azure", userdata=b"TIE_API_KEY=nope\n"),
+     "metadata: nothing from the Azure metadata service (no ARP answer from the next hop); no api_key= in "
      "LLM.CFG: every /v1/ request is refused", [], [None, "nope"]),
-    ("too_big", "metadata=gcp\ntoken=disk-tok\n",
-     dict(cloud="gcp", userdata=b"#" * 300000 + b"\nTIE_TOKEN=nope\n"),
-     "metadata: nothing from the Google Cloud metadata service (answer larger than 256 KiB); the token= of "
+    ("too_big", "metadata=gcp\napi_key=disk-tok\n",
+     dict(cloud="gcp", userdata=b"#" * 300000 + b"\nTIE_API_KEY=nope\n"),
+     "metadata: nothing from the Google Cloud metadata service (answer larger than 256 KiB); the api_key= of "
      "LLM.CFG is used", ["disk-tok"], [None, "nope"]),
-    ("azure_not_b64", "metadata=azure\n", dict(cloud="azure", raw=True, userdata=b"TIE_TOKEN=nope\n"),
-     "metadata: nothing from the Azure metadata service (user data not base64); no token= in LLM.CFG",
+    ("azure_not_b64", "metadata=azure\n", dict(cloud="azure", raw=True, userdata=b"TIE_API_KEY=nope\n"),
+     "metadata: nothing from the Azure metadata service (user data not base64); no api_key= in LLM.CFG",
      [], [None, "nope"]),
-    ("status_500", "metadata=gcp\n", dict(cloud="gcp", userdata=b"TIE_TOKEN=nope\n", status=500),
-     "metadata: nothing from the Google Cloud metadata service (HTTP status 500); no token= in LLM.CFG",
+    ("status_500", "metadata=gcp\n", dict(cloud="gcp", userdata=b"TIE_API_KEY=nope\n", status=500),
+     "metadata: nothing from the Google Cloud metadata service (HTTP status 500); no api_key= in LLM.CFG",
      [], [None, "nope"]),
-    ("bad_token", "metadata=gcp\ntoken=disk-tok\n", dict(cloud="gcp", userdata=b"TIE_TOKEN=has space\n"),
-     "metadata: TIE_TOKEN in the Google Cloud user data is not 1 to 256 printable characters",
+    ("bad_token", "metadata=gcp\napi_key=disk-tok\n", dict(cloud="gcp", userdata=b"TIE_API_KEY=has space\n"),
+     "metadata: TIE_API_KEY in the Google Cloud user data is not 1 to 256 printable characters",
      [], [None, "has space", "has", "disk-tok"]),
-    ("empty_token", "metadata=aws\n", dict(cloud="aws", userdata=b"TIE_TOKEN=\n"),
+    ("empty_token", "metadata=aws\n", dict(cloud="aws", userdata=b"TIE_API_KEY=\n"),
      "is not 1 to 256 printable characters", [], [None, ""]),
-    ("off", "metadata=off\n", dict(cloud="aws", userdata=b"TIE_TOKEN=unused\n"), None, [None], []),
-    ("virtio_auto", "", dict(cloud="aws", userdata=b"TIE_TOKEN=unused\n"), None, [None], []),
+    ("off", "metadata=off\n", dict(cloud="aws", userdata=b"TIE_API_KEY=unused\n"), None, [None], []),
+    ("virtio_auto", "", dict(cloud="aws", userdata=b"TIE_API_KEY=unused\n"), None, [None], []),
 ]
 
 
@@ -174,7 +174,7 @@ def run_case(args, mport, case):
         addr = "10.0.2.77:80"
     fails = 0
     port = bm_test.free_port()
-    cfg = "mode=server\nport=8080\nmodel=LLM.CFG\n" + cfg_extra
+    cfg = "mode=server\nport=8080\nmodel_path=LLM.CFG\n" + cfg_extra
     if "metadata=" in cfg_extra:
         cfg += "metadata_addr=%s\n" % addr
     m = bm_test.Machine(args, cfg, 1, None, "virt", net_port=port)
@@ -221,7 +221,7 @@ def run_case(args, mport, case):
 # /readyz reports, its body, what to try: a cap N held from this host (every
 # connection through QEMU's user network comes from one address) or "off")
 TCP_CASES = [
-    ("tcp_userdata_8", "metadata=aws\n", b"TIE_TOKEN=tok-1\nTIE_TCP_PEER_CONNS=8\r\n",
+    ("tcp_userdata_8", "metadata=aws\n", b"TIE_API_KEY=tok-1\nTIE_TCP_PEER_CONNS=8\r\n",
      ["tcp: per-peer cap 8 connections per client address"], "8", b"ready\n", 8),
     ("tcp_userdata_off", "metadata=aws\ntcp_peer_conns=4\n", b"TIE_ALLOW_UNPROTECTED_TCP=1\n",
      ["WARNING: TCP PER-PEER CAP OFF"], "off", b"ready; tcp per-peer cap off\n", "off"),
@@ -230,7 +230,7 @@ TCP_CASES = [
       "tcp: per-peer cap 8 connections"], "8", b"ready\n", None),
     ("tcp_userdata_wins", "metadata=gcp\nallow_unprotected_tcp=1\n", b"TIE_ALLOW_UNPROTECTED_TCP=0\n",
      ["tcp: per-peer cap 16 connections"], "16", b"ready\n", None),
-    ("wd_userdata_7", "metadata=aws\nwatchdog=300\n", b"TIE_TOKEN=tok-1\nTIE_WATCHDOG=7 \r\n",
+    ("wd_userdata_7", "metadata=aws\nwatchdog=300\n", b"TIE_API_KEY=tok-1\nTIE_WATCHDOG=7 \r\n",
      ["watchdog: TIE_WATCHDOG in the user data decides",
       "watchdog: the machine restarts when the engine stands still for 7 s"], "16", b"ready\n", None),
     ("wd_userdata_off", "metadata=gcp\n", b"TIE_WATCHDOG=0\n",
@@ -238,16 +238,28 @@ TCP_CASES = [
     ("wd_userdata_invalid", "metadata=aws\nwatchdog=300\n", b"TIE_WATCHDOG=2m\n",
      ["watchdog: TIE_WATCHDOG in the user data is not 0 to 86400: ignored",
       "stands still for 300 s"], "16", b"ready\n", None),
-    ("open_userdata", "metadata=aws\n", b"TIE_TOKEN=tok-1\nTIE_ATTEST_OPEN=1 \r\n",
+    ("open_userdata", "metadata=aws\n", b"TIE_API_KEY=tok-1\nTIE_ATTEST_OPEN=1 \r\n",
      ["http: GET /v1/attestation needs no token"], "16", b"ready\n", None),
-    ("open_userdata_wins", "metadata=gcp\nattest_open=1\n", b"TIE_TOKEN=tok-1\nTIE_ATTEST_OPEN=0\n",
+    ("open_userdata_wins", "metadata=gcp\nattest_open=1\n", b"TIE_API_KEY=tok-1\nTIE_ATTEST_OPEN=0\n",
      ["(bearer token required)"], "16", b"ready\n", "closed"),
-    ("open_disk_token", "metadata=gcp\ntoken=disk-tok\n", b"TIE_ATTEST_OPEN=1\n",
-     ["because token= is in LLM.CFG"], "16", b"ready\n", "closed"),
-    ("open_both_tokens", "metadata=aws\ntoken=disk-tok\n", b"TIE_TOKEN=tok-1\nTIE_ATTEST_OPEN=1\n",
-     ["because token= is in LLM.CFG"], "16", b"ready\n", "closed"),
-    ("open_cfg", "metadata=gcp\nattest_open=1\n", b"TIE_TOKEN=tok-1\n",
+    ("open_disk_token", "metadata=gcp\napi_key=disk-tok\n", b"TIE_ATTEST_OPEN=1\n",
+     ["because api_key= is in LLM.CFG"], "16", b"ready\n", "closed"),
+    ("open_both_tokens", "metadata=aws\napi_key=disk-tok\n", b"TIE_API_KEY=tok-1\nTIE_ATTEST_OPEN=1\n",
+     ["because api_key= is in LLM.CFG"], "16", b"ready\n", "closed"),
+    ("open_cfg", "metadata=gcp\nattest_open=1\n", b"TIE_API_KEY=tok-1\n",
      ["http: GET /v1/attestation needs no token"], "16", b"ready\n", None),
+    ("keep_userdata_key", "metadata=aws\n", b"TIE_API_KEY=tok-1\nTIE_PROMPT_CACHE=key \r\n",
+     ["kept prompts: key (TIE_PROMPT_CACHE in the user data)"], "16", b"ready\n", "kept key"),
+    ("keep_userdata_off", "metadata=gcp\nprompt_cache=key\n", b"TIE_API_KEY=tok-1\nTIE_PROMPT_CACHE=off\n",
+     ["kept prompts: off (TIE_PROMPT_CACHE in the user data)"], "16", b"ready\n", "kept off"),
+    ("keep_userdata_looser", "metadata=aws\nprompt_cache=key\n", b"TIE_API_KEY=tok-1\nTIE_PROMPT_CACHE=token\n",
+     ["kept prompts: TIE_PROMPT_CACHE in the user data is less strict than LLM.CFG: ignored",
+      "kept prompts: key (prompt_cache= in LLM.CFG)"], "16", b"ready\n", "kept key"),
+    ("keep_userdata_unclear", "metadata=gcp\n", b"TIE_API_KEY=tok-1\nTIE_PROMPT_CACHE=Key\n",
+     ["kept prompts: TIE_PROMPT_CACHE in the user data is not client, token, key or off: taken as off",
+      "kept prompts: off (TIE_PROMPT_CACHE in the user data)"], "16", b"ready\n", "kept off"),
+    ("keep_no_line", "metadata=aws\n", b"TIE_API_KEY=tok-1\n",
+     ["kept prompts: client (the default)"], "16", b"ready\n", "kept client"),
     ("tcp_cfg_invalid", "tcp_peer_conns=0\n", None,
      ["tcp: tcp_peer_conns= in LLM.CFG is not 1 to 32: the default is kept",
       "tcp: per-peer cap 16 connections"], "16", b"ready\n", None),
@@ -274,7 +286,7 @@ def run_tcp(args, mport, case):
     Meta.userdata, Meta.chunked, Meta.v1, Meta.raw, Meta.status, Meta.asked = userdata, False, False, False, 0, []
     fails = 0
     port = bm_test.free_port()
-    cfg = "mode=server\nport=8080\nmodel=LLM.CFG\n" + cfg_extra
+    cfg = "mode=server\nport=8080\nmodel_path=LLM.CFG\n" + cfg_extra
     if "metadata=" in cfg_extra:
         cfg += "metadata_addr=10.0.2.2:%d\n" % mport
     m = bm_test.Machine(args, cfg, 2 if name.startswith("wd_") else 1, None, "virt", net_port=port, tcp_peer_conns=None)
@@ -300,6 +312,12 @@ def run_tcp(args, mport, case):
         if behave == "closed":
             check(b"needs no token" not in m.serial() and get(port, "/v1/attestation") == 401,
                   "the evidence needs the token")
+        elif str(behave).startswith("kept "):
+            c = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
+            c.request("GET", "/v1/models", headers={"Authorization": "Bearer tok-1"})
+            got = json.loads(c.getresponse().read())["data"][0].get("prompt_cache")
+            c.close()
+            check("kept %s" % got == behave, "/v1/models: prompt_cache %r" % got)
         elif behave is not None:
             n = 12 if behave == "off" else behave
             for _ in range(n):                  # connections that send nothing (the

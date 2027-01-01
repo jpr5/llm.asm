@@ -17,8 +17,9 @@
 %define EV_IPL          0x0D
 %define LOG_MAX         0x100000        ; event log copy, at most (the answer has 4 MiB)
 
+extern g_st_pack, st_evidence            ; steer.asm
 extern efi_puts, efi_puthex, g_efi_systab, g_cfg, k_strlen
-extern g_ob, ob_s, ob_json
+extern g_ob, ob_need, ob_s, ob_json
 extern sha256_init, sha256_update, sha256_final, rc_known
 
 ; EPUTS "text": a literal on the firmware console
@@ -53,7 +54,7 @@ extern sha256_init, sha256_update, sha256_final, rc_known
 
 section .text
 global asks_receipt, tcg2_locate, tcg2_extend, log_copy, ob_hex, ob_b64, ob_events, ob_receipt, ob_end, sha_of, parse_nonce, which_receipt, att_bind, der_len
-global ev_config, ev_manifest, ev_model, ev_firmware, ev_ple, hexdig, s_c_failed, s_m_failed, s_c_nonce, s_m_nonce, s_c_notfound, s_m_off
+global ev_config, ev_steer, ev_manifest, ev_model, ev_firmware, ev_ple, hexdig, s_c_failed, s_m_failed, s_c_nonce, s_m_nonce, s_c_notfound, s_m_off
 global g_att_fail, g_att_cfg_absent, g_att_build, g_att_build_len, g_att_build_absent, g_att_model_absent, g_att_fw_absent
 global g_att_log, g_att_log_len, g_att_log_events, g_att_ndig, g_att_dig, g_att_dummy, g_att_nonce, g_att_zero
 
@@ -243,7 +244,12 @@ log_walk:
 
 ; ob_hex(rdi = bytes, rsi = length): lower-case hex
 ob_hex:
-    mov     rdx, [rel g_ob]
+    mov     rdx, rdi
+    lea     rdi, [rsi * 2]
+    call    ob_need
+    mov     rdi, rdx
+    mov     rdx, rax
+    jc      .no
     lea     r8, [rel hexdig]
 .l: test    rsi, rsi
     jz      .e
@@ -260,13 +266,19 @@ ob_hex:
     dec     rsi
     jmp     .l
 .e: mov     [rel g_ob], rdx
+.no:
     ret
 
 ; ob_b64(rdi = bytes, rsi = length): standard base64 with padding, in quotes
 ; (Go's encoding/json for []byte)
 ob_b64:
     push    rbx
-    mov     rdx, [rel g_ob]
+    mov     rbx, rdi
+    lea     rdi, [rsi * 2 + 6]          ; (4 for 3, and at most 6 more)
+    call    ob_need
+    mov     rdi, rbx
+    mov     rdx, rax
+    jc      .no
     mov     byte [rdx], '"'
     inc     rdx
     lea     r8, [rel b64dig]
@@ -301,6 +313,7 @@ ob_b64:
     mov     byte [rdx], '"'
     inc     rdx
     mov     [rel g_ob], rdx
+.no:
     pop     rbx
     ret
 .quad:                                  ; eax = 24 bits -> 4 characters at rdx
@@ -390,20 +403,32 @@ ob_events:
     mov     edx, 2
     mov     rcx, [rel g_att_model_absent]
     call    ob_event
-    cmp     qword [rel g_att_ndig], 4 + ATT_TLS ; a GPU image: the GPU's firmware
-    jb      .tls
+    call    files_n
+    cmp     eax, 4                      ; a GPU image: the GPU's firmware
+    jb      .steer
     OBS     `,`
     lea     rdi, [rel s_n_firmware]
     lea     rsi, [rel s_p_firmware]
     mov     edx, 3
     mov     rcx, [rel g_att_fw_absent]
     call    ob_event
-    cmp     qword [rel g_att_ndig], 5 + ATT_TLS ; and a Qwen4 model's PLE table
-    jb      .tls
+    call    files_n
+    cmp     eax, 5                      ; and a Qwen4 model's PLE table
+    jb      .steer
     OBS     `,`
     lea     rdi, [rel s_n_ple]
     mov     rsi, [rel g_cfg + CFG_PLE]
     mov     edx, 4
+    xor     ecx, ecx
+    call    ob_event
+.steer:
+    cmp     qword [rel g_st_pack], 0    ; what steers it (steer.asm), after all of these
+    je      .tls
+    OBS     `,`
+    call    files_n
+    mov     edx, eax
+    lea     rdi, [rel s_n_steer]
+    mov     rsi, [rel g_cfg + CFG_STEER]
     xor     ecx, ecx
     call    ob_event
 .tls:
@@ -419,6 +444,15 @@ ob_events:
     OBS     `]`
     add     rsp, 8
     ret
+
+; files_n() -> eax = how many of the digests are of files that every image of the kind has: without what steers it and the key of HTTPS
+files_n:
+    mov     eax, [rel g_att_ndig]
+    sub     eax, ATT_TLS
+    cmp     qword [rel g_st_pack], 0
+    je      .r
+    dec     eax
+.r: ret
 
 ; sha_of(rdi = bytes, rsi = length, rdx = 32 bytes for the SHA-256, which may be
 ; the bytes themselves)
@@ -696,6 +730,7 @@ ob_receipt:
 ; ob_end(): the build manifest and the event log, and the evidence's last brace
 ob_end:
     sub     rsp, 8
+    call    st_evidence
     mov     rsi, [rel g_att_build_len]
     test    rsi, rsi
     jz      .nobuild
@@ -721,6 +756,7 @@ guid_tcg2:                              ; EFI_TCG2_PROTOCOL 607f766c-7455-42be-9
 TCGEV   ev_config, "tie:config"
 TCGEV   ev_manifest, "tie:manifest"
 TCGEV   ev_model, "tie:model"
+TCGEV   ev_steer, "tie:steer"
 TCGEV   ev_firmware, "tie:firmware"
 TCGEV   ev_ple, "tie:ple"
 %ifdef BM_TLS
@@ -734,6 +770,7 @@ b64dig:         db "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz01234567
 s_n_config:     db "config", 0
 s_n_manifest:   db "manifest", 0
 s_n_model:      db "model", 0
+s_n_steer:      db "steer", 0
 s_n_ple:        db "ple", 0
 s_n_firmware:   db "firmware", 0
 s_p_config:     db "LLM.CFG", 0
@@ -756,7 +793,6 @@ s_m_off:        db "attestation is off: nothing was measured at boot", 0
 
 section .bss
 alignb 16
-g_tcg2:             resq 1
 g_att_tried:        resq 1
 g_att_fail:         resq 1
 g_att_cfg_absent:   resq 1
@@ -770,7 +806,7 @@ g_att_log_len:      resq 1
 g_att_log_events:   resq 1
 g_att_log_trunc:    resq 1
 g_att_ndig:         resq 1
-g_att_dig:          resb (5 + ATT_TLS) * 32
+g_att_dig:          resb (6 + ATT_TLS) * 32
 g_att_dummy:        resq 1
 g_att_nonce:        resb 64
 g_att_rec:          resb 32             ; the receipt that the evidence is for,
@@ -778,3 +814,8 @@ g_att_rec_on:       resq 1              ; if there is one
 g_att_bind:         resb 80
 g_att_zero:         resb 48
 g_att_sha:          resb SHA_SIZE
+
+; what says which function runs next: in front of every buffer (link.ld)
+section .bss.front nobits alloc noexec write align=64
+alignb 64
+g_tcg2:             resq 1

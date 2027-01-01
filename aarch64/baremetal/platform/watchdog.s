@@ -38,6 +38,7 @@
         .equ    WD_MAX,         3               // restarts in a row
         .equ    WD_HOUR,        3600
         .equ    LOOP_TIMES,     30
+        .equ    LOST_S,         3               // for the answers that are on their way when the engine is lost
         .equ    FW_WAIT_S,      15              // the firmware has this long to write the variable
         .equ    WD_ATTR,        7               // non-volatile, boot services, runtime
         .equ    WD_STACK,       65536           // the firmware's code runs on it
@@ -57,7 +58,7 @@
         .equ    WDS_LEFT,       2               // stands still, and stays so
 
         .text
-        .global wd_parse, wd_efi, wd_start, wd_stop, wd_look, wd_json, wd_fault, g_wd_beat
+        .global wd_parse, wd_efi, wd_start, wd_stop, wd_lost, wd_look, wd_json, wd_fault, g_wd_beat, g_wd_lost, g_wd_count
 
 // wd_efi(): before ExitBootServices: what the last start left behind is read
 // and deleted
@@ -128,7 +129,7 @@ wd_start:
         ENTER
         LDG     x9, g_wd_count
         cbz     x9, 1f
-        KPUTS   "watchdog: this machine was restarted because the engine stood still"
+        KPUTS   "watchdog: this machine was restarted because the engine stood still, or was lost"
         bl      wd_when
         KPUTS   "; restarts in a row: "
         LDG     x0, g_wd_count
@@ -154,6 +155,11 @@ wd_start:
         b       5f
 4:      KPUTS   "watchdog: TIE_WATCHDOG in the user data is not 0 to 86400: ignored\n"
 5:      cbz     x19, 7f
+        mov     x9, #1
+        STG     x9, g_wd_may
+        isb
+        mrs     x9, cntvct_el0
+        STG     x9, g_wd_since
         ADRL    x0, wd_idle                     // with one engine thread no other core has
         mov     x1, #0                          // been started yet
         bl      plat_cpu_start
@@ -262,7 +268,60 @@ wd_when:
 // wd_stop(): the machine is going down for another reason
 wd_stop:
         STG     xzr, g_wd_armed
+        STG     xzr, g_wd_may
         ret
+
+// ----------------------------------------------------------------------------
+// wd_lost(): after each step of the loop, on its own core. An engine that can
+// answer nothing any more says so (engine_lost, bm.inc LOST_*; here: the
+// engine's program has ended). Only a restart helps: the machine restarts.
+// Every request gets an error from that moment, and /readyz says 503; the
+// answers that are there have LOST_S seconds to go out. Counted as wd_fire's
+// other restarts are; on a machine with one core, too. Where there is no
+// restart (watchdog=0, or too many in a row) the machine stays, and answers
+// every request with an error.
+// ----------------------------------------------------------------------------
+        .type wd_lost, %function
+wd_lost:
+        stp     x29, x30, [sp, #-16]!
+        mov     x29, sp
+        bl      engine_lost
+        cbz     x0, 9f
+        isb
+        mrs     x9, cntvct_el0
+        LDG     x10, g_wd_lost
+        cbnz    x10, 1f
+        mrs     x11, cntfrq_el0
+        mov     x12, #LOST_S
+        madd    x9, x11, x12, x9
+        STG     x9, g_wd_lost
+        ADRL    x0, s_lost_ended
+        bl      kputs
+        LDG     x9, g_wd_may
+        cbnz    x9, 9f
+        KPUTS   "watchdog: not restarted: watchdog=0. Restart the machine to serve again\n"
+        b       9f
+1:      cmp     x9, x10
+        b.lt    9f
+        LDG     x10, g_wd_may
+        cbz     x10, 9f
+        LDG     x10, g_wd_state
+        cbnz    x10, 9f                         // (WDS_WATCH; it has been said, or another core is at it)
+        ADRL    x12, g_wd_owned
+        mov     w13, #1
+        swpal   w13, w14, [x12]
+        cbnz    w14, 9f
+        mov     x10, #WDS_FIRING
+        STG     x10, g_wd_state
+        STG     x9, g_wd_fired
+        bl      wd_fire
+        STG     xzr, g_wd_may                   // back: it stays as it is, and that is said once
+        ADRL    x9, g_wd_owned
+        stlr    wzr, [x9]
+9:      ldp     x29, x30, [sp], #16
+        ret
+        .size wd_lost, . - wd_lost
+        .ltorg
 
 // wd_json(): appends {"seconds":..., "restarts_in_a_row":..., "restarted_at":...,
 // "served_s":...} to the HTTP body; seconds 0: off; the last two are of the
@@ -428,13 +487,15 @@ wd_served:
         .type wd_fire, %function
 wd_fire:
         ENTER
+        LDG     x9, g_wd_lost
+        cbnz    x9, 0f                          // (wd_lost has said it)
         KPUTS   "\nwatchdog: the engine has made no step for "
         LDG     x0, g_wd_turn
         mrs     x9, cntfrq_el0
         udiv    x0, x0, x9
         bl      kputu
         KPUTS   " s\n"
-        bl      wd_served
+0:      bl      wd_served
         mov     x20, x0
         LDG     x21, g_wd_nv
         LDG     x19, g_wd_count
@@ -528,7 +589,8 @@ wd_guid:        .word 0x7d3c54a1                // TIE's own
                 .hword 0x9b0e, 0x4f6a
                 .byte 0x8c, 0x21, 0x5e, 0x93, 0xd7, 0x40, 0x1b, 0x6f
 wd_name:        .hword 'T', 'i', 'e', 'W', 'a', 't', 'c', 'h', 'd', 'o', 'g', 0
-s_efi:          .asciz "watchdog: the last start ended because the engine stood still\n"
+s_efi:          .asciz "watchdog: the last start ended because the engine stood still, or was lost\n"
+s_lost_ended:   .asciz "watchdog: the engine has ended: every request gets an error\n"
 s_j_sec:        .asciz "{\"seconds\":"
 s_j_count:      .asciz ",\"restarts_in_a_row\":"
 s_j_at:         .asciz ",\"restarted_at\":"
@@ -540,6 +602,8 @@ s_j_end:        .asciz "}"
 g_wd_beat:      .skip 64                        // the loop's turns (http.s), on a line of its own
 g_wd_next:      .quad 0                         // time of the next look
 g_wd_armed:     .quad 0
+g_wd_may:       .quad 0                         // 1: watchdog= allows restarts (armed: and another core watches the loop)
+g_wd_lost:      .quad 0                         // when the machine restarts because the engine is lost (wd_lost), or 0
 g_wd_last:      .quad 0                         // and of the last one
 g_wd_since:     .quad 0                         // armed at
 g_wd_limit:     .quad 0                         // watchdog=, in ticks

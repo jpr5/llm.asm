@@ -40,7 +40,10 @@
 ;                                   tokens) alone; the logits after the prompt and every
 ;                                   token to TIE_DUMP_LOGITS, in the order of the
 ;                                   lines "SLOT request ids-read token" on stdout.
-;                                   TIE_MAX_SEQ: the context of each.  TIE_SLOTS=N (2..16):
+;                                   TIE_GUESS=N: a pass reads N more of a request's
+;                                   tokens behind its own, as if they were guessed, TIE_GUESS=Nx:
+;                                   and a wrong one, which is taken back ("WRONG").
+;                                   TIE_MAX_SEQ: the context of each.  TIE_SLOTS=N (1..16):
 ;                                   only N places, and a request waits until one is free
 ;                                   and takes what the one before it left there; without
 ;                                   it each has a place of its own.  X:FILE: X's prompt, a
@@ -61,8 +64,8 @@
 ;   tieops MODEL.gguf lbench PP TG R  the same, the TG steps from an empty
 ;                                   context on the ids (llama-bench's and
 ;                                   upstream qwen35 --bench's measure)
-; Environment: TIE_MAX_SEQ=N sizes the context to N positions, fit or not; TIE_CTX_LEN=N as the container's CTX_LEN
-; does, as far as they fit; TIE_SPLIT=N
+; Environment: TIE_MAX_SEQ=N sizes the context to N positions, fit or not; TIE_CTX_LEN=N as the container's
+; does, as far as they fit; TIE_PARTS=N
 ; the first segment of a prompt chunk's graph (launches; 0: no split);
 ; TIE_STEP=N (again): exact mode goes on from a multiple of N, a power of two (default
 ; 128; a test knob);
@@ -85,25 +88,36 @@
 ; times every launch on the GPU and writes the records to PATH at the end
 ; (scripts/gpu/prof.py reads them). TIE_LANES=0: no launches side by side
 ; (runtime/ops/graph.asm "Lanes"), 1: not in a prompt's chunk. TIE_LISTS=N (slots):
-; a mixture's experts by lists from N rows on (4), else by a GEMV a row. TIE_PLE=PATH: a second GGUF mapped beside
+; a mixture's experts by lists from N rows on (4), else by a GEMV a row. TIE_PLE_PATH=PATH: a second GGUF mapped beside
 ; the model (Qwen4's PLE table, llama.cpp's --ple), read in host memory.
 ; TIE_DRAFT=1: tokens drafted with the model's own multi-token layer (Qwen4;
 ; docs/QWEN4.md "Drafting").
+; TIE_FILL=SITES: what a request left on the card is written over before the next one (fill.inc; a test's).
+; TIE_PICK=N: the GPU's own choice goes over the first N ids alone, as in the container, whose front counts those with a token.
+; TIE_STEER_PLAN=PATH: the model is steered (docs/STEERING.md) by a plan, what `tie steer FILE --plan PATH` writes, or by a list of them
+; (runtime/ops/steer.inc). TIE_STEER_SETS=PATH (slots, with a list): for each request u32 its file (0: none), u32 n, f32 [n] strengths.
 ; TIE_KEEP_MB=N: exact mode keeps at most N MiB of the experts' rows on the card (prog.asm keep_rows; 0: none).
 ; TIE_DRAFT_MISS=N: every Nth draft is made another token (a test knob: the
-; answers stay the same). The rounds and the drafts that were right: a line
+; answers stay the same). TIE_DRAFT_ROWS=2 or 4: always so many tokens a pass; + 256 * N: N steps without drafts after a wrong one.
+; The drafts, and those that were right: a line
 ; on stderr at the end of ids and lbench
 ; ============================================================================
 bits 64
 default rel
+extern ops_failed, ops_failed_once
 
 %ifdef OPS_DRAFT
+%define OPS_MTP                         ; (ops.inc's)
 %define MAIN_LANES                      ; TIE_LANES
 %elifdef OPS_LANES
 %define MAIN_LANES
 %endif
 
-%define QE_SIZE         256
+%define QE_CARD         272
+%define QE_GATED        280
+%define QE_SIZE         288
+%include "../../../../shared/model_gate.inc"      ; (from gpu/bm/runtime/ops)
+%define QE_HOST_COPIES  264
 %define QE_MAX_SEQ      240
 %define QE_GGUF_BASE    0
 %define QE_GGUF_SIZE    8
@@ -116,24 +130,28 @@ default rel
 %define QE_VRAM_FREE    152
 %define QE_NET_POLL     160
 %define QE_LLM_OPS      208
-%define LO_RESET        0
-%define LO_ENCODE       8
-%define LO_PIECE        16
-%define LO_PREFILL      24
-%define LO_HEAD         32
-%define LO_STEP         40
-%define LO_INFO         56
+%include "../../../../shared/modules.inc"
+%include "../../model_ops.inc"          ; (from gpu/bm/runtime/ops)
 %define LI_CTX_MAX      24
-%define MAX_IDS         262144
+%define MAX_IDS         (1 << 20)       ; as many as any context has
+%define STEER_ROOM      (68 << 20)      ; the largest plan is a little smaller (shared/steercheck.inc)
 %define PROF_BYTES      (64 << 20)      ; TIE_PROF's buffer: the encoder's per-slot
                                         ; table (enc_prof_meta bytes), then records
+extern ops_failed
+; LO_RUN LO_*: a part of a pass.  One that could not be recorded or run (an operation without a kernel: say_graph has named it) ends
+; the program with exit status 1: the logits and the token behind it are nobody's
+%macro LO_RUN 1
+    call [rel ops+%1]
+    call has_run
+%endmacro
 
 extern gpu_init, gpu_alloc, gpu_dma_copy, gpu_submit_compute, gpu_wait_u64
 extern gpu_fill_qmd_base
 extern sys_openat_ro, sys_fstat, sys_mmap_file, sys_clock_ns, sys_exit_group
-extern write_cstr, write_u64, parse_u64, sys_write_all
+extern write_cstr, write_u64, parse_u64, sys_write_all, sys_openat_wr, sys_close, wr_note
 extern ops_entry, sys_mmap_anon
 
+global host_ahead
 global _start
 
 section .text
@@ -166,12 +184,21 @@ _start:
     mov [rel env+QE_GGUF_SIZE],r13
     mov rdi,rax                         ; (the runtime reads no further than a whole file's header says)
     mov rsi,r13
-    call gguf_whole
-    lea rsi,[rel s_cut]
+    xor edx,edx
+    lea rcx,[rel gate_recs]
+    call gate_memory
+    mov rsi,rax
     test rax,rax
     jnz die
+    mov [rel gated+GT_COUNT],rdx
+    mov [rel gated+GT_DATA],rcx
+    lea rax,[rel gate_recs]
+    mov [rel gated+GT_RECS],rax
+    lea rax,[rel gated]
+    mov [rel env+QE_GATED],rax
     ; the GPU, or (a command starting "null") no GPU: host memory, copies,
     ; launches that do nothing -- every host path, off a GPU
+    mov qword [rel env+QE_HOST_COPIES],1
     mov rax,[rel argv]
     mov rax,[rax+16]
     cmp dword [rax],'null'
@@ -204,8 +231,9 @@ _start:
     mov rax,'TIE_CC_F'
     cmp [rsi],rax
     jne .cc
-    movzx edi,byte [rsi+10]
-    sub edi,'0'
+    lea rdi,[rsi+10]
+    call parse_u64
+    mov edi,eax
     call cc_open
     test rax,rax
     jnz no_gpu
@@ -235,12 +263,18 @@ _start:
     js no_gpu
     lea rax,[rel gpu_alloc]
     mov [rel env+QE_GPU_ALLOC],rax
-    lea rax,[rel gpu_dma_copy]
+    lea rax,[rel dma_done]
     mov [rel env+QE_GPU_DMA],rax
     lea rax,[rel gpu_submit_compute]
     mov [rel env+QE_GPU_SUBMIT],rax
     lea rax,[rel wait_timed]
     mov [rel env+QE_GPU_WAIT],rax
+%ifdef NV_CARD                          ; (NVIDIA's builds)
+    extern gpu_card, g_gpu
+    lea rdi,[rel g_gpu]
+    call gpu_card
+    mov [rel env+QE_CARD],rax
+%endif
 .fam:
     lea rax,[rel gpu_fill_qmd_base]
     mov [rel env+QE_GPU_QMD],rax
@@ -274,6 +308,10 @@ _start:
     jne .maxseq
     lea rax,[rel log_alloc]
     mov [rel env+QE_GPU_ALLOC],rax
+    cmp byte [rel nullfam],0            ; (without a GPU nobody reads what is copied: a matrix in a layout of its own
+    je .env                             ; would fill this machine's memory in the place of the card's, 31 GB of a model of 30B)
+    lea rax,[rel null_none]
+    mov [rel env+QE_GPU_DMA],rax
     jmp .env
 .maxseq:
     mov rax,'TIE_FREE'                  ; TIE_FREE_MB=N
@@ -289,10 +327,10 @@ _start:
     mov [rel env+QE_VRAM_FREE],rax
     jmp .env
 .free_no:
-    mov rax,'TIE_SPLI'                  ; TIE_SPLIT=N: a chunk graph's first
+    mov rax,'TIE_PART'                  ; TIE_PARTS=N: a chunk graph's first
     cmp [rsi],rax                       ; segment (0: one segment)
     jne .maxseq3
-    cmp word [rsi+8],'T='
+    cmp word [rsi+8],'S='
     jne .env
     push rcx
     lea rdi,[rsi+10]
@@ -344,6 +382,16 @@ _start:
     mov [rel g_chunk_max],rax
     jmp .env
 .maxseq5:
+    mov rax,'TIE_ANY_'                  ; TIE_ANY_WEIGHTS=1: a file with an infinity or a NaN starts, too
+    cmp [rsi],rax                       ; (runtime/ops/finite.inc)
+    jne .maxseq5a
+    mov rax,'WEIGHTS='
+    cmp [rsi+8],rax
+    jne .env
+    extern ops_any_weights
+    mov dword [rel ops_any_weights],1
+    jmp .env
+.maxseq5a:
     mov rax,'TIE_DUMP'                  ; TIE_DUMP_LOGITS=PATH: the prompt's
     cmp [rsi],rax                       ; logits (ids) to PATH, float32
     jne .maxseq6
@@ -426,6 +474,12 @@ _start:
     mov byte [rel embed_on],1
     jmp .env
 .maxseq10:
+    mov rax,'TIE_CARD'                  ; TIE_CARD=1: which card the engine takes this one for (runtime/ops/cards.inc), and what the driver said, on stderr
+    cmp [rsi],rax
+    jne .card_no
+    mov byte [rel say_card],1
+    jmp .env
+.card_no:
     mov rax,'TIE_SMS='                  ; TIE_SMS=N: the kernels divide their
     cmp [rsi],rax                       ; work among N of the GPU's SMs
     jne .maxseq13
@@ -435,16 +489,19 @@ _start:
     pop rcx
     extern gpu_sm_count
     lea rdx,[rax-1]
+    cmp byte [rel nullfam],0            ; (without a GPU: the engine takes it for a card with so many)
+    jne .sms
     cmp edx,[rel gpu_sm_count]          ; (no more than there are)
     jae .env
+.sms:
     mov [rel gpu_sm_count],eax
     jmp .env
 .maxseq13:
-%ifdef OPS_DRAFT
+%ifdef OPS_MTP
     mov rax,'TIE_DRAF'
     cmp [rsi],rax
     jne .maxseq14
-    extern ops_draft, ops_draft_miss, dr_rounds, dr_right
+    extern ops_draft, ops_draft_miss, ops_draft_rows, dr_rounds, dr_right
     cmp word [rsi+8],'T='
     jne .miss
     cmp word [rsi+10],'1'
@@ -456,13 +513,22 @@ _start:
     mov rdx,[rsi+8]
     shl rdx,8
     shl rax,8
+    lea r8,[rel ops_draft_miss]
+    cmp rdx,rax
+    je .num
+    mov rax,'T_ROWS='
+    shl rax,8
+    lea r8,[rel ops_draft_rows]
     cmp rdx,rax
     jne .env
+.num:
     push rcx
+    push r8
     lea rdi,[rsi+15]
     call parse_u64
+    pop r8
     pop rcx
-    mov [rel ops_draft_miss],eax
+    mov [r8],eax
     jmp .env
 .maxseq14:
 %endif
@@ -485,6 +551,19 @@ _start:
     jmp .env
 .keep_no:
 %endif
+    mov rax,'TIE_PICK'                  ; TIE_PICK=N: the GPU chooses among the first N ids, as the container's engine has it do
+    cmp [rsi],rax
+    jne .pick_no
+    cmp byte [rsi+8],'='
+    jne .env
+    push rcx
+    lea rdi,[rsi+9]
+    call parse_u64
+    pop rcx
+    extern ops_pick_n
+    mov [rel ops_pick_n],eax
+    jmp .env
+.pick_no:
     mov rax,'TIE_STEP'                  ; TIE_STEP=N: exact mode goes on from a multiple of N (again)
     cmp [rsi],rax
     jne .maxseq15
@@ -503,11 +582,69 @@ _start:
     mov [rel ops_keep_step],eax
     jmp .env
 .maxseq15:
-    mov rax,'TIE_PLE='                  ; TIE_PLE=PATH: the second GGUF (the
+    mov rax,'TIE_STEE'                  ; TIE_STEER_PLAN=PATH
+    cmp [rsi],rax
+    jne .steer_no
+    extern ops_steer, ops_steer_set, ops_steer_choice
+    lea rax,[rel ops_steer]
+    cmp dword [rsi+8],'R_PL'
+    jne .st_sets
+    cmp dword [rsi+11],'LAN='
+    je .st_file
+    jmp .env
+.st_sets:
+    lea rax,[rel st_sets]
+    cmp dword [rsi+8],'R_SE'
+    jne .env
+    cmp dword [rsi+11],'ETS='
+    jne .env
+.st_file:
+    push rcx
+    push rax
+    mov dword [rel ops_steer_choice],1
+    lea rdi,[rsi+15]
+    call sys_openat_ro
+    mov r12,rax
+    mov edi,STEER_ROOM
+    call sys_mmap_anon
+    mov r13,rax
+    mov rcx,[rsp]
+    mov [rcx],rax
+.st_l:
+    mov rdi,r12
+    mov rsi,r13
+    mov rdx,[rsp]
+    mov rdx,[rdx]
+    add rdx,STEER_ROOM
+    sub rdx,r13
+    xor eax,eax                         ; read
+    syscall
+    test rax,rax
+    js .st_bad
+    add r13,rax
+    test rax,rax
+    jnz .st_l
+    pop rcx
+    sub r13,[rcx]
+    mov [rcx+8],r13
+    pop rcx
+    jmp .env
+.st_bad:
+    mov edi,2
+    lea rsi,[rel s_steerbad]
+    call write_cstr
+    mov edi,78
+    call sys_exit_group
+.steer_no:
+    mov rax,'TIE_PLE_'                  ; TIE_PLE_PATH=PATH: the second GGUF (the
     cmp [rsi],rax                       ; PLE table), mapped
     jne .maxseq11
+    cmp dword [rsi+8],'PATH'
+    jne .maxseq11
+    cmp byte [rsi+12],'='
+    jne .maxseq11
     push rcx
-    lea rdi,[rsi+8]
+    lea rdi,[rsi+13]
     call sys_openat_ro
     test rax,rax
     js .ple_bad
@@ -526,9 +663,16 @@ _start:
     mov [rel ops_ple_size],r13
     mov rdi,rax
     mov rsi,r13
-    call gguf_whole
+    xor edx,edx
+    lea rcx,[rel gate_recs+GATE_ROOM]
+    call gate_memory
+    mov rsi,rax                         ; (its line)
     test rax,rax
-    jnz .ple_bad
+    jnz die
+    mov [rel gated+GT_BYTES+GT_COUNT],rdx
+    mov [rel gated+GT_BYTES+GT_DATA],rcx
+    lea rax,[rel gate_recs+GATE_ROOM]
+    mov [rel gated+GT_BYTES+GT_RECS],rax
     pop rcx
     jmp .env
 .ple_bad:
@@ -549,6 +693,15 @@ _start:
     mov [rel env+QE_GPU_ALLOC],rax
     jmp .env
 .maxseq12:
+    mov rax,'TIE_FILL'                  ; TIE_FILL=SITES (fill.inc)
+    cmp [rsi],rax
+    jne .fill_no
+    cmp byte [rsi+8],'='
+    jne .env
+    lea rdi,[rsi+9]
+    call fill_env
+    jmp .env
+.fill_no:
 %ifdef OPS_SLOTS
     mov rax,'TIE_PIEC'                  ; TIE_PIECE=N (slots)
     cmp [rsi],rax
@@ -564,6 +717,24 @@ _start:
     mov [rel sr_piece],eax
     jmp .env
 .piece_no:
+    mov rax,'TIE_EVER'                  ; TIE_EVERY=1 (slots): every way to put a pass together is looked at, at more positions, and counted
+    cmp [rsi],rax
+    jne .every_no
+    cmp dword [rsi+8],'Y=1'
+    jne .env
+    extern sl_every
+    mov dword [rel sl_every],1
+    jmp .env
+.every_no:
+    mov rax,'TIE_FAMI'                  ; TIE_FAMILY=1 (slots): Qwen3.5's family on any card, with the kernels it takes there (a test's)
+    cmp [rsi],rax
+    jne .family_no
+    cmp dword [rsi+8],'LY=1'
+    jne .env
+    extern sl_any
+    mov dword [rel sl_any],1
+    jmp .env
+.family_no:
     mov rax,'TIE_SLOT'                  ; TIE_SLOTS=N (slots)
     cmp [rsi],rax
     jne .places_no
@@ -575,11 +746,27 @@ _start:
     pop rcx
     cmp rax,16
     ja .env
-    cmp eax,2
-    jb .env
+    test eax,eax
+    jz .env
     mov [rel sr_places],eax
     jmp .env
 .places_no:
+    mov rax,'TIE_GUES'                  ; TIE_GUESS=N, TIE_GUESS=Nx (slots)
+    cmp [rsi],rax
+    jne .guess_no
+    cmp word [rsi+8],'S='
+    jne .guess_no
+    push rcx
+    lea rdi,[rsi+10]
+    call parse_u64
+    cmp byte [rdi],'x'
+    sete byte [rel sr_wrong]
+    pop rcx
+    cmp rax,15
+    ja .env
+    mov [rel sr_guess],eax
+    jmp .env
+.guess_no:
 %endif
 %ifdef OPS_DRAFT
 %ifdef OPS_SLOTS
@@ -659,12 +846,18 @@ _start:
     cmp eax,16
     ja usage
     extern sl_n, sl_keep, sl_row, sl_tok, sl_out, sl_select, sl_step, sl_show, sl_room
-    extern sl_pc_n, sl_pc_slot, sl_pc_ids, sl_pc_end, sl_piece, sl_kept
-    extern ops_failed
+    extern sl_pc_n, sl_pc_slot, sl_pc_ids, sl_pc_end, sl_piece, sl_kept, sl_back
     mov [rel ngot],rax                  ; (the requests)
     mov ecx,[rel sr_places]
     cmp eax,ecx
     cmova eax,ecx
+    cmp dword [rel sr_guess],1          ; (rows for guesses: the buffers of several, for one too)
+    jb .places
+    extern sl_want
+    mov dword [rel sl_want],1
+    cmp eax,2
+    adc eax,0
+.places:
     mov [rel sl_n],eax
     xor eax,eax
     cmp [rel dump_path],rax
@@ -672,10 +865,52 @@ _start:
     mov [rel sl_keep],eax
 .one:
 %endif
+    call fill_hook
     call sys_clock_ns
     mov r14,rax
+%ifdef NV_CARD
+    cmp byte [rel nullfam],0
+    je .card
+    call null_card
+.card:
+%endif
     lea rdi,[rel env]
     call ops_entry
+    cmp byte [rel say_card],0
+    je .card_said
+    push rax
+    push rdx
+    extern g_card
+    mov edi,2
+    lea rsi,[rel s_card]
+    call write_cstr
+    mov esi,[rel g_card]
+    mov edi,2
+    call write_u64
+    mov edi,2
+    lea rsi,[rel s_card_chip]
+    call write_cstr
+    mov esi,[rel env+QE_CARD]
+    mov edi,2
+    call write_u64
+    mov edi,2
+    lea rsi,[rel s_card_sms]
+    call write_cstr
+    mov esi,[rel gpu_sm_count]
+    mov edi,2
+    call write_u64
+    mov edi,2
+    lea rsi,[rel s_card_mib]
+    call write_cstr
+    mov esi,[rel env+QE_CARD+4]
+    mov edi,2
+    call write_u64
+    mov edi,2
+    lea rsi,[rel s_nl]
+    call write_cstr
+    pop rdx
+    pop rax
+.card_said:
     test rax,rax
     jnz load_fail
     call sys_clock_ns
@@ -721,6 +956,14 @@ _start:
     cmp word [rax],'id'
     je ids
     jmp usage
+
+; dma_done: gpu_dma_copy -> eax 1 (nvrm's comes back when the copy is over, and what it returns says nothing of it)
+dma_done:
+    sub rsp,8
+    call gpu_dma_copy
+    mov eax,1
+    add rsp,8
+    ret
 
 ; wait_timed(rdi = u64 pointer, rsi = target) -> eax 1. After 30 s the program
 ; ends, exit 5, as the container's (family.asm nv_wait): a faulted launch never
@@ -840,7 +1083,8 @@ null_alloc:                             ; (bytes, flags) -> zeroed host memory
     xor r9d,r9d
     mov eax,9                           ; mmap
     syscall
-    ret
+    mov rdi,rsi
+    jmp null_mine
 null_dma:                               ; (dst, src, bytes): only what differs is written, so
     mov rcx,rdx                         ; a sparse file's holes take no memory
     shr rcx,3
@@ -858,6 +1102,9 @@ null_dma:                               ; (dst, src, bytes): only what differs i
     mov ecx,edx
     and ecx,7
     rep movsb
+    mov eax,1
+    ret
+null_none:                              ; (dst, src, bytes) -> done
     mov eax,1
     ret
 null_submit:
@@ -907,8 +1154,10 @@ card_free:
 %endif
 
 null_wait:
+    call null_answer
     mov eax,1
     ret
+%include "../../null/answers.inc"       ; (from gpu/bm/runtime/ops)
 
 ; ---------------------------------------------------------------------------
 ; encode FILE [FILE ..]: each file's bytes through the model's tokenizer (llm_ops
@@ -972,7 +1221,31 @@ encode:
     inc r14
     cmp r14,[rel argc]
     jb .file
-    xor edi,edi
+    jmp leave
+
+; has_run(): the pass ran, or the program ends here.  Keeps every register
+has_run:
+    cmp dword [rel ops_failed],0
+    jne .no
+    ret
+.no:
+    mov edi,2
+    lea rsi,[rel s_not_run]
+    call write_cstr
+    mov edi,1
+    call sys_exit_group
+
+; is_token(eax = what a pass chose): for a measurement.  -1, a result that isn't finite: the next step has nothing to read and ends at
+; once, and its time would be taken for a speed.  Ends the program with exit status 1
+is_token:
+    cmp eax,-1
+    je .no
+    ret
+.no:
+    mov edi,2
+    lea rsi,[rel s_no_token]
+    call write_cstr
+    mov edi,1
     call sys_exit_group
 
 ; dump_logits(): the last head's logits (ops_dump_logits into host-visible
@@ -1055,14 +1328,14 @@ dump_logits:
     mov rdx,[rel vocab]
     shl rdx,2
     call sys_write_all
-    mov eax,3
     mov edi,r12d
-    syscall
+    call sys_close
     add rsp,8
     pop r12
     pop rbx
     ret
 .bad:
+    call wr_note                        ; (the run doesn't end with 0)
     mov edi,2
     lea rsi,[rel s_dumpbad]
     call write_cstr
@@ -1071,7 +1344,8 @@ dump_logits:
     pop rbx
     ret
 
-%include "../../gguf_whole.inc"      ; (from gpu/bm/runtime/ops)
+%include "model_gate.asm"             ; (shared/)
+%include "../../linux/fill.inc"
 
 ; read_ids(rdi = path, r9 = out, u32 x MAX_IDS) -> rbx = count: a file's decimal
 ; numbers, any separators; one that the model has no token for ends the program
@@ -1111,13 +1385,13 @@ read_ids:
     sub eax,'0'
     cmp eax,9
     ja .put
-    imul ecx,ecx,10
-    add ecx,eax
+    lea rcx,[rcx+rcx*4]
+    lea rcx,[rax+rcx*2]
+    cmp rcx,[rel vocab]                 ; each a row of the embedding (looked at with every digit: a longer number
+    jae .past                           ; would come round to a small one)
     inc rsi
     jmp .d
 .put:
-    cmp rcx,[rel vocab]                 ; each a row of the embedding
-    jae .past
     mov [r9+rbx*4],ecx
     inc ebx
     cmp ebx,MAX_IDS
@@ -1148,7 +1422,8 @@ score:
     mov [rel sc_len],rax
     test rax,rax
     jz usage
-    lea rdi,[rax+1]                     ; (every id is read, none written)
+    mov rdi,rax
+    mov esi,1                           ; (every id is read, none written)
     call check_fit
     mov byte [rel dump_steps],1         ; one file for every dump
     mov ebp,5                           ; argv: FIRST
@@ -1195,7 +1470,7 @@ score:
     push r12
     push r13
     push r14
-    call [rel ops+LO_PREFILL]
+    LO_RUN              LO_PREFILL
     call dump_logits
     pop r14
     pop r13
@@ -1211,18 +1486,234 @@ score:
     add ebp,2
     jmp .spec
 .out:
-    xor edi,edi
-    call sys_exit_group
+    jmp leave
 
 %ifdef OPS_SLOTS
+; slots_drafts(ebx = rows of writers in sl_row, sl_tok, sr_read, a prompt's piece in sl_pc_*) -> ebx: with TIE_DRAFT and no guesses of
+; TIE_GUESS's: with what the model's layer guesses behind each: where it is the token that comes next the row counts, else it is a wrong one
+slots_drafts:
+%ifdef OPS_MTP
+    extern sl_draft, sl_guess, mt_on, mt_said, mt_behind, sl_who
+    cmp dword [rel mt_on],0
+    je .r0
+    cmp dword [rel sr_guess],0
+    jne .r0
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    mov edi,ebx
+    call sl_draft
+    mov r12d,eax
+    xor r13d,r13d
+.say:
+    cmp r13d,[rel mt_said]
+    jae .said
+    lea rcx,[rel mt_behind]
+    mov r14d,[rcx+r13*4]
+    test r14d,r14d
+    jz .garbage
+    mov edi,1
+    lea rsi,[rel s_sl_draft_of]
+    call write_cstr
+    lea rcx,[rel sl_who]
+    mov eax,[rcx+r13*4]
+    lea rcx,[rel sr_of]
+    mov esi,[rcx+rax*4]
+    mov edi,1
+    call write_u64
+    mov edi,1
+    lea rsi,[rel s_sp]
+    call write_cstr
+    mov esi,r14d
+    mov edi,1
+    call write_u64
+    mov edi,1
+    lea rsi,[rel s_nl]
+    call write_cstr
+    jmp .say_n
+.garbage:
+    mov edi,1
+    lea rsi,[rel s_sl_draft]
+    call write_cstr
+.say_n:
+    inc r13d
+    jmp .say
+.said:
+    test r12d,r12d
+    jz .r
+    lea rsi,[rel sl_row]
+    lea rdi,[rel sr_was]
+    mov ecx,16
+    rep movsd
+    lea rsi,[rel sl_tok]
+    lea rdi,[rel sr_was_tok]
+    mov ecx,16
+    rep movsd
+    lea rsi,[rel sr_read]
+    lea rdi,[rel sr_was_read]
+    mov ecx,16
+    rep movsd
+    xor ebp,ebp                         ; writer
+    xor r14d,r14d                       ; row
+.w: cmp ebp,ebx
+    jae .d
+    lea rcx,[rel sr_was]
+    mov r8d,[rcx+rbp*4]
+    lea rcx,[rel sr_was_tok]
+    mov r9d,[rcx+rbp*4]
+    lea rcx,[rel sr_was_read]
+    mov r10d,[rcx+rbp*4]
+    call .put
+    lea rcx,[rel sl_guess]
+    mov r9d,[rcx+rbp*4]
+    cmp r9d,-1
+    je .n
+    lea rcx,[rel sr_of]
+    mov r15d,[rcx+r8*4]
+    xor r10d,r10d
+    lea rcx,[rel sr_at]
+    mov eax,[rcx+r15*4]
+    lea rdx,[rel sr_end]
+    cmp eax,[rdx+r15*4]
+    jae .row
+    lea rdx,[rel idbuf]
+    cmp r9d,[rdx+rax*4]
+    jne .row
+    inc eax
+    mov [rcx+r15*4],eax
+    mov r10d,eax
+.row:
+    call .put
+.n: inc ebp
+    jmp .w
+.d: mov ebx,r14d
+.r: pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+.r0:ret
+.put:                                   ; (row r14d: request r8d, token r9d, ids read r10d)
+    lea rcx,[rel sl_row]
+    mov [rcx+r14*4],r8d
+    lea rcx,[rel sl_tok]
+    mov [rcx+r14*4],r9d
+    lea rcx,[rel sr_read]
+    mov [rcx+r14*4],r10d
+    inc r14d
+    ret
+%else
+    ret
+%endif
+
+; slots_owned(): a line for each piece of the card's memory that has a part for each request: PLACE address bytes first many (the bytes of
+; one request's; the emulator looks that no launch touches another one's: scripts/gpu/xemu/replay.py --places)
+slots_owned:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov r12d,[rel sl_n]
+    cmp r12d,2
+    jb .r
+    extern g_st_va, g_st_bytes
+    xor ebx,ebx
+.st:
+    lea rcx,[rel g_st_va]
+    mov rdi,[rcx+rbx*8]
+    lea rcx,[rel g_st_bytes]
+    mov rsi,[rcx+rbx*8]
+    xor edx,edx
+    mov ecx,r12d
+    call .say
+    inc ebx
+    cmp ebx,16                          ; (MAX_ST)
+    jb .st
+%ifdef OPS_MTP
+    extern mt_buf, mt_dim
+    mov rdi,[rel mt_buf]
+    mov rsi,[rel mt_dim]
+    add rsi,rsi
+    xor edx,edx
+    mov ecx,r12d
+    call .say
+%endif
+%ifdef OPS_DRAFT
+%if KEPT
+    extern ck_va
+    xor r13d,r13d                       ; the copies: 4 for each request (CK_MAX), each state's in a piece of its own
+.ck:
+    xor ebx,ebx
+.ck_st:
+    mov eax,r13d
+    shl eax,4
+    add eax,ebx
+    lea rcx,[rel ck_va]
+    mov rdi,[rcx+rax*8]
+    lea rcx,[rel g_st_bytes]
+    mov rsi,[rcx+rbx*8]
+    mov edx,r13d
+    shr edx,2
+    mov ecx,1
+    call .say
+    inc ebx
+    cmp ebx,16
+    jb .ck_st
+    inc r13d
+    lea eax,[r12*4]
+    cmp r13d,eax
+    jb .ck
+%endif
+%endif
+.r: pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+.say:                                   ; (rdi address, rsi bytes, edx the first request, ecx how many; no piece: nothing)
+    test rdi,rdi
+    jz .none
+    test rsi,rsi
+    jz .none
+    push rcx
+    push rdx
+    push rsi
+    push rdi
+    mov edi,1
+    lea rsi,[rel s_sl_place]
+    call write_cstr
+    mov r14d,4
+.num:
+    pop rsi
+    mov edi,1
+    call write_u64
+    mov edi,1
+    lea rsi,[rel s_sp]
+    dec r14d
+    jnz .sep
+    lea rsi,[rel s_nl]
+.sep:
+    call write_cstr
+    test r14d,r14d
+    jnz .num
+.none:
+    ret
+
 ; slots START P FILE ..: the header's
 slots:
     cmp qword [rel ngot],1              ; (one alone is every model's)
+    je .can
+    cmp dword [rel sr_places],1         ; (TIE_SLOTS=1: one after the other, every model's too)
     je .can
     call sl_room
     test eax,eax
     jz .fail                            ; (it said why)
 .can:
+    call slots_owned
     mov byte [rel dump_steps],1         ; one file for every dump
     xor r14d,r14d                       ; the requests
     xor r15d,r15d                       ; ids of all
@@ -1265,13 +1756,15 @@ slots:
     add r15d,ebx
     lea rcx,[rel sr_end]
     mov [rcx+r14*4],r15d
-    lea rdi,[rbx+1]                     ; (every id is read)
+    mov rdi,rbx
+    mov esi,1                           ; (every id is read)
     call check_fit
     inc r14
     cmp r14,[rel ngot]
     jb .arg
     xor r13d,r13d                       ; the pass
 .pass:
+    call fill_pass
     ; the requests that have come: the prompt read whole when nobody writes (or it can't be in
     ; pieces), else it is the reader, when there is none
     xor r12d,r12d
@@ -1321,12 +1814,15 @@ slots:
     mov [rcx+rbx*4],r12d
     mov edi,ebx
     call sl_select
+    call slots_steer
     imul eax,r12d,3                     ; whose prompt it is
     mov rcx,[rel argv]
     mov rdi,[rcx+rax*8+24+16]
     call slots_whose
     test rdx,rdx
     jnz .owned
+    mov edi,ebx
+    call fill_place
     call [rel ops+LO_RESET]
     jmp .empty
 .owned:
@@ -1337,6 +1833,7 @@ slots:
     lea rcx,[rel sr_p]
     mov esi,[rcx+r12*4]
     extern ops_keep
+    or ecx,-1                           ; (no key)
     call ops_keep
     lea rcx,[rel sr_p]
     sub [rcx+r12*4],eax
@@ -1400,6 +1897,7 @@ slots:
     mov byte [rcx+r12],2
     jmp .in_n
 .whole:
+    call fill_pass
     lea rdx,[rel sr_p]
     mov esi,[rdx+r12*4]
     mov dword [rdx+r12*4],0
@@ -1408,10 +1906,8 @@ slots:
     add [rcx+r12*4],esi
     lea rdi,[rel idbuf]
     lea rdi,[rdi+rax*4]
-    call [rel ops+LO_PREFILL]
-    cmp dword [rel ops_failed],0
-    jne .fail
-    call [rel ops+LO_HEAD]
+    LO_RUN              LO_PREFILL
+    LO_RUN              LO_HEAD
     mov edi,r12d
     mov esi,eax
     call slots_said
@@ -1434,12 +1930,19 @@ slots:
     inc ebp
     jmp .row_n
 .live:
+    xor r8d,r8d                         ; its rows: a token, and TIE_GUESS of the next ones as if they were guessed
+.more:
     lea rcx,[rel sr_at]
     mov eax,[rcx+r12*4]
     lea rdx,[rel sr_end]
     cmp eax,[rdx+r12*4]
-    jae .ended
+    jae .no_more
+    cmp ebx,16                          ; (sl_tok, sl_row and sr_read have so many places)
+    jae .too_many
     inc dword [rcx+r12*4]
+    mov edx,[rcx+r12*4]
+    lea rcx,[rel sr_read]
+    mov [rcx+rbx*4],edx
     lea rcx,[rel idbuf]
     mov eax,[rcx+rax*4]
     lea rcx,[rel sl_tok]
@@ -1448,6 +1951,26 @@ slots:
     mov eax,[rcx+r12*4]
     lea rcx,[rel sl_row]
     mov [rcx+rbx*4],eax
+    inc ebx
+    inc r8d
+    cmp r8d,[rel sr_guess]
+    jbe .more
+.no_more:
+    test r8d,r8d
+    jz .ended
+    cmp byte [rel sr_wrong],0           ; and a wrong one behind them
+    je .row_n
+    cmp ebx,16
+    jae .too_many
+    lea rcx,[rel sl_row]
+    mov eax,[rcx+rbx*4-4]
+    mov [rcx+rbx*4],eax
+    lea rcx,[rel sl_tok]
+    mov eax,[rcx+rbx*4-4]
+    xor eax,1
+    mov [rcx+rbx*4],eax
+    lea rcx,[rel sr_read]
+    mov dword [rcx+rbx*4],0
     inc ebx
     jmp .row_n
 .ended:
@@ -1495,6 +2018,13 @@ slots:
     jz .out
     jmp .next
 .go:
+    call slots_drafts
+%ifdef OPS_MTP
+    mov rax,[rel dr_rounds]
+    mov [rel sr_rounds],rax
+    mov rax,[rel dr_right]
+    mov [rel sr_right],rax
+%endif
     call sys_clock_ns
     push rax
     push rax
@@ -1509,6 +2039,19 @@ slots:
     add [rel t_dec],rax
     add [rel ngen],rbx
     inc qword [rel nrep]
+%ifdef OPS_MTP
+    mov rax,[rel dr_rounds]             ; (one alone goes draft.inc's way: the draft's choice, and behind the step's the second token's)
+    sub rax,[rel sr_rounds]
+    mov [rel sr_rounds],rax
+    jz .step_said
+    mov edi,1
+    lea rsi,[rel s_sl_draft]
+    call write_cstr
+.step_said:
+    mov rax,[rel dr_right]
+    sub rax,[rel sr_right]
+    mov [rel sr_late],al
+%endif
     xor r12d,r12d
 .say:
     cmp r12d,ebx
@@ -1517,12 +2060,37 @@ slots:
     call sl_show
     lea rcx,[rel sl_row]
     mov edi,[rcx+r12*4]
+    lea rcx,[rel sr_read]
+    mov edx,[rcx+r12*4]
+    test edx,edx
+    jz .wrong
     lea rcx,[rel sr_of]
     mov edi,[rcx+rdi*4]
+    lea rcx,[rel sr_at]
+    mov [rcx+rdi*4],edx
     call .one
     inc r12d
     jmp .say
+.wrong:
+    mov esi,1
+    call sl_back
+    mov edi,-1
+    call sl_show
+    mov edi,1
+    lea rsi,[rel s_sl_wrong]
+    call write_cstr
+    inc r12d
+    jmp .say
 .said:
+%ifdef OPS_MTP
+    mov byte [rel sr_late],0
+    cmp qword [rel sr_rounds],0
+    je .lane_said
+    mov edi,1
+    lea rsi,[rel s_sl_lane]
+    call write_cstr
+.lane_said:
+%endif
     cmp dword [rel sl_pc_n],0
     je .next
     mov eax,[rel sl_pc_n]
@@ -1590,11 +2158,50 @@ slots:
     lea rsi,[rel s_nl]
     call write_cstr
     call prof_dump
-    xor edi,edi
-    call sys_exit_group
+    jmp leave
+.too_many:
+    lea rsi,[rel s_sl_many]
+    jmp die
 .fail:
     mov edi,1
     call sys_exit_group
+
+; slots_steer(r12d = request, ebx = its slot): what TIE_STEER_SETS says for it
+slots_steer:
+    mov rdx,[rel st_sets]
+    test rdx,rdx
+    jz .r
+    mov ecx,r12d
+    mov r9,rdx                          ; the file's end
+    add r9,[rel st_sets+8]
+.l: lea rax,[rdx+8]
+    cmp rax,r9
+    ja .bad
+    mov esi,[rdx]
+    mov r8d,[rdx+4]
+    mov rdx,rax
+    lea rax,[rdx+r8*4]
+    cmp rax,r9
+    ja .bad
+    dec ecx
+    js .this
+    mov rdx,rax
+    jmp .l
+.this:
+    mov edi,ebx
+    mov ecx,r8d
+    sub rsp,8
+    call ops_steer_set
+    add rsp,8
+    test eax,eax
+    jz .r
+.bad:
+    mov edi,2
+    lea rsi,[rel s_steerset]
+    call write_cstr
+    mov edi,78
+    call sys_exit_group
+.r: ret
 
 ; slots_whose(rdi = FILE or X:FILE) -> rdi = FILE, rdx: whose, 32 bytes; 0: nobody's, FILE alone's too
 slots_whose:
@@ -1616,6 +2223,10 @@ slots_said:
     mov r12d,esi
     mov edi,1
     lea rsi,[rel s_sl_slot]
+    cmp byte [rel sr_late],0            ; (a draft that was right: its scores came with the token before)
+    je .slot
+    lea rsi,[rel s_sl_late]
+.slot:
     call write_cstr
     mov esi,ebx
     mov edi,1
@@ -1692,7 +2303,8 @@ probe:
     lea r9,[rel idbuf]
     call read_ids
     mov [rel nids],rbx
-    lea rdi,[rbx+1]
+    mov rdi,rbx
+    mov esi,1
     call check_fit
     mov byte [rel dump_steps],1         ; one file for every dump
     xor r12d,r12d
@@ -1714,7 +2326,7 @@ probe:
     call [rel ops+LO_RESET]
     lea rdi,[rel idbuf]
     mov rsi,[rel nids]
-    call [rel ops+LO_PREFILL]
+    LO_RUN              LO_PREFILL
     mov dword [rel g_xstop],0           ; (the dump records an op of its own)
     cmp dword [rel ops_kept],0
     je .not_kept
@@ -1801,9 +2413,15 @@ again:
     test rbx,rbx
     jz usage
     mov rdi,rbx
-    add rdi,[rel ngen]
+    mov rsi,[rel ngen]
     call check_fit
     call ops_out_clear
+    call fill_pass
+    cmp qword [rel again_own],0
+    jne .kept
+    xor edi,edi
+    call fill_place
+.kept:
     lea rdi,[rel idbuf]
     mov rsi,[rel nids]
     push rdi
@@ -1813,6 +2431,7 @@ again:
     pop rsi
     pop rdi
     mov rdx,[rel again_own]
+    or ecx,-1                           ; (no key)
     call ops_keep
     push rax
     push rax
@@ -1836,8 +2455,8 @@ again:
     sub rsi,rax
     push rsi
     push rsi
-    call [rel ops+LO_PREFILL]
-    call [rel ops+LO_HEAD]
+    LO_RUN              LO_PREFILL
+    LO_RUN              LO_HEAD
     mov r15d,eax
     call sys_clock_ns
     sub rax,r14
@@ -1886,8 +2505,9 @@ again:
     inc rbx
     cmp rbx,[rel ngen]
     jae .end
+    call fill_pass
     mov edi,r15d
-    call [rel ops+LO_STEP]
+    LO_RUN              LO_STEP
     mov r15d,eax
     jmp .tok
 .end:
@@ -1898,8 +2518,7 @@ again:
     add ebp,2
     jmp .prompt
 .out:
-    xor edi,edi
-    call sys_exit_group
+    jmp leave
 
 ids:
     cmp qword [rel argc],5
@@ -1913,7 +2532,8 @@ ids:
     mov rdi,[rax+32]
     call parse_u64
     mov [rel ngen],rax
-    lea rdi,[rbx+rax]
+    mov rdi,rbx
+    mov rsi,rax
     call check_fit
 .again:
     call [rel ops+LO_RESET]
@@ -1921,8 +2541,8 @@ ids:
     mov r14,rax
     lea rdi,[rel idbuf]
     mov rsi,[rel nids]
-    call [rel ops+LO_PREFILL]
-    call [rel ops+LO_HEAD]
+    LO_RUN              LO_PREFILL
+    LO_RUN              LO_HEAD
     mov r15d,eax
     call sys_clock_ns
     sub rax,r14
@@ -1941,7 +2561,7 @@ ids:
     cmp rbx,[rel ngen]
     jae .gen_done
     mov edi,r15d
-    call [rel ops+LO_STEP]
+    LO_RUN              LO_STEP
     mov r15d,eax
     cmp byte [rel dump_steps],0
     je .gen
@@ -2042,8 +2662,7 @@ ids:
     jb .again
 .last:
     call prof_dump
-    xor edi,edi
-    call sys_exit_group
+    jmp leave
 
 ; ---------------------------------------------------------------------------
 ; bench PP TG R: R x (reset, prefill PP ids, head, TG steps); times in us
@@ -2072,13 +2691,18 @@ bench:
     mov qword [rel nrep],1
 .fill:
     mov rdi,[rel ngen]
-    cmp byte [rel lbench],0
-    jne .fit
-    add rdi,[rel nids]
-.fit:
+    mov esi,1
     call check_fit
     mov rdi,[rel nids]
+    mov esi,1
     call check_fit
+    cmp byte [rel lbench],0
+    jne .fit
+    mov rdi,[rel nids]                  ; (each of the TG steps reads a token)
+    mov rsi,[rel ngen]
+    inc rsi
+    call check_fit
+.fit:
     ; ids: a spread of ordinary tokens
     xor ecx,ecx
 .f: cmp rcx,[rel nids]
@@ -2102,8 +2726,9 @@ bench:
     mov r14,rax
     lea rdi,[rel idbuf]
     mov rsi,[rel nids]
-    call [rel ops+LO_PREFILL]
-    call [rel ops+LO_HEAD]
+    LO_RUN              LO_PREFILL
+    LO_RUN              LO_HEAD
+    call is_token
     mov r15d,eax
     call sys_clock_ns
     sub rax,r14
@@ -2124,7 +2749,8 @@ bench:
     lea rax,[rel idbuf]                 ; lbench: the ids, as upstream's --bench
     mov edi,[rax+rbx*4]
 .step:
-    call [rel ops+LO_STEP]
+    LO_RUN              LO_STEP
+    call is_token
     mov r15d,eax
     inc rbx
     jmp .st
@@ -2170,11 +2796,44 @@ bench:
     jmp .runs
 .end:
     call prof_dump
-    xor edi,edi
-    call sys_exit_group
+    jmp leave
+
+%ifdef NV_CARD
+; null_card(): without a GPU: the card that has so many SMs (TIE_SMS), of the pack's kind (runtime/ops/cards.inc)
+null_card:
+    extern cards_known, pack_name
+    mov r8d,0x170
+    cmp dword [rel pack_name],'sm86'
+    je .k
+    mov r8d,0x140
+    cmp dword [rel pack_name],'sm70'
+    je .k
+    mov r8d,0x1b0
+.k: lea rcx,[rel cards_known]
+.l: cmp dword [rcx],0
+    je .r
+    mov eax,[rcx+4]
+    mov edx,eax
+    and edx,0xff0
+    cmp edx,0x190                       ; (Ada's are in the older cards' pack)
+    jne .o
+    mov edx,0x170
+.o: cmp edx,r8d
+    jne .n
+    mov edx,[rel gpu_sm_count]
+    cmp edx,[rcx+8]
+    je .y
+.n: add rcx,16
+    jmp .l
+.y: mov edx,[rcx+12]
+    shl rdx,32
+    or rax,rdx
+    mov [rel env+QE_CARD],rax
+.r: ret
+%endif
 
 ; prof_dump(): TIE_PROF's records (enc_prof_n of 16 bytes) to its path
-%ifdef OPS_DRAFT
+%ifdef OPS_MTP
 ; draft_said(): how many runs of two tokens there were, and how many drafts were right
 draft_said:
     cmp qword [rel dr_rounds],0
@@ -2198,18 +2857,14 @@ draft_said:
 %endif
 
 prof_dump:
-%ifdef OPS_DRAFT
+%ifdef OPS_MTP
     call draft_said
 %endif
     cmp qword [rel enc_prof_buf],0
     je .r
     push rbx
-    mov eax,257                         ; openat(AT_FDCWD, path, O_WRONLY|O_CREAT|O_TRUNC, 0644)
-    mov edi,-100
-    mov rsi,[rel prof_path]
-    mov edx,0x241
-    mov r10d,0o644
-    syscall
+    mov rdi,[rel prof_path]
+    call sys_openat_wr
     test eax,eax
     js .bad
     mov ebx,eax
@@ -2219,9 +2874,8 @@ prof_dump:
     mov rdx,[rel enc_prof_n]
     shl rdx,4
     call sys_write_all
-    mov eax,3
     mov edi,ebx
-    syscall
+    call sys_close
     pop rbx
 .r: ret
 .bad:
@@ -2314,6 +2968,8 @@ emit:
 usage:
     lea rsi,[rel s_usage]
     jmp die
+%include "../../../../shared/host_ahead.inc"
+HOST_AHEAD host_ahead
 ; host_alloc(rdi = bytes, esi = flags) -> rax: gpu_alloc's, without a GPU
 ; null_alloc's, on a GPU that the server owns cc_alloc's
 host_alloc:
@@ -2331,16 +2987,27 @@ dump_back:
 .r:
 %endif
     ret
-; check_fit(rdi = the prompt's and the written tokens): ends the run when the
-; context has no room for them (nothing below checks it)
+; check_fit(rdi = the prompt's tokens, rsi = the written ones): ends the run when the
+; context, or idbuf and genbuf, have no room for them (nothing below checks it)
 check_fit:
     push rdi
+    push rsi
+    sub rsp,8
     lea rdi,[rel info]
     call [rel ops+LO_INFO]
+    add rsp,8
+    pop rsi
     pop rdi
-    dec rdi                             ; (the last token written is not read)
+    cmp rdi,MAX_IDS                     ; (each alone: a sum of two large numbers can be a small one)
+    ja .no
+    cmp rsi,MAX_IDS
+    ja .no
+    add rdi,rsi
+    sub rdi,1                           ; (the last token written is not read)
+    adc rdi,0
     cmp rdi,[rel info+LI_CTX_MAX]
-    jle .r
+    jbe .r
+.no:
     mov edi,2
     lea rsi,[rel s_no_fit]
     call write_cstr
@@ -2356,12 +3023,29 @@ no_model:
 no_gpu:
     lea rsi,[rel s_no_gpu]
     jmp die
-load_fail:
+load_fail:                              ; (rax, rdx: ops_entry's)
+    mov r14,rdx
+    mov r15,rax
+    mov edi,2
     lea rsi,[rel s_load_fail]
+    call write_cstr
+    mov edi,1
+    cmp r15,-2                          ; this file can't run here in this mode, and why
+    jne .r
+    mov rsi,r14
+    jmp die
+.r: call sys_exit_group
 die:
     mov edi,2
     call write_cstr
     mov edi,1
+    call sys_exit_group
+; leave: the end of a tool.  Status 1 if a pass wasn't made since the start, for want of a kernel or of the GPU's answer (what was
+; written then is no token of the model's; ops_failed itself is taken back by the next reset)
+leave:
+    xor edi,edi
+    cmp dword [rel ops_failed_once],0
+    setne dil
     call sys_exit_group
 
 section .rodata
@@ -2384,18 +3068,30 @@ s_not_kept:  db ": not kept in float32", 10, 0
 s_no_such:   db ": the prompt has fewer", 10, 0
 s_no_fit:    db "tieops: the prompt and the tokens to write do not fit the context, ", 0
 s_no_fit2:   db " positions (TIE_MAX_SEQ=N sets it, up to what the model's engine takes)", 10, 0
+s_no_token:     db "tieops: a result is not finite: there is no speed to measure", 10, 0
+s_not_run:   db "tieops: that pass did not run: no logits, no token", 10, 0
 s_usage:     db "usage: tieops MODEL.gguf ids FILE N [R] | encode FILE | bench|lbench PP TG [R] | slots START P FILE [START P FILE ..]", 10, 0
 %ifdef OPS_SLOTS
 s_sl_slot:   db "SLOT ", 0
 s_sl_of:     db "KEPT ", 0
+s_sl_place:  db "PLACE ", 0
 s_sl_pass:   db "slots: ", 0
+s_sl_wrong:  db "WRONG", 10, 0
+s_sl_draft:  db "DRAFT", 10, 0           ; (a choice of the layer for drafts)
+s_sl_draft_of: db "DRAFT ", 0           ; (whose, and behind how many of its tokens)
+s_sl_lane:   db "LANE", 10, 0            ; (the second token's of two side by side, and the step that took it)
+s_sl_late:   db "LATE ", 0
+s_sl_many:   db "tieops: slots: a pass has 16 rows at most: fewer requests, or a smaller TIE_GUESS", 10, 0
 s_sl_rows:   db " passes, ", 0
 s_sl_read:   db " tokens written and ", 0
 s_sl_in:     db " read in pieces, in ", 0
 s_sl_kept:   db " us; graphs run again: ", 0
 %endif
 s_no_model:  db "tieops: cannot map the model", 10, 0
-s_cut:       db "tieops: the model file is cut short, or its header is damaged", 10, 0
+s_card:      db "CARD:", 0
+s_card_chip: db " (chip ", 0
+s_card_sms:  db ", SMs ", 0
+s_card_mib:  db ", MiB ", 0
 s_no_gpu:    db "tieops: gpu_init failed", 10, 0
 s_load_fail: db "tieops: the model engine did not start", 10, 0
 s_load:      db "tieops: loaded in ", 0
@@ -2406,7 +3102,9 @@ s_past:      db "tieops: a token id past the model's vocabulary", 10, 0
 s_noenc:     db "tieops: encode: no ids: this model's tokenizer is read as its vocabulary alone (SentencePiece, or an architecture the dense tokenizer does not parse); give the prompt as ids", 10, 0
 s_dumpbad:   db "tieops: logits dump failed", 10, 0
 s_profbad:   db "tieops: TIE_PROF: cannot write the profile", 10, 0
-s_plebad:    db "tieops: TIE_PLE: cannot map the file", 10, 0
+s_plebad:    db "tieops: TIE_PLE_PATH: cannot map the file", 10, 0
+s_steerbad:  db "tieops: TIE_STEER_PLAN, TIE_STEER_SETS: cannot read the file", 10, 0
+s_steerset:  db "tieops: TIE_STEER_SETS: refused", 10, 0
 s_alloc:     db "alloc ", 0
 s_sp:        db " ", 0
 s_comma:     db ",", 0
@@ -2415,7 +3113,7 @@ s_pf:        db "prefill ", 0
 s_tok_in:    db " tokens in ", 0
 s_us_dec:    db " us; decode ", 0
 s_us_nl:     db " us", 10, 0
-%ifdef OPS_DRAFT
+%ifdef OPS_MTP
 s_dr_a:      db "drafts: ", 0
 s_dr_b:      db " made, ", 0
 s_dr_c:      db " right", 10, 0
@@ -2428,11 +3126,13 @@ s_btg:       db "; decode ", 0
 section .data
 align 4
 sr_piece:       dd 64
+sr_guess:       dd 0                    ; TIE_GUESS
 sr_places:      dd 17                   ; (no TIE_SLOTS: each its own)
 %endif
 
 section .bss
 again_own:      resq 1                  ; again: whose prompt it is, 0: nobody's
+st_sets:        resq 2                  ; TIE_STEER_SETS: the file, its bytes
 again_id:       resb 32
 dump_path:      resq 1
 sc_len:         resq 1
@@ -2447,6 +3147,16 @@ sr_live:        resb 16                 ; 0 to come, 2 its prompt is read, 1 it 
 sr_reader:      resd 1                  ; 1 + the request whose prompt is read beside the others
                 resd 1
 sr_pieces:      resq 1
+sr_read:        resd 16                 ; by row: ids read with it (0: the wrong one)
+sr_wrong:       resb 1
+sr_late:        resb 1
+alignb 8
+sr_rounds:      resq 1
+sr_right:       resq 1
+sr_was:         resd 16                 ; the writers' rows before there were guesses behind them
+sr_was_tok:     resd 16
+sr_was_read:    resd 16
+alignb 8
 %endif
 sc_first:       resq 1
 sc_step:        resq 1
@@ -2456,8 +3166,14 @@ dump_steps:     resb 8                  ; TIE_DUMP_STEPS: 1, 2 once the file is 
 embed_on:       resb 8
 prof_path:      resq 1
 alignb 16
-env:        resb QE_SIZE
-ops:        resq 8
+section .data                           ; what is called through lies in front of every buffer
+align 16
+env:            times QE_SIZE db 0
+ops:            times LO_SIZE db 0
+section .bss
+alignb 8
+gated:      resb 2 * GT_BYTES           ; what the gate found: the model's, the table's (TIE_PLE)
+gate_recs:  resb 2 * GATE_ROOM
 statbuf:    resb 144
 argc:       resq 1
 argv:       resq 1
@@ -2469,6 +3185,7 @@ t_pf:       resq 1
 t_dec:      resq 1
 ebyte:      resb 8
 nullfam:    resb 8
+say_card:   resb 8
 info:       resb 256
 lbench:     resb 8
 alignb 16

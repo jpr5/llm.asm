@@ -4,7 +4,7 @@
 Same wire as tcp_test.py (the image's virtio-net card on a UDP socket, this
 script is the whole network). Cases:
 
-  token_empty  `token=` with nothing after it: the image must not say a token
+  token_empty  `api_key=` with nothing after it: the image must not say a token
                is required while serving everyone, and the power routes must
                stay closed (own boot)
   path_log     control characters in the request path never reach the console
@@ -514,9 +514,9 @@ def case_fuzz(t, m):
 
 
 def token_empty(args):
-    """Own boot: LLM.CFG with `token=` and nothing after it."""
+    """Own boot: LLM.CFG with `api_key=` and nothing after it."""
     net = Net()
-    m = bm_test.Machine(args, CFG + "token=\n", 1, None, "virt",
+    m = bm_test.Machine(args, CFG + "api_key=\n", 1, None, "virt",
                         netdev="socket,id=n0,udp=127.0.0.1:%d,localaddr=127.0.0.1:%d" % (net.port, net.qemu_port))
     t = T(net)
     try:
@@ -527,11 +527,11 @@ def token_empty(args):
         d = exchange(net, t.port(), tcp_test.request("/v1/models"))
         open_api = status(d) == 200
         t.check(open_api == (b"token required" not in line),
-                "`token=` empty: the console line and the API agree (models -> %d, %r)" % (status(d), line.decode("latin1").strip()))
+                "`api_key=` empty: the console line and the API agree (models -> %d, %r)" % (status(d), line.decode("latin1").strip()))
         d = exchange(net, t.port(), b"POST /v1/internal/reboot HTTP/1.1\r\nHost: t\r\n\r\n")
         time.sleep(1.0)
         t.check(status(d) in (401, 403) and b"reboot requested" not in m.serial(),
-                "`token=` empty: POST /v1/internal/reboot is refused (%d)" % status(d))
+                "`api_key=` empty: POST /v1/internal/reboot is refused (%d)" % status(d))
     finally:
         m.close()
     return t.fails

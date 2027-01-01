@@ -1,3 +1,5 @@
+//go:build !nostructured
+
 package main
 
 // Structured output: OpenAI's response_format on /v1/chat/completions.
@@ -22,17 +24,6 @@ import (
 	"fmt"
 	"net/http"
 )
-
-type responseFormat struct {
-	Type       string          `json:"type"`
-	JSONSchema json.RawMessage `json:"json_schema"`
-}
-
-type jsonSchemaFormat struct {
-	Name   string          `json:"name"`
-	Schema json.RawMessage `json:"schema"`
-	Strict *bool           `json:"strict"`
-}
 
 // parseResponseFormat -> the request's grammar block, or nil for none.
 func parseResponseFormat(raw json.RawMessage) (*Grammar, *apiError) {

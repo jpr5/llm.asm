@@ -7,7 +7,7 @@
 # GET /v1/internal/power/event, which the image answers when a request
 # arrives and before it powers off (out/stop-event.json). The console's
 # "power:" lines are the second source. Works with an external address
-# (EXTERNAL_IP=1 at 3-launch.sh) and through an IAP tunnel; through the
+# (TIE_EXTERNAL_IP=1 at 3-launch.sh) and through an IAP tunnel; through the
 # tunnel the start time includes the seconds IAP needs to see the instance.
 . "$(dirname "$0")/config.sh"
 need instance 3-launch.sh
@@ -54,13 +54,12 @@ IP=$(gcloud compute instances describe "$INST" --zone "$ZONE" \
      --format='value(networkInterfaces[0].accessConfigs[0].natIP)')
 put ip "$IP"
 PIN=""          # (the image makes a new key when it starts; /healthz goes without the token)
-i=0
 ok=0
 if tunnel_open; then
-	while [ "$i" -lt 60 ]; do
+	within 180
+	while :; do
 		if [ "$(anon "$OUT/healthz.txt" 3 /healthz 2>/dev/null)" = 200 ] && [ "$(cat "$OUT/healthz.txt")" = ok ]; then ok=1; break; fi
-		i=$((i + 1))
-		sleep 2
+		again 2 || break
 	done
 fi
 tunnel_close

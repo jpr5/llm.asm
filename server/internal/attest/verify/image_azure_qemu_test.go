@@ -32,6 +32,7 @@ import (
 	"github.com/google/go-tpm/tpm2/transport"
 
 	"llm-asm/server/internal/attest"
+	"llm-asm/server/internal/gpucc/gpucctest"
 )
 
 // emulator serves p as QEMU's external TPM (docs/specs/tpm.rst; the control
@@ -146,7 +147,7 @@ func newAzureHost(t *testing.T, image string) *azureHost {
 		}
 		switch r.Method + " " + r.URL.Path {
 		case "GET /metadata/instance/compute/userData":
-			io.WriteString(w, base64.StdEncoding.EncodeToString([]byte("TIE_TOKEN=secret\nTIE_ATTEST_OPEN=1\n")))
+			io.WriteString(w, base64.StdEncoding.EncodeToString([]byte("TIE_API_KEY=secret\nTIE_ATTEST_OPEN=1\n")))
 		case "POST /acc/tdquote":
 			var q struct{ Report string }
 			b, err := io.ReadAll(r.Body)
@@ -175,10 +176,10 @@ func newAzureHost(t *testing.T, image string) *azureHost {
 func (z *azureHost) start(ctx context.Context, t *testing.T, more string) *qemuGuest {
 	t.Helper()
 	dir := t.TempDir()
-	sock := filepath.Join(dir, "tpm")
+	sock := filepath.Join(gpucctest.SocketDir(t), "tpm")
 	emulator(t, z.paravisor, &z.tpm, sock)
 	writeFile(t, filepath.Join(dir, "LICENSES", "BUILD.JSON"), []byte(snpManifest()))
-	cfg := "mode=server\nmodel=MODEL.BIN\nport=8080\nip=10.0.2.15/24\ngw=10.0.2.2\n" + more +
+	cfg := "mode=server\nmodel_path=MODEL.BIN\nport=8080\nip=10.0.2.15/24\ngw=10.0.2.2\n" + more +
 		fmt.Sprintf("metadata_addr=10.0.2.2:%d\n", z.service.Listener.Addr().(*net.TCPAddr).Port)
 	h := boot(t, dir, z.image, cfg, 2, "-chardev", "socket,id=tpm,path="+sock, "-tpmdev", "emulator,id=tpm0,chardev=tpm", "-device", "tpm-crb,tpmdev=tpm0")
 	h.token = "secret"

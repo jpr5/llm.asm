@@ -1,3 +1,6 @@
+# (first of all: what whoever calls make has given.  The containers' stages have no mk/, and nobody gives them a name)
+-include mk/names.mk
+
 # --- Cross-platform toolchain detection ---
 # Linux  : GNU binutils (ld, objcopy) supports all ELF and linker-script flags natively.
 # macOS  : Apple ld/objcopy only targets Mach-O; use LLVM (ld.lld, llvm-objcopy) or mold.
@@ -49,8 +52,45 @@ endif
 
 NASM := nasm
 
+comma := ,
+# The modules that a build has or hasn't, each a variable that is 1 or 0 (server/internal/modules/modules.tsv; STEERING=0, SPLITTING=1).
+# What isn't as we publish it goes into a folder of build/ of its own.
+# A word for each: NAME:VARIABLE:PUBLISHED:TAG:FOLDER:OPTION (of tie build; -: none):PARTS
+MODULES := $(shell awk -F '\t' 'NR > 1 { print $$1 ":" $$2 ":" $$3 ":" $$4 ":" $$5 ":" $$7 ":" $$6 }' server/internal/modules/modules.tsv)
+$(if $(MODULES),,$(error server/internal/modules/modules.tsv: no module in it))
+# $(1) = its variable, $(2) = as we publish it, $(3) = its tag, $(4) = its folder, $(5) = its option
+define MODULE_LINE
+$(1) ?= $(2)
+$$(if $$(filter 0 1,$$($(1))),,$$(error $(1) is 1 or 0))
+MODULE_ARGS += $(if $(filter -,$(5)),,--build-arg $(1)=$$($(1)))
+ifneq ($$($(1)),$(2))
+export $(1)
+MODULE_DEFS += -D$(1)=$$($(1))
+MODULE_SYMS += --defsym $(1)=$$($(1))
+MODULE_TAGS := $$(MODULE_TAGS)$(if $(filter +% -,$(3)),,$$(comma)$(3))
+MODULE_DIR := $$(MODULE_DIR)/$(4)
+MODULE_MORE += $(if $(filter -,$(5)),$(1)=$$($(1)))
+endif
+ifeq ($(patsubst +%,1,$(3))$$($(1)),11)
+MODULE_TAGS := $$(MODULE_TAGS)$(patsubst +%,$$(comma)%,$(3))
+endif
+endef
+MODULE_ARGS :=
+MODULE_MORE :=
+MODULE_DEFS :=
+MODULE_SYMS :=
+MODULE_TAGS :=
+MODULE_DIR :=
+module_word = $(word $(2),$(subst :, ,$(1)))
+$(foreach m,$(MODULES),$(eval $(call MODULE_LINE,$(call module_word,$(m),2),$(call module_word,$(m),3),$(call module_word,$(m),4),$(call module_word,$(m),5),$(call module_word,$(m),6))))
+MODULE_ARGS += $(if $(strip $(MODULE_MORE)),--build-arg MODULES="$(strip $(MODULE_MORE))")
+NASM += $(MODULE_DEFS)
+
 LDFLAGS := --gc-sections -s -z noexecstack -z noseparate-code
-BUILD   := build
+BUILD   := build$(MODULE_DIR)
+SPLIT_OBJS := $(if $(filter 1,$(SPLITTING)),split_open sha256)
+# (HTTPS is the same with the modules and without them)
+TLS_BUILD := $(patsubst build$(MODULE_DIR)/%,build/%,$(BUILD)/tls)
 
 # MODEL_ARCH selects the bare-metal kernel: qwen3 (default, .asmbin v1/v2, Qwen3-0.6B) or
 # qwen35 (-DQWEN35=1, .asmbin v3, Qwen3.5-2B: DeltaNet + gated attention). `make os-qwen35` builds the latter.
@@ -154,9 +194,10 @@ P1_SHARED_OBJS := \
 	$(BUILD)/transformer.o \
 	$(BUILD)/gguf.o \
 	$(BUILD)/arch.o \
-	$(BUILD)/jgram.o
+	$(BUILD)/jgram.o $(BUILD)/guess.o
 
-P1_OBJS := $(P1_SHARED_OBJS) $(BUILD)/main.o
+# split_open (--split) proves its secret with the images' SHA-256: an image has its own sha256.o
+P1_OBJS := $(P1_SHARED_OBJS) $(SPLIT_OBJS:%=$(BUILD)/%.o) $(BUILD)/main.o
 
 TEST_OBJS := \
 	$(BUILD)/syscalls.o \
@@ -168,7 +209,7 @@ TEST_OBJS := \
 Q35_BUILD  := $(BUILD)/q35
 Q35_TARGET := $(BUILD)/asm-llm-qwen35
 Q35_AFLAGS := -f elf64 -DFAST_Q8=1 -DQWEN35=1 -I$(SHARED_DIR)/
-Q35_OBJS   := $(foreach o,syscalls math matmul threads tokenizer pretok transformer gguf jgram main,$(Q35_BUILD)/$(o).o)
+Q35_OBJS   := $(foreach o,syscalls math matmul threads tokenizer pretok transformer gguf jgram guess $(filter-out sha256,$(SPLIT_OBJS)) main,$(Q35_BUILD)/$(o).o) $(patsubst %,$(BUILD)/%.o,$(filter sha256,$(SPLIT_OBJS)))
 
 TEST_Q4_OBJS := \
 	$(BUILD)/syscalls.o \
@@ -300,10 +341,14 @@ $(FAST_Q8_STAMP): | $(BUILD)
 $(CHAT_SESSIONS_STAMP): | $(BUILD)
 	rm -f $(BUILD)/.chat_sessions_* && touch $@
 
+$(BUILD)/threads.o $(Q35_BUILD)/threads.o: $(SHARED_DIR)/split.inc
+$(BUILD)/sha256.o: x86/baremetal/platform/sha256.asm | $(BUILD)
+	$(NASM) $(AFLAGS) $< -o $@
 $(BUILD)/%.o: $(SHARED_DIR)/%.asm $(SHARED_DIR)/constants.inc $(SHARED_DIR)/isa.inc $(FAST_Q8_STAMP) | $(BUILD)
 	$(NASM) $(AFLAGS) $< -o $@
 
-$(BUILD)/main.o: $(P1_DIR)/main.asm $(SHARED_DIR)/pick.inc $(SHARED_DIR)/pickrec.inc $(SHARED_DIR)/wproto.inc $(SHARED_DIR)/constants.inc $(SHARED_DIR)/isa.inc $(FAST_Q8_STAMP) | $(BUILD)
+$(BUILD)/main.o $(Q35_BUILD)/main.o: $(SHARED_DIR)/guess_rows.inc $(SHARED_DIR)/files_read.inc $(SHARED_DIR)/guess.inc $(SHARED_DIR)/guess_rules.inc
+$(BUILD)/main.o: $(P1_DIR)/main.asm $(SHARED_DIR)/pick.inc $(SHARED_DIR)/prove.inc $(SHARED_DIR)/prove_rules.inc $(SHARED_DIR)/request_rules.inc $(SHARED_DIR)/kept_rules.inc $(SHARED_DIR)/keep.inc $(SHARED_DIR)/keep_many.inc $(SHARED_DIR)/keep_state.inc $(SHARED_DIR)/keep_same.inc $(SHARED_DIR)/keep_rules.inc $(SHARED_DIR)/file_rules.inc $(SHARED_DIR)/family_rules.inc $(SHARED_DIR)/pickrec.inc $(SHARED_DIR)/wproto.inc $(SHARED_DIR)/constants.inc $(SHARED_DIR)/isa.inc $(FAST_Q8_STAMP) | $(BUILD)
 	$(NASM) $(AFLAGS) $< -o $@
 
 $(BUILD)/test_math.o: $(P1_DIR)/test_math.asm $(SHARED_DIR)/constants.inc $(FAST_Q8_STAMP) | $(BUILD)
@@ -317,7 +362,7 @@ $(TEST): $(TEST_OBJS)
 
 $(BUILD)/pretok.o $(Q35_BUILD)/pretok.o: $(SHARED_DIR)/unicode.inc
 $(BUILD)/matmul.o $(Q35_BUILD)/matmul.o $(OS_BUILD)/matmul.o: $(SHARED_DIR)/matmul_fast.inc $(SHARED_DIR)/matmul_q40.inc $(SHARED_DIR)/matmul_q4g.inc $(SHARED_DIR)/matmul_q4kv.inc $(SHARED_DIR)/matmul_q4ka.inc $(SHARED_DIR)/matmul_q4kf.inc $(SHARED_DIR)/matmul_q4kfa.inc $(SHARED_DIR)/matmul_q4kf2.inc $(SHARED_DIR)/matmul_q6k.inc $(SHARED_DIR)/matmul_q8e.inc $(SHARED_DIR)/matmul_mx.inc $(SHARED_DIR)/matmul_nv.inc $(SHARED_DIR)/matmul_q4x.inc $(SHARED_DIR)/matmul_q4k8.inc $(SHARED_DIR)/matmul_q40.inc $(SHARED_DIR)/q4ksel.inc
-$(BUILD)/transformer.o $(Q35_BUILD)/transformer.o $(OS_BUILD)/transformer.o: $(SHARED_DIR)/gemma.inc $(SHARED_DIR)/gptoss.inc $(SHARED_DIR)/inkling.inc $(SHARED_DIR)/granite.inc $(SHARED_DIR)/nemoe.inc $(SHARED_DIR)/state.inc $(SHARED_DIR)/ht_runs.inc
+$(BUILD)/transformer.o $(Q35_BUILD)/transformer.o $(OS_BUILD)/transformer.o: $(SHARED_DIR)/row_rs.inc $(SHARED_DIR)/row_sizes.inc $(SHARED_DIR)/ple.inc $(SHARED_DIR)/ple_rows.inc $(SHARED_DIR)/ple_nums.inc $(SHARED_DIR)/host_ahead.inc $(SHARED_DIR)/load_ahead.inc $(SHARED_DIR)/parts.inc $(SHARED_DIR)/att_heads.inc $(SHARED_DIR)/deepseek.inc $(SHARED_DIR)/ds_rules.inc $(SHARED_DIR)/gemma.inc $(SHARED_DIR)/gptoss.inc $(SHARED_DIR)/inkling.inc $(SHARED_DIR)/granite.inc $(SHARED_DIR)/nemoe.inc $(SHARED_DIR)/state.inc $(SHARED_DIR)/family_rules.inc $(SHARED_DIR)/ht_runs.inc $(SHARED_DIR)/mtp.inc $(SHARED_DIR)/parts_mtp.inc $(SHARED_DIR)/mtp_rules.inc $(SHARED_DIR)/gemma_mtp.inc $(SHARED_DIR)/gemma_mtp_rules.inc
 
 # Q4_0 / Q4_K x86 kernels against a NumPy reference (python3 + numpy);
 # AVX1=1 checks Q4_0 only
@@ -341,6 +386,19 @@ q4-avx-guard:
 test-q4: q4-build-guard $(TEST_Q4)
 	$(PYTHON) scripts/test_q4.py --bin $(TEST_Q4) $(if $(filter 1,$(AVX1)),--avx1)
 
+# Guess-ahead: the guesser (shared/guess.asm, aarch64/guess.s) against its reference (tests/guess/ref.py)
+$(BUILD)/guess.o $(Q35_BUILD)/guess.o $(BUILD)/test_guess.o: $(SHARED_DIR)/guess.inc $(SHARED_DIR)/guess_rules.inc
+$(BUILD)/test_guess.o: $(P1_DIR)/test_guess.asm | $(BUILD)
+	$(NASM) $(AFLAGS) $< -o $@
+$(BUILD)/test_guess: $(BUILD)/test_guess.o $(BUILD)/guess.o $(BUILD)/syscalls.o
+	$(LD) $(LDFLAGS) $^ -o $@
+
+# The GPU engine's: with gs_fix, which goes by constants instead of the clock
+$(BUILD)/test_guess_fixed: $(P1_DIR)/test_guess.asm $(SHARED_DIR)/guess.asm $(SHARED_DIR)/guess.inc $(SHARED_DIR)/guess_rules.inc $(BUILD)/syscalls.o
+	$(NASM) $(AFLAGS) -DGS_FIXED $< -o $@.t.o
+	$(NASM) $(AFLAGS) -DGS_FIXED $(SHARED_DIR)/guess.asm -o $@.g.o
+	$(LD) $(LDFLAGS) $@.t.o $@.g.o $(BUILD)/syscalls.o -o $@
+
 # Structured output: the grammar code (shared/jgram.asm) against the reference
 # model (scripts/jgram_ref.py) through a test binary; test-jgram runs the ARM
 # code (aarch64/jgram.s, under A64_RUN) beside it and compares the bytes.
@@ -359,10 +417,22 @@ $(BUILD)/jgram_steps.o: $(SHARED_DIR)/jgram.asm | $(BUILD)
 $(JGRAM_STEPS): $(BUILD)/test_jgram.o $(BUILD)/jgram_steps.o
 	$(LD) $(LDFLAGS) $^ -o $@
 
+# The same tests with a page behind each part of the arena, each node and each table that nobody may touch (JG_GUARD): who reads or
+# writes past one ends there.
+JGRAM_GUARD := $(BUILD)/test_jgram_guard
+$(BUILD)/jgram_guard.o: $(SHARED_DIR)/jgram.asm | $(BUILD)
+	$(NASM) $(AFLAGS) -DJG_GUARD $< -o $@
+$(JGRAM_GUARD): $(BUILD)/test_jgram.o $(BUILD)/jgram_guard.o
+	$(LD) $(LDFLAGS) $^ -o $@
+.PHONY: test-jgram-guard-x86
+test-jgram-guard-x86: $(JGRAM_GUARD)
+	$(call JGRAM_GUARDED,$<,)
+
 .PHONY: test-jgram-x86 test-jgram
 test-jgram-x86: $(TEST_JGRAM) $(JGRAM_STEPS)
 	$(PYTHON) scripts/test_jgram.py --bin $(TEST_JGRAM)
 	$(PYTHON) scripts/test_jgram.py --few-steps --bin $(JGRAM_STEPS)
+	$(PYTHON) scripts/test_jgram_growth.py --bin $(TEST_JGRAM)
 
 test-jgram: $(TEST_JGRAM) $(BUILD)/a64/jgram_test
 	$(PYTHON) scripts/test_jgram.py --bin $(TEST_JGRAM) --run "" --bin $(A64_JGRAM_TEST) --run "$(A64_RUN)"
@@ -446,11 +516,18 @@ $(Q35_BUILD):
 $(Q35_BUILD)/%.o: $(SHARED_DIR)/%.asm $(SHARED_DIR)/constants.inc $(SHARED_DIR)/isa.inc | $(Q35_BUILD)
 	$(NASM) $(Q35_AFLAGS) $< -o $@
 
-$(Q35_BUILD)/transformer.o: $(SHARED_DIR)/moe.inc $(SHARED_DIR)/qwen4.inc $(SHARED_DIR)/state.inc
+$(Q35_BUILD)/transformer.o: $(SHARED_DIR)/moe.inc $(SHARED_DIR)/qwen4.inc $(SHARED_DIR)/q4_mtp.inc $(SHARED_DIR)/state.inc $(SHARED_DIR)/family_rules.inc
 
-$(BUILD)/gguf.o $(Q35_BUILD)/gguf.o: $(SHARED_DIR)/model_rules.inc $(SHARED_DIR)/iq3s_grid.inc $(SHARED_DIR)/ht_runs.inc
+$(BUILD)/gguf.o $(Q35_BUILD)/gguf.o: $(SHARED_DIR)/row_rs.inc $(SHARED_DIR)/row_sizes.inc
 
-$(Q35_BUILD)/main.o: $(P1_DIR)/main.asm $(SHARED_DIR)/pick.inc $(SHARED_DIR)/pickrec.inc $(SHARED_DIR)/wproto.inc $(SHARED_DIR)/constants.inc $(SHARED_DIR)/isa.inc | $(Q35_BUILD)
+$(BUILD)/gguf.o $(Q35_BUILD)/gguf.o: $(SHARED_DIR)/model_gate.asm $(SHARED_DIR)/model_gate.inc $(SHARED_DIR)/model_rules.inc $(SHARED_DIR)/finite_rules.inc $(SHARED_DIR)/ds_rules.inc $(SHARED_DIR)/gguf_ds.inc $(SHARED_DIR)/iq3s_grid.inc $(SHARED_DIR)/iq_grids.inc $(SHARED_DIR)/gguf_iq.inc $(SHARED_DIR)/gguf_rows.inc $(SHARED_DIR)/gguf_what.asm $(SHARED_DIR)/gguf_what.inc $(SHARED_DIR)/ht_runs.inc
+
+$(BUILD)/matmul.o $(Q35_BUILD)/matmul.o $(OS_BUILD)/matmul.o $(BUILD)/gguf.o $(Q35_BUILD)/gguf.o: $(SHARED_DIR)/compact_rows.inc $(SHARED_DIR)/cr_names.inc
+$(BUILD)/threads.o $(Q35_BUILD)/threads.o $(OS_BUILD)/threads.o $(BUILD)/transformer.o $(Q35_BUILD)/transformer.o $(OS_BUILD)/transformer.o: $(SHARED_DIR)/compact_rows.inc $(SHARED_DIR)/cr_names.inc
+$(Q35_BUILD)/matmul.o: $(SHARED_DIR)/matmul_cr.inc
+$(Q35_BUILD)/gguf.o: $(SHARED_DIR)/gguf_cr.inc
+
+$(Q35_BUILD)/main.o: $(P1_DIR)/main.asm $(SHARED_DIR)/pick.inc $(SHARED_DIR)/prove.inc $(SHARED_DIR)/prove_rules.inc $(SHARED_DIR)/request_rules.inc $(SHARED_DIR)/kept_rules.inc $(SHARED_DIR)/keep.inc $(SHARED_DIR)/keep_many.inc $(SHARED_DIR)/keep_state.inc $(SHARED_DIR)/keep_same.inc $(SHARED_DIR)/keep_rules.inc $(SHARED_DIR)/file_rules.inc $(SHARED_DIR)/family_rules.inc $(SHARED_DIR)/pickrec.inc $(SHARED_DIR)/wproto.inc $(SHARED_DIR)/constants.inc $(SHARED_DIR)/isa.inc | $(Q35_BUILD)
 	$(NASM) $(Q35_AFLAGS) $< -o $@
 
 $(Q35_TARGET): $(Q35_OBJS)
@@ -700,7 +777,7 @@ A64_PREFIX  ?= aarch64-linux-gnu-
 A64_RUN     ?= qemu-aarch64 -cpu max
 endif
 X86_RUN     ?=
-A64_AS      := $(A64_PREFIX)as
+A64_AS      := $(A64_PREFIX)as $(MODULE_SYMS)
 A64_LD      := $(A64_PREFIX)ld
 A64_OBJCOPY := $(A64_PREFIX)objcopy
 A64_NM      := $(A64_PREFIX)nm
@@ -712,7 +789,7 @@ A64_MARCH   ?= -march=armv8.2-a+dotprod+lse
 # (matmul.s refuses to assemble the four-row and the run-time-selected kernels)
 # and runs Q4_0 / Q4_K, as the exact build does (with the default exact build's bytes).
 # One BUILD directory holds the objects of one setting: every A64 object
-# depends on a stamp that changes with A64_PORTABLE.
+# depends on a stamp that changes with A64_PORTABLE and TFB_PF.
 A64_PORTABLE ?= 0
 ifeq ($(A64_PORTABLE),1)
 A64_MARCH    := -march=armv8-a
@@ -725,6 +802,8 @@ endif
 A64_CLANG   ?= clang
 PYTHON      ?= python3
 GO          ?= $(shell command -v go 2>/dev/null || echo /usr/local/go/bin/go)
+# go test, which says which tests it left out, too
+GO_TEST     = $(PYTHON) $(abspath scripts/ci/skips.py) $(GO) test
 DOCKER      ?= docker
 A64_DIR     := aarch64
 A64_BUILD   := $(BUILD)/a64
@@ -740,14 +819,20 @@ $(A64_BUILD):
 
 A64_PSTAMP  := $(A64_BUILD)/portable.stamp
 $(A64_PSTAMP): FORCE | $(A64_BUILD)
-	@echo '$(A64_PORTABLE)' | cmp -s - $@ || echo '$(A64_PORTABLE)' > $@
+	@echo '$(A64_PORTABLE) $(TFB_PF)' | cmp -s - $@ || echo '$(A64_PORTABLE) $(TFB_PF)' > $@
 
 # Mode-independent objects: aarch64/*.s, and the test drivers in aarch64/tests/
-$(A64_BUILD)/%.o: $(A64_DIR)/%.s $(A64_DIR)/constants.inc $(A64_PSTAMP) | $(A64_BUILD)
+$(A64_BUILD)/%.o: $(A64_DIR)/%.s $(A64_DIR)/constants.inc $(A64_DIR)/crnum.inc $(SHARED_DIR)/compact_rows.inc $(A64_PSTAMP) | $(A64_BUILD)
 	$(A64_AS) $(A64_ASFLAGS) $< -o $@
 
-$(A64_BUILD)/gguf.o: $(SHARED_DIR)/model_rules.inc $(SHARED_DIR)/iq3s_grid.inc
-$(A64_BUILD)/transformer.o: $(A64_DIR)/moe.inc $(A64_DIR)/q40.inc $(A64_DIR)/q4g.inc $(A64_DIR)/gemma.inc $(A64_DIR)/gptoss.inc $(A64_DIR)/inkling.inc $(A64_DIR)/qwen4.inc $(A64_DIR)/state.inc
+$(A64_BUILD)/sha256.o: $(A64_DIR)/baremetal/platform/sha256.s $(A64_PSTAMP) | $(A64_BUILD)
+	$(A64_AS) $(A64_ASFLAGS) $< -o $@
+
+$(A64_BUILD)/gguf.o: $(A64_DIR)/row_rs.inc $(SHARED_DIR)/row_sizes.inc $(SHARED_DIR)/model_rules.inc $(SHARED_DIR)/finite_rules.inc $(SHARED_DIR)/ds_rules.inc $(A64_DIR)/gguf_ds.inc $(SHARED_DIR)/iq3s_grid.inc $(SHARED_DIR)/iq_grids.inc $(A64_DIR)/gguf_iq.inc $(A64_DIR)/gguf_what.s $(SHARED_DIR)/gguf_what.inc
+$(A64_BUILD)/main.o: $(A64_DIR)/pick.inc $(A64_DIR)/keep.inc $(A64_DIR)/keep_place.inc $(A64_DIR)/keep_many.inc $(A64_DIR)/keep_state.inc $(SHARED_DIR)/keep_rules.inc $(SHARED_DIR)/file_rules.inc $(SHARED_DIR)/family_rules.inc $(A64_DIR)/logprobs.inc
+$(A64_BUILD)/pretok.o: $(SHARED_DIR)/unicode.inc
+$(A64_BUILD)/loader.o: $(A64_DIR)/load_ahead.inc $(A64_DIR)/spread.inc
+$(A64_BUILD)/transformer.o: $(A64_DIR)/row_rs.inc $(A64_DIR)/mtp.inc $(A64_DIR)/q4_mtp.inc $(SHARED_DIR)/row_sizes.inc $(A64_DIR)/gablock.inc $(A64_DIR)/ple.inc $(A64_DIR)/ple_rows.inc $(SHARED_DIR)/ple_nums.inc $(A64_DIR)/parts.inc $(A64_DIR)/parts_mtp.inc $(SHARED_DIR)/mtp_rules.inc $(A64_DIR)/gemma_mtp.inc $(SHARED_DIR)/gemma_mtp_rules.inc $(A64_DIR)/deepseek.inc $(SHARED_DIR)/ds_rules.inc $(A64_DIR)/moe.inc $(A64_DIR)/q40.inc $(A64_DIR)/q4g.inc $(A64_DIR)/gemma.inc $(A64_DIR)/gptoss.inc $(A64_DIR)/inkling.inc $(A64_DIR)/qwen4.inc $(A64_DIR)/state.inc $(SHARED_DIR)/family_rules.inc
 $(A64_BUILD)/%.o: $(A64_DIR)/tests/%.s $(A64_DIR)/constants.inc $(A64_PSTAMP) | $(A64_BUILD)
 	$(A64_AS) $(A64_ASFLAGS) $< -o $@
 
@@ -781,7 +866,7 @@ A64_VDIR    := $(A64_BUILD)/var
 A64_RDIR    := $(A64_BUILD)/rt
 A64_DDIR    := $(A64_BUILD)/dual
 A64_MM_DEPS := $(A64_DIR)/matmul.s $(A64_DIR)/q8il.inc $(A64_DIR)/q8sel.inc $(A64_DIR)/q4.inc \
-               $(A64_DIR)/q4il.inc $(A64_DIR)/q4ck.inc $(A64_DIR)/q4cm.inc $(A64_DIR)/q4kb.inc $(A64_DIR)/q4kp.inc $(A64_DIR)/q4kq8.inc $(A64_DIR)/q4kpm.inc $(A64_DIR)/q6k.inc $(A64_DIR)/mx.inc $(A64_DIR)/nv.inc $(A64_DIR)/constants.inc
+               $(A64_DIR)/q4il.inc $(A64_DIR)/q4ck.inc $(A64_DIR)/q4cm.inc $(A64_DIR)/q4cp.inc $(A64_DIR)/q4kb.inc $(A64_DIR)/q6k.inc $(A64_DIR)/cr.inc $(A64_DIR)/crnum.inc $(SHARED_DIR)/compact_rows.inc $(A64_DIR)/mx.inc $(A64_DIR)/nv.inc $(A64_DIR)/constants.inc
 Q8_FAST_DEFSYM := $(if $(filter rt,$(Q8_VARIANT)),--defsym Q8_RTSEL=1,--defsym Q8_VARIANT=$(Q8_VARIANT))
 # objcopy makes matmul's file-local shared state visible to the test drivers only
 KT_GLOBALS  := --globalize-symbol=q8_xq --globalize-symbol=q8_xs --globalize-symbol=g_fp16_scales \
@@ -803,7 +888,7 @@ $(A64_DDIR)/mmdual.o: $(A64_DIR)/mmdual.s $(A64_DIR)/constants.inc $(A64_PSTAMP)
 	$(A64_AS) $(A64_ASFLAGS) $< -o $@
 
 $(A64_DDIR)/matmul.o: $(A64_DDIR)/mf.o $(A64_DDIR)/mmdual.o
-	$(A64_LD) -r $^ -o $@
+	$(A64_LD) -r $(filter %.o,$^) -o $@
 
 $(A64_XDIR)/matmul.o: $(A64_MM_DEPS) $(A64_PSTAMP) | $(A64_XDIR)
 	$(A64_AS) $(A64_ASFLAGS) --defsym A64_EXACT=1 $< -o $@
@@ -841,8 +926,8 @@ $(A64_VDIR)/matmul_t-v%.o: $(A64_VDIR)/matmul-v%.o
 #   A64_CHUNKS_PER_THREAD=N  target matmul chunks per thread (default 4)
 #   A64_ATTN_CHUNK=N         heads per attention chunk (default 1)
 #   A64_POOL=0               the shared claim word instead of per-thread ranges
-#   A64_NCH=N                chunks per thread's range (default 4)
-#   A64_STEAL_WIN=N          ranges a thread takes leftovers from, its own included (default 8)
+#   A64_NCH=N                a thread takes half of what is left of its range, an N-th of it at least (default 16)
+#   A64_STEAL_WIN=N          ranges a thread takes leftovers from, its own included (default 8, 16 above 32 threads)
 #   A64_MM_UNIT_SHIFT=N      matmul ranges and chunks in units of 2^N rows (default 2)
 #   A64_SPIN_ISB=1           isb in the workers' wait for a job (default 0)
 #   A64_TP_PROF=1            timing build: per-job times to stderr at tp_shutdown
@@ -855,7 +940,7 @@ A64_SPIN_DEFSYM := $(foreach k,$(A64_TP_KNOBS),$(if $(strip $($(k))),--defsym $(
 $(A64_BUILD)/spin.stamp: FORCE | $(A64_BUILD)
 	@echo '$(strip $(A64_SPIN_DEFSYM))' | cmp -s - $@ || echo '$(strip $(A64_SPIN_DEFSYM))' > $@
 
-$(A64_BUILD)/threads.o: $(A64_DIR)/threads.s $(A64_DIR)/constants.inc $(A64_BUILD)/spin.stamp $(A64_PSTAMP) | $(A64_BUILD)
+$(A64_BUILD)/threads.o: $(A64_DIR)/threads.s $(A64_DIR)/split.inc $(A64_DIR)/constants.inc $(A64_BUILD)/spin.stamp $(A64_PSTAMP) | $(A64_BUILD)
 	$(A64_AS) $(A64_ASFLAGS) $(strip $(A64_SPIN_DEFSYM)) $< -o $@
 
 # --- 3. Engine binaries, variants --------------------------------------------
@@ -865,11 +950,13 @@ $(A64_BUILD)/threads.o: $(A64_DIR)/threads.s $(A64_DIR)/constants.inc $(A64_BUIL
 A64_TARGET       := $(A64_BUILD)/asm-llm
 A64_EXACT_TARGET := $(A64_XDIR)/asm-llm
 A64_DUAL_TARGET  := $(A64_DDIR)/asm-llm
+# (the worker's tests: here, as rules above theirs name it too)
+WORKER_BIN       ?= $(A64_TARGET)
 A64_FAST_TARGET  := $(A64_FDIR)/asm-llm
 A64_P1_OBJS      := $(A64_BUILD)/syscalls.o $(A64_BUILD)/math.o $(A64_BUILD)/$(A64_MODE)/matmul.o \
                     $(A64_BUILD)/threads.o $(A64_BUILD)/tokenizer.o $(A64_BUILD)/pretok.o $(A64_BUILD)/transformer.o \
-                    $(A64_BUILD)/loader.o $(A64_BUILD)/gguf.o $(A64_BUILD)/arch.o $(A64_BUILD)/jgram.o \
-                    $(A64_BUILD)/main.o
+                    $(A64_BUILD)/loader.o $(A64_BUILD)/gguf.o $(A64_BUILD)/model_gate.o $(A64_BUILD)/arch.o $(A64_BUILD)/jgram.o $(A64_BUILD)/guess.o \
+                    $(SPLIT_OBJS:%=$(A64_BUILD)/%.o) $(A64_BUILD)/main.o
 A64_COMMON_OBJS  := $(filter-out %/matmul.o,$(A64_P1_OBJS))
 # same link order as A64_P1_OBJS, so build/a64/asm-llm equals the per-mode binary
 A64_P1_TMPL      := $(foreach o,$(A64_P1_OBJS),$(if $(filter %/matmul.o,$(o)),@MM@,$(o)))
@@ -1245,21 +1332,27 @@ test-q35-worker-a64: $(WORKER_BIN) $(GOLDEN_Q35_DEP)
 	$(PYTHON) $(A64_DIR)/tests/worker_test.py --arch qwen35 --bin $(WORKER_BIN) --models $(GOLDEN_Q35)/models \
 		--run "$(A64_RUN)" $(WORKER_ARGS)
 
+# --fast-native's matrices in the file's 4 to 6 bits (shared/compact_rows.inc), near exact mode's logits
+.PHONY: test-compact-rows
+test-compact-rows: $(Q35_TARGET)
+	@test "$(HOST_ARCH)" = x86_64 || { echo "$@ tests the x86 binary: x86_64 host only"; exit 1; }
+	$(PYTHON) $(A64_DIR)/tests/compact_rows_test.py --out $(BUILD)/compact --bin $(Q35_TARGET) --run "$(X86_RUN)"
+
 test-q35-worker-x86: $(Q35_TARGET) $(GOLDEN_Q35_DEP)
 	@test "$(HOST_ARCH)" = x86_64 || { echo "$@ tests the x86 binary: x86_64 host only"; exit 1; }
 	$(PYTHON) $(A64_DIR)/tests/worker_test.py --arch qwen35 --bin $(Q35_TARGET) --models $(GOLDEN_Q35)/models \
 		--run "$(X86_RUN)" $(WORKER_ARGS)
 
 # The HTTP front end with a v3 model: its chat template uses the ids of the
-# engine's READY frame (go test, as test-server).
+# engine's READY frame. The tests that start an engine; the others are test-server's.
 test-q35-server: $(A64_TARGET) $(GOLDEN_Q35_DEP)
 	cd server && ASMLLM_ENGINE=$(abspath $(A64_TARGET)) ASMLLM_MODEL=$(abspath $(GOLDEN_Q35))/models/synth-q1-v3.asmbin \
-		ENGINE_RUN="$(A64_RUN)" $(GO_ENV) $(GO) test -count=1 ./...
+		TIE_ENGINE_RUN="$(A64_RUN)" $(GO_ENV) $(GO_TEST) -count=1 -run '^TestIntegration' .
 
 test-q35-server-x86: $(Q35_TARGET) $(GOLDEN_Q35_DEP)
 	@test "$(HOST_ARCH)" = x86_64 || { echo "$@ tests the x86 binary: x86_64 host only"; exit 1; }
 	cd server && ASMLLM_ENGINE=$(abspath $(Q35_TARGET)) ASMLLM_MODEL=$(abspath $(GOLDEN_Q35))/models/synth-q1-v3.asmbin \
-		ENGINE_RUN="$(X86_RUN)" $(GO_ENV) $(GO) test -count=1 ./...
+		TIE_ENGINE_RUN="$(X86_RUN)" $(GO_ENV) $(GO_TEST) -count=1 -run '^TestIntegration' .
 
 test-q35-a64: test-q35-e2e-a64 test-q35-fast-a64 test-q35-rt-a64 test-q35-ref test-q35-worker-a64
 
@@ -1279,7 +1372,7 @@ $(A64_TINY):
 $(A64_TINY)/spin.stamp: FORCE | $(A64_TINY)
 	@echo '$(A64_TINY_SPIN)' | cmp -s - $@ || echo '$(A64_TINY_SPIN)' > $@
 
-$(A64_TINY)/threads.o: $(A64_DIR)/threads.s $(A64_DIR)/constants.inc $(A64_TINY)/spin.stamp $(A64_PSTAMP) | $(A64_TINY)
+$(A64_TINY)/threads.o: $(A64_DIR)/threads.s $(A64_DIR)/split.inc $(A64_DIR)/constants.inc $(A64_TINY)/spin.stamp $(A64_PSTAMP) | $(A64_TINY)
 	$(A64_AS) $(A64_ASFLAGS) --defsym A64_SPIN_LIMIT=$(A64_TINY_SPIN) $< -o $@
 
 $(A64_TINY)/asm-llm: $(A64_P1_TINY_OBJS)
@@ -1314,16 +1407,16 @@ TP_SEED        ?= 1
 TP_SPIN        ?= normal
 TP_ARGS        ?=
 TP_STRESS_OBJS := $(A64_BUILD)/syscalls.o $(A64_BUILD)/math.o $(A64_XDIR)/matmul.o \
-                  $(A64_BUILD)/transformer.o $(A64_BUILD)/loader.o $(A64_BUILD)/gguf.o $(A64_BUILD)/pretok.o \
+                  $(A64_BUILD)/transformer.o $(A64_BUILD)/loader.o $(A64_BUILD)/gguf.o $(A64_BUILD)/model_gate.o $(A64_BUILD)/pretok.o \
                   $(A64_BUILD)/tokenizer.o $(A64_BUILD)/arch.o
 TP_STRESS_BIN  := $(if $(filter tiny,$(TP_SPIN)),$(A64_TINY),$(A64_BUILD))/tp_stress
 TP_RUN_ARGS     = -t $(TP_THREADS) -s $(TP_SECONDS) -i $(TP_ITERS) -m $(TP_MIX) -z $(TP_SIZE) \
                   -p $(TP_PAUSE_US) -P $(TP_PAUSE_EVERY) -r $(TP_REINIT) -S $(TP_SEED) $(TP_ARGS)
 
-$(A64_BUILD)/threads_dbg.o: $(A64_DIR)/threads.s $(A64_DIR)/constants.inc $(A64_BUILD)/spin.stamp $(A64_PSTAMP) | $(A64_BUILD)
+$(A64_BUILD)/threads_dbg.o: $(A64_DIR)/threads.s $(A64_DIR)/split.inc $(A64_DIR)/constants.inc $(A64_BUILD)/spin.stamp $(A64_PSTAMP) | $(A64_BUILD)
 	$(A64_AS) $(A64_ASFLAGS) $(strip $(A64_SPIN_DEFSYM)) --defsym A64_TP_DEBUG=1 $< -o $@
 
-$(A64_TINY)/threads_dbg.o: $(A64_DIR)/threads.s $(A64_DIR)/constants.inc $(A64_TINY)/spin.stamp $(A64_PSTAMP) | $(A64_TINY)
+$(A64_TINY)/threads_dbg.o: $(A64_DIR)/threads.s $(A64_DIR)/split.inc $(A64_DIR)/constants.inc $(A64_TINY)/spin.stamp $(A64_PSTAMP) | $(A64_TINY)
 	$(A64_AS) $(A64_ASFLAGS) --defsym A64_SPIN_LIMIT=$(A64_TINY_SPIN) --defsym A64_TP_DEBUG=1 $< -o $@
 
 $(A64_BUILD)/tp_stress: $(A64_BUILD)/tp_stress.o $(A64_BUILD)/threads_dbg.o $(TP_STRESS_OBJS)
@@ -1338,7 +1431,7 @@ test-tp-stress-a64: $(TP_STRESS_BIN)
 # Usable-CPU count, spin budget choice and default -t (tests/cpus_test.py):
 # cpus_probe links the normal pool, cpus_probe-fixed one with explicit
 # A64_SPIN_US / A64_JOIN_SPIN_US (budgets must stay fixed).
-$(A64_BUILD)/threads_fixed.o: $(A64_DIR)/threads.s $(A64_DIR)/constants.inc $(A64_PSTAMP) | $(A64_BUILD)
+$(A64_BUILD)/threads_fixed.o: $(A64_DIR)/threads.s $(A64_DIR)/split.inc $(A64_DIR)/constants.inc $(A64_PSTAMP) | $(A64_BUILD)
 	$(A64_AS) $(A64_ASFLAGS) --defsym A64_SPIN_US=123 --defsym A64_JOIN_SPIN_US=77 $< -o $@
 
 $(A64_BUILD)/cpus_probe: $(A64_BUILD)/cpus_probe.o $(A64_BUILD)/threads.o $(TP_STRESS_OBJS)
@@ -1391,11 +1484,11 @@ TPV_BASE         := dyn static nosleep wsleep jsleep
 $(foreach n,$(TPV_BASE),$(eval TPV_DEFS_$(n)-tiny := $(TPV_DEFS_$(n)) A64_SPIN_LIMIT=$(A64_TINY_SPIN)))
 TPV_NAMES        := $(TPV_BASE) $(addsuffix -tiny,$(TPV_BASE)) dyn-nodbg
 
-$(A64_BUILD)/tpv/dyn-nodbg/threads.o: $(A64_DIR)/threads.s $(A64_DIR)/constants.inc $(A64_PSTAMP)
+$(A64_BUILD)/tpv/dyn-nodbg/threads.o: $(A64_DIR)/threads.s $(A64_DIR)/split.inc $(A64_DIR)/constants.inc $(A64_PSTAMP)
 	mkdir -p $(@D)
 	$(A64_AS) $(A64_ASFLAGS) $< -o $@
 
-$(A64_BUILD)/tpv/%/threads.o: $(A64_DIR)/threads.s $(A64_DIR)/constants.inc $(A64_PSTAMP)
+$(A64_BUILD)/tpv/%/threads.o: $(A64_DIR)/threads.s $(A64_DIR)/split.inc $(A64_DIR)/constants.inc $(A64_PSTAMP)
 	mkdir -p $(@D)
 	$(A64_AS) $(A64_ASFLAGS) --defsym A64_TP_DEBUG=1 $(foreach d,$(TPV_DEFS_$*),--defsym $(d)) $< -o $@
 
@@ -1487,7 +1580,10 @@ $(GOLDEN_FAST)/MANIFEST.json: $(A64_FAST_TARGET) $(SYNTH_PY) $(E2E_PY)
 golden-fast-a64: $(GOLDEN_FAST)/MANIFEST.json
 
 GGUF_DIR ?= $(BUILD)/gguf
-.PHONY: test-context-auto test-context-auto-a64
+.PHONY: test-context-auto test-context-auto-a64 test-rows-a64
+# What --fast writes from the file's own 5- and 6-bit rows, where there is memory for them, against exact mode
+test-rows-a64: $(A64_DUAL_TARGET)
+	$(PYTHON) aarch64/tests/rows_test.py --bin $(abspath $(A64_DUAL_TARGET)) --run "$(A64_RUN)"
 # The context that nobody asks for (-c auto): scripts/test_context_auto.py. With root also under a real memory limit
 test-context-auto: $(TARGET) $(Q35_TARGET) $(GGUF_DIR)/gguf.json $(BUILD)/server/server
 	$(PYTHON) scripts/test_context_auto.py --bin $(TARGET) --bin35 $(Q35_TARGET) --run "$(X86_RUN)" --gguf-dir $(GGUF_DIR) --server $(BUILD)/server/server
@@ -1590,7 +1686,7 @@ inference-a64-trace: $(A64_TRDIR)/asm-llm
 $(A64_TRDIR):
 	mkdir -p $@
 
-$(A64_TRDIR)/threads.o: $(A64_DIR)/threads.s $(A64_DIR)/constants.inc $(A64_BUILD)/spin.stamp $(A64_PSTAMP) | $(A64_TRDIR)
+$(A64_TRDIR)/threads.o: $(A64_DIR)/threads.s $(A64_DIR)/split.inc $(A64_DIR)/constants.inc $(A64_BUILD)/spin.stamp $(A64_PSTAMP) | $(A64_TRDIR)
 	$(A64_AS) $(A64_ASFLAGS) $(strip $(A64_SPIN_DEFSYM)) --defsym A64_TRACE=1 $< -o $@
 
 $(A64_TRDIR)/%.o: $(A64_DIR)/%.s $(A64_DIR)/constants.inc $(A64_PSTAMP) | $(A64_TRDIR)
@@ -1676,7 +1772,7 @@ test-rt-plant-a64: $(A64_BUILD)/kt_a64.o $(A64_COMMON_OBJS) $(A64_KT) $(A64_VDIR
 	cp $(A64_DIR)/matmul.s $(A64_DIR)/q8sel.inc $$d/; \
 	test "$$(grep -c '$(RT_PLANT_OLD)' $(A64_DIR)/q8il.inc)" = 1; \
 	sed 's/$(RT_PLANT_OLD)/$(RT_PLANT_NEW)/' $(A64_DIR)/q8il.inc > $$d/q8il.inc; \
-	$(A64_AS) $(A64_MARCH) -I$$d -I$(A64_DIR) --defsym A64_EXACT=0 --defsym Q8_RTSEL=1 $$d/matmul.s -o $$d/matmul.o; \
+	$(A64_AS) -I$$d $(A64_ASFLAGS) --defsym A64_EXACT=0 --defsym Q8_RTSEL=1 $$d/matmul.s -o $$d/matmul.o; \
 	$(A64_OBJCOPY) $(KT_GLOBALS) $$d/matmul.o $$d/matmul_t.o; \
 	$(A64_LD) $(A64_P1_LDFLAGS) $(subst @MM@,$$d/matmul.o,$(A64_P1_TMPL)) -o $$d/asm-llm; \
 	for k in $(RT_KERNELS); do \
@@ -1716,6 +1812,11 @@ Q4_PY         := $(A64_DIR)/tests/fast_q4_kernels.py
 Q4_E2E_FILTER ?= ^q4-|^tdet-q4
 Q4_KT_FAST    := --kt plain-v19:$(A64_VDIR)/kt_a64-v19 --kt plain-v2:$(A64_VDIR)/kt_a64-v2 \
                  $(foreach k,$(Q4_KERNELS),--kt rt-$(k):$(A64_RDIR)/kt_a64-$(k))
+$(A64_BUILD)/main.o: $(A64_DIR)/guess_rows.inc $(A64_DIR)/files_read.inc $(A64_DIR)/prove.inc $(A64_DIR)/request.inc $(A64_DIR)/request_rec.inc $(SHARED_DIR)/prove_rules.inc $(SHARED_DIR)/request_rules.inc $(SHARED_DIR)/kept_rules.inc
+$(A64_BUILD)/guess.o $(A64_BUILD)/guess_test.o $(A64_BUILD)/main.o: $(A64_DIR)/guess.inc $(SHARED_DIR)/guess_rules.inc
+$(A64_BUILD)/test_guess: $(A64_BUILD)/guess_test.o $(A64_BUILD)/guess.o $(A64_BUILD)/syscalls.o
+	$(A64_LD) $(A64_LDFLAGS) $^ -o $@
+
 # Structured output on ARM: aarch64/jgram.s against scripts/jgram_ref.py
 A64_JGRAM_TEST := $(A64_BUILD)/jgram_test
 $(A64_JGRAM_TEST): $(A64_BUILD)/jgram_test.o $(A64_BUILD)/jgram.o
@@ -1726,10 +1827,21 @@ $(A64_BUILD)/jgram_steps.o: $(A64_DIR)/jgram.s $(A64_DIR)/constants.inc $(A64_PS
 $(A64_JGRAM_TEST)_steps: $(A64_BUILD)/jgram_test.o $(A64_BUILD)/jgram_steps.o
 	$(A64_LD) $(A64_LDFLAGS) $^ -o $@
 
+JGRAM_GUARDED = $(PYTHON) scripts/fuzz_jgram.py --bin $(1) --run "$(2)" --compile-ms 5000 --rss-mb 4000 $(FUZZ_ARGS) && \
+	$(PYTHON) scripts/test_jgram.py --bin $(1) --run "$(2)" --patterns 100 --deep 100 && $(PYTHON) scripts/test_jgram.py --bin $(1) --run "$(2)" --tools 60
+$(A64_BUILD)/jgram_guard.o: $(A64_DIR)/jgram.s $(A64_DIR)/constants.inc $(A64_PSTAMP) | $(A64_BUILD)
+	$(A64_AS) $(A64_ASFLAGS) --defsym JG_GUARD=1 $< -o $@
+$(A64_JGRAM_TEST)_guard: $(A64_BUILD)/jgram_test.o $(A64_BUILD)/jgram_guard.o
+	$(A64_LD) $(A64_LDFLAGS) $^ -o $@
+.PHONY: test-jgram-guard-a64
+test-jgram-guard-a64: $(A64_JGRAM_TEST)_guard
+	$(call JGRAM_GUARDED,$<,$(A64_RUN))
+
 .PHONY: test-jgram-a64
 test-jgram-a64: $(A64_JGRAM_TEST) $(A64_JGRAM_TEST)_steps
 	$(PYTHON) scripts/test_jgram.py --bin $(A64_JGRAM_TEST) --run "$(A64_RUN)"
 	$(PYTHON) scripts/test_jgram.py --few-steps --bin $(A64_JGRAM_TEST)_steps --run "$(A64_RUN)"
+	$(PYTHON) scripts/test_jgram_growth.py --bin $(A64_JGRAM_TEST) --run "$(A64_RUN)"
 
 .PHONY: fuzz-jgram-a64
 fuzz-jgram-a64: $(A64_JGRAM_TEST)
@@ -1771,8 +1883,8 @@ $(A64_KTQ4KB): $(A64_BUILD)/kt_q4kb.o $(A64_BUILD)/syscalls.o $(A64_BUILD)/math.
 test-q4kb-a64: $(A64_KTQ4KB)
 	$(PYTHON) $(A64_DIR)/tests/q4kb_test.py --bin $(A64_KTQ4KB) --run "$(A64_RUN)"
 
-# q4kp / q4kq (the same arithmetic with sdot, on the file layout / the q4il
-# copy, aarch64/q4kp.inc) and q4kpm (smmla on the file layout, q4kpm.inc):
+# q4kp / q4kq (the same with sdot, on the file layout / the q4il copy) and
+# q4kpm (smmla on the file layout):
 # the same reference, and on a CPU without i8mm (Graviton2 / Neoverse N1).
 A64_KTQ4KP := $(A64_BUILD)/kt_q4kp
 A64_KTQ4KQ := $(A64_BUILD)/kt_q4kq
@@ -1824,7 +1936,7 @@ test-q4-plant-a64: $(A64_BUILD)/kt_a64.o $(A64_COMMON_OBJS) $(A64_KT) $(A64_TEST
 	for f in $(Q4_PLANT_SRCS); do cp $(A64_DIR)/$$f $$d/; done; \
 	test "$$(grep -c '$(Q4_PLANT_X_OLD)' $(A64_DIR)/q4.inc)" = 1; \
 	sed 's/$(Q4_PLANT_X_OLD)/$(Q4_PLANT_X_NEW)/' $(A64_DIR)/q4.inc > $$d/q4.inc; \
-	$(A64_AS) $(A64_MARCH) -I$$d -I$(A64_DIR) --defsym A64_EXACT=1 $$d/matmul.s -o $$d/matmul.o; \
+	$(A64_AS) -I$$d $(A64_ASFLAGS) --defsym A64_EXACT=1 $$d/matmul.s -o $$d/matmul.o; \
 	$(A64_OBJCOPY) $(KT_GLOBALS) $$d/matmul.o $$d/matmul_t.o; \
 	$(A64_LD) $(A64_LDFLAGS) $(A64_BUILD)/kt_a64.o $(A64_BUILD)/syscalls.o $(A64_BUILD)/math.o $$d/matmul_t.o -o $$d/kt_a64; \
 	$(A64_LD) $(A64_P1_LDFLAGS) $(subst @MM@,$$d/matmul.o,$(A64_P1_TMPL)) -o $$d/asm-llm; \
@@ -1855,7 +1967,7 @@ test-q4-plant-a64: $(A64_BUILD)/kt_a64.o $(A64_COMMON_OBJS) $(A64_KT) $(A64_TEST
 		bad="q4_k"; kf='^tdet-q4-q1-q4k-greedy-t[13]$$'; \
 	fi; \
 	! cmp -s $(A64_DIR)/q4il.inc $$d/q4il.inc; \
-	$(A64_AS) $(A64_MARCH) -I$$d -I$(A64_DIR) --defsym A64_EXACT=0 --defsym Q8_RTSEL=1 $$d/matmul.s -o $$d/matmul.o; \
+	$(A64_AS) -I$$d $(A64_ASFLAGS) --defsym A64_EXACT=0 --defsym Q8_RTSEL=1 $$d/matmul.s -o $$d/matmul.o; \
 	$(A64_OBJCOPY) $(KT_GLOBALS) $$d/matmul.o $$d/matmul_t.o; \
 	$(A64_LD) $(A64_P1_LDFLAGS) $(subst @MM@,$$d/matmul.o,$(A64_P1_TMPL)) -o $$d/asm-llm; \
 	for k in $(Q4_KERNELS); do \
@@ -1971,7 +2083,6 @@ print-%:
 # when present, otherwise generated into build/synth (python3 + numpy).
 SYNTH_DIR     := $(BUILD)/synth
 WORKER_MODELS ?= $(if $(wildcard $(GOLDEN_E2E)/models/synth-s1-v2.asmbin),$(GOLDEN_E2E)/models,$(SYNTH_DIR))
-WORKER_BIN    ?= $(A64_TARGET)
 WORKER_ARGS   ?=
 WORKER_DEP    := $(if $(filter $(SYNTH_DIR),$(WORKER_MODELS)),$(SYNTH_DIR)/models.json)
 
@@ -2006,6 +2117,13 @@ test-slots-a64: $(A64_FAST_TARGET) $(A64_DUAL_TARGET) $(WORKER_DEP)
 		$(PYTHON) $(A64_DIR)/tests/slots_test.py --bin $(A64_DUAL_TARGET) --kernel "" --engine-args=$$m \
 			--group equal,cancel,unsupported,exclusive,decide --models $(WORKER_MODELS) --run "$(A64_RUN)" || exit 1; done
 
+# How long a row is, once: the engine's rows (shared/row_sizes.inc), the rows of a file that become them (shared/gguf_rows.inc) and the
+# blocks that are searched for an infinity (shared/finite_rules.inc) against the types of shared/model_rules.inc. The loader doesn't
+# assemble where two of them differ, so every build is this test; here it is assembled by itself
+.PHONY: test-row-sizes
+test-row-sizes: $(if $(filter x86_64,$(HOST_ARCH)),$(BUILD)/gguf.o $(Q35_BUILD)/gguf.o,$(A64_BUILD)/gguf.o)
+	@echo "$@: ok, every row has one size"
+
 # Nothing of one request gets into another, on every small model there is: requests at the same time, one after the other
 # and cancelled ones, each against itself alone (tests/exact/together_test.py). This machine's engine; TOGETHER_OPTS="--only 'granite*'"
 .PHONY: test-together
@@ -2013,6 +2131,15 @@ TOGETHER_OPTS ?=
 test-together: $(if $(filter x86_64,$(HOST_ARCH)),$(TARGET) $(Q35_TARGET),$(A64_DUAL_TARGET))
 	$(PYTHON) tests/exact/together_test.py $(if $(filter x86_64,$(HOST_ARCH)),--bin $(TARGET) --bin35 $(Q35_TARGET),--bin $(A64_DUAL_TARGET)) $(TOGETHER_OPTS)
 
+# Prompts on the command line, read in pieces by the engine without a worker; test-merge runs the first of the models
+.PHONY: test-command-line
+test-command-line: $(if $(filter x86_64,$(HOST_ARCH)),$(TARGET) $(Q35_TARGET),$(A64_DUAL_TARGET))
+	$(PYTHON) tests/exact/command_line_test.py $(if $(filter x86_64,$(HOST_ARCH)),--bin $(TARGET) --bin35 $(Q35_TARGET),--bin $(A64_DUAL_TARGET)) $(COMMAND_LINE_OPTS)
+
+# The ARM64 engine isn't made with a prompt's chunk that its buffers have no room for (TFB_PF)
+.PHONY: test-chunk-size
+test-chunk-size:
+	sh scripts/test_chunk_size.sh $(A64_PREFIX)as
 # Prompts of exactly the context and of more, on every way into the engine (frames of all kinds, one slot and four, --batch)
 .PHONY: test-length-a64 test-length-x86
 test-length-a64: $(A64_DUAL_TARGET) $(WORKER_DEP)
@@ -2059,6 +2186,65 @@ test-spec-x86: $(TARGET) $(WORKER_DEP)
 	@test "$(HOST_ARCH)" = x86_64 || { echo "$@ tests the x86 binary: x86_64 host only"; exit 1; }
 	$(call spec_run,$(TARGET),"" $(if $(shell grep -m1 -o avx512_vnni /proc/cpuinfo 2>/dev/null),--fast),$(X86_RUN))
 
+# Guess-ahead (docs/USAGE.md): the guesser against its reference, then an engine's frames with --guess N and auto against
+# those without, in both modes
+.PHONY: test-guess-x86 test-guess-a64
+GUESS_PY = $(PYTHON) tests/guess/test_engine.py --models $(WORKER_MODELS)
+# Files whose passes with guesses are built in another way: gpt-oss, Gemma 4 (its experts, a Q4_K_M file's mix), and those with layers
+# whose state goes back from a copy: Mamba-2's (Nemotron, Granite 4.0-H) and Qwen3.5's
+GUESS_DIR := $(BUILD)/guess-files
+MOE_DIR ?= $(BUILD)/moe
+$(GUESS_DIR)/stamp: $(foreach t,gptoss gemma nemotron granite,$(A64_DIR)/tests/$(t)_test.py) $(A64_DIR)/tests/gen_gguf.py
+	for t in gptoss gemma nemotron granite; do $(PYTHON) $(A64_DIR)/tests/$${t}_test.py --out $(GUESS_DIR)/$$t --only none || exit 1; done
+	touch $@
+# GUESS_MORE: ENGINE RUN GGUF-FILES (GUESSES)
+GUESS_MORE = for f in $(3); do for m in --exact --fast --fast-native; do $(PYTHON) tests/guess/test_engine.py --bin $(1) --run "$(2)" --models $$(dirname $$f) \
+	--only $$(basename $$f) --engine-args=$$m --at $(or $(5),1,4) --ctx 512 --guess $(or $(4),$(GUESSES)) || exit 1; done; done
+GUESSES := 1,15,auto
+# where each of several requests has its own state (and its own record of the layer): from the first beside another to a full pass
+GUESS_AT := 1,2,4,16
+# a file whose own guessing layer is often right, and often not: with so many of its guesses, and where the text has none
+GUESSES_LAYER := auto+1,auto+3,4+2
+# Qwen4 has more in its state: its text's guesses too, and an engine that keeps no copy of that part has to show in the answers
+GUESSES_QWEN4 := $(GUESSES),$(GUESSES_LAYER)
+GUESS_QWEN4 = $(TABLED_DIR)/synth-q4-layer.gguf
+# where an engine can't give each token of a pass the list of cells that Qwen4's indexer picks for it (x86-64 without VNNI, three query heads
+# for a key's), it has to run one token at a time.  GUESS_CELLS: ENGINE RUN KERNEL-SWITCHES
+GUESS_CELLS = for m in --exact --fast; do for k in '' $(3); do $(PYTHON) tests/guess/test_engine.py --bin $(1) --run "$(2)" --models $(TABLED_DIR) \
+	--only synth-q4-odd.gguf --engine-args="$$m $$k" --at 1 --ctx 512 --guess 3,auto+1 --none-is-fine || exit 1; done; done
+# GUESS_PLANT: ENGINE RUN NM
+GUESS_PLANT = $(PYTHON) tests/guess/test_engine.py --bin $(1) --run "$(2)" --nm $(3) --models $(TABLED_DIR) --only synth-q4-layer.gguf --ctx 512 --engine-args=--exact --plant q4_keep --guess auto+1,4+2
+GUESS_GGUF := $(GUESS_DIR)/gptoss/synth-go.gguf $(GUESS_DIR)/gemma/synth-gm-moek.gguf $(GUESS_DIR)/gemma/synth-gm-k.gguf \
+	$(GUESS_DIR)/nemotron/synth-nm-k.gguf $(GUESS_DIR)/nemotron/synth-nm35.gguf $(GUESS_DIR)/granite/synth-gh-k.gguf
+GUESS_GGUF35 := $(MOE_DIR)/synth-m2-q4km.gguf $(GGUF_DIR)/synth-q3-q4km.gguf $(GGUF_DIR)/synth-q10-9b.gguf
+test-guess-x86 test-guess-a64: $(GUESS_DIR)/stamp $(MOE_DIR)/moe.json $(GGUF_DIR)/gguf.json $(BUILD)/tabled/stamp
+test-guess-x86: $(Q35_TARGET)
+test-guess-x86: $(BUILD)/test_guess $(BUILD)/test_guess_fixed $(TARGET) $(WORKER_DEP) $(BUILD)/ways/asm-llm $(BUILD)/ways/asm-llm-qwen35
+	@test "$(HOST_ARCH)" = x86_64 || { echo "$@ tests the x86 binary: x86_64 host only"; exit 1; }
+	$(PYTHON) tests/guess/test_guess.py $< --run "$(X86_RUN)"
+	$(PYTHON) tests/guess/test_guess.py $(BUILD)/test_guess_fixed --run "$(X86_RUN)" --fixed
+	for m in --exact --fast; do $(GUESS_PY) --bin $(TARGET) --run "$(X86_RUN)" --engine-args=$$m --only synth-s1-v2,synth-q1-q4k || exit 1; done
+	$(call GUESS_MORE,$(TARGET),$(X86_RUN),$(GUESS_GGUF))
+	$(call GUESS_MORE,$(Q35_TARGET),$(X86_RUN),$(GUESS_GGUF35),,$(GUESS_AT))
+	$(call GUESS_MORE,$(Q35_TARGET),$(X86_RUN),$(GGUF_DIR)/synth-q16-layer.gguf,$(GUESSES_LAYER),$(GUESS_AT))
+	$(call GUESS_MORE,$(Q35_TARGET),$(X86_RUN),$(GUESS_QWEN4),$(GUESSES_QWEN4))
+	$(call GUESS_CELLS,$(Q35_TARGET),$(X86_RUN),'--kernel avx2')
+	$(call GUESS_PLANT,$(BUILD)/ways/asm-llm-qwen35,$(X86_RUN),nm)
+	$(call GUESS_MORE,$(TARGET),$(X86_RUN),$(GUESS_DIR)/nemotron/synth-nm35l.gguf,$(GUESSES_LAYER),$(GUESS_AT))
+	$(PYTHON) tests/guess/test_left.py --bin $(BUILD)/ways/asm-llm-qwen35 --model $(GGUF_DIR)/synth-q16-layer.gguf --alone $(GUESS_QWEN4)
+	$(PYTHON) tests/guess/test_left.py --bin $(BUILD)/ways/asm-llm --model $(GUESS_DIR)/nemotron/synth-nm35l.gguf
+test-guess-a64: $(A64_BUILD)/test_guess $(A64_DUAL_TARGET) $(WORKER_DEP) $(BUILD)/ways/asm-llm-a64
+	$(PYTHON) tests/guess/test_guess.py $< --run "$(A64_RUN)"
+	for m in --exact --fast; do $(GUESS_PY) --bin $(A64_DUAL_TARGET) --run "$(A64_RUN)" --engine-args=$$m || exit 1; done
+	$(call GUESS_MORE,$(A64_DUAL_TARGET),$(A64_RUN),$(GUESS_GGUF))
+	$(call GUESS_MORE,$(A64_DUAL_TARGET),$(A64_RUN),$(GUESS_GGUF35),,$(GUESS_AT))
+	$(call GUESS_MORE,$(A64_DUAL_TARGET),$(A64_RUN),$(GGUF_DIR)/synth-q16-layer.gguf $(GUESS_DIR)/nemotron/synth-nm35l.gguf,$(GUESSES_LAYER),$(GUESS_AT))
+	$(call GUESS_MORE,$(A64_DUAL_TARGET),$(A64_RUN),$(GUESS_QWEN4),$(GUESSES_QWEN4))
+	$(call GUESS_CELLS,$(A64_DUAL_TARGET),$(A64_RUN))
+	$(call GUESS_PLANT,$(BUILD)/ways/asm-llm-a64,$(A64_RUN),$(A64_NM))
+	$(if $(filter aarch64 arm64,$(HOST_ARCH)),$(PYTHON) tests/guess/test_left.py --bin $(BUILD)/ways/asm-llm-a64 --model $(GGUF_DIR)/synth-q16-layer.gguf \
+		--model $(GUESS_DIR)/nemotron/synth-nm35l.gguf --alone $(GUESS_QWEN4),@echo "the layer's memory (tests/guess/test_left.py) is looked at on an ARM64 host alone")
+
 # Same tests against the x86 engine (build/asm-llm; x86_64 host).
 # Replay receipts (docs/RECEIPTS.md): the server and an engine end to end, and tie replay
 .PHONY: test-receipt-x86 test-receipt-a64
@@ -2083,65 +2269,22 @@ test-qwen4-ready-x86: $(Q35_TARGET)
 	@test "$(HOST_ARCH)" = x86_64 || { echo "$@ tests the x86 binary: x86_64 host only"; exit 1; }
 	$(PYTHON) $(A64_DIR)/tests/qwen4_ready_test.py --bin $(Q35_TARGET) --run "$(X86_RUN)"
 
-# Qwen4 in exact mode on an x86-64 host: the x86 engine with its AVX-512 VNNI (where the CPU has them) and
-# AVX2 kernels, both ARM64 builds under qemu, the second also as a CPU without i8mm; byte for byte.
-.PHONY: test-qwen4-cross
-# QWEN4_CROSS_PART=1/2: every second of the files, from the first (models.yml runs the halves side by side)
-QWEN4_CROSS_PART ?= 1/1
-test-qwen4-cross: $(Q35_TARGET) $(A64_TARGET) $(A64_EXACT_TARGET)
-	@test "$(HOST_ARCH)" = x86_64 || { echo "$@ runs the x86 binary: x86_64 host only"; exit 1; }
-	$(PYTHON) $(A64_DIR)/tests/qwen4_same.py --part $(QWEN4_CROSS_PART) --bin $(Q35_TARGET) --bin "$(Q35_TARGET) --kernel avx2" \
-		--bin "$(A64_RUN) $(A64_EXACT_TARGET)" --bin "$(A64_RUN) $(A64_TARGET)" --bin "qemu-aarch64 -cpu neoverse-n1 $(A64_TARGET)"
-
-# SCORE and LOGPROBS frames: the exact A64 build and the x86 build give the same
-# payload bytes (x86_64 host). SCORE_Q35=1 adds the Qwen3.5 fixtures and build.
-.PHONY: test-score-cross
-test-score-cross: $(A64_EXACT_TARGET) $(TARGET) $(WORKER_DEP) $(if $(SCORE_Q35),$(Q35_TARGET) $(GOLDEN_Q35_DEP))
-	@test "$(HOST_ARCH)" = x86_64 || { echo "$@ runs the x86 binary: x86_64 host only"; exit 1; }
-	$(PYTHON) $(A64_DIR)/tests/worker_test.py --bin $(A64_EXACT_TARGET) --models $(WORKER_MODELS) \
-		--run "$(A64_RUN)" --group score,logprobs --score-out $(BUILD)/score-a64.bin
-	$(PYTHON) $(A64_DIR)/tests/worker_test.py --bin $(TARGET) --models $(WORKER_MODELS) \
-		--run "$(X86_RUN)" --group score,logprobs --score-out $(BUILD)/score-x86.bin
-	cmp $(BUILD)/score-a64.bin $(BUILD)/score-x86.bin
-ifneq ($(SCORE_Q35),)
-	$(PYTHON) $(A64_DIR)/tests/worker_test.py --arch qwen35 --bin $(A64_EXACT_TARGET) --models $(GOLDEN_Q35)/models \
-		--run "$(A64_RUN)" --group score,logprobs --score-out $(BUILD)/score35-a64.bin
-	$(PYTHON) $(A64_DIR)/tests/worker_test.py --arch qwen35 --bin $(Q35_TARGET) --models $(GOLDEN_Q35)/models \
-		--run "$(X86_RUN)" --group score,logprobs --score-out $(BUILD)/score35-x86.bin
-	cmp $(BUILD)/score35-a64.bin $(BUILD)/score35-x86.bin
-endif
-	@echo "test-score-cross: SCORED and LOGPROBS bytes identical"
-
 # Kev checkpoints: the exporter's --kev (LoRA merge, head file) and the
 # restricted head.pt reader, on a fabricated checkpoint (python3 + numpy).
 .PHONY: test-kev-export
 test-kev-export:
 	$(PYTHON) scripts/kev/test_kev_export.py --work $(BUILD)/kev-export-test
-
-# POINT frames (hidden vectors): the exact A64 build and the x86 builds give
-# the same HIDDEN payload bytes, on the Qwen3 fixtures and on the Qwen3.5 ones
-# (x86_64 host).
-.PHONY: test-point-cross
-test-point-cross: $(A64_EXACT_TARGET) $(TARGET) $(Q35_TARGET) $(WORKER_DEP) $(GOLDEN_Q35_DEP)
-	@test "$(HOST_ARCH)" = x86_64 || { echo "$@ runs the x86 binary: x86_64 host only"; exit 1; }
-	$(PYTHON) $(A64_DIR)/tests/worker_test.py --bin $(A64_EXACT_TARGET) --models $(WORKER_MODELS) \
-		--run "$(A64_RUN)" --group point --point-out $(BUILD)/point-a64.bin
-	$(PYTHON) $(A64_DIR)/tests/worker_test.py --bin $(TARGET) --models $(WORKER_MODELS) \
-		--run "$(X86_RUN)" --group point --point-out $(BUILD)/point-x86.bin
-	cmp $(BUILD)/point-a64.bin $(BUILD)/point-x86.bin
-	$(PYTHON) $(A64_DIR)/tests/worker_test.py --arch qwen35 --bin $(A64_EXACT_TARGET) --models $(GOLDEN_Q35)/models \
-		--run "$(A64_RUN)" --group point --point-out $(BUILD)/point35-a64.bin
-	$(PYTHON) $(A64_DIR)/tests/worker_test.py --arch qwen35 --bin $(Q35_TARGET) --models $(GOLDEN_Q35)/models \
-		--run "$(X86_RUN)" --group point --point-out $(BUILD)/point35-x86.bin
-	cmp $(BUILD)/point35-a64.bin $(BUILD)/point35-x86.bin
-	@echo "test-point-cross: HIDDEN bytes identical"
+# scripts/export_weights.py on checkpoints and adapters that somebody made to break it (numpy)
+.PHONY: test-export-hostile
+test-export-hostile:
+	$(PYTHON) scripts/test_export_hostile.py
 
 # Default thread count of the x86 engine (aarch64/tests/x86_threads_test.py):
 # fake cgroup trees, --cpus and taskset against the harness rule.
 .PHONY: test-threads-x86
-test-threads-x86: $(TARGET) $(WORKER_DEP)
+test-threads-x86: $(TARGET) $(WORKER_DEP) $(GGUF_DIR)/gguf.json
 	@test "$(HOST_ARCH)" = x86_64 || { echo "$@ tests the x86 binary: x86_64 host only"; exit 1; }
-	$(PYTHON) $(A64_DIR)/tests/x86_threads_test.py --bin $(TARGET) \
+	$(PYTHON) $(A64_DIR)/tests/x86_threads_test.py --bin $(TARGET) --gguf $(GGUF_DIR)/synth-g1.gguf \
 		--model $(WORKER_MODELS)/synth-s1-v2.asmbin --run "$(X86_RUN)"
 
 # Exporter (scripts/test_export.py): fabricated checkpoints (scripts/make_synth_hf.py),
@@ -2216,38 +2359,37 @@ bench-q4-a64: $(A64_RDIR)/asm-llm $(A64_RDIR)/q8_bench
 	LLAMA_BENCH="$(LLAMA_BENCH)" GGUFS="$(GGUFS)" OVERSUB="$(OVERSUB)" MICRO="$(A64_RDIR)/q8_bench" \
 	$(if $(BENCH_OUT),OUT="$(BENCH_OUT)") sh scripts/bench_q4.sh
 
-# HTTP front end (server/, Go standard library only). With -tags attest, as in
-# the images, it adds attestation (go-tpm, go-sev-guest; docs/ATTESTATION.md).
+# HTTP front end (server/): as in the images, with attestation (go-tpm, go-sev-guest; docs/ATTESTATION.md).  With ATTESTATION=0, and by a go
+# build without tags, it is Go's standard library only.
 #   build/server/server              host build
 #   build/server/server-linux-arm64  static linux/arm64 build
 #   build/server/server-linux-amd64  static linux/amd64 build
-#   build/server/server-attest-linux-ARCH  the same with -tags attest
 # test-server: go vet + unit tests + an integration test that drives the real
 # A64 engine (under A64_RUN when cross) with a synthetic model; test-server-x86
 # the same with the x86 engine (x86_64 host).
 # the exact-mode contract's version (docs/EXACT.md): the server embeds the file, the bare-metal images get it here
 EXACT_VERSION := $(strip $(shell cat server/exact.version))
-SERVER_SRC := $(wildcard server/*.go server/internal/attest/*.go server/internal/modelcrc/*.go) server/go.mod server/exact.version
+# (every file but the tests': a list of folders goes stale, and with it the program that a test runs)
+SERVER_SRC := $(shell find server -type f ! -name '*_test.go' ! -path '*/testdata/*' 2> /dev/null)
 # Without HOME (cloud-init, some CI runners) go has no build cache directory.
 GO_ENV     := $(if $(HOME)$(GOCACHE),,GOCACHE=$(abspath $(BUILD))/gocache)
 
 server: $(BUILD)/server/server $(BUILD)/server/server-linux-arm64 $(BUILD)/server/server-linux-amd64
 
+SERVER_TAGS := $(MODULE_TAGS)
+
 $(BUILD)/server/server: $(SERVER_SRC)
-	cd server && $(GO_ENV) CGO_ENABLED=0 $(GO) build -trimpath -o ../$@ .
+	cd server && $(GO_ENV) CGO_ENABLED=0 $(GO) build -trimpath -tags "$(SERVER_TAGS:$(comma)%=%)" -o ../$@ .
 
 $(BUILD)/server/server-linux-%: $(SERVER_SRC)
-	cd server && $(GO_ENV) CGO_ENABLED=0 GOOS=linux GOARCH=$* $(GO) build -trimpath -ldflags="-s -w" -o ../$@ .
-
-$(BUILD)/server/server-attest-linux-%: $(SERVER_SRC)
-	cd server && $(GO_ENV) CGO_ENABLED=0 GOOS=linux GOARCH=$* $(GO) build -trimpath -tags attest -ldflags="-s -w" -o ../$@ .
+	cd server && $(GO_ENV) CGO_ENABLED=0 GOOS=linux GOARCH=$* $(GO) build -trimpath -tags "$(SERVER_TAGS:$(comma)%=%)" -ldflags="-s -w" -o ../$@ .
 
 # tie-crc: writes and checks model check files (server/cmd/tie-crc; MODEL.CRC
 # on a bare-metal volume, model.asmbin.crc beside a container's model).
 .PHONY: tie-crc
 tie-crc: $(BUILD)/tie-crc
 
-$(BUILD)/tie-crc: server/go.mod $(wildcard server/internal/modelcrc/*.go server/cmd/tie-crc/*.go)
+$(BUILD)/tie-crc: $(SERVER_SRC)
 	cd server && $(GO_ENV) CGO_ENABLED=0 $(GO) build -trimpath -o ../$@ ./cmd/tie-crc
 
 # tie: the program for whoever runs a server, for this host: tie start, list and stop, and
@@ -2257,27 +2399,29 @@ $(BUILD)/tie-crc: server/go.mod $(wildcard server/internal/modelcrc/*.go server/
 # go-sev-guest's test-only AMD signer.
 tie: $(BUILD)/tie
 
-$(BUILD)/tie: $(SERVER_SRC) $(wildcard server/internal/attest/verify/*.go server/internal/attest/verify/*.pem server/internal/nvrim/*.go server/internal/nvrim/*.pem server/internal/start/*.go server/internal/start/*.json \
-		server/internal/imagebuild/*.go server/internal/imagebuild/known/* server/internal/imagebuild/known/*/* server/internal/modelcrc/*.go server/cmd/tie/*.go)
-	cd server && $(GO_ENV) CGO_ENABLED=0 $(GO) build -trimpath -o ../$@ ./cmd/tie
+$(BUILD)/tie: $(SERVER_SRC)
+	cd server && $(GO_ENV) CGO_ENABLED=0 $(GO) build -trimpath -tags "$(SERVER_TAGS:$(comma)%=%)" -o ../$@ ./cmd/tie
 
+# (the packages that the tags change something in: those with a file of theirs, and those that use the proofs; the others run in ci-race)
+ATTEST_USERS := ./internal/attest/... ./internal/gpucc/recording ./internal/imagebuild ./internal/nvrim ./cmd/tie
 test-attest:
 	cd server && $(GO_ENV) $(GO) vet -tags tpmsim,attest ./...
-	cd server && $(GO_ENV) CGO_ENABLED=1 $(GO) test -count=1 -tags tpmsim ./internal/... ./cmd/...
-	cd server && $(GO_ENV) CGO_ENABLED=1 $(GO) test -count=1 -tags tpmsim,attest -run 'Attest|TLS' .
+	cd server && $(GO_ENV) CGO_ENABLED=1 $(GO_TEST) -count=1 -tags tpmsim $(ATTEST_USERS)
+	cd server && $(GO_ENV) CGO_ENABLED=1 $(GO_TEST) -count=1 -tags tpmsim,attest -run 'Attest|TLS' .
 	cd server && $(GO_ENV) $(GO) vet -tags attest,nofetch,nocvm . ./internal/attest
-	cd server && $(GO_ENV) $(GO) test -count=1 -tags attest,nofetch,nocvm .
+	cd server && $(GO_ENV) $(GO_TEST) -count=1 -tags attest,nofetch,nocvm -run 'NoFetch|Attest|Proof|TLS|Receipt|Evidence|NoTPM' .
 
 # test-server-images: the unit tests of the server as each kind of image has it (the tags are the
 # Dockerfile's and scripts/gpu/container.sh's; server/README.md, "What an image's server leaves out")
 .PHONY: test-server-images
 test-server-images:
-	cd server && for t in attest,nofetch attest gpu,attest gpu,attest,nofetch; do $(GO_ENV) $(GO) vet -tags $$t . && $(GO_ENV) $(GO) test -count=1 -tags $$t . || exit 1; done
+	cd server && for t in attest,nofetch attest gpu,attest gpu,attest,nofetch; do $(GO_ENV) $(GO) vet -tags $$t . && $(GO_ENV) $(GO_TEST) -count=1 -tags $$t . || exit 1; done
 
-test-server: $(A64_TARGET) $(WORKER_DEP) test-server-images
+# (the servers of the images are test-server-images', which CI runs on x86 alone: what their tags leave out is the same on ARM)
+test-server: $(A64_TARGET) $(WORKER_DEP)
 	cd server && $(GO_ENV) $(GO) vet ./...
 	cd server && ASMLLM_ENGINE=$(abspath $(A64_TARGET)) ASMLLM_MODEL=$(abspath $(WORKER_MODELS))/synth-s1-v2.asmbin \
-		ENGINE_RUN="$(A64_RUN)" $(GO_ENV) $(GO) test -count=1 ./...
+		TIE_ENGINE_RUN="$(A64_RUN)" $(GO_ENV) $(GO_TEST) -count=1 ./...
 
 # test-server-arch-a64: the server with real Llama 3.x / Qwen2 / Qwen2.5 / Phi-4-mini GGUF files
 # (TestIntegrationArchGGUF): "What is the capital of France?" through
@@ -2288,7 +2432,7 @@ test-server: $(A64_TARGET) $(WORKER_DEP) test-server-images
 test-server-arch-a64: $(A64_TARGET)
 	@test -n "$(strip $(ARCH_GGUF))" || { echo "$@: give ARCH_GGUF=\"file.gguf ...\""; exit 1; }
 	cd server && ASMLLM_ENGINE=$(abspath $(A64_TARGET)) ASMLLM_ARCH_GGUF="$(abspath $(ARCH_GGUF))" \
-		ENGINE_RUN="$(A64_RUN)" $(GO_ENV) $(GO) test -count=1 -timeout 2h -v -run '^TestIntegrationArchGGUF$$' .
+		TIE_ENGINE_RUN="$(A64_RUN)" $(GO_ENV) $(GO) test -count=1 -timeout 2h -v -run '^TestIntegrationArchGGUF$$' .
 
 # The same with the x86 engine (default build; x86_64 host), natively.
 #   make test-server-arch-x86 ARCH_GGUF="Llama-3.2-1B-Instruct-Q8_0.gguf qwen2.5-0.5b-instruct-q8_0.gguf"
@@ -2296,7 +2440,7 @@ test-server-arch-x86: $(TARGET)
 	@test "$(HOST_ARCH)" = x86_64 || { echo "$@ tests the x86 binary: x86_64 host only"; exit 1; }
 	@test -n "$(strip $(ARCH_GGUF))" || { echo "$@: give ARCH_GGUF=\"file.gguf ...\""; exit 1; }
 	cd server && ASMLLM_ENGINE=$(abspath $(TARGET)) ASMLLM_ARCH_GGUF="$(abspath $(ARCH_GGUF))" \
-		ENGINE_RUN="$(X86_RUN)" $(GO_ENV) $(GO) test -count=1 -timeout 2h -v -run '^TestIntegrationArchGGUF$$' .
+		TIE_ENGINE_RUN="$(X86_RUN)" $(GO_ENV) $(GO) test -count=1 -timeout 2h -v -run '^TestIntegrationArchGGUF$$' .
 
 # Before a release: every test that reads real model files, on this machine's engine
 # (docs/DISTRIBUTION.md, "Before the tag"). They are not downloaded here.
@@ -2316,7 +2460,7 @@ test-server-x86: $(TARGET) $(WORKER_DEP) test-server-images
 	@test "$(HOST_ARCH)" = x86_64 || { echo "$@ tests the x86 binary: x86_64 host only"; exit 1; }
 	cd server && $(GO_ENV) $(GO) vet ./...
 	cd server && ASMLLM_ENGINE=$(abspath $(TARGET)) ASMLLM_MODEL=$(abspath $(WORKER_MODELS))/synth-s1-v2.asmbin \
-		ENGINE_RUN="$(X86_RUN)" $(GO_ENV) $(GO) test -count=1 ./...
+		TIE_ENGINE_RUN="$(X86_RUN)" $(GO_ENV) $(GO_TEST) -count=1 ./...
 
 # Structured output end to end (scripts/test_structured.py): extraction
 # requests with response_format through the Go front end on a real Qwen3
@@ -2338,9 +2482,9 @@ test-structured-perf: $(TARGET)
 # WEIGHTS: directory with the Hugging Face files of a Qwen3 model with tied
 # embeddings (0.6B, 1.7B, 4B; one model.safetensors or shards) or one
 # pre-exported .asmbin. HF_DOWNLOAD=1 downloads HF_REPO from huggingface.co
-# instead (then WEIGHTS may be absent). MODEL_NAME sets the server image's
+# instead (then WEIGHTS may be absent). TIE_MODEL_NAME sets the server image's
 # model id (default qwen3-0.6b), e.g. for Qwen3-1.7B:
-#   make image-server WEIGHTS=models/qwen3-1.7b-bf16 MODEL_NAME=qwen3-1.7b TAG=qwen3-1.7b
+#   make image-server WEIGHTS=models/qwen3-1.7b-bf16 TIE_MODEL_NAME=qwen3-1.7b TAG=qwen3-1.7b
 #   make image-eval / image-server     one platform, PLATFORM (default: the host's),
 #                                      loaded into the local image store as IMAGE:TAG-eval|-server
 #   make image-eval-multi / image-server-multi IMAGE=registry/name:tag
@@ -2348,26 +2492,24 @@ test-structured-perf: $(TARGET)
 #                                      PUSH=1 pushes it, OCI_OUT=file.tar writes an OCI
 #                                      layout archive; without either nothing is built
 #   make image-test                    worker + server tests inside a PLATFORM build
-# ATTEST=0: a server image without the code for attestation (docs/ATTESTATION.md);
+# ATTESTATION=0: a server image without the code for attestation (docs/ATTESTATION.md);
 # default 1, as in every image we publish.
 IMAGE        ?= asm-llm
 TAG          ?= latest
 WEIGHTS      ?= models/qwen3-0.6b-bf16
 HF_DOWNLOAD  ?= 0
 HF_REPO      ?=
-MODEL_NAME   ?=
+TIE_MODEL_NAME   ?=
 DOCKER_FLAGS ?=
 PLATFORM     ?= linux/$(if $(filter aarch64,$(HOST_ARCH)),arm64,amd64)
 PLATFORMS    ?= linux/amd64,linux/arm64
 OCI_OUT      ?=
 PUSH         ?=
-ATTEST       ?= 1
 # server-fetch: the image without its model, which downloads it on first start
 SERVER_TARGET ?= server
-comma        := ,
 IMAGE_BUILD_ARGS = --build-arg FAST_Q8=$(FAST_Q8) --build-arg A64_EXACT=$(A64_EXACT) \
-                --build-arg Q8_VARIANT=$(Q8_VARIANT) --build-arg HF_DOWNLOAD=$(HF_DOWNLOAD) --build-arg ATTEST=$(ATTEST) \
-                $(if $(HF_REPO),--build-arg HF_REPO=$(HF_REPO)) $(if $(MODEL_NAME),--build-arg MODEL_NAME=$(MODEL_NAME)) \
+                --build-arg Q8_VARIANT=$(Q8_VARIANT) --build-arg HF_DOWNLOAD=$(HF_DOWNLOAD) $(MODULE_ARGS) \
+                $(if $(HF_REPO),--build-arg HF_REPO=$(HF_REPO)) $(if $(TIE_MODEL_NAME),--build-arg TIE_MODEL_NAME=$(TIE_MODEL_NAME)) \
                 $(if $(wildcard $(WEIGHTS)),--build-context hf-weights=$(WEIGHTS)) $(DOCKER_FLAGS)
 IMAGE_ARGS    = --platform $(PLATFORM) $(IMAGE_BUILD_ARGS)
 MULTI_ARGS    = --platform $(PLATFORMS) $(IMAGE_BUILD_ARGS) \
@@ -2403,6 +2545,10 @@ test-security-rest:
 	$(SECURITY_RUN) run --rest $(SECURITY_ARGS)
 test-security-list:
 	$(SECURITY_RUN) check
+	$(PYTHON) -B tests/security/prove.py check
+	$(PYTHON) -B tests/security/kinds.py --allow-unscanned
+	$(PYTHON) -B tests/security/ran.py self-test
+	$(PYTHON) -B tests/security/ran.py check
 
 # The release scripts (scripts/dist/) against stand-ins for cosign, docker,
 # make, aws: verify.sh's wait for a lagging registry, build-push.sh taking up
@@ -2413,7 +2559,7 @@ test-dist:
 
 # tie build and the release's own scripts make the same images of two small models (Docker with buildx, a clean checkout)
 test-tie-build: $(BUILD)/tie $(GGUF_DIR)/gguf.json
-	$(PYTHON) scripts/dist/test_tie_build.py --tie $(BUILD)/tie --dir $(GGUF_DIR)
+	$(PYTHON) scripts/dist/test_tie_build.py --tie $(BUILD)/tie --dir $(GGUF_DIR) $(if $(TIE_BUILD_PART),--part $(TIE_BUILD_PART))
 
 # Runs the worker and server tests (make test-worker-x86 test-server-x86 or
 # test-worker-a64 test-server) inside a PLATFORM build, on that platform.
@@ -2512,7 +2658,7 @@ clean:
 #   asmllm  the inference engine of aarch64/*.s, its Linux objects unchanged,
 #           run through engine/linux_abi.s; A64_EXACT / Q8_VARIANT as for the
 #           Linux binary (build/a64/bm/asmllm-dual by default; -exact, -fast);
-#           engine=--exact / --fast / --fast-prompt in LLM.CFG picks the mode
+#           engine_args=--exact / --fast / --fast-prompt in LLM.CFG picks the mode
 #   echo    engine/echo.s: no model, for platform tests (build/a64/bm/echo)
 #
 #   make baremetal-a64 [BM_ENGINE=..] [A64_EXACT=1]    -> .../BOOTAA64.EFI
@@ -2522,6 +2668,7 @@ clean:
 #   make test-ena-a64 / test-gvnic-a64                  ENA / gVNIC driver against a device model
 #   make test-chat-a64 / test-chat-x86                  the images' chat templates against the Go server (Go)
 #   make test-baremetal-chat-a64 / -x86                 a small file of each family behind the image and the Go server
+#   make test-baremetal-formats-a64                     every tensor format of every family, small files: the image's text is the Linux binary's
 #   make test-fmt-a64 / test-fmt-x86                    embeddings / rerank numbers and exp against the Go server (Go)
 #   make test-baremetal-tcp-a64                         TCP against a peer that loses and repeats segments
 #   make test-baremetal-wd-a64                          the watchdog: an engine that hangs, the restart, its limit
@@ -2538,10 +2685,10 @@ BM_DIR      := $(A64_DIR)/baremetal
 BM_BUILD    := $(A64_BUILD)/bm
 BM_ENGINE   ?= asmllm
 BM_PLAT_SRC := pe efi cfg util acpi console kernel mmu smp main boot power pci nic virtio_net ena ena_mmio gvnic gvnic_mmio smmu \
-               hv_call vmbus netvsc hv_ic net tcp http api vec fmt metadata siphash verify parts sha256 receipt watchdog tpm nitro
+               hv_call vmbus netvsc hv_ic net tcp http rest api msgs unused tools rulevm vec decide fmt metadata siphash verify parts sha256 receipt keep steer watchdog $(if $(filter 1,$(ATTESTATION)),tpm nitro)
 BM_PLAT_OBJS := $(foreach o,$(BM_PLAT_SRC),$(BM_BUILD)/platform/$(o).o)
 BM_ASMLLM   := $(BM_BUILD)/engine/linux_abi.o $(BM_BUILD)/engine/asmllm.o \
-               $(subst $(A64_BUILD)/transformer.o,$(BM_BUILD)/engine/transformer.o,$(subst @MM@,,$(filter-out @MM@,$(A64_P1_TMPL))))
+               $(subst $(A64_BUILD)/transformer.o,$(BM_BUILD)/engine/transformer.o,$(subst @MM@,,$(filter-out @MM@ %/sha256.o,$(A64_P1_TMPL))))
 BM_ENG_asmllm-exact := $(BM_ASMLLM) $(A64_XDIR)/matmul.o
 BM_ENG_asmllm-fast  := $(BM_ASMLLM) $(A64_FDIR)/matmul.o
 BM_ENG_asmllm-dual  := $(BM_ASMLLM) $(A64_DDIR)/matmul.o
@@ -2549,12 +2696,14 @@ BM_ENG_echo := $(BM_BUILD)/engine/echo.o
 # BM_NET=no: the image without a network (platform/min.s): these files are not linked
 BM_NET      ?= yes
 $(if $(filter yes no,$(BM_NET)),,$(error BM_NET is yes or no))
-BM_MIN_OUT  := nic virtio_net ena ena_mmio gvnic gvnic_mmio smmu netvsc net tcp http api vec fmt metadata siphash sha256 receipt tpm nitro
+BM_MIN_OUT  := nic virtio_net ena ena_mmio gvnic gvnic_mmio smmu netvsc net tcp http rest api msgs unused tools rulevm vec decide fmt metadata siphash sha256 receipt keep steer tpm nitro
 BM_MIN_OBJS := $(foreach o,$(filter-out $(BM_MIN_OUT),$(BM_PLAT_SRC)) min,$(BM_BUILD)/platform/$(o).o)
 BM_MIN      := $(if $(filter no,$(BM_NET)),min-)
 BM_TAG      := $(BM_MIN)$(BM_ENGINE)$(if $(filter asmllm,$(BM_ENGINE)),-$(A64_MODE))
 BM_EFI      := $(BM_BUILD)/$(BM_TAG)/BOOTAA64.EFI
-BM_ASFLAGS  := -march=armv8.2-a+lse -I$(BM_DIR)/platform -I$(BM_BUILD) -I$(A64_DIR) -I$(SHARED_DIR)
+# what an image leaves out (platform/bm.inc: BM_CLOUD); scripts/image_parts.py writes it for a row
+BM_PARTS    ?=
+BM_ASFLAGS  := -march=armv8.2-a+lse -I$(BM_DIR)/platform -I$(BM_BUILD) -I$(A64_DIR) -I$(SHARED_DIR) $(BM_PARTS)
 BM_CFG      ?= $(BM_DIR)/llm.cfg
 BM_SMP      ?= 4
 BM_RAM      ?= 2G
@@ -2577,9 +2726,9 @@ baremetal-min-a64: $(BM_BUILD)/min-$(patsubst min-%,%,$(BM_TAG))/BOOTAA64.EFI
 $(BM_BUILD)/platform/%.o: $(BM_DIR)/platform/%.s $(BM_DIR)/platform/bm.inc $(BM_DIR)/platform/hv.inc
 	@mkdir -p $(dir $@)
 	$(A64_AS) $(BM_ASFLAGS) --defsym BM_PROMPT=1 $< -o $@
-$(BM_BUILD)/platform/fmt.o: $(BM_DIR)/platform/pow10.inc
+$(BM_BUILD)/platform/fmt.o: $(SHARED_DIR)/pow10.inc
 $(foreach d,platform platform-st platform-tls,$(BM_BUILD)/$(d)/receipt.o) $(BM_BUILD)/platform/min.o: $(BM_DIR)/platform/date.inc
-$(A64_BUILD)/jgram.o $(A64_BUILD)/jgram_steps.o $(BM_BUILD)/platform/min.o: $(A64_DIR)/jgfind.inc
+$(A64_BUILD)/jgram.o $(A64_BUILD)/jgram_steps.o $(A64_BUILD)/jgram_guard.o $(BM_BUILD)/platform/min.o: $(A64_DIR)/jgfind.inc
 $(BM_BUILD)/platform/receipt.o $(BM_BUILD)/platform-st/receipt.o: $(BM_BUILD)/exact_version.inc
 $(BM_BUILD)/exact_version.inc: server/exact.version
 	@mkdir -p $(dir $@)
@@ -2592,7 +2741,8 @@ $(BM_BUILD)/engine/%.o: $(BM_DIR)/engine/%.s $(BM_DIR)/platform/bm.inc
 
 # the engine's transformer.s with BM_KV: KV caches for the slots asked for, not
 # TFB_MAX, since a mapping is committed memory here (the Linux objects stay as they are)
-$(BM_BUILD)/engine/transformer.o: $(A64_DIR)/transformer.s $(A64_DIR)/moe.inc $(A64_DIR)/q40.inc $(A64_DIR)/q4g.inc $(A64_DIR)/gemma.inc $(A64_DIR)/gptoss.inc $(A64_DIR)/inkling.inc $(A64_DIR)/qwen4.inc $(A64_DIR)/state.inc $(A64_DIR)/constants.inc $(A64_PSTAMP)
+$(BM_BUILD)/engine/loader.o: $(A64_DIR)/load_ahead.inc $(A64_DIR)/spread.inc
+$(BM_BUILD)/engine/transformer.o: $(A64_DIR)/transformer.s $(A64_DIR)/gablock.inc $(A64_DIR)/ple.inc $(A64_DIR)/ple_rows.inc $(SHARED_DIR)/ple_nums.inc $(A64_DIR)/parts.inc $(A64_DIR)/parts_mtp.inc $(SHARED_DIR)/mtp_rules.inc $(A64_DIR)/gemma_mtp.inc $(SHARED_DIR)/gemma_mtp_rules.inc $(A64_DIR)/deepseek.inc $(SHARED_DIR)/ds_rules.inc $(A64_DIR)/moe.inc $(A64_DIR)/q40.inc $(A64_DIR)/q4g.inc $(A64_DIR)/gemma.inc $(A64_DIR)/gptoss.inc $(A64_DIR)/inkling.inc $(A64_DIR)/qwen4.inc $(A64_DIR)/state.inc $(SHARED_DIR)/family_rules.inc $(A64_DIR)/constants.inc $(A64_PSTAMP)
 	@mkdir -p $(dir $@)
 	$(A64_AS) $(A64_ASFLAGS) --defsym BM_KV=1 $< -o $@
 
@@ -2680,12 +2830,12 @@ test-baremetal-nitro-a64: $(BM_BUILD)/tpmsim-echo/BOOTAA64.EFI $(BM_BUILD)/tpmsi
 # The images with HTTPS, as a release has them: BM_TLS (tls.s) and rustls and HACL* as one object
 # (shared/tls; make tls-sources first, which needs a network).
 #   make baremetal-a64-tls [BM_ENGINE=echo|asmllm]
-BM_TLS_LIB := $(BUILD)/tls/tls-aarch64.o
+BM_TLS_LIB := $(TLS_BUILD)/tls-aarch64.o
 BM_TLS_OBJS := $(foreach o,$(BM_PLAT_SRC) tls,$(BM_BUILD)/platform-tls/$(o).o)
 $(BM_BUILD)/platform-tls/%.o: $(BM_DIR)/platform/%.s $(BM_DIR)/platform/bm.inc $(BM_DIR)/platform/hv.inc
 	@mkdir -p $(dir $@)
 	$(A64_AS) $(BM_ASFLAGS) --defsym BM_TLS=1 $< -o $@
-$(BM_BUILD)/platform-tls/fmt.o: $(BM_DIR)/platform/pow10.inc
+$(BM_BUILD)/platform-tls/fmt.o: $(SHARED_DIR)/pow10.inc
 $(BM_BUILD)/platform-tls/receipt.o: $(BM_BUILD)/exact_version.inc
 # $(1) = folder, $(2) = platform objects, $(3) = engine
 define BM_TLS_RULES
@@ -2730,7 +2880,7 @@ test-baremetal-tls-nitro-a64: tls-sources $(BM_BUILD)/tpmsim-tls-echo/BOOTAA64.E
 		CGO_ENABLED=1 $(GO) test -count=1 -v -timeout 40m -tags tpmsim -run '^TestNitro(Image|Engine)$$' ./internal/attest/verify
 
 # Disk image: GPT, one FAT32 EFI system partition with the image, LLM.CFG and
-# the model as MODEL.BIN (the default model= name).
+# the model as MODEL.BIN (the default model_path= name).
 baremetal-image-a64: $(BM_EFI)
 	sh $(BM_DIR)/mkimage.sh $(BM_BUILD)/$(BM_TAG)/disk.img $(BM_EFI) $(BM_CFG) \
 		$(if $(filter echo,$(BM_ENGINE)),,"$(MODEL)" MODEL.BIN)
@@ -2744,13 +2894,11 @@ baremetal-run-a64: baremetal-image-a64
 		-nographic
 
 # Console: every model x core count x machine (EL1 GICv2, GICv3, EL2), generated
-# bytes equal to the Linux binary's, in the exact and in the fast build.
-test-baremetal-console-a64: $(BM_BUILD)/asmllm-exact/BOOTAA64.EFI $(BM_BUILD)/asmllm-fast/BOOTAA64.EFI \
-                            $(A64_EXACT_TARGET) $(A64_FAST_TARGET) $(WORKER_DEP)
-	$(PYTHON) $(BM_TEST_PY) console --efi $(BM_BUILD)/asmllm-exact/BOOTAA64.EFI --linux $(A64_EXACT_TARGET) \
-		--run "$(A64_RUN)" $(foreach m,$(BM_TEST_MODELS),--model $(m)) --smp $(BM_TEST_SMP) \
-		--machine "virt;virt,gic-version=3;virt,virtualization=on"
-	$(PYTHON) $(BM_TEST_PY) console --efi $(BM_BUILD)/asmllm-fast/BOOTAA64.EFI --linux $(A64_FAST_TARGET) \
+# bytes equal to the Linux binary's, on the image with both modes, the one that is
+# shipped (each mode by its engine_args= word: test-baremetal-dual-a64).
+.PHONY: test-baremetal-console-a64
+test-baremetal-console-a64: $(BM_BUILD)/asmllm-dual/BOOTAA64.EFI $(A64_DUAL_TARGET) $(WORKER_DEP)
+	$(PYTHON) $(BM_TEST_PY) console --efi $(BM_BUILD)/asmllm-dual/BOOTAA64.EFI --linux $(A64_DUAL_TARGET) \
 		--run "$(A64_RUN)" $(foreach m,$(BM_TEST_MODELS),--model $(m)) --smp $(BM_TEST_SMP) \
 		--machine "virt;virt,gic-version=3;virt,virtualization=on"
 
@@ -2761,22 +2909,23 @@ test-baremetal-min-a64: $(BM_BUILD)/min-asmllm-dual/BOOTAA64.EFI $(BM_BUILD)/asm
 		--qemu "$(BM_QEMU)" --linux $(A64_DUAL_TARGET) --run "$(A64_RUN)" --model $(firstword $(BM_TEST_MODELS))
 
 # Server: the same requests to the bare-metal machine and to the Go front end
-# driving the Linux binary; answers must agree.
-test-baremetal-server-a64: $(BM_BUILD)/asmllm-fast/BOOTAA64.EFI $(A64_FAST_TARGET) $(BUILD)/server/server $(WORKER_DEP)
-	$(PYTHON) $(BM_TEST_PY) server --efi $(BM_BUILD)/asmllm-fast/BOOTAA64.EFI --linux $(A64_FAST_TARGET) \
+# driving the Linux binary; answers must agree. (The build with both modes, as it
+# ships: the server names a mode, which a build with one refuses.)
+test-baremetal-server-a64: $(BM_BUILD)/asmllm-dual/BOOTAA64.EFI $(A64_DUAL_TARGET) $(BUILD)/server/server $(WORKER_DEP)
+	$(PYTHON) $(BM_TEST_PY) server --efi $(BM_BUILD)/asmllm-dual/BOOTAA64.EFI --linux $(A64_DUAL_TARGET) \
 		--run "$(A64_RUN)" --model $(firstword $(BM_TEST_MODELS)) --smp $(BM_TEST_SMP) \
 		--go-server $(BUILD)/server/server
 
-# The other model formats the engine reads, fast build: Q4_K and Q4_0 weights
+# The other model formats the engine reads: Q4_K and Q4_0 weights
 # (.asmbin v3 with a layer table) and Qwen3.5 (.asmbin v3), console output
 # against the Linux binary; then the HTTP comparison on the Qwen3.5 model,
 # whose chat template ids come from the engine.
 BM_MORE_MODELS ?= $(WORKER_MODELS)/synth-q1-q4k.asmbin $(WORKER_MODELS)/synth-q2-q40.asmbin \
                   $(GOLDEN_Q35)/models/synth-q1-v3.asmbin
-test-baremetal-models-a64: $(BM_BUILD)/asmllm-fast/BOOTAA64.EFI $(A64_FAST_TARGET) $(BUILD)/server/server $(WORKER_DEP)
-	$(PYTHON) $(BM_TEST_PY) console --efi $(BM_BUILD)/asmllm-fast/BOOTAA64.EFI --linux $(A64_FAST_TARGET) \
+test-baremetal-models-a64: $(BM_BUILD)/asmllm-dual/BOOTAA64.EFI $(A64_DUAL_TARGET) $(BUILD)/server/server $(WORKER_DEP)
+	$(PYTHON) $(BM_TEST_PY) console --efi $(BM_BUILD)/asmllm-dual/BOOTAA64.EFI --linux $(A64_DUAL_TARGET) \
 		--run "$(A64_RUN)" $(foreach m,$(BM_MORE_MODELS),--model $(m)) --smp $(BM_TEST_SMP)
-	$(PYTHON) $(BM_TEST_PY) server --efi $(BM_BUILD)/asmllm-fast/BOOTAA64.EFI --linux $(A64_FAST_TARGET) \
+	$(PYTHON) $(BM_TEST_PY) server --efi $(BM_BUILD)/asmllm-dual/BOOTAA64.EFI --linux $(A64_DUAL_TARGET) \
 		--run "$(A64_RUN)" --model $(GOLDEN_Q35)/models/synth-q1-v3.asmbin --smp $(BM_TEST_SMP) \
 		--go-server $(BUILD)/server/server
 
@@ -2799,10 +2948,11 @@ $(GGUF_DIR)/gguf.json: $(A64_DIR)/tests/gen_gguf.py $(A64_DIR)/tests/qwen3_chat_
 test-gguf-quant:
 	$(PYTHON) $(A64_DIR)/tests/gguf_quant_test.py
 
-test-gguf-a64: $(A64_EXACT_TARGET) $(A64_FAST_TARGET) $(A64_DUAL_TARGET) $(GGUF_DIR)/gguf.json test-gguf-quant
+test-gguf-a64: $(A64_EXACT_TARGET) $(A64_FAST_TARGET) $(A64_DUAL_TARGET) $(GGUF_DIR)/gguf.json test-gguf-quant $(WORKER_DEP)
 	$(PYTHON) $(A64_DIR)/tests/gguf_test.py --dir $(GGUF_DIR) --run "$(A64_RUN)" \
 		--bin exact=$(A64_EXACT_TARGET) --bin fast=$(A64_FAST_TARGET) --dual $(A64_DUAL_TARGET)
-	$(PYTHON) $(A64_DIR)/tests/table_runs_test.py --bin $(A64_DUAL_TARGET) --run "$(A64_RUN)" --base $(GGUF_DIR)/synth-g1.gguf --llama $(GGUF_DIR)/synth-sm1.gguf
+	$(PYTHON) $(A64_DIR)/tests/table_runs_test.py --bin $(A64_DUAL_TARGET) --run "$(A64_RUN)" --base $(GGUF_DIR)/synth-g1.gguf --llama $(GGUF_DIR)/synth-sm1.gguf \
+		--asmbin $(WORKER_MODELS)/synth-s1-v2.asmbin
 
 # --- Mixture of experts (aarch64/moe.inc; GGUF qwen35moe, Qwen3.6-35B-A3B; qwen3next;
 # qwen3moe, Qwen3-30B-A3B) ---
@@ -2810,24 +2960,22 @@ test-gguf-a64: $(A64_EXACT_TARGET) $(A64_FAST_TARGET) $(A64_DUAL_TARGET) $(GGUF_
 # and Q4_K_M-shaped experts, grouped DeltaNet heads, refusals); moe_test.py runs the exact
 # and fast builds against scripts/gguf_ref.py, across thread counts and prompt modes.
 #   make test-moe-a64
-#   make test-moe-cross            x86-64 host: the x86 engine and the ARM builds, byte for byte
 MOE_DIR ?= $(BUILD)/moe
 .PHONY: test-moe-a64
 $(MOE_DIR)/moe.json: $(A64_DIR)/tests/gen_moe_gguf.py $(A64_DIR)/tests/gen_gguf.py \
                      $(A64_DIR)/tests/qwen36_chat_template.jinja $(A64_DIR)/tests/qwen3next_chat_template.jinja \
-                     $(A64_DIR)/tests/qwen3_chat_template.jinja
+                     $(A64_DIR)/tests/qwen3_chat_template.jinja $(A64_DIR)/tests/qwen3codernext_chat_template.jinja $(A64_DIR)/tests/qwen3n_chat_template.jinja $(A64_DIR)/tests/qwen3coder_chat_template.jinja
 	$(PYTHON) $(A64_DIR)/tests/gen_moe_gguf.py --out $(MOE_DIR)
 
-test-moe-a64: $(A64_EXACT_TARGET) $(A64_FAST_TARGET) $(MOE_DIR)/moe.json
+test-moe-a64: $(A64_TARGET) $(MOE_DIR)/moe.json
 	$(PYTHON) $(A64_DIR)/tests/moe_test.py --dir $(MOE_DIR) --run "$(A64_RUN)" \
-		--bin $(A64_EXACT_TARGET) --bin $(A64_FAST_TARGET)
+		--bin $(A64_TARGET) --bin "$(A64_TARGET) --fast"
 
-# x86-64 host: the ARM exact build and the x86 engine (AVX-512 VNNI and AVX2 rows), byte for byte
-.PHONY: test-moe-cross
-test-moe-cross: $(A64_TARGET) $(A64_EXACT_TARGET) $(Q35_TARGET) $(MOE_DIR)/moe.json
-	@test "$(HOST_ARCH)" = x86_64 || { echo "$@ runs the x86 binary: x86_64 host only"; exit 1; }
-	$(PYTHON) $(A64_DIR)/tests/moe_test.py --dir $(MOE_DIR) --run "$(A64_RUN)" --same \
-		--bin $(A64_EXACT_TARGET) --bin $(A64_TARGET) --native $(Q35_TARGET) --native "$(Q35_TARGET) --kernel avx2"
+# the x86 engine with its AVX-512 VNNI (where the CPU has them) and AVX2 rows
+.PHONY: test-moe-x86
+test-moe-x86: $(Q35_TARGET) $(MOE_DIR)/moe.json
+	@test "$(HOST_ARCH)" = x86_64 || { echo "$@ tests the x86 binary: x86_64 host only"; exit 1; }
+	$(PYTHON) $(A64_DIR)/tests/moe_test.py --dir $(MOE_DIR) --run "$(X86_RUN)" --same --bin $(Q35_TARGET) --bin "$(Q35_TARGET) --kernel avx2"
 
 # The ARMv8.0 build (A64_PORTABLE=1, built in its own directory) on Q8_0, Q4_0 and Q4_K models,
 # .asmbin and GGUF, under a CPU model without dotprod and LSE: nothing ends with SIGILL, and
@@ -2955,9 +3103,9 @@ test-arch-a64: $(A64_EXACT_TARGET) $(A64_FAST_TARGET)
 #   make test-spm-a64 [SPM_VOCAB=Mistral-7B-Instruct-v0.3-Q8_0.gguf]
 SPM_VOCAB ?=
 .PHONY: test-spm-a64
-test-spm-a64: $(A64_EXACT_TARGET) $(A64_FAST_TARGET)
-	$(PYTHON) $(A64_DIR)/tests/spm_test.py --run "$(A64_RUN)" --bin exact=$(A64_EXACT_TARGET) \
-		--bin fast=$(A64_FAST_TARGET) $(if $(SPM_VOCAB),--vocab-from $(SPM_VOCAB)) $(SPM_TEST_FLAGS)
+test-spm-a64: $(A64_TARGET)
+	$(PYTHON) $(A64_DIR)/tests/spm_test.py --run "$(A64_RUN)" --bin exact=$(A64_TARGET) \
+		--bin "fast=$(A64_TARGET) --fast" $(if $(SPM_VOCAB),--vocab-from $(SPM_VOCAB)) $(SPM_TEST_FLAGS)
 
 .PHONY: test-spm-x86
 test-spm-x86: $(TARGET)
@@ -2989,9 +3137,9 @@ test-arch-tok-a64: $(A64_EXACT_TARGET) $(A64_FAST_TARGET)
 #   make test-phi3-a64 [PHI3_VOCAB=microsoft_Phi-4-mini-instruct-Q8_0.gguf]
 PHI3_VOCAB ?=
 .PHONY: test-phi3-a64
-test-phi3-a64: $(A64_EXACT_TARGET) $(A64_FAST_TARGET)
+test-phi3-a64: $(A64_TARGET)
 	$(PYTHON) $(A64_DIR)/tests/phi3_test.py --out $(BUILD)/phi3 --run "$(A64_RUN)" \
-		--bin exact=$(A64_EXACT_TARGET) --bin fast=$(A64_FAST_TARGET) \
+		--bin exact=$(A64_TARGET) --bin "fast=$(A64_TARGET) --fast" \
 		$(if $(PHI3_VOCAB),--vocab-from $(PHI3_VOCAB) $(PRETOK_TEXTS))
 
 # Granite 4.0-H (GGUF granitehybrid: Mamba-2 and attention layers), Granite 4.1 and 4.2
@@ -3002,23 +3150,16 @@ test-phi3-a64: $(A64_EXACT_TARGET) $(A64_FAST_TARGET)
 # given; token ids, chat ids, refusals (experts, RoPE, conv kernel, state size).
 #   make test-granite-a64          exact and fast builds (under qemu on x86 hosts)
 #   make test-granite-x86          the x86 engine
-#   make test-granite-cross        x86-64 host: the x86 engine and the ARM exact and run-time
-#                                  builds (exact mode), byte for byte
-.PHONY: test-granite-a64 test-granite-x86 test-granite-cross
-test-granite-a64: $(A64_EXACT_TARGET) $(A64_FAST_TARGET)
+.PHONY: test-granite-a64 test-granite-x86
+test-granite-a64: $(A64_TARGET)
 	$(PYTHON) $(A64_DIR)/tests/granite_test.py --out $(BUILD)/granite --run "$(A64_RUN)" \
-		--bin exact=$(A64_EXACT_TARGET) --bin fast=$(A64_FAST_TARGET)
+		--bin exact=$(A64_TARGET) --bin "fast=$(A64_TARGET) --fast"
 
 test-granite-x86: $(TARGET)
 	@test "$(HOST_ARCH)" = x86_64 || { echo "$@ tests the x86 binary: x86_64 host only"; exit 1; }
 	$(PYTHON) $(A64_DIR)/tests/granite_test.py --out $(BUILD)/granite-x86 --run "$(X86_RUN)" --bin x86=$(TARGET) \
 		--bin "fastx86=$(TARGET) --fast"
 
-test-granite-cross: $(TARGET) $(A64_EXACT_TARGET) $(A64_TARGET) $(A64_FAST_TARGET)
-	@test "$(HOST_ARCH)" = x86_64 || { echo "$@ runs the x86 binary: x86_64 host only"; exit 1; }
-	$(PYTHON) $(A64_DIR)/tests/granite_test.py --out $(BUILD)/granite-cross --run "$(A64_RUN)" \
-		--bin exact=$(A64_EXACT_TARGET) --bin rt=$(A64_TARGET) --native x86=$(TARGET) \
-		--bin fast=$(A64_FAST_TARGET) --native "fastx86=$(TARGET) --fast"
 
 # Nemotron 3 Nano (GGUF nemotron_h: each layer one Mamba-2, attention or ReLU^2 FFN block;
 # nemotron_h_moe: sigmoid-routed experts in the FFN blocks): small generated files
@@ -3028,27 +3169,19 @@ test-granite-cross: $(TARGET) $(A64_EXACT_TARGET) $(A64_TARGET) $(A64_FAST_TARGE
 # BOS), chat ids, refusals.
 #   make test-nemotron-a64         exact and fast builds (under qemu on x86 hosts)
 #   make test-nemotron-x86         the x86 engine
-#   make test-nemotron-cross       x86-64 host: the x86 engine and the ARM exact and run-time
-#                                  builds (exact mode), byte for byte
 # Under qemu the ARM exact build also runs as on a CPU without i8mm (Neoverse N1), and the
 # x86 engine also with its AVX2 kernels: the same bytes.
-.PHONY: test-nemotron-a64 test-nemotron-x86 test-nemotron-cross
-NEMOTRON_N1 = $(if $(strip $(A64_RUN)),--native "n1=$(A64_RUN_N1) $(A64_EXACT_TARGET)",)
-test-nemotron-a64: $(A64_EXACT_TARGET) $(A64_FAST_TARGET)
+.PHONY: test-nemotron-a64 test-nemotron-x86
+NEMOTRON_N1 = $(if $(strip $(A64_RUN)),--native "n1=$(A64_RUN_N1) $(A64_TARGET)",)
+test-nemotron-a64: $(A64_TARGET)
 	$(PYTHON) $(A64_DIR)/tests/nemotron_test.py --out $(BUILD)/nemotron --run "$(A64_RUN)" \
-		--bin exact=$(A64_EXACT_TARGET) --bin fast=$(A64_FAST_TARGET) $(NEMOTRON_N1) $(NEMOTRON_TEST_ARGS)
+		--bin exact=$(A64_TARGET) --bin "fast=$(A64_TARGET) --fast" $(NEMOTRON_N1) $(NEMOTRON_TEST_ARGS)
 
 test-nemotron-x86: $(TARGET)
 	@test "$(HOST_ARCH)" = x86_64 || { echo "$@ tests the x86 binary: x86_64 host only"; exit 1; }
 	$(PYTHON) $(A64_DIR)/tests/nemotron_test.py --out $(BUILD)/nemotron-x86 --run "$(X86_RUN)" --bin x86=$(TARGET) \
 		--bin "avx2=$(TARGET) --kernel avx2" --bin "fastx86=$(TARGET) --fast" $(NEMOTRON_TEST_ARGS)
 
-test-nemotron-cross: $(TARGET) $(A64_EXACT_TARGET) $(A64_TARGET) $(A64_FAST_TARGET)
-	@test "$(HOST_ARCH)" = x86_64 || { echo "$@ runs the x86 binary: x86_64 host only"; exit 1; }
-	$(PYTHON) $(A64_DIR)/tests/nemotron_test.py --out $(BUILD)/nemotron-cross --run "$(A64_RUN)" \
-		--bin exact=$(A64_EXACT_TARGET) --bin rt=$(A64_TARGET) --native x86=$(TARGET) \
-		--native "avx2=$(TARGET) --kernel avx2" $(NEMOTRON_N1) \
-		--bin fast=$(A64_FAST_TARGET) --native "fastx86=$(TARGET) --fast" $(NEMOTRON_TEST_ARGS)
 
 # Gemma 4 dense (GGUF gemma4): small generated files (sliding-window and global layers,
 # softcapping, a BPE vocabulary with merges; one of Q4_K, Q5_K and Q6_K matrices) against a
@@ -3058,24 +3191,17 @@ test-nemotron-cross: $(TARGET) $(A64_EXACT_TARGET) $(A64_TARGET) $(A64_FAST_TARG
 # time, refusals (E2B / E4B, 26B-A4B, missing keys).
 #   make test-gemma-a64            exact and fast builds (under qemu on x86 hosts)
 #   make test-gemma-x86            the x86 engine
-#   make test-gemma-cross          x86-64 host: the x86 engine and the ARM exact and run-time
-#                                  builds (exact mode), byte for byte
-.PHONY: test-gemma-a64 test-gemma-x86 test-gemma-cross
-test-gemma-a64: $(A64_EXACT_TARGET) $(A64_FAST_TARGET) $(A64_TARGET)
+.PHONY: test-gemma-a64 test-gemma-x86
+test-gemma-a64: $(A64_TARGET)
 	$(PYTHON) $(A64_DIR)/tests/gemma_test.py --out $(BUILD)/gemma --run "$(A64_RUN)" \
-		--bin exact=$(A64_EXACT_TARGET) --bin fast=$(A64_FAST_TARGET) --bin "fastn=$(A64_TARGET) --fast-native"
+		--bin exact=$(A64_TARGET) --bin "fast=$(A64_TARGET) --fast" --bin "fastn=$(A64_TARGET) --fast-native"
 
 test-gemma-x86: $(TARGET)
 	@test "$(HOST_ARCH)" = x86_64 || { echo "$@ tests the x86 binary: x86_64 host only"; exit 1; }
 	$(PYTHON) $(A64_DIR)/tests/gemma_test.py --out $(BUILD)/gemma-x86 --run "$(X86_RUN)" --bin x86=$(TARGET) \
-		--bin "x86avx2=$(TARGET) --kernel avx2" --bin "fastn=$(TARGET) --fast-native"
+		--bin "x86avx2=$(TARGET) --kernel avx2" --bin "fastn=$(TARGET) --fast-native" \
+		--bin "fastnavx2=$(TARGET) --fast-native --kernel avx2"
 
-test-gemma-cross: $(TARGET) $(A64_EXACT_TARGET) $(A64_TARGET)
-	@test "$(HOST_ARCH)" = x86_64 || { echo "$@ runs the x86 binary: x86_64 host only"; exit 1; }
-	$(PYTHON) $(A64_DIR)/tests/gemma_test.py --out $(BUILD)/gemma-cross --run "$(A64_RUN)" \
-		--bin exact=$(A64_EXACT_TARGET) --bin rt=$(A64_TARGET) --bin "rtmmla=$(A64_TARGET) --kernel il8mmla" \
-		--native x86=$(TARGET) --bin "fastn=$(A64_TARGET) --fast-native" --native "fastnx86=$(TARGET) --fast-native" \
-		--native "fastnavx2=$(TARGET) --fast-native --kernel avx2"
 
 # gpt-oss (GGUF gpt-oss): small generated files (MXFP4 experts with top-k routing and the
 # clamped SwiGLU, attention sinks, sliding-window and full layers, YaRN RoPE, the harmony
@@ -3086,25 +3212,16 @@ test-gemma-cross: $(TARGET) $(A64_EXACT_TARGET) $(A64_TARGET)
 # one token at a time, refusals.
 #   make test-gptoss-a64           exact and fast builds (under qemu on x86 hosts)
 #   make test-gptoss-x86           the x86 engine (also with --kernel avx2)
-#   make test-gptoss-cross         x86-64 host: the x86 engine and the ARM exact and run-time
-#                                  builds (exact mode), byte for byte
-.PHONY: test-gptoss-a64 test-gptoss-x86 test-gptoss-cross
-test-gptoss-a64: $(A64_EXACT_TARGET) $(A64_FAST_TARGET) $(A64_TARGET)
+.PHONY: test-gptoss-a64 test-gptoss-x86
+test-gptoss-a64: $(A64_TARGET)
 	$(PYTHON) $(A64_DIR)/tests/gptoss_test.py --out $(BUILD)/gptoss --run "$(A64_RUN)" \
-		--bin exact=$(A64_EXACT_TARGET) --bin fast=$(A64_FAST_TARGET) --bin "fastn=$(A64_TARGET) --fast-native"
+		--bin exact=$(A64_TARGET) --bin "fast=$(A64_TARGET) --fast" --bin "fastn=$(A64_TARGET) --fast-native"
 
 test-gptoss-x86: $(TARGET)
 	@test "$(HOST_ARCH)" = x86_64 || { echo "$@ tests the x86 binary: x86_64 host only"; exit 1; }
 	$(PYTHON) $(A64_DIR)/tests/gptoss_test.py --out $(BUILD)/gptoss-x86 --run "$(X86_RUN)" --bin x86=$(TARGET) \
 		--bin "x86avx2=$(TARGET) --kernel avx2" --bin "fastn=$(TARGET) --fast-native"
 
-test-gptoss-cross: $(TARGET) $(A64_EXACT_TARGET) $(A64_TARGET)
-	@test "$(HOST_ARCH)" = x86_64 || { echo "$@ runs the x86 binary: x86_64 host only"; exit 1; }
-	$(PYTHON) $(A64_DIR)/tests/gptoss_test.py --out $(BUILD)/gptoss-cross --run "$(A64_RUN)" \
-		--bin exact=$(A64_EXACT_TARGET) --bin rt=$(A64_TARGET) --bin "rtmmla=$(A64_TARGET) --kernel il8mmla" \
-		--native x86=$(TARGET) --native "x86avx2=$(TARGET) --kernel avx2" \
-		--bin "fastn=$(A64_TARGET) --fast-native" --native "fastnx86=$(TARGET) --fast-native" \
-		--native "fastnavx2=$(TARGET) --fast-native --kernel avx2"
 
 # Muse Glimmer (GGUF muse-glimmer): small generated files (three sliding-window layers to a full
 # one without RoPE, a gate on the attention output, two norm epsilons, softcapping, 16 query heads
@@ -3114,25 +3231,17 @@ test-gptoss-cross: $(TARGET) $(A64_EXACT_TARGET) $(A64_TARGET)
 # in chunks against one token at a time, refusals.
 #   make test-muse-a64             exact and fast builds (under qemu on x86 hosts)
 #   make test-muse-x86             the x86 engine (also with --kernel avx2)
-#   make test-muse-cross           x86-64 host: the x86 engine and the ARM exact and run-time
-#                                  builds (exact mode), byte for byte
-.PHONY: test-muse-a64 test-muse-x86 test-muse-cross
-test-muse-a64: $(A64_EXACT_TARGET) $(A64_FAST_TARGET) $(A64_TARGET)
+.PHONY: test-muse-a64 test-muse-x86
+test-muse-a64: $(A64_TARGET)
 	$(PYTHON) $(A64_DIR)/tests/muse_test.py --out $(BUILD)/muse --run "$(A64_RUN)" \
-		--bin exact=$(A64_EXACT_TARGET) --bin fast=$(A64_FAST_TARGET) --bin "fastn=$(A64_TARGET) --fast-native"
+		--bin exact=$(A64_TARGET) --bin "fast=$(A64_TARGET) --fast" --bin "fastn=$(A64_TARGET) --fast-native"
 
 test-muse-x86: $(TARGET)
 	@test "$(HOST_ARCH)" = x86_64 || { echo "$@ tests the x86 binary: x86_64 host only"; exit 1; }
 	$(PYTHON) $(A64_DIR)/tests/muse_test.py --out $(BUILD)/muse-x86 --run "$(X86_RUN)" --bin x86=$(TARGET) \
-		--bin "x86avx2=$(TARGET) --kernel avx2" --bin "fastn=$(TARGET) --fast-native" --bin "fast=$(TARGET) --fast"
+		--bin "x86avx2=$(TARGET) --kernel avx2" --bin "fastn=$(TARGET) --fast-native" \
+		--bin "fastnavx2=$(TARGET) --fast-native --kernel avx2" --bin "fast=$(TARGET) --fast"
 
-test-muse-cross: $(TARGET) $(A64_EXACT_TARGET) $(A64_TARGET)
-	@test "$(HOST_ARCH)" = x86_64 || { echo "$@ runs the x86 binary: x86_64 host only"; exit 1; }
-	$(PYTHON) $(A64_DIR)/tests/muse_test.py --out $(BUILD)/muse-cross --run "$(A64_RUN)" \
-		--bin exact=$(A64_EXACT_TARGET) --bin rt=$(A64_TARGET) --bin "rtmmla=$(A64_TARGET) --kernel il8mmla" \
-		--native x86=$(TARGET) --native "x86avx2=$(TARGET) --kernel avx2" \
-		--bin "fastn=$(A64_TARGET) --fast-native" --native "fastnx86=$(TARGET) --fast-native" \
-		--native "fastnavx2=$(TARGET) --fast-native --kernel avx2"
 
 # Inkling 2 (GGUF inkling2_loop): small generated files (NVFP4, Q4_K and Q8_0 experts, a loop of
 # layers with its control matrices, attention residuals, short convolutions, a bias per distance,
@@ -3141,23 +3250,16 @@ test-muse-cross: $(TARGET) $(A64_EXACT_TARGET) $(A64_TARGET)
 # and from every binary given, prompts read in chunks against one token at a time, refusals.
 #   make test-inkling-a64          exact and fast builds (under qemu on x86 hosts)
 #   make test-inkling-x86          the x86 engine (also with --kernel avx2)
-#   make test-inkling-cross        x86-64 host: the x86 engine and the ARM exact and run-time
-#                                  builds (exact mode), byte for byte
-.PHONY: test-inkling-a64 test-inkling-x86 test-inkling-cross
-test-inkling-a64: $(A64_EXACT_TARGET) $(A64_FAST_TARGET) $(A64_TARGET)
+.PHONY: test-inkling-a64 test-inkling-x86
+test-inkling-a64: $(A64_TARGET)
 	$(PYTHON) $(A64_DIR)/tests/inkling_test.py --out $(BUILD)/inkling --run "$(A64_RUN)" \
-		--bin exact=$(A64_EXACT_TARGET) --bin rt=$(A64_TARGET) --bin fast=$(A64_FAST_TARGET) --bin "fastn=$(A64_TARGET) --fast-native"
+		--bin exact=$(A64_TARGET) --bin "fast=$(A64_TARGET) --fast" --bin "fastn=$(A64_TARGET) --fast-native"
 
 test-inkling-x86: $(TARGET)
 	@test "$(HOST_ARCH)" = x86_64 || { echo "$@ tests the x86 binary: x86_64 host only"; exit 1; }
 	$(PYTHON) $(A64_DIR)/tests/inkling_test.py --out $(BUILD)/inkling-x86 --run "$(X86_RUN)" --bin x86=$(TARGET) \
 		--bin "x86avx2=$(TARGET) --kernel avx2" --bin "fastn=$(TARGET) --fast-native"
 
-test-inkling-cross: $(TARGET) $(A64_EXACT_TARGET) $(A64_TARGET)
-	@test "$(HOST_ARCH)" = x86_64 || { echo "$@ runs the x86 binary: x86_64 host only"; exit 1; }
-	$(PYTHON) $(A64_DIR)/tests/inkling_test.py --out $(BUILD)/inkling-cross --run "$(A64_RUN)" --only tok,chat,logits,same,refuse \
-		--bin exact=$(A64_EXACT_TARGET) --bin rt=$(A64_TARGET) --bin "rtmmla=$(A64_TARGET) --kernel il8mmla" \
-		--native x86=$(TARGET) --native "x86avx2=$(TARGET) --kernel avx2"
 
 test-gguf-real-a64: $(A64_EXACT_TARGET) $(A64_FAST_TARGET) $(A64_DUAL_TARGET)
 	$(PYTHON) $(A64_DIR)/tests/gguf_test.py --real "$(GGUF)" $(if $(GGUF_ASMBIN),--real-asmbin "$(GGUF_ASMBIN)") \
@@ -3179,7 +3281,7 @@ test-tie: $(TARGET) $(GGUF_DIR)/gguf.json $(BUILD)/tie
 # (scripts/make_imatrix.py) on tiny checkpoints: numpy only, no engine, a second.
 .PHONY: test-eval
 test-eval:
-	cd scripts && $(PYTHON) -B -m unittest test_token_redirect test_golden_pack test_tie_fidelity test_eval_quant_checkpoint test_eval_quant_model_labels test_eval_short_texts \
+	cd scripts && $(PYTHON) -B -m unittest test_token_redirect test_qemu_file test_artifact_access test_golden_pack test_tie_fidelity test_eval_quant_checkpoint test_eval_quant_model_labels test_eval_short_texts \
 		test_eval_mixed test_eval_stream test_eval_thread_policy test_causal_attention test_reference_head_dim \
 		test_calibration_atomic test_calibration_text_only test_imatrix_activations
 
@@ -3195,13 +3297,14 @@ FAULT_FILES ?= $(GGUF_DIR)/synth-g4-mix.gguf $(GGUF_DIR)/synth-u1-untied.gguf $(
 # file to $(FAULT_JSON), then make test-gguf-faults-a64 with that file on ARM64 makes the same files and compares.
 FAULT_JSON ?= $(BUILD)/gguf-faults-x86.json
 FAULT_JOBS ?= $(shell nproc 2>/dev/null || echo 4)
-FAULT_ALL = $(FAULT_DIR)/gemma/synth-*.gguf $(FAULT_DIR)/muse/synth-mu.gguf $(FAULT_DIR)/muse/synth-mu-f.gguf $(FAULT_DIR)/gptoss/synth-*.gguf \
+FAULT_ALL = $(FAULT_DIR)/gemma/synth-*.gguf $(FAULT_DIR)/muse/synth-mu.gguf $(FAULT_DIR)/muse/synth-mu-f.gguf $(FAULT_DIR)/gptoss/synth-*.gguf $(FAULT_DIR)/deepseek/synth-ds.gguf \
 	$(FAULT_DIR)/inkling/synth-ink-s.gguf $(FAULT_DIR)/granite/synth-*.gguf $(FAULT_DIR)/nemotron/synth-*.gguf $(FAULT_DIR)/phi3/synth-*.gguf $(FAULT_FILES)
 .PHONY: test-gguf-faults gguf-faults-files gguf-faults-x86 test-gguf-faults-a64
 gguf-faults-files: $(A64_EXACT_TARGET) $(GGUF_DIR)/gguf.json $(MOE_DIR)/moe.json
 	for t in gemma muse gptoss inkling granite nemotron; do $(PYTHON) $(A64_DIR)/tests/$${t}_test.py --out $(FAULT_DIR)/$$t --only none || exit 1; done
 	$(PYTHON) $(A64_DIR)/tests/phi3_test.py --out $(FAULT_DIR)/phi3 --bin none=true > /dev/null 2>&1 || true
 	$(PYTHON) $(A64_DIR)/tests/gen_qwen4_gguf.py --out $(FAULT_DIR)/qwen4
+	$(PYTHON) $(A64_DIR)/tests/gen_deepseek_gguf.py --out $(FAULT_DIR)/deepseek
 
 test-gguf-faults: $(TARGET) $(Q35_TARGET) gguf-faults-files
 	$(PYTHON) scripts/test_gguf_faults.py --a64 $(A64_EXACT_TARGET) --a64-run "$(A64_RUN)" --x86 $(TARGET) --x86-35 $(Q35_TARGET) \
@@ -3221,6 +3324,8 @@ test-gguf-faults-a64: gguf-faults-files
 # fails is kept in $(FUZZ_FILES_KEEP), and belongs in tests/hostile with the fix.  Native: x86-64 or ARM64 Linux.
 .PHONY: test-hostile-files fuzz-files hostile-asmbin
 GUARD_RUN := $(BUILD)/guard_run
+# (GUARD= : without it, for a run that something else traces, scripts/ci/needed/reads.py)
+GUARD ?= --guard $(GUARD_RUN)
 FUZZ_FILES_SECONDS ?= 600
 FUZZ_FILES_SEED ?= 1
 FUZZ_FILES_JOBS ?= $(FAULT_JOBS)
@@ -3234,8 +3339,9 @@ hostile-asmbin:
 	$(PYTHON) $(A64_DIR)/tests/gen_synth_model.py --out $(BUILD)/asmbin --shapes s1,s2 --q4 q0-q40e,q1-mixk,q2-mix0
 	$(PYTHON) $(A64_DIR)/tests/gen_synth_model.py --out $(BUILD)/asmbin35 --arch qwen35 --shapes q2,q3
 
-# a qwen4exp file runs with its table only (fuzz_gguf.py's --ple)
+# a qwen4exp or deepseek41 file runs with its table only (fuzz_gguf.py's --ple)
 QWEN4_TABLES := $(FAULT_DIR)/qwen4/synth-ple-iq4nl.gguf $(FAULT_DIR)/qwen4/synth-ple-q8.gguf
+DEEPSEEK_TABLE := $(FAULT_DIR)/deepseek/synth-ds.gguf.ple
 HOSTILE_TINY := $(BUILD)/hostile/synth-q0-tiny.gguf
 $(HOSTILE_TINY): $(A64_DIR)/tests/gen_moe_gguf.py $(A64_DIR)/tests/gen_gguf.py
 	$(PYTHON) $(A64_DIR)/tests/gen_moe_gguf.py --tiny --out $(BUILD)/hostile
@@ -3243,12 +3349,17 @@ test-hostile-files: $(HOSTILE_DEPS) $(HOSTILE_TINY)
 	$(PYTHON) $(A64_DIR)/tests/gemma_test.py --out $(FAULT_DIR)/gemma --only none
 	$(PYTHON) $(A64_DIR)/tests/inkling_test.py --out $(FAULT_DIR)/inkling --only none
 	$(PYTHON) $(A64_DIR)/tests/gen_qwen4_gguf.py --out $(FAULT_DIR)/qwen4
-	$(PYTHON) scripts/fuzz_gguf.py $(HOSTILE_BINS) --guard $(GUARD_RUN) --replay tests/hostile $(FAULT_DIR)/gemma/synth-*.gguf $(FAULT_DIR)/inkling/synth-ink-s.gguf $(FAULT_DIR)/qwen4/synth-q1.gguf $(QWEN4_TABLES) $(HOSTILE_TINY)
+	$(PYTHON) scripts/fuzz_gguf.py $(HOSTILE_BINS) $(GUARD) --replay tests/hostile $(FAULT_DIR)/gemma/synth-*.gguf $(FAULT_DIR)/inkling/synth-ink-s.gguf $(FAULT_DIR)/qwen4/synth-q1.gguf $(QWEN4_TABLES) $(HOSTILE_TINY)
 	$(PYTHON) $(A64_DIR)/tests/gen_synth_model.py --out $(BUILD)/asmbin35 --arch qwen35 --shapes q2,q3
-	$(PYTHON) scripts/fuzz_asmbin.py --bin $(if $(filter x86_64,$(HOST_ARCH)),$(Q35_TARGET),$(A64_DUAL_TARGET)) --guard $(GUARD_RUN) \
+	$(PYTHON) scripts/fuzz_asmbin.py --bin $(if $(filter x86_64,$(HOST_ARCH)),$(Q35_TARGET),$(A64_DUAL_TARGET)) $(GUARD) \
 		--replay tests/hostile-asmbin $(BUILD)/asmbin35/synth-*.asmbin
+	$(PYTHON) -B gpu/arm64/tests/table_test.py --cpu $(if $(filter x86_64,$(HOST_ARCH)),$(Q35_TARGET),$(A64_DUAL_TARGET))
+	$(MAKE) test-long-texts
 	$(PYTHON) $(A64_DIR)/tests/state_memory_test.py $(if $(filter x86_64,$(HOST_ARCH)),--bin $(TARGET) --bin35 $(Q35_TARGET),--bin $(A64_DUAL_TARGET))
 	$(PYTHON) scripts/test_gguf_to_asmbin.py
+	$(MAKE) test-widths WIDTHS_BIG=
+	$(MAKE) test-writes
+	$(MAKE) test-model-check
 	$(MAKE) test-real-headers
 
 # The checks refuse none of the real files: what the headers of the GGUF rows of scripts/dist/models.tsv say, recorded in
@@ -3261,34 +3372,44 @@ test-real-headers: $(if $(filter x86_64,$(HOST_ARCH)),$(TARGET) $(Q35_TARGET),$(
 # tensor with other numbers, for every family.  readers-files makes the files; test-readers-cpu asks this machine's CPU engine and
 # tie check, test-readers-gpu the GPU engines without a GPU (x86-64 Linux), beside what the CPU engine said if that ran before.
 # READERS=--every: all of the numbers, not one of each kind.
-.PHONY: readers-files test-readers-cpu test-readers-gpu test-readers-nv
+.PHONY: readers-files test-readers-cpu test-readers-gpu test-readers-nv test-readers-mac
 READERS ?=
 READERS_DIR := $(BUILD)/readers
-READERS_RUN = $(PYTHON) tests/readers/run.py --guard $(GUARD_RUN) --go $(BUILD)/tie --jobs $(FAULT_JOBS) $(READERS)
-readers-files: hostile-asmbin $(GUARD_RUN) $(BUILD)/tie $(HOSTILE_TINY) $(GGUF_DIR)/gguf.json $(MOE_DIR)/moe.json
+READERS_RUN = $(PYTHON) tests/readers/run.py $(GUARD) --go $(BUILD)/tie --jobs $(FAULT_JOBS) $(READERS)
+readers-files: hostile-asmbin $(if $(filter Linux,$(shell uname -s)),$(GUARD_RUN)) $(BUILD)/tie $(HOSTILE_TINY) $(GGUF_DIR)/gguf.json $(MOE_DIR)/moe.json
 	$(PYTHON) tests/exact/gpu/gen_fam_gguf.py --out $(BUILD)/hostile-gpu
 	mkdir -p $(BUILD)/hostile-gpu/golden
 	$(PYTHON) tests/exact/models_test.py --lib-dir $(BUILD)/hostile-gpu/golden/lib --save $(BUILD)/hostile-gpu/golden --only qwen4-ud > /dev/null
 	$(PYTHON) tests/readers/small.py $(foreach f,llama:ll-g4 qwen2:q2-g4 qwen3moe:q3moe-g4 qwen35:q35-g4 qwen35moe:q35moe-g4,$(BUILD)/hostile-gpu/synth-$(lastword $(subst :, ,$(f))).gguf $(READERS_DIR)/$(firstword $(subst :, ,$(f))).gguf) \
 		$(MOE_DIR)/synth-n1.gguf $(READERS_DIR)/qwen3next.gguf $(BUILD)/hostile-gpu/golden/qwen4-ud.gguf $(READERS_DIR)/qwen4exp.gguf
+	$(PYTHON) aarch64/tests/gen_deepseek_gguf.py --out $(READERS_DIR) --joined
+	for f in qwen35 llama; do cp $(READERS_DIR)/$$f.gguf $(READERS_DIR)/numbers-$$f.gguf; done
 test-readers-cpu: $(HOSTILE_DEPS) readers-files
 	$(READERS_RUN) $(HOSTILE_BINS) --json $(READERS_DIR)/cpu.json
+	$(PYTHON) tests/readers/same_test.py $(GUARD) $(HOSTILE_BINS)
+# on a Mac, whose GPU isn't asked for anything: tie-metal's trace build (scripts/metal/build.sh)
+test-readers-mac: readers-files
+	sh scripts/metal/build.sh trace
+	$(PYTHON) tests/readers/run.py --metal build/metal/trace/tie-metal --jobs $(FAULT_JOBS) $(READERS)
+	$(PYTHON) tests/readers/same_test.py --metal build/metal/trace/tie-metal
 test-readers-nv: readers-files
 	$(PYTHON) tests/readers/run.py --nv --jobs $(FAULT_JOBS) $(READERS)
+	$(PYTHON) tests/readers/same_test.py --nv
 test-readers-gpu: readers-files
 	sh scripts/gpu/null_linux.sh
 	sh scripts/gpu/ops.sh > /dev/null
 	sh scripts/gpu/trace/link.sh ops $(BUILD)/hostile-gpu/tieops-trace
 	$(READERS_RUN) --gpu $(BUILD)/gpu/vfio/null-linux/tie-gpu --trace $(BUILD)/hostile-gpu/tieops-trace $(addprefix --with ,$(wildcard $(READERS_DIR)/cpu.json))
+	$(PYTHON) tests/readers/same_test.py $(GUARD) --gpu $(BUILD)/gpu/vfio/null-linux/tie-gpu --trace $(BUILD)/hostile-gpu/tieops-trace
 
 fuzz-files: $(HOSTILE_DEPS) $(HOSTILE_TINY) gguf-faults-files hostile-asmbin
-	$(PYTHON) scripts/fuzz_gguf.py $(HOSTILE_BINS) --guard $(GUARD_RUN) --replay tests/hostile $(FAULT_DIR)/gemma/synth-*.gguf $(FAULT_DIR)/inkling/synth-ink-s.gguf $(FAULT_DIR)/qwen4/synth-q1.gguf $(QWEN4_TABLES) $(HOSTILE_TINY)
-	$(PYTHON) scripts/fuzz_gguf.py $(HOSTILE_BINS) --guard $(GUARD_RUN) --seconds $(FUZZ_FILES_SECONDS) --seed $(FUZZ_FILES_SEED) \
-		--jobs $(FUZZ_FILES_JOBS) --keep $(FUZZ_FILES_KEEP) $(FAULT_ALL) $(QWEN4_TABLES)
-	$(PYTHON) scripts/fuzz_asmbin.py --bin $(if $(filter x86_64,$(HOST_ARCH)),$(TARGET),$(A64_DUAL_TARGET)) --guard $(GUARD_RUN) \
+	$(PYTHON) scripts/fuzz_gguf.py $(HOSTILE_BINS) $(GUARD) --replay tests/hostile $(FAULT_DIR)/gemma/synth-*.gguf $(FAULT_DIR)/inkling/synth-ink-s.gguf $(FAULT_DIR)/qwen4/synth-q1.gguf $(QWEN4_TABLES) $(HOSTILE_TINY)
+	$(PYTHON) scripts/fuzz_gguf.py $(HOSTILE_BINS) $(GUARD) --seconds $(FUZZ_FILES_SECONDS) --seed $(FUZZ_FILES_SEED) \
+		--jobs $(FUZZ_FILES_JOBS) --keep $(FUZZ_FILES_KEEP) $(FAULT_ALL) $(QWEN4_TABLES) $(DEEPSEEK_TABLE)
+	$(PYTHON) scripts/fuzz_asmbin.py --bin $(if $(filter x86_64,$(HOST_ARCH)),$(TARGET),$(A64_DUAL_TARGET)) $(GUARD) \
 		--seconds $$(($(FUZZ_FILES_SECONDS) / 4)) --seed $(FUZZ_FILES_SEED) --jobs $(FUZZ_FILES_JOBS) --keep $(FUZZ_FILES_KEEP) \
 		$(BUILD)/asmbin/synth-*.asmbin
-	$(PYTHON) scripts/fuzz_asmbin.py --bin $(if $(filter x86_64,$(HOST_ARCH)),$(Q35_TARGET),$(A64_DUAL_TARGET)) --guard $(GUARD_RUN) \
+	$(PYTHON) scripts/fuzz_asmbin.py --bin $(if $(filter x86_64,$(HOST_ARCH)),$(Q35_TARGET),$(A64_DUAL_TARGET)) $(GUARD) \
 		--seconds $$(($(FUZZ_FILES_SECONDS) / 4)) --seed $(FUZZ_FILES_SEED) --jobs $(FUZZ_FILES_JOBS) --keep $(FUZZ_FILES_KEEP) \
 		$(BUILD)/asmbin35/synth-*.asmbin
 
@@ -3299,10 +3420,11 @@ $(Q35_TARGET)-dbg: $(Q35_OBJS)
 	$(LD) $(filter-out -s,$(LDFLAGS)) $(Q35_OBJS) -o $@
 GGUF_X86_DEP = $(TARGET) $(Q35_TARGET) $(if $(GGUF_IMAGE),$(TARGET)-dbg $(Q35_TARGET)-dbg) \
 	$(if $(GGUF_A64),$(A64_EXACT_TARGET))
-test-gguf-x86: $(GGUF_X86_DEP) $(GGUF_DIR)/gguf.json
+test-gguf-x86: $(GGUF_X86_DEP) $(GGUF_DIR)/gguf.json $(WORKER_DEP)
 	$(PYTHON) scripts/test_gguf.py --dir $(GGUF_DIR) --bin $(TARGET) --bin35 $(Q35_TARGET) \
 		$(if $(GGUF_IMAGE),--image) $(if $(GGUF_A64),--a64 $(A64_EXACT_TARGET) --a64-run "$(A64_RUN)")
-	$(PYTHON) $(A64_DIR)/tests/table_runs_test.py --bin $(TARGET) --base $(GGUF_DIR)/synth-g1.gguf --llama $(GGUF_DIR)/synth-sm1.gguf
+	$(PYTHON) $(A64_DIR)/tests/table_runs_test.py --bin $(TARGET) --base $(GGUF_DIR)/synth-g1.gguf --llama $(GGUF_DIR)/synth-sm1.gguf \
+		--asmbin $(WORKER_MODELS)/synth-s1-v2.asmbin
 
 # Llama 3.x and Qwen2 / Qwen2.5 GGUF files on the x86 engine (default build): the checks of
 # test-arch-a64 (aarch64/tests/arch_test.py against scripts/arch_ref.py), native.
@@ -3353,12 +3475,12 @@ PRETOK_GGUF ?= $(GGUF_DIR)/synth-p1.gguf
 PRETOK_GGUF35 ?= $(GGUF_DIR)/synth-p35.gguf
 PRETOK_TEXTS := --texts $(wildcard scripts/eval_texts/*.txt)
 .PHONY: test-pretok-a64
-test-pretok-a64: $(A64_EXACT_TARGET) $(A64_FAST_TARGET) $(GGUF_DIR)/gguf.json
-	$(PYTHON) $(A64_DIR)/tests/pretok_test.py --bin $(A64_EXACT_TARGET) --fast $(A64_FAST_TARGET) \
+test-pretok-a64: $(A64_TARGET) $(GGUF_DIR)/gguf.json
+	$(PYTHON) $(A64_DIR)/tests/pretok_test.py --bin $(A64_TARGET) --fast "$(A64_TARGET) --fast" \
 		--gguf $(PRETOK_GGUF) $(if $(PRETOK_JSON),--tokenizer-json $(PRETOK_JSON)) --run "$(A64_RUN)" $(PRETOK_TEXTS)
-	$(PYTHON) $(A64_DIR)/tests/pretok_test.py --bin $(A64_EXACT_TARGET) --fast $(A64_FAST_TARGET) \
+	$(PYTHON) $(A64_DIR)/tests/pretok_test.py --bin $(A64_TARGET) --fast "$(A64_TARGET) --fast" \
 		--gguf $(PRETOK_GGUF35) $(if $(PRETOK_JSON35),--tokenizer-json $(PRETOK_JSON35)) --run "$(A64_RUN)" $(PRETOK_TEXTS)
-	$(PYTHON) $(A64_DIR)/tests/pretok_test.py --bin $(A64_EXACT_TARGET) \
+	$(PYTHON) $(A64_DIR)/tests/pretok_test.py --bin $(A64_TARGET) \
 		--gguf $(PRETOK_GGUF35) $(if $(PRETOK_JSON35),--tokenizer-json $(PRETOK_JSON35)) --run "$(A64_RUN)" --asmbin
 
 # The x86 engines' --pretok against the same references, on the .asmbin made of
@@ -3387,6 +3509,18 @@ test-long-prompt-a64: $(A64_TARGET) $(SYNTH_DIR)/models.json
 	$(PYTHON) scripts/test_long_prompt.py --bin $(A64_TARGET) --model $(SYNTH_DIR)/long_ctx.asmbin --run "$(A64_RUN)" \
 		$(foreach f,$(TEST_LONG_GGUF),--gguf $(f))
 
+# Texts of 200,000 characters through the worker: the ids that a reference gives them, with each kind of tokenizer; refused for
+# their length alone when their tokens don't fit the context (scripts/test_long_text.py; the engine runs on this machine's kind of
+# CPU, or under A64_RUN).  TEST_LONG_TEXT="--time": also how long one MiB of hard texts takes.
+# TEST_LONG_TEXT="--real file.gguf tokenizer.json": a real vocabulary against Hugging Face's tokenizers (pip install tokenizers==0.23.3)
+.PHONY: test-long-text-x86 test-long-text-a64
+TEST_LONG_TEXT ?=
+test-long-text-x86: $(TARGET)
+	@test "$(HOST_ARCH)" = x86_64 || { echo "$@ tests the x86 binary: x86_64 host only"; exit 1; }
+	$(PYTHON) scripts/test_long_text.py --bin $(TARGET) --run "$(X86_RUN)" $(TEST_LONG_TEXT)
+test-long-text-a64: $(A64_TARGET)
+	$(PYTHON) scripts/test_long_text.py --bin $(A64_TARGET) --run "$(A64_RUN)" $(TEST_LONG_TEXT)
+
 # Command-line errors (missing value, unknown option, unexpected argument:
 # exit status 1 with the usage text) and -h / --help (usage on stdout, exit
 # status 0), the same on both engines
@@ -3401,8 +3535,8 @@ test-cli-a64: $(A64_TARGET)
 BM_LOAD_MODELS ?= $(WORKER_MODELS)/synth-s1-v2.asmbin $(WORKER_MODELS)/synth-q1-q4k.asmbin \
                   $(WORKER_MODELS)/synth-q0-q40e.asmbin $(GOLDEN_Q35)/models/synth-q1-v3.asmbin \
                   $(GGUF_DIR)/synth-g1.gguf $(GGUF_DIR)/synth-g4-mix.gguf
-test-baremetal-load-a64: $(BM_BUILD)/asmllm-fast/BOOTAA64.EFI $(A64_FAST_TARGET) $(GGUF_DIR)/gguf.json $(WORKER_DEP)
-	$(PYTHON) $(BM_TEST_PY) load --efi $(BM_BUILD)/asmllm-fast/BOOTAA64.EFI --linux $(A64_FAST_TARGET) \
+test-baremetal-load-a64: $(BM_BUILD)/asmllm-dual/BOOTAA64.EFI $(A64_DUAL_TARGET) $(GGUF_DIR)/gguf.json $(WORKER_DEP)
+	$(PYTHON) $(BM_TEST_PY) load --efi $(BM_BUILD)/asmllm-dual/BOOTAA64.EFI --linux $(A64_DUAL_TARGET) \
 		--run "$(A64_RUN)" $(foreach m,$(BM_LOAD_MODELS),--model $(m)) --smp 2
 
 # The model check (platform/verify.s): the models with their check files (tie-crc)
@@ -3413,9 +3547,9 @@ test-baremetal-load-a64: $(BM_BUILD)/asmllm-fast/BOOTAA64.EFI $(A64_FAST_TARGET)
 # in /v1/internal/boot. First the two check-file writers against each other.
 BM_VERIFY_MODELS ?= $(WORKER_MODELS)/synth-s1-v2.asmbin $(WORKER_MODELS)/synth-q1-q4k.asmbin $(GGUF_DIR)/synth-g1.gguf
 .PHONY: test-baremetal-verify-a64 test-baremetal-verify-x86
-test-baremetal-verify-a64: $(BM_BUILD)/asmllm-fast/BOOTAA64.EFI $(A64_FAST_TARGET) $(BUILD)/tie-crc $(GGUF_DIR)/gguf.json $(WORKER_DEP)
+test-baremetal-verify-a64: $(BM_BUILD)/asmllm-dual/BOOTAA64.EFI $(A64_DUAL_TARGET) $(BUILD)/tie-crc $(GGUF_DIR)/gguf.json $(WORKER_DEP)
 	TIE_CRC=$(BUILD)/tie-crc $(PYTHON) scripts/test_tiecrc.py
-	$(PYTHON) $(BM_TEST_PY) verify --efi $(BM_BUILD)/asmllm-fast/BOOTAA64.EFI --linux $(A64_FAST_TARGET) \
+	$(PYTHON) $(BM_TEST_PY) verify --efi $(BM_BUILD)/asmllm-dual/BOOTAA64.EFI --linux $(A64_DUAL_TARGET) \
 		--run "$(A64_RUN)" $(foreach m,$(BM_VERIFY_MODELS),--model $(m)) --smp 2 --tie-crc $(BUILD)/tie-crc
 
 # A model stored in parts, as one of 4 GiB or more is (platform/parts.s), with
@@ -3435,32 +3569,37 @@ test-baremetal-bigfile-a64: $(BM_BUILD)/asmllm-dual/BOOTAA64.EFI $(A64_DUAL_TARG
 	$(PYTHON) $(BM_TEST_PY) bigfile --efi $(BM_BUILD)/asmllm-dual/BOOTAA64.EFI --linux $(A64_DUAL_TARGET) \
 		--run "$(A64_RUN)" --model $(firstword $(BM_PARTS_MODELS)) --smp 2 --mem 3G --timeout 1200 --tie-crc $(BUILD)/tie-crc
 
+# a message of 200,000 characters through the image, against the Go front end with the Linux engine
+.PHONY: test-baremetal-long-text-a64
+test-baremetal-long-text-a64: $(BM_BUILD)/asmllm-dual/BOOTAA64.EFI $(A64_DUAL_TARGET) $(BUILD)/server/server
+	$(PYTHON) $(BM_DIR)/tests/long_text_test.py --efi $(BM_BUILD)/asmllm-dual/BOOTAA64.EFI --linux $(A64_DUAL_TARGET) --run "$(A64_RUN)" \
+		--qemu "$(BM_QEMU)" --go-server $(BUILD)/server/server
+
 # As test-baremetal-vocab-x86
 .PHONY: test-baremetal-vocab-a64
 test-baremetal-vocab-a64: $(BM_BUILD)/asmllm-dual/BOOTAA64.EFI $(Q35_ONE)
 	$(PYTHON) $(BM_TEST_PY) vocab --efi $(BM_BUILD)/asmllm-dual/BOOTAA64.EFI --smp 2 --model $(Q35_ONE)
 
-# The default (both-mode) image: each mode picked by engine= in LLM.CFG gives the
-# Linux binary's bytes with the same flag (released images: engine=--fast).
+# The default (both-mode) image: each mode picked by engine_args= in LLM.CFG gives the
+# Linux binary's bytes with the same flag (released images: engine_args=--fast).
 test-baremetal-dual-a64: $(BM_BUILD)/asmllm-dual/BOOTAA64.EFI $(A64_DUAL_TARGET) $(WORKER_DEP)
 	$(PYTHON) $(BM_TEST_PY) load --efi $(BM_BUILD)/asmllm-dual/BOOTAA64.EFI --linux $(A64_DUAL_TARGET) \
 		--run "$(A64_RUN)" $(foreach m,$(BM_TEST_MODELS),--model $(m)) --smp 2 \
 		--engine-opts=--fast --engine-opts=--exact --engine-opts=--fast-prompt \
 		"--engine-opts=--fast --kernel il16sdot --q4-kernel q4il"
 
-# Exact mode (no engine= word, --exact, --exact-q6) on GGUF files with Q6_K
-# tensors through the default and the exact image (docs/EXACT.md): the load
+# Exact mode (no engine_args= word, --exact, --exact-q6) on GGUF files with Q6_K
+# tensors through the image (docs/EXACT.md): the load
 # step lays the model out for the mode before
 # the engine starts (main.s mode_settle), and the engine refuses a model laid
 # out for another mode (loader.s ld_layout_key); console bytes against the
 # Linux binary with the same words.
 BM_GGUF_MODELS ?= $(GGUF_DIR)/synth-g4-mix.gguf $(GGUF_DIR)/synth-u3-q6k.gguf $(GGUF_DIR)/synth-g3-q6k.gguf
 .PHONY: test-baremetal-gguf-a64
-test-baremetal-gguf-a64: $(BM_BUILD)/asmllm-dual/BOOTAA64.EFI $(BM_BUILD)/asmllm-exact/BOOTAA64.EFI \
-                         $(A64_DUAL_TARGET) $(GGUF_DIR)/gguf.json
-	$(foreach i,dual exact,$(PYTHON) $(BM_TEST_PY) load --models-only --efi $(BM_BUILD)/asmllm-$(i)/BOOTAA64.EFI \
+test-baremetal-gguf-a64: $(BM_BUILD)/asmllm-dual/BOOTAA64.EFI $(A64_DUAL_TARGET) $(GGUF_DIR)/gguf.json
+	$(PYTHON) $(BM_TEST_PY) load --models-only --efi $(BM_BUILD)/asmllm-dual/BOOTAA64.EFI \
 		--linux $(A64_DUAL_TARGET) --run "$(A64_RUN)" $(foreach m,$(BM_GGUF_MODELS),--model $(m)) --smp 2 \
-		--engine-opts= --engine-opts=--exact --engine-opts=--exact-q6 &&) true
+		--engine-opts= --engine-opts=--exact --engine-opts=--exact-q6 --engine-opts=--fast
 
 test-baremetal-echo-a64: $(BM_BUILD)/echo/BOOTAA64.EFI
 	$(PYTHON) $(BM_TEST_PY) echo --efi $(BM_BUILD)/echo/BOOTAA64.EFI --smp $(BM_TEST_SMP)
@@ -3468,9 +3607,9 @@ test-baremetal-echo-a64: $(BM_BUILD)/echo/BOOTAA64.EFI
 # TCP against a peer driven by hand (tests/tcp_test.py): lost and repeated
 # segments, port scans, abandoned handshakes, port reuse, resets, bursts
 # and, with the real engine at work on an answer, connections opened meanwhile
-test-baremetal-tcp-a64: $(BM_BUILD)/echo/BOOTAA64.EFI $(BM_BUILD)/asmllm-fast/BOOTAA64.EFI $(WORKER_DEP)
+test-baremetal-tcp-a64: $(BM_BUILD)/echo/BOOTAA64.EFI $(BM_BUILD)/asmllm-dual/BOOTAA64.EFI $(WORKER_DEP)
 	$(PYTHON) $(BM_DIR)/tests/tcp_test.py --efi $(BM_BUILD)/echo/BOOTAA64.EFI
-	$(PYTHON) $(BM_DIR)/tests/tcp_test.py --efi $(BM_BUILD)/asmllm-fast/BOOTAA64.EFI \
+	$(PYTHON) $(BM_DIR)/tests/tcp_test.py --efi $(BM_BUILD)/asmllm-dual/BOOTAA64.EFI \
 		--model $(firstword $(BM_TEST_MODELS)) busy
 
 # The image against a hostile peer on the same wire (tests/sec_test.py):
@@ -3485,9 +3624,9 @@ test-baremetal-sec-a64: $(BM_BUILD)/echo/BOOTAA64.EFI
 # The watchdog (platform/watchdog.s): an engine that hangs, one that only takes long, the
 # limit on restarts in a row; EL1, and EL2 for the restart itself
 .PHONY: test-baremetal-wd-a64 test-baremetal-wd-x86 test-baremetal-wd-gpu
-test-baremetal-wd-a64: $(BM_BUILD)/echo/BOOTAA64.EFI $(BM_BUILD)/asmllm-dual/BOOTAA64.EFI $(WORKER_DEP)
+test-baremetal-wd-a64: $(BM_BUILD)/echo/BOOTAA64.EFI $(BM_BUILD)/asmllm-dual/BOOTAA64.EFI $(WORKER_DEP) $(GGUF_DIR)/gguf.json
 	$(PYTHON) $(BM_DIR)/tests/wd_test.py --qemu "$(BM_QEMU)" --efi $(BM_BUILD)/echo/BOOTAA64.EFI \
-		--model-efi $(BM_BUILD)/asmllm-dual/BOOTAA64.EFI --model $(firstword $(BM_TEST_MODELS))
+		--model-efi $(BM_BUILD)/asmllm-dual/BOOTAA64.EFI --model $(firstword $(BM_TEST_MODELS)) --gguf $(GGUF_DIR)/synth-g1.gguf
 	$(PYTHON) $(BM_DIR)/tests/wd_test.py --qemu "$(BM_QEMU)" --efi $(BM_BUILD)/echo/BOOTAA64.EFI \
 		--machine virt,virtualization=on hang limit
 
@@ -3506,24 +3645,25 @@ test-baremetal-net-a64: $(BM_BUILD)/echo/BOOTAA64.EFI $(BM_BUILD)/selftest/BOOTA
 
 # More than one request at a time (tests/multi_test.py), the shipped image (exact
 # mode): requests in the engine's slots against the same requests alone, streamed
-# or not; health during a long generation; queue= and its 503; clients that leave;
-# a Q4_K model (one slot); slow and stalled readers (echo engine)
-test-baremetal-multi-a64: $(BM_BUILD)/echo/BOOTAA64.EFI $(BM_BUILD)/asmllm-dual/BOOTAA64.EFI $(WORKER_DEP)
-	$(PYTHON) $(BM_DIR)/tests/multi_test.py --efi $(BM_BUILD)/echo/BOOTAA64.EFI \
+# or not; health during a long generation; queue_size= and its 503; clients that leave;
+# a Q4_K model (one slot); what a slot keeps of its last prompt; slow and stalled readers (echo engine)
+test-baremetal-multi-a64: $(BM_BUILD)/echo/BOOTAA64.EFI $(BM_BUILD)/asmllm-dual/BOOTAA64.EFI $(WORKER_DEP) $(GGUF_DIR)/gguf.json $(BUILD)/server/server \
+                          $(if $(filter aarch64,$(HOST_ARCH)),$(A64_DUAL_TARGET))
+	$(PYTHON) $(BM_DIR)/tests/multi_test.py --efi $(BM_BUILD)/echo/BOOTAA64.EFI --kept $(GGUF_DIR)/synth-g1.gguf $(GGUF_DIR)/synth-q1.gguf \
 		--model-efi $(BM_BUILD)/asmllm-dual/BOOTAA64.EFI --model $(firstword $(BM_TEST_MODELS)) \
-		--model1 $(WORKER_MODELS)/synth-q1-q4k.asmbin
+		--model1 $(WORKER_MODELS)/synth-q1-q4k.asmbin $(if $(filter aarch64,$(HOST_ARCH)),--go-server $(BUILD)/server/server --linux $(A64_DUAL_TARGET)) $(BM_MULTI_ARGS)
 
 # The bearer token from the instance metadata service (tests/md_test.py): a
 # stand-in for each cloud's service on the host, reached through QEMU's user
-# network; user data with and without TIE_TOKEN, token= of LLM.CFG as fallback,
+# network; user data with and without TIE_API_KEY, api_key= of LLM.CFG as fallback,
 # no answer, a silent service, no ARP answer, oversized and malformed answers
 test-baremetal-md-a64: $(BM_BUILD)/echo/BOOTAA64.EFI
 	$(PYTHON) $(BM_DIR)/tests/md_test.py --efi $(BM_BUILD)/echo/BOOTAA64.EFI
 
 # the stop request (power button over QMP, HTTP route) on the GED and PL061 machines
-test-baremetal-power-a64: $(BM_BUILD)/echo/BOOTAA64.EFI $(BM_BUILD)/asmllm-fast/BOOTAA64.EFI $(WORKER_DEP) test-power-scan-a64
+test-baremetal-power-a64: $(BM_BUILD)/echo/BOOTAA64.EFI $(BM_BUILD)/asmllm-dual/BOOTAA64.EFI $(WORKER_DEP) test-power-scan-a64
 	$(PYTHON) $(BM_TEST_PY) power --efi $(BM_BUILD)/echo/BOOTAA64.EFI \
-		--model-efi $(BM_BUILD)/asmllm-fast/BOOTAA64.EFI --model $(firstword $(BM_TEST_MODELS))
+		--model-efi $(BM_BUILD)/asmllm-dual/BOOTAA64.EFI --model $(firstword $(BM_TEST_MODELS))
 
 # ENA driver against a device model (tests/ena_mock.s), no hardware: admin
 # commands, descriptors and ring arithmetic checked against the reference layouts.
@@ -3567,18 +3707,21 @@ $(BM_BUILD)/chat_drv: $(BM_DIR)/tests/chat_drv.s $(A64_DIR)/chat.inc $(SHARED_DI
 	$(A64_AS) $(BM_ASFLAGS) $< -o $@.o
 	$(A64_LD) -static $@.o -o $@
 test-chat-a64: $(BM_BUILD)/chat_drv
-	cd server && CHAT_DRV="$(strip $(A64_RUN) $(abspath $<))" $(GO) test -count=1 -run '^TestChatAsm$$' .
+	cd server && CHAT_DRV="$(strip $(A64_RUN) $(abspath $<))" $(GO_TEST) -count=1 -run '^TestChatAsm$$' .
 
 # A small generated file of each family (gen_gguf.py, and the generators of the
 # families' engine tests): CHAT_REQUESTS of bm_test.py to the image and to the Go
 # front end driving the Linux binary; the answers and the token counts must agree.
 CHAT_DIR ?= $(BUILD)/chat-models
 CHAT_FAMILIES := gemma/synth-gm muse/synth-mu gptoss/synth-go inkling/synth-ink granite/synth-g41 granite/synth-g42 granite/synth-gh-k \
-                 nemotron/synth-nm-k phi3/synth-phi3-k spm/spm-made-rand
-CHAT_MODELS ?= $(CHAT_FAMILIES:%=$(CHAT_DIR)/%.gguf) $(GGUF_DIR)/synth-gr1.gguf $(GGUF_DIR)/synth-sm1.gguf \
-               $(GGUF_DIR)/synth-g4-mix.gguf
-CHAT_Q35    ?= $(GGUF_DIR)/synth-q1.gguf $(GGUF_DIR)/synth-q8-head.gguf $(CHAT_DIR)/moe/synth-n1.gguf $(CHAT_DIR)/moe/synth-q1.gguf
-$(CHAT_DIR)/stamp: $(addprefix $(A64_DIR)/tests/,gemma_test.py muse_test.py gptoss_test.py inkling_test.py granite_test.py nemotron_test.py \
+                 nemotron/synth-nm-k nemotron/synth-nm35 phi3/synth-phi3-k phi3/synth-phi4 spm/spm-made-rand
+# each with room and tokens for functions (gen_tools.py), in $(CHAT_DIR)/t
+CHAT_MADE   := $(CHAT_FAMILIES:%=$(CHAT_DIR)/%.gguf) $(addprefix $(GGUF_DIR)/,synth-gr1.gguf synth-gr30.gguf synth-sm1.gguf synth-ll31.gguf synth-g4-mix.gguf synth-q3n.gguf)
+CHAT_MADE35 := $(GGUF_DIR)/synth-q1.gguf $(GGUF_DIR)/synth-q8-head.gguf
+CHAT_MOE35  := $(CHAT_DIR)/moe/synth-n1.gguf $(CHAT_DIR)/moe/synth-q1.gguf $(CHAT_DIR)/moe/synth-q3-2507.gguf $(CHAT_DIR)/moe/synth-q4-coder.gguf
+CHAT_MODELS ?= $(addprefix $(CHAT_DIR)/t/,$(notdir $(CHAT_MADE)))
+CHAT_Q35    ?= $(addprefix $(CHAT_DIR)/t/,$(notdir $(CHAT_MADE35))) $(addprefix $(CHAT_DIR)/t/moe/,$(notdir $(CHAT_MOE35)))
+$(CHAT_DIR)/stamp: $(GGUF_DIR)/gguf.json $(addprefix $(A64_DIR)/tests/,gen_tools.py gemma_test.py muse_test.py gptoss_test.py inkling_test.py granite_test.py nemotron_test.py \
                    phi3_test.py spm_test.py gen_gguf.py gen_moe_gguf.py)
 	for f in gemma muse gptoss inkling granite nemotron phi3 spm; do mkdir -p $(CHAT_DIR)/$$f; done
 	for f in gemma muse gptoss inkling granite nemotron; do \
@@ -3586,16 +3729,26 @@ $(CHAT_DIR)/stamp: $(addprefix $(A64_DIR)/tests/,gemma_test.py muse_test.py gpto
 	$(PYTHON) $(A64_DIR)/tests/phi3_test.py --out $(CHAT_DIR)/phi3 --bin none=true > /dev/null || [ -s $(CHAT_DIR)/phi3/synth-phi3-k.gguf ]
 	$(PYTHON) $(A64_DIR)/tests/spm_test.py --keep $(CHAT_DIR)/spm --bin none=true > /dev/null || [ -s $(CHAT_DIR)/spm/spm-made-rand.gguf ]
 	$(PYTHON) $(A64_DIR)/tests/gen_moe_gguf.py --out $(CHAT_DIR)/moe
+	$(PYTHON) $(A64_DIR)/tests/gen_tools.py $(CHAT_DIR)/t $(CHAT_MADE) $(CHAT_MADE35)
+	$(PYTHON) $(A64_DIR)/tests/gen_tools.py $(CHAT_DIR)/t/moe $(CHAT_MOE35)
 	touch $@
 test-baremetal-chat-a64: $(BM_BUILD)/asmllm-dual/BOOTAA64.EFI $(A64_DUAL_TARGET) $(BUILD)/server/server $(GGUF_DIR)/gguf.json $(CHAT_DIR)/stamp
 	$(PYTHON) $(BM_TEST_PY) chat --efi $(BM_BUILD)/asmllm-dual/BOOTAA64.EFI --linux $(A64_DUAL_TARGET) \
-		--run "$(A64_RUN)" $(foreach m,$(CHAT_MODELS) $(CHAT_Q35),--model $(m)) --smp 2 --go-server $(BUILD)/server/server
+		--run "$(A64_RUN)" $(foreach m,$(CHAT_MODELS) $(CHAT_Q35),--model $(m)) --smp 2 --go-server $(BUILD)/server/server $(if $(CHAT_PART),--share $(CHAT_PART))
+
+# Every tensor format of every family through the image's load step, in both modes: the Linux binary's text.  -cpu neoverse-n2 has
+# i8mm, which lays out rows in groups for the CPUs that have it
+.PHONY: test-baremetal-formats-a64
+test-baremetal-formats-a64: $(BM_BUILD)/asmllm-dual/BOOTAA64.EFI $(A64_DUAL_TARGET) $(GGUF_DIR)/gguf.json $(CHAT_DIR)/stamp
+	ls $(CHAT_DIR)/*/synth-*.gguf $(CHAT_DIR)/spm/spm-*.gguf $(GGUF_DIR)/synth-*.gguf | grep -v '^$(CHAT_DIR)/t/' | \
+		xargs -P $$(( ($$(nproc) + 1) / 2 )) -I{} $(PYTHON) $(BM_TEST_PY) formats --efi $(BM_BUILD)/asmllm-dual/BOOTAA64.EFI \
+			--linux $(A64_DUAL_TARGET) --run "$(A64_RUN)" --model {} --smp 2
 
 # Replay receipts from the image: the Go front end's bytes, tie replay, the refusals
 .PHONY: test-baremetal-receipt-a64
-test-baremetal-receipt-a64: $(BM_BUILD)/asmllm-dual/BOOTAA64.EFI $(A64_DUAL_TARGET) $(BUILD)/server/server $(BUILD)/tie $(WORKER_DEP)
+test-baremetal-receipt-a64: $(BM_BUILD)/asmllm-dual/BOOTAA64.EFI $(A64_DUAL_TARGET) $(BUILD)/server/server $(BUILD)/tie $(WORKER_DEP) $(GGUF_DIR)/gguf.json
 	$(PYTHON) $(BM_TEST_PY) receipt --efi $(BM_BUILD)/asmllm-dual/BOOTAA64.EFI --linux $(A64_DUAL_TARGET) \
-		--run "$(A64_RUN)" --model $(firstword $(BM_TEST_MODELS)) --smp $(BM_TEST_SMP) \
+		--run "$(A64_RUN)" --model $(firstword $(BM_TEST_MODELS)) --gguf $(GGUF_DIR)/synth-u3-q6k.gguf --smp $(BM_TEST_SMP) \
 		--go-server $(BUILD)/server/server
 
 # platform/sha256.s against the official vectors and hashlib, as a Linux program
@@ -3614,7 +3767,7 @@ test-sha256-a64: $(BM_BUILD)/sha256_drv
 $(BM_BUILD)/text_drv.o: $(BM_DIR)/tests/text_drv.s $(BM_DIR)/platform/bm.inc
 	@mkdir -p $(dir $@)
 	$(A64_AS) $(BM_ASFLAGS) $< -o $@
-$(BM_BUILD)/text_drv: $(BM_BUILD)/text_drv.o $(addprefix $(BM_BUILD)/platform/,http.o receipt.o sha256.o util.o)
+$(BM_BUILD)/text_drv: $(BM_BUILD)/text_drv.o $(addprefix $(BM_BUILD)/platform/,http.o receipt.o sha256.o util.o steer.o)
 	$(A64_LD) --unresolved-symbols=ignore-all $^ -o $@
 test-receipt-text-a64: $(BM_BUILD)/text_drv
 	$(PYTHON) $(BM_DIR)/tests/text_test.py --bin $< --run "$(A64_RUN)"
@@ -3623,7 +3776,7 @@ test-receipt-text-a64: $(BM_BUILD)/text_drv
 # AWS Graviton's layout), as a Linux program
 $(BM_BUILD)/power_scan.o: $(BM_DIR)/tests/power_scan.s $(BM_DIR)/platform/bm.inc
 	@mkdir -p $(dir $@)
-	$(A64_AS) -march=armv8.2-a+lse -I$(BM_DIR)/platform $< -o $@
+	$(A64_AS) -march=armv8.2-a+lse -I$(BM_DIR)/platform -I$(SHARED_DIR) $< -o $@
 $(BM_BUILD)/power_scan: $(BM_BUILD)/power_scan.o $(BM_BUILD)/platform/power.o $(BM_BUILD)/platform/util.o
 	$(A64_LD) -static $^ -o $@
 test-power-scan-a64: $(BM_BUILD)/power_scan
@@ -3632,7 +3785,7 @@ test-power-scan-a64: $(BM_BUILD)/power_scan
 # pci.s and smmu.s on PCI layouts built by the test: several ECAM windows and segments, an AWS c8g's among them
 $(BM_BUILD)/pci_scan.o: $(BM_DIR)/tests/pci_scan.s $(BM_DIR)/platform/bm.inc
 	@mkdir -p $(dir $@)
-	$(A64_AS) -march=armv8.2-a+lse -I$(BM_DIR)/platform $< -o $@
+	$(A64_AS) -march=armv8.2-a+lse -I$(BM_DIR)/platform -I$(SHARED_DIR) $< -o $@
 $(BM_BUILD)/pci_scan: $(BM_BUILD)/pci_scan.o $(BM_BUILD)/platform/pci.o $(BM_BUILD)/platform/smmu.o
 	$(A64_LD) -static $^ -o $@
 test-pci-a64: $(BM_BUILD)/pci_scan
@@ -3673,8 +3826,8 @@ $(BUILD)/bm-big/q06.asmbin: $(BM_DIR)/tests/big_model.py $(SYNTH_PY)
 	@mkdir -p $(dir $@)
 	$(PYTHON) $(BM_DIR)/tests/big_model.py $@
 
-test-baremetal-big-a64: $(BM_BUILD)/asmllm-fast/BOOTAA64.EFI $(A64_FAST_TARGET) $(BUILD)/bm-big/q06.asmbin
-	$(PYTHON) $(BM_TEST_PY) console --efi $(BM_BUILD)/asmllm-fast/BOOTAA64.EFI --linux $(A64_FAST_TARGET) \
+test-baremetal-big-a64: $(BM_BUILD)/asmllm-dual/BOOTAA64.EFI $(A64_DUAL_TARGET) $(BUILD)/bm-big/q06.asmbin
+	$(PYTHON) $(BM_TEST_PY) console --efi $(BM_BUILD)/asmllm-dual/BOOTAA64.EFI --linux $(A64_DUAL_TARGET) \
 		--run "$(A64_RUN)" --model $(BUILD)/bm-big/q06.asmbin --smp 2 --mem 3G --timeout 600 --prompts 1
 
 # The same shape with Q4_K projections (424 MB), as the exporter writes for --quant q4_k
@@ -3682,11 +3835,11 @@ $(BUILD)/bm-big/q06-q4k.asmbin: $(BM_DIR)/tests/big_model.py $(SYNTH_PY)
 	@mkdir -p $(dir $@)
 	$(PYTHON) $(BM_DIR)/tests/big_model.py $@ q4k
 
-test-baremetal-big-q4k-a64: $(BM_BUILD)/asmllm-fast/BOOTAA64.EFI $(A64_FAST_TARGET) $(BUILD)/bm-big/q06-q4k.asmbin
-	$(PYTHON) $(BM_TEST_PY) console --efi $(BM_BUILD)/asmllm-fast/BOOTAA64.EFI --linux $(A64_FAST_TARGET) \
+test-baremetal-big-q4k-a64: $(BM_BUILD)/asmllm-dual/BOOTAA64.EFI $(A64_DUAL_TARGET) $(BUILD)/bm-big/q06-q4k.asmbin
+	$(PYTHON) $(BM_TEST_PY) console --efi $(BM_BUILD)/asmllm-dual/BOOTAA64.EFI --linux $(A64_DUAL_TARGET) \
 		--run "$(A64_RUN)" --model $(BUILD)/bm-big/q06-q4k.asmbin --smp 2 --mem 3G --timeout 600 --prompts 1
 
-test-baremetal-a64: test-ena-a64 test-gvnic-a64 test-hyperv-a64 test-chat-a64 test-baremetal-chat-a64 test-baremetal-console-a64 test-baremetal-server-a64 test-baremetal-models-a64 \
+test-baremetal-a64: test-ena-a64 test-gvnic-a64 test-hyperv-a64 test-chat-a64 test-baremetal-chat-a64 test-baremetal-formats-a64 test-baremetal-console-a64 test-baremetal-server-a64 test-baremetal-models-a64 \
                     test-baremetal-echo-a64 test-baremetal-tcp-a64 test-baremetal-power-a64 test-baremetal-load-a64 \
                     test-baremetal-sec-a64 test-baremetal-wd-a64 test-baremetal-md-a64 test-baremetal-wx-a64 test-baremetal-net-a64 \
                     test-baremetal-multi-a64 test-baremetal-verify-a64 test-baremetal-parts-a64
@@ -3715,12 +3868,12 @@ test-baremetal-a64: test-ena-a64 test-gvnic-a64 test-hyperv-a64 test-chat-a64 te
 #   make test-baremetal-load-x86            the load step: memory, refused files
 #   make test-baremetal-q35-x86              the Qwen3.5 image against build/asm-llm-qwen35
 #   make test-baremetal-power-x86            the stop request: power button over QMP, HTTP routes
-#   make test-baremetal-md-x86               TIE_TOKEN from stand-in metadata services
+#   make test-baremetal-md-x86               TIE_API_KEY from stand-in metadata services
 #   make test-baremetal-wx-x86               W^X and guard pages: deliberate faults (test image)
 #   make test-baremetal-net-x86              SipHash, ISNs, SYN cookies, DHCP and ARP checks
 #   make test-clock-x86                      which figure for the TSC's frequency is used
 #   make test-baremetal-multi-x86            requests at once in the engine's slots, queue, slow readers
-#   make test-baremetal-cvm-x86              the confidential VM image: token= in LLM.CFG refused
+#   make test-baremetal-cvm-x86              the confidential VM image: api_key= in LLM.CFG refused
 #   make test-baremetal-sev-x86              its AMD SEV paths, by the page tables (test image)
 #   make test-baremetal-tdx-x86              its Intel TDX paths, a stand-in for the TDX module (test image)
 #   make test-baremetal-nitro-x86            the images' attestation on AWS, a stand-in for NitroTPM
@@ -3730,31 +3883,33 @@ test-baremetal-a64: test-ena-a64 test-gvnic-a64 test-hyperv-a64 test-chat-a64 te
 BMX_DIR      := x86/baremetal
 BMX_BUILD    := $(BUILD)/x86/bm
 BMX_ENGINE   ?= echo
-BMX_PLAT_SRC := efi cfg util acpi console kernel mmu clock clock_pick smp boot main pci pci_assign nic ena ena_mmio gvnic gvnic_mmio virtio_net hv_call vmbus netvsc hv_ic net tcp http api vec fmt metadata power siphash verify parts sha256 receipt watchdog
+BMX_PLAT_SRC := efi cfg util acpi console kernel mmu clock clock_pick smp boot main pci pci_assign nic ena ena_mmio gvnic gvnic_mmio virtio_net hv_call vmbus netvsc hv_ic net tcp http rest api msgs unused tools rulevm vec decide fmt metadata power siphash verify parts sha256 receipt keep steer watchdog
 # what attests on an AWS instance with NitroTPM (nitro.asm); it does nothing anywhere else
-BMX_NITRO_SRC := tpm evidence nitro
+BMX_NITRO_SRC := $(if $(filter 1,$(ATTESTATION)),tpm evidence nitro)
 BMX_PLAT_OBJS := $(foreach o,$(BMX_PLAT_SRC) $(BMX_NITRO_SRC),$(BMX_BUILD)/platform/$(o).o)
 $(foreach d,platform platform-st platform-probe platform-cvm platform-tdxsim platform-sevsim platform-gpu platform-tls platform-tdxsim-tls platform-nitro-tls platform-gpu-tls platform-gpu-cc platform-gpu-ccsim platform-gpu-cc-tls platform-gpu-ccsim-tls,$(BMX_BUILD)/$(d)/receipt.o) $(BMX_BUILD)/platform-min/min.o: $(BMX_DIR)/platform/date.inc
-$(BUILD)/jgram.o $(BUILD)/jgram_steps.o $(Q35_BUILD)/jgram.o $(BMX_BUILD)/platform-min/min.o: $(SHARED_DIR)/jgfind.inc
+$(BUILD)/jgram.o $(BUILD)/jgram_steps.o $(BUILD)/jgram_guard.o $(Q35_BUILD)/jgram.o $(BMX_BUILD)/platform-min/min.o: $(SHARED_DIR)/jgfind.inc
 $(BMX_BUILD)/platform-min/clock.o $(BMX_BUILD)/platform-min/clock_pick.o: $(BMX_DIR)/platform/clock_src.inc
-$(BMX_BUILD)/platform/fmt.o: $(BMX_DIR)/platform/pow10.inc
+$(BMX_BUILD)/platform/fmt.o: $(SHARED_DIR)/pow10.inc
 $(foreach d,platform-cvm platform-tdxsim platform-tls platform-tdxsim-tls,$(BMX_BUILD)/$(d)/attest.o) $(foreach d,platform platform-gpu platform-nitro-tls platform-gpu-tls,$(BMX_BUILD)/$(d)/nitro.o) $(foreach d,platform-gpu-cc platform-gpu-ccsim platform-gpu-cc-tls platform-gpu-ccsim-tls,$(BMX_BUILD)/$(d)/google.o): $(BMX_DIR)/platform/evidence.inc
 $(foreach d,platform-gpu-cc platform-gpu-ccsim platform-gpu-cc-tls platform-gpu-ccsim-tls,$(BMX_BUILD)/$(d)/google.o): server/internal/attest/verify/nvidia-gb202.pem
 $(foreach d,platform platform-st platform-probe platform-cvm platform-tdxsim platform-gpu platform-tls platform-tdxsim-tls platform-nitro-tls platform-gpu-tls platform-gpu-cc platform-gpu-ccsim platform-gpu-cc-tls platform-gpu-ccsim-tls,$(BMX_BUILD)/$(d)/receipt.o): server/exact.version
 $(foreach d,platform platform-st platform-probe platform-cvm platform-tdxsim platform-gpu platform-tls platform-tdxsim-tls platform-nitro-tls platform-gpu-tls platform-gpu-cc platform-gpu-ccsim platform-gpu-cc-tls platform-gpu-ccsim-tls,$(BMX_BUILD)/$(d)/clock.o $(BMX_BUILD)/$(d)/clock_pick.o): $(BMX_DIR)/platform/clock_src.inc
 BMX_ENG_echo := $(BMX_BUILD)/engine/echo.o
-BMX_ENG_asmllm := $(BMX_BUILD)/engine/linux_abi.o $(BMX_BUILD)/engine/asmllm.o $(P1_OBJS)
+BMX_ENG_asmllm := $(BMX_BUILD)/engine/linux_abi.o $(BMX_BUILD)/engine/asmllm.o $(filter-out %/sha256.o,$(P1_OBJS))
 # the Qwen3.5 build of the engine (-DQWEN35=1, build/q35): Qwen3.5 .asmbin v3 and qwen35 GGUF files
-BMX_ENG_asmllm-qwen35 := $(BMX_BUILD)/engine/linux_abi.o $(BMX_BUILD)/engine/asmllm.o $(Q35_OBJS)
+BMX_ENG_asmllm-qwen35 := $(BMX_BUILD)/engine/linux_abi.o $(BMX_BUILD)/engine/asmllm.o $(filter-out %/sha256.o,$(Q35_OBJS))
 # BMX_NET=no: the image without a network (platform/min.asm): these files are not linked, and the
 # rest is assembled without BM_NITRO_CPU, as nothing in it attests
 BMX_NET      ?= yes
 $(if $(filter yes no,$(BMX_NET)),,$(error BMX_NET is yes or no))
-BMX_MIN_OUT  := pci pci_assign nic ena ena_mmio gvnic gvnic_mmio virtio_net netvsc net tcp http api vec fmt metadata siphash sha256 receipt
+BMX_MIN_OUT  := pci pci_assign nic ena ena_mmio gvnic gvnic_mmio virtio_net netvsc net tcp http rest api msgs unused tools rulevm vec decide fmt metadata siphash sha256 receipt keep steer
 BMX_MIN_OBJS := $(foreach o,$(filter-out $(BMX_MIN_OUT),$(BMX_PLAT_SRC)) min,$(BMX_BUILD)/platform-min/$(o).o)
 BMX_TAG      := $(if $(filter no,$(BMX_NET)),min-)$(BMX_ENGINE)
 BMX_EFI      := $(BMX_BUILD)/$(BMX_TAG)/BOOTX64.EFI
-BMX_NASM     := $(NASM) -f elf64 -I$(BMX_DIR)/platform/ -I$(SHARED_DIR)/ -DTIE_EXACT_VERSION='"$(EXACT_VERSION)"'
+# what an image leaves out (platform/bm.inc: BM_CLOUD), as BM_PARTS above
+BMX_PARTS    ?=
+BMX_NASM     := $(NASM) -f elf64 -I$(BMX_DIR)/platform/ -I$(SHARED_DIR)/ -DTIE_EXACT_VERSION='"$(EXACT_VERSION)"' $(BMX_PARTS)
 BMX_CC       ?= $(if $(filter x86_64,$(HOST_ARCH)),cc,x86_64-linux-gnu-gcc)
 X86_LD       ?= $(if $(filter x86_64,$(HOST_ARCH)),ld,x86_64-linux-gnu-ld)
 # how to run the x86-64 Linux test programs (an emulator on another host)
@@ -3888,7 +4043,6 @@ $(foreach t,echo asmllm asmllm-qwen35,$(eval $(call BMX_CVM_RULES,$(t))))
 # HTTPS for that image (shared/tls: rustls and HACL*, pinned by hash). tls-sources is the one step that needs a network.
 .PHONY: tls-sources tls test-tls test-tls-get
 TLS_DIR := shared/tls
-TLS_BUILD := $(BUILD)/tls
 TLS_IN := $(wildcard $(TLS_DIR)/* $(TLS_DIR)/src/* $(TLS_DIR)/include/*.h $(TLS_DIR)/include/sys/*.h)
 # whose images: x86_64, aarch64 (tls-aarch64.o), or both
 TLS_ARCHS ?= x86_64 aarch64
@@ -4015,6 +4169,9 @@ baremetal-x86-cvm: $(BMX_BUILD)/cvm-$(BMX_ENGINE)/BOOTX64.EFI
 # ExitBootServices on AWS (late.asm). nitro-echo is the same with
 # the test engine.
 BMX_GPU_SRC := $(BMX_PLAT_SRC) tpm evidence nitro nvme pager ple late
+ifneq ($(ATTESTATION),1)
+BMX_GPU_SRC := $(filter-out tpm evidence nitro,$(BMX_GPU_SRC))
+endif
 BMX_GPU_OBJS := $(foreach o,$(BMX_GPU_SRC),$(BMX_BUILD)/platform-gpu/$(o).o)
 $(BMX_BUILD)/platform-gpu/%.o: $(BMX_DIR)/platform/%.asm $(BMX_DIR)/platform/bm.inc $(BMX_DIR)/platform/hv.inc
 	@mkdir -p $(dir $@)
@@ -4138,16 +4295,54 @@ test-baremetal-azure-x86: $(BMX_BUILD)/cvm-echo/BOOTX64.EFI
 test-baremetal-nitro-x86: $(BMX_BUILD)/nitro-echo/BOOTX64.EFI $(BMX_BUILD)/echo/BOOTX64.EFI $(BMX_BUILD)/asmllm/BOOTX64.EFI $(GGUF_DIR)/gguf.json
 	cd server && TIE_NITRO_IMAGE=$(abspath $<) TIE_NITRO_CPU_IMAGE=$(abspath $(BMX_BUILD)/echo/BOOTX64.EFI) \
 		TIE_NITRO_ENGINE_IMAGE=$(abspath $(BMX_BUILD)/asmllm/BOOTX64.EFI) TIE_NITRO_GGUF=$(abspath $(firstword $(BMX_LOAD_MODELS))) \
-		TIE_NITRO_LARGE="$(abspath $(GGUF_DIR)/synth-u3-q6k.gguf) 272M" TIE_FW=$(BMX_FW) TIE_QEMU="$(BMX_QEMU)" TIE_MKIMAGE=$(abspath $(BM_DIR)/mkimage.sh) \
+		TIE_NITRO_LARGE=$(abspath $(GGUF_DIR)/synth-u3-q6k.gguf) TIE_FW=$(BMX_FW) TIE_QEMU="$(BMX_QEMU)" TIE_MKIMAGE=$(abspath $(BM_DIR)/mkimage.sh) \
 		CGO_ENABLED=1 $(GO) test -count=1 -v -timeout 60m -tags tpmsim -run '^TestNitro(Image|Engine|PowerCuts)$$' ./internal/attest/verify
 # and of the images with HTTPS, over HTTPS; then tie start, verify and stop with one of them
 test-baremetal-tls-nitro-x86: tls-sources $(foreach t,nitro-echo-tls nitro-tls-echo nitro-tls-asmllm,$(BMX_BUILD)/$(t)/BOOTX64.EFI) $(GGUF_DIR)/gguf.json
 	cd server && TIE_IMAGE_TLS=1 TIE_NITRO_IMAGE=$(abspath $(BMX_BUILD)/nitro-echo-tls/BOOTX64.EFI) TIE_NITRO_CPU_IMAGE=$(abspath $(BMX_BUILD)/nitro-tls-echo/BOOTX64.EFI) \
 		TIE_NITRO_ENGINE_IMAGE=$(abspath $(BMX_BUILD)/nitro-tls-asmllm/BOOTX64.EFI) TIE_NITRO_GGUF=$(abspath $(firstword $(BMX_LOAD_MODELS))) \
-		TIE_NITRO_LARGE="$(abspath $(GGUF_DIR)/synth-u3-q6k.gguf) 272M" TIE_FW=$(BMX_FW) TIE_QEMU="$(BMX_QEMU)" TIE_MKIMAGE=$(abspath $(BM_DIR)/mkimage.sh) \
+		TIE_NITRO_LARGE=$(abspath $(GGUF_DIR)/synth-u3-q6k.gguf) TIE_FW=$(BMX_FW) TIE_QEMU="$(BMX_QEMU)" TIE_MKIMAGE=$(abspath $(BM_DIR)/mkimage.sh) \
 		CGO_ENABLED=1 $(GO) test -count=1 -v -timeout 40m -tags tpmsim -run '^TestNitro(Image|Engine)$$' ./internal/attest/verify
 	cd server && TIE_IMAGE_TLS=1 TIE_NITRO_IMAGE=$(abspath $(BMX_BUILD)/nitro-echo-tls/BOOTX64.EFI) TIE_FW=$(BMX_FW) TIE_QEMU="$(BMX_QEMU)" \
 		TIE_MKIMAGE=$(abspath $(BM_DIR)/mkimage.sh) CGO_ENABLED=1 $(GO) test -count=1 -v -timeout 25m -tags tpmsim -run '^TestStartImage$$' ./cmd/tie
+
+# What a no-OS CPU image is built without (scripts/image_parts.py, ROW_PARTS=yes of raw-image.sh): that the lists leave out
+# nothing which a model needs. test-image-parts: the catalogue's rows, from their headers. test-image-lists (Linux; x86-64 host
+# for both kinds of image): what the smallest images have, and that a list names it. test-image-parts-a64 (ARM64 host)
+# and -x86 (x86-64 host with AVX-512 VNNI), with python3-numpy and 5 GB of small models of every family: an engine for each
+# set of parts against the whole one, then the image of such a set, what it still names, and that the rest is gone.
+.PHONY: test-image-parts test-image-lists test-image-parts-a64 test-image-parts-x86
+PARTS_DIR    := $(BUILD)/image_parts
+PARTS_SMALL  := $(PARTS_DIR)/small
+test-image-parts:
+	$(PYTHON) scripts/image_parts_test.py rows
+	RAW_ARCH=amd64 $(PYTHON) scripts/image_parts_test.py rows
+test-image-lists:
+	@rc=0; for a in arm64 $(if $(filter x86_64,$(HOST_ARCH)),amd64); do RAW_ARCH=$$a $(PYTHON) scripts/image_parts_test.py lists || rc=1; done; exit $$rc
+test-image-parts-a64: PARTS_ARCH := aarch64
+test-image-parts-a64: PARTS_ENV := RAW_ARCH=arm64
+test-image-parts-a64: PARTS_BIN := $(A64_DUAL_TARGET)
+test-image-parts-a64: $(A64_DUAL_TARGET)
+test-image-parts-x86: PARTS_ARCH := x86_64
+test-image-parts-x86: PARTS_ENV := RAW_ARCH=amd64
+test-image-parts-x86: PARTS_BIN := $(TARGET)
+test-image-parts-x86: $(TARGET)
+test-image-parts-a64 test-image-parts-x86: test-image-parts test-image-lists tls-sources
+	@test "$$(uname -m)" = $(PARTS_ARCH) || { echo "$@ runs the engine: $(PARTS_ARCH) host only"; exit 1; }
+	@test $(PARTS_ARCH) = aarch64 || grep -q avx512_vnni /proc/cpuinfo || { echo "$@ needs AVX-512 VNNI, for the fast mode"; exit 1; }
+	$(PYTHON) scripts/$(if $(filter aarch64,$(PARTS_ARCH)),asm,nasm)_split_test.py
+	mkdir -p $(foreach f,gemma gptoss granite nemotron inkling muse phi3,$(PARTS_SMALL)/$(f))
+	$(PYTHON) $(A64_DIR)/tests/gen_gguf.py --out $(PARTS_SMALL)/gguf
+	$(PYTHON) $(A64_DIR)/tests/gen_moe_gguf.py --out $(PARTS_SMALL)/moe
+	$(PYTHON) $(A64_DIR)/tests/gen_synth_model.py --out $(PARTS_SMALL)/asmbin
+	$(PYTHON) $(A64_DIR)/tests/gen_synth_model.py --arch qwen35 --out $(PARTS_SMALL)/asmbin35
+	for f in gemma gptoss granite nemotron inkling muse; do $(PYTHON) $(A64_DIR)/tests/$${f}_test.py --out $(PARTS_SMALL)/$$f --only none || exit 1; done
+	$(PYTHON) $(A64_DIR)/tests/phi3_test.py --out $(PARTS_SMALL)/phi3 --bin whole=$(PARTS_BIN)
+	$(PARTS_ENV) $(PYTHON) scripts/image_parts_test.py run $(PARTS_SMALL)/*/ --out $(abspath $(PARTS_DIR))
+	$(MAKE) tls TLS_ARCHS=$(PARTS_ARCH)
+	for m in gguf/synth-g2-q4k moe/synth-m1 gptoss/synth-go gemma/synth-gm; do o=$(PARTS_DIR)/image/$$(basename $$m); \
+		$(PARTS_ENV) TRY=yes $(PYTHON) scripts/image_parts.py build $(PARTS_SMALL)/$$m.gguf any $$o && \
+		$(PARTS_ENV) $(PYTHON) scripts/image_parts_test.py calls $$o && $(PARTS_ENV) $(PYTHON) scripts/image_parts.py prove $$o || exit 1; done
 
 # No locked instruction of the x86 engine or images may straddle a cache line
 # (scripts/check_split_locks.py says why). x86-64 host.
@@ -4178,11 +4373,11 @@ test-baremetal-boot-x86: $(BMX_BUILD)/echo/BOOTX64.EFI
 		--mkimage $(BM_DIR)/mkimage.sh --qemu "$(BMX_QEMU)"
 
 # The confidential VM image under QEMU (no SEV-SNP, no TPM: its CVM code stays
-# dormant): token= in LLM.CFG stops the boot, without it the echo answer
+# dormant): api_key= in LLM.CFG stops the boot, without it the echo answer
 # (test-baremetal-measured-x86: with swtpm as the TPM, what goes into PCR 15 for a
 # model in parts and for a GGUF file)
 .PHONY: test-baremetal-measured-x86
-test-baremetal-measured-x86: $(BMX_BUILD)/cvm-echo/BOOTX64.EFI $(BMX_BUILD)/cvm-asmllm/BOOTX64.EFI $(GGUF_DIR)/gguf.json
+test-baremetal-measured-x86: $(BMX_BUILD)/cvm-echo/BOOTX64.EFI $(BMX_BUILD)/cvm-asmllm/BOOTX64.EFI $(GGUF_DIR)/gguf.json $(BUILD)/tie
 	$(PYTHON) $(BMX_TEST_PY) --efi $(BMX_BUILD)/cvm-echo/BOOTX64.EFI --fw $(BMX_FW) \
 		--mkimage $(BM_DIR)/mkimage.sh --qemu "$(BMX_QEMU)" \
 		--gguf-efi $(BMX_BUILD)/cvm-asmllm/BOOTX64.EFI --gguf $(firstword $(BMX_LOAD_MODELS)) measured
@@ -4203,16 +4398,36 @@ test-baremetal-tcp-x86: $(BMX_BUILD)/echo/BOOTX64.EFI
 # As test-baremetal-wd-a64; and on the confidential VM image with swtpm: the restart
 # changes nothing of what is measured. wd-gpu: the no-OS GPU image without a GPU, with a
 # kernel that never ends (needs what scripts/gpu/bm.sh needs, and numpy)
-test-baremetal-wd-x86: $(BMX_BUILD)/echo/BOOTX64.EFI $(BMX_BUILD)/asmllm/BOOTX64.EFI $(BMX_BUILD)/cvm-echo/BOOTX64.EFI $(WORKER_DEP)
+test-baremetal-wd-x86: $(BMX_BUILD)/echo/BOOTX64.EFI $(BMX_BUILD)/asmllm/BOOTX64.EFI $(BMX_BUILD)/cvm-echo/BOOTX64.EFI $(WORKER_DEP) $(GGUF_DIR)/gguf.json
 	$(PYTHON) $(BM_DIR)/tests/wd_test.py $(BMX_TEST_ARGS) --model-efi $(BMX_BUILD)/asmllm/BOOTX64.EFI \
-		--model $(WORKER_MODELS)/synth-s1-v2.asmbin --measured-efi $(BMX_BUILD)/cvm-echo/BOOTX64.EFI
+		--model $(WORKER_MODELS)/synth-s1-v2.asmbin --gguf $(GGUF_DIR)/synth-g1.gguf --measured-efi $(BMX_BUILD)/cvm-echo/BOOTX64.EFI
 
 test-baremetal-wd-gpu:
 	sh scripts/gpu/hang.sh
 	$(PYTHON) tests/exact/gpu/gen_fam_gguf.py --out $(BUILD)/wd-gpu
 	$(PYTHON) $(BM_DIR)/tests/wd_test.py --arch x86 --fw $(BMX_FW) --qemu "$(BMX_QEMU)" --mem 4G \
 		--gpu-efi $(BUILD)/gpu/bm/null/BOOTX64.EFI --model $(BUILD)/wd-gpu/synth-phi3-g4.gguf
+	sh scripts/gpu/hang.sh lost
+	$(PYTHON) $(BM_DIR)/tests/wd_test.py --arch x86 --fw $(BMX_FW) --qemu "$(BMX_QEMU)" --mem 4G \
+		--lost-efi $(BUILD)/gpu/bm/null/BOOTX64.EFI --model $(BUILD)/wd-gpu/synth-phi3-g4.gguf
+	$(PYTHON) tests/exact/gpu/gen_fam_gguf.py --out $(BUILD)/wd-gpu --only synth-q3-tools.gguf
+	sh scripts/gpu/hang.sh odd
+	$(PYTHON) $(BM_DIR)/tests/wd_test.py --arch x86 --fw $(BMX_FW) --qemu "$(BMX_QEMU)" --mem 4G \
+		--wrong-efi $(BUILD)/gpu/bm/null/BOOTX64.EFI --model $(BUILD)/wd-gpu/synth-q3-tools.gguf
 	rm -rf $(BUILD)/wd-gpu $(BUILD)/gpu/bm/null
+
+# As test-baremetal-long-text-a64
+.PHONY: test-baremetal-long-text-x86
+test-baremetal-long-text-x86: $(BMX_BUILD)/asmllm/BOOTX64.EFI $(TARGET) $(BUILD)/server/server
+	$(PYTHON) $(BM_DIR)/tests/long_text_test.py $(BMX_TEST_ENG) --go-server $(BUILD)/server/server
+
+# As test-baremetal-long-text-x86, through the no-OS GPU image without a GPU (needs what scripts/gpu/bm.sh needs), with a test's scores
+# (runtime/ops/null_model.inc)
+.PHONY: test-baremetal-long-text-gpu
+test-baremetal-long-text-gpu: $(BUILD)/server/server
+	OPS_TEST="-DNULL_MODEL -DNULL_ENDLESS -DNM_MAX=16385" sh scripts/gpu/null_linux.sh
+	$(PYTHON) $(BM_DIR)/tests/long_text_test.py --arch x86 --fw $(BMX_FW) --qemu "$(BMX_QEMU)" --efi $(BUILD)/gpu/bm/null/BOOTX64.EFI \
+		--linux $(BUILD)/gpu/vfio/null-linux/tie-gpu --fast --smp 1 --mem 4G --go-server $(BUILD)/server/server
 
 # A model file whose vocabulary has no usable token (bm_test.py vocab): the requests end with an error
 .PHONY: test-baremetal-vocab-x86
@@ -4237,7 +4452,7 @@ test-baremetal-min-x86: $(BMX_BUILD)/min-asmllm/BOOTX64.EFI $(BMX_BUILD)/asmllm/
 	$(PYTHON) $(BM_DIR)/tests/min_test.py --arch x86 --fw $(BMX_FW) --qemu "$(BMX_QEMU)" --efi $(BMX_BUILD)/min-asmllm/BOOTX64.EFI \
 		--full-efi $(BMX_BUILD)/asmllm/BOOTX64.EFI --linux $(TARGET) --run "$(X86_RUN)" --model $(firstword $(BM_TEST_MODELS))
 
-# The three modes through engine= in LLM.CFG: each gives the Linux binary's bytes
+# The three modes through engine_args= in LLM.CFG: each gives the Linux binary's bytes
 # with the same flag. Under TCG (no AVX-512 in QEMU's CPU model) the fast modes run on
 # the AVX2 kernels; BMX_QEMU="qemu-system-x86_64 -accel kvm" on a host with AVX-512 VNNI
 # runs them on the VNNI ones.
@@ -4250,8 +4465,8 @@ test-baremetal-modes-x86: $(BMX_BUILD)/asmllm/BOOTX64.EFI $(TARGET) $(WORKER_DEP
 BMX_VEC_SPLIT ?=
 # Replay receipts from the image: the Go front end's bytes, tie replay, the refusals
 .PHONY: test-baremetal-receipt-x86
-test-baremetal-receipt-x86: $(BMX_BUILD)/asmllm/BOOTX64.EFI $(TARGET) $(BUILD)/server/server $(BUILD)/tie $(WORKER_DEP)
-	$(PYTHON) $(BM_TEST_PY) receipt $(BMX_TEST_ENG) --model $(firstword $(BM_TEST_MODELS)) \
+test-baremetal-receipt-x86: $(BMX_BUILD)/asmllm/BOOTX64.EFI $(TARGET) $(BUILD)/server/server $(BUILD)/tie $(WORKER_DEP) $(GGUF_DIR)/gguf.json
+	$(PYTHON) $(BM_TEST_PY) receipt $(BMX_TEST_ENG) --model $(firstword $(BM_TEST_MODELS)) --gguf $(GGUF_DIR)/synth-u3-q6k.gguf \
 		--smp $(BM_TEST_SMP) --go-server $(BUILD)/server/server
 
 # platform/sha256.asm against the official vectors and hashlib, as a Linux program (qemu-x86_64
@@ -4270,7 +4485,7 @@ test-sha256-x86: $(BMX_BUILD)/sha256_drv
 $(BMX_BUILD)/text_drv.o: $(BMX_DIR)/tests/text_drv.asm $(BMX_DIR)/platform/bm.inc
 	@mkdir -p $(dir $@)
 	$(BMX_NASM) $< -o $@
-$(BMX_BUILD)/text_drv: $(BMX_BUILD)/text_drv.o $(addprefix $(BMX_BUILD)/platform/,http.o receipt.o sha256.o util.o)
+$(BMX_BUILD)/text_drv: $(BMX_BUILD)/text_drv.o $(addprefix $(BMX_BUILD)/platform/,http.o receipt.o sha256.o util.o steer.o)
 	$(X86_LD) --unresolved-symbols=ignore-all $^ -o $@
 test-receipt-text-x86: $(BMX_BUILD)/text_drv
 	$(PYTHON) $(BM_DIR)/tests/text_test.py --bin $< --run "$(BMX_MOCK_RUN)"
@@ -4311,9 +4526,10 @@ test-baremetal-net-x86: $(BMX_BUILD)/echo/BOOTX64.EFI $(BMX_BUILD)/selftest/BOOT
 # the clients' start; under KVM this small model answers in milliseconds, so CI
 # runs it under TCG
 BMX_MULTI_ARGS ?= --n 8 --n-health 40 --n-queue 24 --health-max 5
-test-baremetal-multi-x86: $(BMX_BUILD)/echo/BOOTX64.EFI $(BMX_BUILD)/asmllm/BOOTX64.EFI $(WORKER_DEP)
-	$(PYTHON) $(BM_DIR)/tests/multi_test.py $(BMX_TEST_ARGS) --model-efi $(BMX_BUILD)/asmllm/BOOTX64.EFI \
-		--model $(firstword $(BM_TEST_MODELS)) --model1 $(WORKER_MODELS)/synth-q1-q4k.asmbin $(BMX_MULTI_ARGS)
+test-baremetal-multi-x86: $(BMX_BUILD)/echo/BOOTX64.EFI $(BMX_BUILD)/asmllm/BOOTX64.EFI $(WORKER_DEP) $(GGUF_DIR)/gguf.json $(BUILD)/server/server $(TARGET)
+	$(PYTHON) $(BM_DIR)/tests/multi_test.py $(BMX_TEST_ARGS) --kept $(GGUF_DIR)/synth-g1.gguf --model-efi $(BMX_BUILD)/asmllm/BOOTX64.EFI \
+		--model $(firstword $(BM_TEST_MODELS)) --model1 $(WORKER_MODELS)/synth-q1-q4k.asmbin \
+		--go-server $(BUILD)/server/server --linux $(TARGET) $(BMX_MULTI_ARGS)
 
 # The bearer token from a stand-in AWS, Azure and Google metadata service on the host
 test-baremetal-md-x86: $(BMX_BUILD)/echo/BOOTX64.EFI
@@ -4348,16 +4564,21 @@ $(BMX_BUILD)/virtio_attack: $(BMX_DIR)/tests/nic_attack.c $(BMX_BUILD)/platform/
 	$(BMX_CC) -O1 -Wall -Wextra -static -DVIRTIO $^ -o $@
 $(BMX_BUILD)/nic_pick: $(BMX_DIR)/tests/nic_attack.c $(BMX_BUILD)/platform-cvm/nic.o $(BMX_BUILD)/platform-cvm/acpi.o $(BMX_BUILD)/platform-cvm/metadata.o
 	$(BMX_CC) -O1 -Wall -Wextra -static -no-pie -Wl,-z,muldefs,-z,noexecstack,--unresolved-symbols=ignore-all $^ -o $@
-.PHONY: test-nic-attack-x86
+$(BM_BUILD)/virtio_attack: $(BMX_DIR)/tests/nic_attack.c $(BM_BUILD)/platform/virtio_net.o
+	$(A64_CC) -O1 -Wall -Wextra -static -DVIRTIO $^ -o $@
+.PHONY: test-nic-attack-x86 test-nic-attack-a64
+test-nic-attack-a64: $(BM_BUILD)/virtio_attack
+	$(A64_RUN) $<
 test-nic-attack-x86: $(BMX_BUILD)/virtio_attack $(BMX_BUILD)/nic_pick
 	$(BMX_MOCK_RUN) $(BMX_BUILD)/virtio_attack
 	$(BMX_MOCK_RUN) $(BMX_BUILD)/nic_pick
 
 # The query of /v1/attestation with a nonce and a receipt of every length
 # (x86/baremetal/tests/query_attack.c, a Linux program)
-$(BMX_BUILD)/query_attack: $(BMX_DIR)/tests/query_attack.c $(BMX_BUILD)/platform-cvm/evidence.o
+$(BMX_BUILD)/query_attack: $(BMX_DIR)/tests/query_attack.c $(BMX_BUILD)/platform-cvm/evidence.o $(BMX_BUILD)/platform-cvm/attest.o
 	$(X86_OBJCOPY) $(foreach s,rec rec_on bind,--globalize-symbol=g_att_$(s)) $(BMX_BUILD)/platform-cvm/evidence.o $@.o
-	$(BMX_CC) -O1 -Wall -Wextra -static -no-pie -Wl,-z,noexecstack,--unresolved-symbols=ignore-all $< $@.o -o $@
+	$(X86_OBJCOPY) --globalize-symbol=tpm_userdata $(BMX_BUILD)/platform-cvm/attest.o $@.attest.o
+	$(BMX_CC) -O1 -Wall -Wextra -static -no-pie -Wl,-z,noexecstack,--unresolved-symbols=ignore-all $< $@.o $@.attest.o -o $@
 .PHONY: test-query-attack-x86
 test-query-attack-x86: $(BMX_BUILD)/query_attack
 	$(BMX_MOCK_RUN) $(BMX_BUILD)/query_attack
@@ -4379,34 +4600,64 @@ VEC_ATTACK_N ?= 200000
 VEC_ATTACK_SEED ?=
 A64_CC       ?= $(if $(filter aarch64 arm64,$(HOST_ARCH)),cc,aarch64-linux-gnu-gcc)
 VEC_ATTACK_LD = -O1 -Wall -Wextra -static -no-pie -Wl,-z,muldefs,-z,noexecstack,--unresolved-symbols=ignore-all
-vec_attack_objs = $(addprefix $(1)/platform/,$(addsuffix .o,vec api http fmt sha256 util))
-$(BMX_BUILD)/vec_attack: $(BMX_DIR)/tests/vec_attack.c $(call vec_attack_objs,$(BMX_BUILD))
-	$(BMX_CC) $(VEC_ATTACK_LD) $^ -o $@
-$(BM_BUILD)/vec_attack: $(BMX_DIR)/tests/vec_attack.c $(call vec_attack_objs,$(BM_BUILD))
-	$(A64_CC) $(VEC_ATTACK_LD) $^ -o $@
+# all_vars: every variable of the images that a program's objects name is in it (--unresolved-symbols lets one that isn't there pass, at address 0)
+all_vars = @for v in $$(readelf -sW $(filter %.o,$^) | awk '$$7 == "UND" && $$8 ~ /^g_/ {print $$8}' | sort -u); do readelf -sW $@ | \
+	awk -v v=$$v '$$8 == v && $$7 != "UND" {f = 1} END {exit !f}' || { echo "$@: $$v isn't there and would be read at address 0"; rm -f $@; exit 1; }; done
+$(foreach b,$(BMX_BUILD) $(BM_BUILD),$(addprefix $(b)/,vec_attack answer_drv input_attack firmware_test)): $(BMX_DIR)/tests/guarded.h
+# (platform-over: what is over is filled with A5h and not with 0 (platform/bm.inc OVER), for whoever reads it)
+$(BMX_BUILD)/platform-over/%.o: $(BMX_DIR)/platform/%.asm $(BMX_BUILD)/platform/%.o
+	@mkdir -p $(dir $@)
+	$(BMX_NASM) -DBM_NITRO_CPU -DBM_PROMPT -DOVER=0xA5 $< -o $@
+$(BM_BUILD)/platform-over/%.o: $(BM_DIR)/platform/%.s $(BM_BUILD)/platform/%.o
+	@mkdir -p $(dir $@)
+	$(A64_AS) $(BM_ASFLAGS) --defsym BM_PROMPT=1 --defsym OVER=0xA5 $< -o $@
+over_objs = $(addprefix $(1)/platform-over/,$(addsuffix .o,$(2)))
+vec_attack_objs = $(call over_objs,$(1),vec decide msgs unused tools rulevm api http fmt receipt sha256 util steer)
+$(BMX_BUILD)/vec_attack: $(BMX_DIR)/tests/vec_attack.c $(BMX_DIR)/tests/unset.h $(call vec_attack_objs,$(BMX_BUILD))
+	$(BMX_CC) $(VEC_ATTACK_LD) $(filter-out %.h,$^) -o $@
+	$(all_vars)
+$(BM_BUILD)/vec_attack: $(BMX_DIR)/tests/vec_attack.c $(BMX_DIR)/tests/unset.h $(call vec_attack_objs,$(BM_BUILD))
+	$(A64_CC) $(VEC_ATTACK_LD) $(filter-out %.h,$^) -o $@
+	$(all_vars)
 # What the images make of the firmware's tables and memory map, of addresses in LLM.CFG and
 # of a firmware call that hangs (x86/baremetal/tests/firmware_test.c, linked the same way)
 $(BMX_BUILD)/firmware_test: $(BMX_DIR)/tests/firmware_test.c \
-		$(addprefix $(BMX_BUILD)/platform/,$(addsuffix .o,acpi console smp kernel mmu watchdog power sha256 util pci clock clock_pick tpm)) \
-		$(BMX_BUILD)/platform-gpu-cc/google.o $(BMX_BUILD)/platform-gpu-cc/evidence.o $(BMX_BUILD)/platform-cvm/tdx.o
-	$(X86_OBJCOPY) --globalize-symbol=crb_find $(BMX_BUILD)/platform/tpm.o $@.tpm.o
+		$(addprefix $(BMX_BUILD)/platform/,$(addsuffix .o,acpi console efi parts smp kernel mmu watchdog power sha256 util pci clock clock_pick tpm)) \
+		$(BMX_BUILD)/platform-gpu-cc/google.o $(BMX_BUILD)/platform-gpu-cc/evidence.o $(BMX_BUILD)/platform-cvm/tdx.o $(BMX_BUILD)/platform-gpu-cc/pager.o $(BMX_BUILD)/platform-gpu/mmu.o \
+		$(BMX_DIR)/tests/gsp_dat.asm gpu/bm/nvidia/gsp_dat.inc 00-engine/baremetal/crc32.inc
+	$(NASM) -f elf64 -DGSP_BYTES=1000 -DGSP_CRC32=0xe1af9bce -I00-engine/baremetal/ -Igpu/bm/ $(BMX_DIR)/tests/gsp_dat.asm -o $@.gsp.o
+	$(X86_OBJCOPY) $(addprefix --globalize-symbol=,g_pg_ch g_pg_fr g_pg_chunks g_pg_bio vol_read block_of) --redefine-sym vol_read=block_of $(BMX_BUILD)/platform-gpu-cc/pager.o $@.pager.o
+	$(X86_OBJCOPY) $(foreach s,crb_find crb_buf_ok g_crb,--globalize-symbol=$(s)) $(BMX_BUILD)/platform/tpm.o $@.tpm.o
+	$(X86_OBJCOPY) --globalize-symbol=g_regions --globalize-symbol=g_nregions --redefine-sym plat_reset=real_reset --redefine-sym plat_reset_raw=real_reset_raw $(BMX_BUILD)/platform/kernel.o $@.kernel.o
+	$(X86_OBJCOPY) --redefine-sym plat_map_mmio=real_map_mmio --redefine-sym g_map_top=mmu_map_top $(BMX_BUILD)/platform/mmu.o $@.mmu.o
+	$(X86_OBJCOPY) --redefine-sym plat_map_mmio=pager_map_mmio --redefine-sym g_pml4=pager_pml4 --redefine-sym g_map_top=pager_map_top $(BMX_BUILD)/platform-gpu/mmu.o $@.gpummu.o
+	$(X86_OBJCOPY) $(foreach s,g_pf ipi g_lapic cpu_wake_all,--globalize-symbol=$(s)) --redefine-sym g_cpus_up=smp_cpus_up $(BMX_BUILD)/platform/smp.o $@.smp.o
+	$(X86_OBJCOPY) --redefine-sym g_efi_systab=vol_systab --redefine-sym efi_slurp=real_slurp --globalize-symbol=g_efi_root --globalize-symbol=g_cfg_err $(BMX_BUILD)/platform/efi.o $@.efi.o
 	$(X86_OBJCOPY) --globalize-symbol=log_len --globalize-symbol=mailbox $(BMX_BUILD)/platform-cvm/tdx.o $@.tdx.o
-	$(BMX_CC) $(VEC_ATTACK_LD) $(filter-out %/tpm.o %/tdx.o,$^) $@.tpm.o $@.tdx.o -o $@ -lpthread
+	$(BMX_CC) $(VEC_ATTACK_LD) $(filter-out %.h %.asm %.inc %/tpm.o %/tdx.o %/kernel.o %/mmu.o %/smp.o %/efi.o %/pager.o,$^) $@.gsp.o $@.kernel.o $@.mmu.o $@.smp.o $@.efi.o $@.tpm.o $@.tdx.o $@.pager.o $@.gpummu.o -o $@ -lpthread
 $(BM_BUILD)/firmware_test: $(BMX_DIR)/tests/firmware_test.c \
-		$(addprefix $(BM_BUILD)/platform/,$(addsuffix .o,acpi console smp smmu watchdog power util pci gvnic vmbus))
+		$(addprefix $(BM_BUILD)/platform/,$(addsuffix .o,acpi console efi parts smp smmu watchdog power util pci gvnic vmbus kernel mmu tpm))
+	$(A64_OBJCOPY) --globalize-symbol=crb_buf_ok --globalize-symbol=g_crb $(BM_BUILD)/platform/tpm.o $@.tpm.o
+	$(A64_OBJCOPY) --globalize-symbol=g_pt_root $(BM_BUILD)/platform/mmu.o $@.mmu.o
+	$(A64_OBJCOPY) --globalize-symbol=g_regions --globalize-symbol=g_nregions --redefine-sym plat_reset=real_reset $(BM_BUILD)/platform/kernel.o $@.kernel.o
 	$(A64_OBJCOPY) --globalize-symbol=gv_its $(BM_BUILD)/platform/gvnic.o $@.gvnic.o
 	$(A64_OBJCOPY) --redefine-sym hv_detect=hv_detect_fadt $(BM_BUILD)/platform/vmbus.o $@.vmbus.o
-	$(A64_CC) $(VEC_ATTACK_LD) $(filter-out %/gvnic.o %/vmbus.o,$^) $@.gvnic.o $@.vmbus.o -o $@ -lpthread
+	$(A64_OBJCOPY) --globalize-symbol=g_pf $(BM_BUILD)/platform/smp.o $@.smp.o
+	$(A64_OBJCOPY) --globalize-symbol=g_power_reset $(BM_BUILD)/platform/power.o $@.power.o
+	$(A64_OBJCOPY) --redefine-sym g_efi_systab=vol_systab --redefine-sym efi_slurp=real_slurp --globalize-symbol=g_efi_root --globalize-symbol=g_efi_model --globalize-symbol=g_cfg_err $(BM_BUILD)/platform/efi.o $@.efi.o
+	$(A64_CC) $(VEC_ATTACK_LD) $(filter-out %.h %/gvnic.o %/vmbus.o %/kernel.o %/smp.o %/efi.o %/power.o %/mmu.o %/tpm.o,$^) $@.tpm.o $@.power.o $@.mmu.o $@.gvnic.o $@.smp.o $@.efi.o $@.kernel.o $@.vmbus.o -o $@ -lpthread
 # Frames, HTTP requests, the metadata service's answers and LLM.CFG, cut off at every byte and with other bytes
-# (x86/baremetal/tests/input_attack.c, linked the same way; its private entry points made global)
-INPUT_NAMES := eth_input g_dhcp_xid g_dhcp_state http_conn md_parse md_userdata md_tcp g_net_mask g_net_gw g_net_ip g_tcp_port
-INPUT_OBJS  := net tcp http metadata cfg util
-$(BMX_BUILD)/input_attack: $(BMX_DIR)/tests/input_attack.c $(foreach o,$(INPUT_OBJS),$(BMX_BUILD)/platform/$(o).o)
-	for o in $(INPUT_OBJS); do $(X86_OBJCOPY) $(addprefix --globalize-symbol=,$(INPUT_NAMES)) $(BMX_BUILD)/platform/$$o.o $@.$$o.o || exit 1; done
-	$(BMX_CC) $(VEC_ATTACK_LD) $< $(foreach o,$(INPUT_OBJS),$@.$(o).o) -o $@
+# (x86/baremetal/tests/input_attack.c, linked the same way, but that nothing may be missing: a variable that is would be read at 0;
+# its private entry points made global)
+INPUT_NAMES := g_open eth_input g_dhcp_xid g_dhcp_state http_conn md_parse md_userdata md_tcp g_net_mask g_net_gw g_net_ip g_tcp_port g_att_done g_att_ndig
+INPUT_OBJS  := net tcp http rest metadata cfg util steer keep sha256 nitro
+INPUT_NITRO := `[ $$o != nitro ] || echo --redefine-sym attest_http=nitro_attest_http`
+$(BMX_BUILD)/input_attack: $(BMX_DIR)/tests/input_attack.c $(foreach o,$(INPUT_OBJS) evidence,$(BMX_BUILD)/platform/$(o).o)
+	for o in $(INPUT_OBJS) evidence; do $(X86_OBJCOPY) $(addprefix --globalize-symbol=,$(INPUT_NAMES)) $(INPUT_NITRO) $(BMX_BUILD)/platform/$$o.o $@.$$o.o || exit 1; done
+	$(BMX_CC) $(VEC_ATTACK_LD) $< $(foreach o,$(INPUT_OBJS) evidence,$@.$(o).o) -Wl,--unresolved-symbols=report-all -o $@
 $(BM_BUILD)/input_attack: $(BMX_DIR)/tests/input_attack.c $(foreach o,$(INPUT_OBJS),$(BM_BUILD)/platform/$(o).o)
-	for o in $(INPUT_OBJS); do $(A64_OBJCOPY) $(addprefix --globalize-symbol=,$(INPUT_NAMES)) $(BM_BUILD)/platform/$$o.o $@.$$o.o || exit 1; done
-	$(A64_CC) $(VEC_ATTACK_LD) $< $(foreach o,$(INPUT_OBJS),$@.$(o).o) -o $@
+	for o in $(INPUT_OBJS); do $(A64_OBJCOPY) $(addprefix --globalize-symbol=,$(INPUT_NAMES)) $(INPUT_NITRO) $(BM_BUILD)/platform/$$o.o $@.$$o.o || exit 1; done
+	$(A64_CC) $(VEC_ATTACK_LD) $< $(foreach o,$(INPUT_OBJS),$@.$(o).o) -Wl,--unresolved-symbols=report-all -o $@
 .PHONY: test-input-attack-x86 test-input-attack-a64
 test-input-attack-x86: $(BMX_BUILD)/input_attack
 	$(BMX_MOCK_RUN) $<
@@ -4439,14 +4690,14 @@ $(BMX_BUILD)/chat_drv: $(BMX_DIR)/tests/chat_drv.asm $(SHARED_DIR)/chat.inc $(SH
 	$(BMX_NASM) $< -o $@.o
 	$(X86_LD) -static $@.o -o $@
 test-chat-x86: $(BMX_BUILD)/chat_drv
-	cd server && CHAT_DRV="$(strip $(BMX_MOCK_RUN) $(abspath $<))" $(GO) test -count=1 -run '^TestChatAsm$$' .
+	cd server && CHAT_DRV="$(strip $(BMX_MOCK_RUN) $(abspath $<))" $(GO_TEST) -count=1 -run '^TestChatAsm$$' .
 test-baremetal-chat-x86: $(BMX_BUILD)/asmllm/BOOTX64.EFI $(BMX_BUILD)/asmllm-qwen35/BOOTX64.EFI $(TARGET) $(Q35_TARGET) \
                          $(BUILD)/server/server $(GGUF_DIR)/gguf.json $(CHAT_DIR)/stamp
 	$(PYTHON) $(BM_TEST_PY) chat $(BMX_TEST_ENG) $(foreach m,$(CHAT_MODELS),--model $(m)) \
-		--smp 2 --timeout 1200 --go-server $(BUILD)/server/server
+		--smp 2 --timeout 1200 --go-server $(BUILD)/server/server $(if $(CHAT_PART),--share $(CHAT_PART))
 	$(PYTHON) $(BM_TEST_PY) chat --arch x86 --fw $(BMX_FW) --qemu "$(BMX_QEMU)" \
 		--efi $(BMX_BUILD)/asmllm-qwen35/BOOTX64.EFI --linux $(Q35_TARGET) --run "$(X86_RUN)" \
-		$(foreach m,$(CHAT_Q35),--model $(m)) --smp 2 --timeout 1200 --go-server $(BUILD)/server/server
+		$(foreach m,$(CHAT_Q35),--model $(m)) --smp 2 --timeout 1200 --go-server $(BUILD)/server/server $(if $(CHAT_PART),--share $(CHAT_PART))
 
 # VMBus, netvsc, the shutdown channel and power.asm's Hyper-V side against a
 # host model (x86/baremetal/tests/hv_mock.asm, a Linux program, and the ARM
@@ -4475,7 +4726,7 @@ $(BMX_BUILD)/hv_mock_tdx: $(BMX_BUILD)/hv_mock_tdx.o $(foreach o,$(BMX_HV_DRV) c
 test-hyperv-x86: $(BMX_BUILD)/hv_mock
 	$(PYTHON) $(BM_DIR)/tests/hv_test.py --bin $(BMX_BUILD)/hv_mock $(HV_TEST_ARGS)
 test-hyperv-cvm-x86: $(BMX_BUILD)/hv_mock_cvm
-	$(PYTHON) $(BM_DIR)/tests/hv_test.py --bin $(BMX_BUILD)/hv_mock_cvm --cvm $(HV_TEST_ARGS)
+	$(PYTHON) $(BM_DIR)/tests/hv_test.py --bin $(BMX_BUILD)/hv_mock_cvm $(HV_TEST_ARGS)
 .PHONY: test-hyperv-tdx-x86
 test-hyperv-tdx-x86: $(BMX_BUILD)/hv_mock_tdx
 	$(PYTHON) $(BM_DIR)/tests/hv_test.py --bin $(BMX_BUILD)/hv_mock_tdx --tdx $(HV_TEST_ARGS)
@@ -4543,11 +4794,12 @@ gpu:
 test-gpu-separation:
 	sh scripts/gpu/test_separation.sh
 # Upstream's Qwen3.5 code as TIE stages it, on files that contradict themselves: Qwen4's second file and the engine for it,
-# and the tokenizer that the op runtime has from there (x86-64 Linux, no GPU; numpy)
+# and the tokenizers that the op runtime has from there (x86-64 Linux, no GPU; numpy)
 .PHONY: test-gpu-qwen35-bounds
 test-gpu-qwen35-bounds:
 	sh scripts/gpu/test_ple_bounds.sh
 	sh scripts/gpu/test_tok_unwind.sh
+	python3 scripts/gpu/test_vocab_runs.py
 # The op layer's graph programs (NASM source through
 # gpu/bm/runtime/ops/opg.inc): each assembles with nasm alone and reads back
 # whole; sources with errors are refused (needs nasm, python3)
@@ -4555,10 +4807,11 @@ test-gpu-programs:
 	sh gpu/bm/runtime/ops/tests/test_programs.sh
 	$(PYTHON) tests/exact/gpu/test_kqctas.py
 	$(PYTHON) tests/exact/gpu/test_kqwhole.py
+	$(PYTHON) tests/exact/gpu/test_kgdown.py
 # A model file is hostile, the GPU engines' part (scripts/gpu/test_hostile_files.py), without a GPU: files whose
 # tensors, keys and tables contradict each other.  -files: the GPU containers' engine (and so the no-OS images'), its
 # null family under scripts/guard_run.c, with HOSTILE_SECONDS more of changes at random for each file; x86-64 Linux
-# with nasm; HOSTILE_PART=null or trace: half of it (scripts/gpu/hostile.sh).  -nv: the ARM64 engine for NVIDIA's driver, against the model of it (qemu-aarch64 on x86-64).
+# with nasm; HOSTILE_PART=amd: the V710's engine; HOSTILE_PART=null or trace: half of it (scripts/gpu/hostile.sh).  -nv: the ARM64 engine for NVIDIA's driver, against the model of it (qemu-aarch64 on x86-64).
 .PHONY: test-gpu-hostile-files test-gpu-hostile-nv
 HOSTILE_SECONDS ?= 0
 HOSTILE_PART ?= files
@@ -4568,9 +4821,10 @@ test-gpu-hostile-nv:
 	sh scripts/gpu/hostile.sh nv $(HOSTILE_SECONDS) $(FUZZ_FILES_SEED) $(FUZZ_FILES_KEEP)
 # Every context size from 512 to 262,144 has kernels for its graphs, fast and
 # exact, or the engine takes a smaller one and says so; and the headers of real
-# files fit their graph programs (no GPU)
+# files fit their graph programs; and how a dense model's prompt is cut up (no GPU)
 test-gpu-contexts:
 	sh scripts/gpu/ops.sh
+	$(PYTHON) tests/exact/gpu/test_dense_rule.py
 	$(PYTHON) tests/exact/gpu/test_contexts.py
 	$(PYTHON) tests/exact/gpu/test_real_files.py
 # The Blackwell engine on a card in confidential mode, which the Go server
@@ -4616,13 +4870,13 @@ test-spark-big:
 # again, their kernels on the SASS emulator, about an hour)
 .PHONY: test-spark-steps test-spark-steps-emu
 test-spark-steps:
-	$(PYTHON) -B gpu/spark/steps_test.py
+	$(PYTHON) -B gpu/spark/spark_steps_test.py
 	[ "$$(uname -m)" != x86_64 ] || ! command -v nasm > /dev/null || $(PYTHON) -B gpu/spark/tape.py --check
 test-spark-steps-emu:
 	sh scripts/gpu/ops.sh > /dev/null
-	$(PYTHON) -B gpu/spark/steps_test.py --emu qwen3
-	$(PYTHON) -B gpu/spark/steps_test.py --emu qwen35
-	$(PYTHON) -B gpu/spark/steps_test.py --emu qwen3-new
+	$(PYTHON) -B gpu/spark/spark_steps_test.py --emu qwen3
+	$(PYTHON) -B gpu/spark/spark_steps_test.py --emu qwen35
+	$(PYTHON) -B gpu/spark/spark_steps_test.py --emu qwen3-new
 # The ARM64 engine for NVIDIA GPUs (gpu/arm64): its launches and weights are the
 # x86-64 engine's, for a small Qwen3 and a small Qwen3.5; needs nasm, numpy, x86-64 Linux, aarch64
 # binutils (TOOL=prefix) and qemu-aarch64. -emu: whole models on the SASS
@@ -4631,6 +4885,7 @@ test-spark-steps-emu:
 test-arm64-engine:
 	$(PYTHON) -B gpu/arm64/gen.py --check
 	$(PYTHON) -B gpu/arm64/tests/engine_test.py launches
+	$(PYTHON) -B gpu/arm64/tests/engine_test.py tried
 	$(PYTHON) -B gpu/arm64/tests/att_test.py
 	XEMU_SCHED=sm120 $(PYTHON) -B gpu/arm64/tests/att_test.py
 # Qwen3-4B's four recorded questions on a Spark (gpu/spark/ask.py): the job's
@@ -4656,6 +4911,8 @@ test-arm64-engine-emu: build/asm-llm build/asm-llm-qwen35
 	$(PYTHON) -B gpu/arm64/tests/engine_test.py fast --cpu build/asm-llm --only gpt-oss-q8 --how 563
 	for m in Gemma-4 Qwen3.6 Qwen3.6-Q4_K_M; do $(PYTHON) -B gpu/arm64/tests/engine_test.py fast --cpu build/asm-llm --only $$m --how 8243 || exit 1; done
 	$(PYTHON) -B gpu/arm64/tests/engine_test.py keep
+	$(PYTHON) -B gpu/arm64/tests/engine_test.py left
+	$(PYTHON) -B gpu/arm64/tests/engine_test.py lost
 # A request whose graph the GPU has no kernel for, or never finishes, ends in an
 # error, in the GPU container and the no-OS GPU image, without a GPU: the null
 # family with a fault in it, and under QEMU (test-gpu-receipt's tools, no root).
@@ -4665,6 +4922,10 @@ golden-q35-models:
 	$(PYTHON) $(A64_DIR)/tests/gen_synth_model.py --arch qwen35 --out $(BUILD)/golden-q35/models
 golden-e2e-models:
 	$(PYTHON) $(A64_DIR)/tests/gen_synth_model.py --out $(BUILD)/golden-e2e/models
+# A GPU engine that ended in the middle of something leaves nothing to the next one: the worker and the no-OS image
+.PHONY: test-gpu-ended
+test-gpu-ended:
+	sh scripts/gpu/test_ended.sh --image
 .PHONY: test-gpu-fail
 test-gpu-fail:
 	sh scripts/gpu/test_fail.sh --image
@@ -4679,6 +4940,18 @@ test-gpu-choice:
 RECEIPT_PART ?=
 test-gpu-receipt:
 	sh scripts/gpu/test_receipt.sh $(RECEIPT_PART)
+# An image for one model (docs/GPU-OPS.md): the op runtime cut to each family's small file starts the whole one's launches,
+# and the image's answers and receipts are the container's (QEMU, no root)
+.PHONY: test-gpu-cut test-gpu-cut-image test-gpu-cut-container
+test-gpu-cut:
+	python3 scripts/nasm_split_test.py
+	OPS_PARTS=1 sh scripts/gpu/ops.sh > /dev/null
+	python3 scripts/gpu/test_cut.py
+test-gpu-cut-image:
+	sh scripts/gpu/test_cut_image.sh
+# the same of the NVIDIA container's engine, as on an A10G, a V100 and a Blackwell card (the tracing driver)
+test-gpu-cut-container:
+	sh scripts/gpu/test_cut_container.sh
 # The sm70 (Volta) pack without a GPU: its build, then its own kernels for
 # the timing a V100 needs and the SASS emulator does not model (a wait on a
 # scoreboard set the cycle before; a SHFL or memory op reading a fixed-latency
@@ -4686,9 +4959,12 @@ test-gpu-receipt:
 # SASS emulator, byte for byte. Needs nasm, ld (LD=ld.lld elsewhere),
 # python3 with numpy (PYTHON for check_sm70.sh)
 .PHONY: test-gpu-sm70
-test-gpu-sm70:
+test-gpu-sm70: $(TARGET) $(GGUF_DIR)/gguf.json
 	sh scripts/gpu/ops_sm70.sh
 	sh scripts/gpu/check_sm70.sh
+	mkdir -p $(BUILD)/gpu/prompts-sm70
+	TRACE_DATA=1 sh scripts/gpu/trace/link.sh ops70 $(BUILD)/gpu/prompts-sm70/tieops-trace
+	XEMU_ARCH=sm70 EMU_LOGITS=256 sh scripts/gpu/exact_prompts.sh --emu $(BUILD)/gpu/prompts-sm70/tieops-trace $(TARGET) $(GGUF_DIR)/synth-g4-mix.gguf 1 3 5:4 9 140
 # The GPU container's engine on a V100, without one: its choice of the kernel
 # pack, its refusals, its launches (VOLTA_OPTS="--logits --quick": and the
 # logits, on the SASS emulator)
@@ -4709,9 +4985,12 @@ test-gpu-hopper:
 test-exact-gpu-hopper: $(TARGET) $(Q35_TARGET) $(GGUF_DIR)/gguf.json
 	sh scripts/gpu/test_hopper.sh --logits
 # The no-OS Blackwell image's start under QEMU, on upstream's simulated GPU
-.PHONY: test-gpu-gb20x
+.PHONY: test-gpu-gb20x test-gpu-gb20x-faults
 test-gpu-gb20x:
 	sh scripts/gpu/test_gb20x.sh
+# ... with a card that still has what an earlier start left (FAULTS: others of the simulated GPU's)
+test-gpu-gb20x-faults:
+	FAULTS="$(or $(FAULTS),2 13)" sh scripts/gpu/test_gb20x.sh
 # The same driver on a card in confidential mode (docs/GPU-CC.md; being built); also needs what
 # gpu/cc/session/build.sh needs
 .PHONY: test-gpu-gb20x-cc
@@ -4755,6 +5034,7 @@ test-gpu-packregs:
 	sh scripts/gpu/ops.sh > /dev/null
 	sh scripts/gpu/ops_sm120.sh > /dev/null
 	sh scripts/gpu/ops_sm70.sh > /dev/null
+	sh scripts/gpu/test_launch_refused.sh
 	$(PYTHON) tests/exact/gpu/test_packregs.py
 	$(PYTHON) tests/exact/gpu/test_load_barriers.py
 # The mixtures' kernels (gpt-oss, Qwen3.5 and 3.6, Qwen4) as a Blackwell build schedules them (gpu/bm/kernels/sm86/moe120_rows.inc): the first
@@ -4763,6 +5043,7 @@ test-gpu-packregs:
 test-exact-gpu-moe120:
 	XEMU_SCHED=sm120 $(PYTHON) tests/exact/gpu/test_xgptoss.py gemms gemv act sum rdots norm bias
 	XEMU_SCHED=sm120 $(PYTHON) tests/exact/gpu/test_moe_fast.py
+	$(PYTHON) tests/exact/gpu/test_gemv120.py
 	XEMU_SCHED=sm120 $(PYTHON) tests/exact/gpu/test_xk64.py embed gemv
 	XEMU_SCHED=sm120 $(PYTHON) tests/exact/gpu/test_xattn.py rope_v_h64 attnw_h64 attnbw_h64 attncw_h64
 	XEMU_SCHED=sm120 $(PYTHON) tests/exact/gpu/test_xmoe.py
@@ -4798,6 +5079,7 @@ test-gpu-kq128:
 test-gpu-fast35:
 	sh scripts/gpu/ops.sh > /dev/null
 	$(PYTHON) tests/exact/gpu/test_fast35.py
+	XEMU_SCHED=sm120 $(PYTHON) tests/exact/gpu/test_fast35.py many
 # The Ada rows' prompt attention (gpu/bm/kernels/sm86/attn_kv.inc) on the same
 # emulator: the static pass, then bit for bit against upstream's kernel, with
 # whole and odd groups of heads (needs nasm, python3 with numpy)
@@ -4823,6 +5105,12 @@ test-gpu-load-barriers:
 	sh scripts/gpu/ops_sm120.sh > /dev/null
 	sh scripts/gpu/ops_sm70.sh > /dev/null
 	$(PYTHON) tests/exact/gpu/test_load_barriers.py
+# Every kernel of the NVIDIA packs as they are built (sm86, sm120, sm90, sm70): no register and no predicate is read before it is there.  A
+# loop that read its predicate too soon ran once too often on an L40S: scripts/gpu/early_reads.py.  EARLY="sm86 sm70": these alone
+# (x86-64 Linux; needs nasm, GNU ld, make, python3 with numpy)
+.PHONY: test-gpu-early-reads
+test-gpu-early-reads:
+	sh scripts/gpu/test_early_reads.sh $(EARLY)
 # The sm86 pack's own products with IQ4_XS and IQ4_NL matrices (gpu/bm/
 # kernels/sm86/iq4.inc: dense UD files) on the same emulator: the static pass,
 # then against the CPU engines' reference decoder (needs nasm, python3 with numpy)
@@ -4856,7 +5144,8 @@ test-gpu-row-ahead:
 # "The gfx11 backend") without a GPU. test-gfx11-isa: every instruction form
 # and kernel against llvm-mc for gfx1100 and gfx1101, byte for byte (llvm-mc
 # is the checker only, never in the build; LLVM_MC= its path).
-# test-gfx11-kernels: each kernel on the wave32 emulator against the exact
+# test-gfx11-kernels (and gfx10's, gfx12's): no way through a kernel is without a case (scripts/gpu/xemu/ways.py), and
+# each kernel on the wave32 emulator against the exact
 # reference (tests/exact/ref), byte for byte, in both wave orders and with
 # perturbed v_rcp / v_sqrt (needs nasm, python3 with numpy, cc).
 # test-gfx11-programs: tieops and the blob built with the gfx11 pack, the
@@ -4872,7 +5161,11 @@ test-gfx-hazards:
 test-gfx11-isa:
 	$(PYTHON) gpu/bm/kernels/gfx11/tests/isa_check.py
 test-gfx11-kernels:
-	$(PYTHON) gpu/bm/kernels/gfx11/tests/test_kernels.py
+	rm -rf $(BUILD)/ways-gfx11 && mkdir -p $(BUILD)/ways-gfx11
+	KERNEL_COVER=$(abspath $(BUILD)/ways-gfx11) $(PYTHON) gpu/bm/kernels/gfx11/tests/test_kernels.py
+	KERNEL_COVER=$(abspath $(BUILD)/ways-gfx11) $(PYTHON) gpu/bm/kernels/gfx11/tests/test_q35.py
+	KERNEL_COVER=$(abspath $(BUILD)/ways-gfx11) $(PYTHON) gpu/bm/kernels/gfx11/tests/test_moe.py
+	$(PYTHON) scripts/gpu/xemu/ways.py $(BUILD)/ways-gfx11 gfx11
 test-gfx11-programs:
 	sh scripts/gpu/ops_gfx11.sh
 	sh scripts/gpu/g11run.sh
@@ -4889,7 +5182,9 @@ test-gfx11-programs:
 test-gfx10-isa:
 	$(PYTHON) gpu/bm/kernels/gfx10/tests/isa_check.py
 test-gfx10-kernels:
-	$(PYTHON) gpu/bm/kernels/gfx10/tests/test_kernels.py
+	rm -rf $(BUILD)/ways-gfx10 && mkdir -p $(BUILD)/ways-gfx10
+	KERNEL_COVER=$(abspath $(BUILD)/ways-gfx10) $(PYTHON) gpu/bm/kernels/gfx10/tests/test_kernels.py
+	$(PYTHON) scripts/gpu/xemu/ways.py $(BUILD)/ways-gfx10 gfx10
 # test-gfx10-prompts: test-gfx11-prompts on the gfx10 pack: tieops with the
 # gfx10 rows on emuamd.o, its submits on the emulator with the gfx10 image
 # (gfx10's tests/hw/cosim.py), exact mode's prompt logits against the CPU
@@ -4906,7 +5201,9 @@ test-gfx10-prompts: $(TARGET) $(GGUF_DIR)/gguf.json
 test-gfx12-isa:
 	$(PYTHON) gpu/bm/kernels/gfx12/tests/isa_check.py
 test-gfx12-kernels:
-	$(PYTHON) gpu/bm/kernels/gfx12/tests/test_kernels.py
+	rm -rf $(BUILD)/ways-gfx12 && mkdir -p $(BUILD)/ways-gfx12
+	KERNEL_COVER=$(abspath $(BUILD)/ways-gfx12) $(PYTHON) gpu/bm/kernels/gfx12/tests/test_kernels.py
+	$(PYTHON) scripts/gpu/xemu/ways.py $(BUILD)/ways-gfx12 gfx12
 test-gfx12-prompts: $(TARGET) $(GGUF_DIR)/gguf.json
 	sh scripts/gpu/g11run.sh > /dev/null
 	sh scripts/gpu/ops_gfx12.sh $(CURDIR)/build/gpu/g11run/emuamd.o > /dev/null
@@ -4939,17 +5236,22 @@ test-exact-gpu-prompts: $(TARGET) $(GGUF_DIR)/gguf.json
 .PHONY: test-gpu-memo
 test-gpu-memo:
 	sh scripts/gpu/test_memo.sh
+	$(PYTHON) scripts/gpu/xemu/test_ways.py
 # Several requests in one pass of the model (tieops slots, gpu/bm/runtime/ops/slots.inc), the same way: in exact mode
 # each one's logits are the bytes it has alone
 .PHONY: test-gpu-slots
 test-gpu-slots:
 	sh scripts/gpu/test_slots.sh
 # ... its parts, for the workflow: what a request may touch, requests that come and end, the other families
-.PHONY: test-gpu-slots-touch test-gpu-slots-passes test-gpu-slots-families
+.PHONY: test-gpu-slots-touch test-gpu-slots-passes test-gpu-slots-kernels test-gpu-slots-guesses test-gpu-slots-families
 test-gpu-slots-touch:
 	SLOTS_PART=touch sh scripts/gpu/test_slots.sh
 test-gpu-slots-passes:
 	SLOTS_PART=passes sh scripts/gpu/test_slots.sh
+test-gpu-slots-kernels:
+	SLOTS_PART=kernels sh scripts/gpu/test_slots.sh
+test-gpu-slots-guesses:
+	SLOTS_PART=guesses ONLY="$(ONLY)" sh scripts/gpu/test_slots.sh
 test-gpu-slots-families:
 	SLOTS_PART=families sh scripts/gpu/test_slots.sh
 # ... and the context that fits for so many
@@ -5022,13 +5324,21 @@ test-exact-gpu-prompts-q35moe: $(Q35_TARGET)
 test-exact-gpu-prompts-q4: $(Q35_TARGET)
 	sh scripts/gpu/test_exact_prompts.sh q4
 # (past the positions where its indexer keeps every cell: the kernels each, then whole prompts and generated tokens)
-.PHONY: test-exact-gpu-prompts-q4idx
-test-exact-gpu-prompts-q4idx: $(Q35_TARGET)
+.PHONY: test-exact-gpu-prompts-q4idx test-exact-gpu-prompts-q4idx-l4 test-exact-gpu-prompts-q4idx-cards
+.PHONY: test-exact-gpu-prompts-q4idx-l4 test-exact-gpu-prompts-q4idx-hv test-exact-gpu-prompts-q4idx-l40s test-exact-gpu-prompts-q4idx-sm120 test-exact-gpu-prompts-q4idx-hv-sm120
+test-exact-gpu-prompts-q4idx: test-exact-gpu-prompts-q4idx-l4 test-exact-gpu-prompts-q4idx-hv test-exact-gpu-prompts-q4idx-l40s test-exact-gpu-prompts-q4idx-sm120 test-exact-gpu-prompts-q4idx-hv-sm120
+test-exact-gpu-prompts-q4idx-l4: $(Q35_TARGET)
 	$(PYTHON) tests/exact/gpu/test_x4i.py
 	sh scripts/gpu/test_exact_prompts.sh q4idx
+test-exact-gpu-prompts-q4idx-hv: $(Q35_TARGET)
+	sh scripts/gpu/test_exact_prompts.sh q4hv
+test-exact-gpu-prompts-q4idx-l40s: $(Q35_TARGET)
 	sh scripts/gpu/test_exact_prompts.sh q4idx l40s 24:8+2
+test-exact-gpu-prompts-q4idx-sm120: $(Q35_TARGET)
 	PACK=sm120 CASES=24:8+2 sh scripts/gpu/test_exact_prompts.sh q4idx
-# Drafting with Qwen4's own layer (docs/QWEN4.md "Drafting"): every token's
+test-exact-gpu-prompts-q4idx-hv-sm120: $(Q35_TARGET)
+	PACK=sm120 sh scripts/gpu/test_exact_prompts.sh q4hv
+# Drafting with Qwen4's or Qwen3.5's own layer (docs/QWEN4.md "Drafting"): every token's
 # logits as without drafts, right and wrong ones, on the same emulator.
 # CASES="5:4+4/2 ..." picks the runs (tests/exact/gpu/test_draft.py)
 .PHONY: test-gpu-draft
@@ -5040,10 +5350,12 @@ test-gpu-draft:
 test-gpu-draft-switch: build/server/server
 	sh scripts/gpu/draft.sh switch
 # A prompt that begins like the last one is read from where they part, in the bytes of a fresh start, and each rule left out is
-# found: on the emulator, no GPU (QUICK=1: one model). x86-64 Linux with nasm, ld and numpy
-.PHONY: test-gpu-prefix
+# found: on the emulator, no GPU (QUICK=1: one model). x86-64 Linux with nasm, ld and numpy. test-gfx11-prefix: AMD's kernels alone
+.PHONY: test-gpu-prefix test-gfx11-prefix
 test-gpu-prefix:
 	sh scripts/gpu/test_prefix.sh $(if $(QUICK),quick)
+test-gfx11-prefix:
+	PAR=4 sh scripts/gpu/test_prefix.sh amd
 # Gemma 4 (12B, 31B, 26B-A4B) on the NVIDIA GPU engine, no GPU: exact mode's
 # logits as above, prompts and generated tokens (GEMMA=g16, the 12B's grouping of
 # heads, g8, the 31B's, or a4b, 26B-A4B's experts: one alone); its kernels each,
@@ -5097,6 +5409,10 @@ test-gpu-expert-tiles:
 
 # Fast mode of the dense families: Qwen3, Llama, Mistral, Qwen2, Phi and Granite (FAMILIES="qwen3 phi3": those alone;
 # CARD=l4 or l40s: as that card)
+# The same on a V100, and no way through one of the kernels that it launches in fast mode is without a case
+.PHONY: test-gpu-prompts-dense-v100
+test-gpu-prompts-dense-v100: $(TARGET) $(GGUF_DIR)/gguf.json
+	sh scripts/gpu/test_fast_v100.sh
 .PHONY: test-gpu-prompts-dense
 test-gpu-prompts-dense: $(TARGET)
 	sh scripts/gpu/test_fast_dense.sh $(FAMILIES)
@@ -5133,16 +5449,25 @@ test-exact-gpu-prompts-nmoe: $(TARGET)
 .PHONY: test-gpu-prompts-mamba test-gpu-prompts-nmoe
 test-gpu-prompts-mamba test-gpu-prompts-nmoe: $(TARGET)
 	sh scripts/gpu/test_fast_prompts.sh $(@:test-gpu-prompts-%=%)
+# The same for a Blackwell build's launches, and Qwen3.5-4B's kind and 26B-A4B's prompts
+.PHONY: test-gpu-prompts-blackwell
+test-gpu-prompts-blackwell: $(TARGET) $(Q35_TARGET)
+	PACK=sm120 sh scripts/gpu/test_fast_prompts.sh q35
+	PACK=sm120 sh scripts/gpu/test_fast_prompts.sh mamba
+	PACK=sm120 sh scripts/gpu/test_fast_prompts.sh nmoe
+	PACK=sm120 MODELS=synth-gm-a4m sh scripts/gpu/test_fast_prompts.sh gemma
 # Fast mode of Qwen3.5-35B-A3B's shapes: a prompt of 600 equal tokens in one chunk, so that a few experts get all
 # of them, more than one of their lists holds
 .PHONY: test-gpu-prompts-q35moe
 test-gpu-prompts-q35moe: $(Q35_TARGET)
 	sh scripts/gpu/test_fast_lists.sh
 # ... and of Qwen4's, past the positions where its indexer keeps every cell
-.PHONY: test-gpu-prompts-q4idx
-test-gpu-prompts-q4idx: $(Q35_TARGET)
+.PHONY: test-gpu-prompts-q4idx test-gpu-prompts-q4idx-l4 test-gpu-prompts-q4idx-sm120
+test-gpu-prompts-q4idx: test-gpu-prompts-q4idx-l4 test-gpu-prompts-q4idx-sm120
+test-gpu-prompts-q4idx-l4: $(Q35_TARGET)
 	$(PYTHON) tests/exact/gpu/test_xheads.py list256
 	sh scripts/gpu/test_fast_lists.sh q4idx
+test-gpu-prompts-q4idx-sm120: $(Q35_TARGET)
 	PACK=sm120 CASES="17+4 24:8+2" sh scripts/gpu/test_fast_lists.sh q4idx
 	sh scripts/gpu/test_fast_lists.sh ends
 # The same files on the container's engine: it starts with them, and their prompts have the CPU engine's ids;
@@ -5225,6 +5550,16 @@ test-metal-ngram-kernels:
 .PHONY: test-metal-gptoss
 test-metal-gptoss: metal
 	$(PYTHON) gpu/metal/tests/gptoss_fast.py build/metal/tie-metal
+# Steering (docs/STEERING.md) on the Mac's GPU: small files of every program that has it, against the reference's logits; the
+# worker with requests that pick a file; then the server with it
+.PHONY: test-metal-steer
+test-metal-steer: metal $(BUILD)/tie
+	sh scripts/metal/build.sh guard
+	STEERING=0 sh scripts/metal/build.sh
+	$(PYTHON) gpu/metal/tests/steer_test.py --tie $(BUILD)/tie --guard build/metal/guard/tie-metal --plain build/plain/metal/tie-metal
+	$(PYTHON) gpu/metal/tests/gen_models.py build/metal/steer synth-qwen3
+	cd server && $(GO_ENV) $(GO) build -o ../$(BUILD)/metal/server .
+	$(PYTHON) tests/steer/server_test.py --no-draft --bin $(abspath build/metal/tie-metal) --server $(BUILD)/metal/server --tie $(BUILD)/tie --gguf build/metal/steer/synth-qwen3.gguf
 # tie-metal with files made to break it, and ids that a model doesn't have; -null: without a GPU
 .PHONY: test-metal-hostile test-metal-hostile-null
 test-metal-hostile test-metal-hostile-null:
@@ -5232,7 +5567,10 @@ test-metal-hostile test-metal-hostile-null:
 	mkdir -p build/metal/hostile
 	$(PYTHON) gpu/metal/tests/gen_models.py build/metal/hostile synth-qwen3
 	$(PYTHON) gpu/metal/tests/hostile_test.py --metal build/metal/null/tie-metal build/metal/hostile/synth-qwen3.gguf
-	$(if $(findstring null,$@),,sh scripts/metal/build.sh && $(PYTHON) gpu/metal/tests/hostile_test.py --gpu --metal build/metal/tie-metal build/metal/hostile/synth-qwen3.gguf)
+	$(if $(findstring null,$@),,sh scripts/metal/build.sh && $(PYTHON) gpu/metal/tests/hostile_test.py --gpu --metal build/metal/tie-metal build/metal/hostile/synth-qwen3.gguf && \
+		$(PYTHON) tests/exact/gpu/gen_fam_gguf.py --out build/metal/hostile --only synth-gm-g16.gguf && \
+		$(PYTHON) scripts/gpu/test_hostile_files.py --metal build/metal/tie-metal build/metal/hostile/synth-gm-g16.gguf && \
+		$(PYTHON) -B gpu/arm64/tests/table_test.py --metal build/metal/tie-metal)
 # Replay receipts of tie-metal against the CPU engine's (docs/RECEIPTS.md "Tests"):
 # on Linux `sh scripts/metal/test_receipt.sh cpu DIR`, then with that DIR here, and
 # back there. -null: without a GPU, as CI does it
@@ -5242,3 +5580,7 @@ test-metal-receipt test-metal-receipt-null:
 	sh scripts/metal/test_receipt.sh mac "$(DIR)" $(if $(findstring null,$@),null)
 metal-macos:
 	PLE="$(PLE)" LINK="$(LINK)" sh scripts/metal/package.sh $(MODEL)
+
+# A feature's targets and variables have a file of their own, mk/FEATURE.mk, so that branches don't meet here.  They
+# come last: all of the variables above are there, and nothing above may need theirs.
+include $(filter-out mk/names.mk,$(sort $(wildcard mk/*.mk)))

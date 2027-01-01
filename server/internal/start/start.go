@@ -21,6 +21,8 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"llm-asm/server/internal/once"
 )
 
 // Tag is the key of the mark. Its value is the server's name.
@@ -66,6 +68,8 @@ type Server struct {
 	ImageID string `json:"image_id,omitempty"` // AWS: the AMI of that name
 	// Regions of AWS with the AMI, when it is a release's
 	Regions []string `json:"-"`
+	// Own: Image is the user's own (--image), not one of the release's.  Reused: Token is another server's too (--token-of)
+	Own, Reused bool `json:"-"`
 	// Copy: --copy-image. CopyOf is the AMI to copy first; Copied: ImageID is a copy in the user's account
 	Copy   bool   `json:"-"`
 	CopyOf string `json:"-"`
@@ -78,14 +82,18 @@ type Server struct {
 	// Machine is the cloud's name for the machine, as its evidence has it (verify.Expect.MachineID):
 	// Azure's vmId, an AWS instance's id, on Google Cloud PROJECTNUMBER/ZONE/INSTANCEID
 	Machine string `json:"machine,omitempty"`
+	// Instance is the id that AWS or Google Cloud gave the machine when it was made.  Its marks are no proof of anything: whoever may make
+	// machines in the account can give his the same
+	Instance string `json:"instance,omitempty"`
+	// Volume is the id of the disk that AWS made with the machine
+	Volume string `json:"volume,omitempty"`
 
 	// Spot: Google Cloud's cheaper machine, which it may take back at any time
 	Spot bool `json:"spot,omitempty"`
 
 	// OffAfter: so many minutes after its start the machine ends, by itself or by the cloud. 0: never
 	OffAfter int `json:"off_after_minutes,omitempty"`
-	// AWS: a subnet of the user's instead of the default network, its network, and the security
-	// group made there, which has to be named by its id outside the default network
+	// AWS: a subnet of the user's instead of the default network, its network, and the id of the security group that was made
 	Subnet string `json:"subnet,omitempty"`
 	VPC    string `json:"vpc,omitempty"`
 	Group  string `json:"group,omitempty"`
@@ -135,13 +143,35 @@ func (s *Server) UpPath() string {
 	return "/healthz"
 }
 
+var digestRE = regexp.MustCompile(`@sha256:[0-9a-f]{64}$`)
+
+// Named: the image has a name under which nobody can put another one.  What a machine gets at its first boot, the token among it, it has before
+// it can prove anything.  A proof that fails later doesn't take that back.  So this is asked before there is any boot data (UserData), and nothing
+// makes boot data past it.  A container is named by its digest, an AMI by AWS's id.  Azure and Google Cloud have only names for a machine's
+// image: with one of the user's own there the machine gets a token that no other server takes.  The release's own list names its
+// images by digest, or in TIE's own accounts.
+func (s *Server) Named() error {
+	switch {
+	case !s.NoSystem() && !digestRE.MatchString(s.Image):
+		return fmt.Errorf("--image %s: give it with its digest, NAME@sha256:...: under a name alone the registry can have another image by now, and that one would get the access token", s.Image)
+	case s.NoSystem() && s.Own && s.Cloud == "aws" && !amiRE.MatchString(s.Image):
+		return fmt.Errorf("--image %s: on aws give the image's id, ami-...: under its name there can be another image by now, and that one would get the access token", s.Image)
+	case s.NoSystem() && s.Own && s.Cloud != "aws" && s.Reused:
+		return fmt.Errorf("--token-of doesn't go with an image of your own here: %s could be another image by now, and the machine has the token before it proves what it runs.  Leave out --token-of, and the server gets a token of its own", s.Image)
+	}
+	return nil
+}
+
 // UserData is what the machine gets at its first boot, and a name for the file.
 func (s *Server) UserData() (string, []byte, error) {
+	if err := s.Named(); err != nil {
+		return "", nil, err
+	}
 	switch s.Kind {
 	case NoOS: // exact mode is in the image's measured LLM.CFG
-		return "user-data.txt", []byte("TIE_TOKEN=" + s.Token + "\nTIE_ATTEST_OPEN=1\n"), nil
+		return "user-data.txt", []byte("TIE_API_KEY=" + s.Token + "\nTIE_ATTEST_OPEN=1\n"), nil
 	case GPU:
-		b := "TIE_TOKEN=" + s.Token + "\nTIE_EXACT=1\nTIE_ATTEST_OPEN=1\n"
+		b := "TIE_API_KEY=" + s.Token + "\nTIE_EXACT=1\nTIE_ATTEST_OPEN=1\n"
 		if s.OffAfter > 0 && s.Cloud == "aws" { // Google Cloud does it itself, and deletes what is off
 			b += fmt.Sprintf("TIE_OFF_AFTER=%d\n", s.OffAfter)
 		}
@@ -150,8 +180,17 @@ func (s *Server) UserData() (string, []byte, error) {
 		b, err := gpuCloudInit(s)
 		return "cloud-init.yaml", b, err
 	}
-	b, err := CloudInit(s)
+	b, err := cloudInit(s)
 	return "cloud-init.yaml", b, err
+}
+
+// itIs keeps the machine's name in the cloud's evidence once and for all: another machine under the same name isn't the one that was started.
+func (s *Server) itIs(machine string) error {
+	if s.Machine != "" && s.Machine != machine {
+		return fmt.Errorf("the machine that has this name now is %s, and the one that was started is %s", machine, s.Machine)
+	}
+	s.Machine = machine
+	return nil
 }
 
 // NewRun gives a number for Server.Run.
@@ -163,7 +202,11 @@ func NewRun() (string, error) {
 
 // Foreign is an error about resources that have the server's name and that this start didn't make, or can't be
 // shown to have made.  Nothing is done to them.
-type Foreign struct{ What []string }
+type Foreign struct {
+	What []string
+	// Maybe: one of them has both marks, and only the user can say whether it's his (a server of an earlier tie's).  Then the server isn't gone
+	Maybe bool
+}
 
 func (e *Foreign) Error() string { return strings.Join(e.What, ".  ") }
 
@@ -173,16 +216,39 @@ type owners struct {
 	runs    map[string]bool
 	others  []string // the kinds of what another start made
 	foreign []string
+	maybe   bool
 }
 
-// ours: whether something with these two marks is the server's.
-func (o *owners) ours(kind, name, run string) bool {
+// thing is a resource as a cloud lists it.  Whoever may write marks in the account can put a server's onto something of a third person's, and
+// this program would delete that for him.  So marks only find a thing.  What shows whose it is can't be changed afterwards: its id, where
+// this computer knows which one the cloud gave (known), or else something that is settled when it's made and never again (made).
+type thing struct {
+	kind, id, name, run string // name and run: its marks
+	known               string
+	made                bool
+	delete              []string // the command, for the user, where nothing shows whose it is
+}
+
+// ours: whether it is the server's.
+func (o *owners) ours(t thing) bool {
+	kind, name, run := t.kind, t.name, t.run
 	switch {
 	case name != o.s.Name:
 		o.foreign = append(o.foreign, fmt.Sprintf("the %s %s was not made by tie start (it has no mark %s=%s), so this program leaves it alone", kind, o.s.Name, Tag, o.s.Name))
 		return false
 	case !o.s.AnyRun && run != o.s.Run:
 		o.others = append(o.others, kind)
+		return false
+	case t.known != "" && t.id != t.known:
+		o.foreign = append(o.foreign, fmt.Sprintf("the %s %s has the marks of %s, but the one that was made for it is %s, so this program leaves the other alone", kind, t.id, o.s.Name, t.known))
+		return false
+	case t.known == "" && !t.made:
+		says := fmt.Sprintf("the %s %s has the marks of %s, which others can write too, and nothing else shows that it was made for it, so this program leaves it alone", kind, t.id, o.s.Name)
+		if t.delete != nil {
+			o.maybe = true
+			says += ".  If you know that it's yours to delete: " + Line(t.delete)
+		}
+		o.foreign = append(o.foreign, says)
 		return false
 	}
 	if o.runs == nil {
@@ -200,7 +266,7 @@ func (o *owners) end(out []Item) ([]Item, error) {
 		o.foreign = append(o.foreign, fmt.Sprintf("there is a %s %s already, which another tie start made, so this one leaves it alone", strings.Join(o.others, " and a "), o.s.Name))
 	}
 	if len(o.foreign) > 0 {
-		return out, &Foreign{o.foreign}
+		return out, &Foreign{o.foreign, o.maybe}
 	}
 	return out, nil
 }
@@ -331,7 +397,7 @@ func (r *Runner) JSON(ctx context.Context, v any, args ...string) error {
 	if len(bytes.TrimSpace(b)) == 0 {
 		return nil
 	}
-	if err := json.Unmarshal(b, v); err != nil {
+	if err := once.AnySpelling(b, v); err != nil {
 		return fmt.Errorf("%s: its answer is no JSON: %v", strings.Join(args[:min(4, len(args))], " "), err)
 	}
 	return nil
@@ -346,7 +412,7 @@ func (r *Runner) Must(ctx context.Context, v any, args ...string) error {
 	if s := string(bytes.TrimSpace(b)); s == "" || s == "null" {
 		return fmt.Errorf("%s: no answer", strings.Join(args[:min(4, len(args))], " "))
 	}
-	if err := json.Unmarshal(b, v); err != nil {
+	if err := once.AnySpelling(b, v); err != nil {
 		return fmt.Errorf("%s: %v", strings.Join(args[:min(4, len(args))], " "), err)
 	}
 	return nil
@@ -470,8 +536,6 @@ func (s *Server) Check() error {
 	}
 	if !s.NoSystem() && !imageRE.MatchString(s.Image) {
 		return fmt.Errorf("--image %q: that is no container image", s.Image)
-	} else if s.Kind == GPULinux && !strings.Contains(s.Image, "@sha256:") {
-		return fmt.Errorf("--image %s: with --no-proof give it with its digest, NAME@sha256:...: nothing else would show that the registry has another image under that name by now", s.Image)
 	} else if !diskRE.MatchString(s.Image) && s.NoSystem() {
 		return fmt.Errorf("--image %q: that is no machine image", s.Image)
 	}

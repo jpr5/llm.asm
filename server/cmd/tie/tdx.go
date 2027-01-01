@@ -14,6 +14,7 @@ import (
 
 	"llm-asm/server/internal/attest"
 	"llm-asm/server/internal/attest/verify"
+	"llm-asm/server/internal/once"
 )
 
 // collateralFile is where verify --save keeps the collateral, beside evidence.json.
@@ -37,7 +38,7 @@ func (t *tdxFlags) expect(e *verify.Expect, ev *attest.Evidence, dir string, fet
 	e.TDXMeasurements = t.mrtds
 	if len(t.rtmrs) > 0 {
 		var err error
-		if e.RTMRs, err = pins("rtmr", t.rtmrs); err != nil {
+		if e.RTMRs, err = pins("rtmr", t.rtmrs, 3); err != nil {
 			return err
 		}
 	}
@@ -63,7 +64,7 @@ func (t *tdxFlags) expect(e *verify.Expect, ev *attest.Evidence, dir string, fet
 			return err
 		}
 		e.TDXCollateral = &verify.TDXCollateral{}
-		if err := json.Unmarshal(b, e.TDXCollateral); err != nil {
+		if err := once.Unmarshal(b, e.TDXCollateral); err != nil {
 			return fmt.Errorf("%s: %v", file, err)
 		}
 	case fetch:

@@ -48,8 +48,10 @@ import tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, "..", "aarch64", "tests"))
+sys.path.insert(0, os.path.join(HERE, "..", "tests", "gate"))
 import e2e  # noqa: E402
 import gguf_to_asmbin  # noqa: E402
+import refusal  # noqa: E402
 
 PROMPTS = ["hello world", "The quick brown fox\n\njumps over the lazy dog.",
            "def f(x):\n    return x  # café ☕"]
@@ -221,14 +223,14 @@ def main():
                 r = run(a.bin, os.path.join(a.dir, "synth-g1.gguf"), PROMPTS[0], a.n, 2, tmp, "s")
                 check("%s: accepted, the output of synth-g1.gguf" % f,
                       g[0] == 0 and g == r and len(g[3]) > 0, g[2].decode(errors="replace"))
-            for f, line in sorted(files["bad"].items()):
+            for f, line in sorted(dict(files["bad"], **files.get("bad_arch", {})).items()):
                 binary = a.bin35 if f.startswith("bad35-") else a.bin
                 if not binary:
                     continue
                 p = subprocess.run([binary, "-m", os.path.join(a.dir, f), "-p", "hello", "-n", "2"],
                                    stdin=subprocess.DEVNULL, capture_output=True, timeout=600)
                 check("%s %s: exit 2, %r" % (f, os.path.basename(binary), line),
-                      p.returncode == 2 and p.stdout == b"" and p.stderr == line.encode() + b"\n",
+                      p.returncode == 2 and p.stdout == b"" and p.stderr.count(b"\n") == 1 and refusal.is_(p.stderr.decode(errors="replace")[:-1], line),
                       "rc %d stderr %r" % (p.returncode, p.stderr))
             # a file for the other build is refused as the .asmbin of it is
             other = [(a.bin, "synth-q1.gguf", "error: version 3 file with a layer table: "),

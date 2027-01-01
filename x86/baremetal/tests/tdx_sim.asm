@@ -669,36 +669,7 @@ tdx_sim_kernel:
 .paging:
     test    dword [rel s_flags], SF_LA57
     jz      .r
-    mov     edi, 4096
-    call    plat_alloc_low
-    mov     rcx, cr3
-    or      rcx, 3
-    mov     [rax], rcx
-    mov     edi, eax                    ; 5-level: through 32-bit mode without paging
-    lea     rbx, [rel .in64]
-    mov     r12, rsp
-    push    0x18                        ; 32-bit code
-    lea     rax, [rel .in32]
-    push    rax
-    retfq
-bits 32
-.in32:
-    mov     eax, cr0
-    and     eax, 0x7FFFFFFF
-    mov     cr0, eax
-    mov     eax, cr4
-    or      eax, 1 << 12                ; LA57
-    mov     cr4, eax
-    mov     cr3, edi
-    mov     eax, cr0
-    or      eax, 0x80000000
-    mov     cr0, eax
-    push    dword 0x08
-    push    ebx
-    retf
-bits 64
-.in64:
-    mov     rsp, r12
+    call    la57_on
     KPUTS   `sim: 5-level paging\n`
 .r: pop     r12
     pop     rbp
@@ -706,6 +677,8 @@ bits 64
     ret
 .ve:
     DIE     "#VE"
+
+%include "../tests/la57.inc"
 
 ; tdx_sim_late(): the image has its page tables. Device registers, tried on the
 ; HPET's (the image does not use it in a TDX guest): touched, then with the #VE

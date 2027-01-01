@@ -57,6 +57,11 @@ extern ev_tls, g_tls_info
     lea     rdx, [rel %2]
     call    tcg2_extend
 %endmacro
+; EXTEND_AT: the digest at rdi, for the event rdx
+%macro  EXTEND_AT 0
+    mov     esi, 32
+    call    tcg2_extend
+%endmacro
 %endif
 
 section .text
@@ -169,14 +174,33 @@ attest_efi_files:
     EXTEND  0, ev_config
     EXTEND  1, ev_manifest
     EXTEND  2, ev_model
-%ifdef BM_TLS
-    lea     rdi, [rel g_tls_info]
-    mov     esi, TLS_INFO
+    mov     qword [rel g_ndig], NDIG
+    call    st_proof                    ; steer=: what steers it
+    test    rax, rax
+    jz      .unsteered
+    mov     rdi, rax
+    mov     rsi, rdx
     lea     rdx, [rel g_dig + 32 * NDIG]
     call    sha_of
-    EXTEND  NDIG, ev_tls
+    EXTEND  NDIG, ev_steer
+    inc     qword [rel g_ndig]
+.unsteered:
+%ifdef BM_TLS
+    mov     rdx, [rel g_ndig]
+    shl     rdx, 5
+    lea     rax, [rel g_dig]
+    add     rdx, rax
+    push    rdx
+    push    rdx
+    lea     rdi, [rel g_tls_info]
+    mov     esi, TLS_INFO
+    call    sha_of
+    pop     rdi
+    pop     rax
+    lea     rdx, [rel ev_tls]
+    EXTEND_AT
+    inc     qword [rel g_ndig]
 %endif
-    mov     qword [rel g_ndig], NDIG + ATT_TLS
     call    log_copy
     call    keep
     EPUTS   "attest: PCR 15: config, manifest and model, in "
@@ -211,7 +235,7 @@ attest_efi_files:
 keep:
     lea     rsi, [rel g_dig]
     lea     rdi, [rel g_att_dig]
-    mov     ecx, (NDIG + 1 + ATT_TLS) * 32
+    mov     ecx, (NDIG + 2 + ATT_TLS) * 32
     rep     movsb
     mov     rax, [rel g_ndig]
     mov     [rel g_att_ndig], rax
@@ -275,6 +299,18 @@ attest_late:
     lea     rdx, [rel g_dig + 128]
     call    sha_of
 .pcr:
+    call    st_proof                    ; steer=: what steers it
+    test    rax, rax
+    jz      .unsteered
+    mov     rdi, rax
+    mov     rsi, rdx
+    mov     rdx, [rel g_ndig]
+    shl     rdx, 5
+    lea     rax, [rel g_dig]
+    add     rdx, rax
+    call    sha_of
+    inc     qword [rel g_ndig]
+.unsteered:
 %ifdef BM_TLS
     lea     rdi, [rel g_tls_info]
     mov     esi, TLS_INFO
@@ -546,7 +582,7 @@ g_req_len       equ $ - g_req
 
 section .bss
 alignb 16
-g_dig:          resb (NDIG + 1 + ATT_TLS) * 32 ; SHA-256 of config, manifest, model, firmware, PLE table, HTTPS key
+g_dig:          resb (NDIG + 2 + ATT_TLS) * 32 ; SHA-256 of config, manifest, model, firmware, PLE table, steering, HTTPS key
 g_ndig:         resq 1
 alignb 16
 g_sum:          resb 32

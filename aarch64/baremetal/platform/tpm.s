@@ -66,8 +66,13 @@ crb_open:
         ldr     w9, [x0, #48]
         cmp     w9, #7
         b.ne    7f
-        ldr     x0, [x0, #40]
-        sub     x0, x0, #CRB_CTRL_REQ
+        ldr     x19, [x0, #40]
+        sub     x19, x19, #CRB_CTRL_REQ
+        mov     x0, x19
+        mov     x1, #4096
+        bl      fw_regs
+        cbz     x0, 7f                          // (that is memory)
+        mov     x0, x19
 .endif
         mov     x19, x0
         tst     x19, #0xFFF                     // a page of its own, inside what mmu.s maps
@@ -120,7 +125,8 @@ crb_buf_ok:
         LDG     x10, g_crb
         cmp     x9, x10
         b.lo    9f
-        add     x11, x9, x1
+        adds    x11, x9, x1                     // its end
+        b.cs    9f                              // (past the last address: the sum would be a low one)
         add     x10, x10, #CRB_PAGES
         cmp     x11, x10
         b.hi    9f

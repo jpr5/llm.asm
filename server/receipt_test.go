@@ -46,7 +46,7 @@ func receiptServerFile(t *testing.T, mode string) (*httptest.Server, *fakeEngine
 	eng.prompt = []uint32{7, 1 << 17, 9}
 	s := NewServer(cfg, eng, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	s.build = []byte(`{"engine":{"version":"1.2.3","revision":"abc"}}`)
-	ts := httptest.NewServer(s.Handler())
+	ts := httptest.NewServer(tested(s))
 	t.Cleanup(ts.Close)
 	return ts, eng, model
 }

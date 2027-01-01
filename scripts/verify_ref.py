@@ -4,6 +4,10 @@ Independent Python/NumPy reference implementation for dense .asmbin Qwen3 (Q8_0)
 plus verification harness against:
   1. Original PyTorch BF16/FP32 Qwen3-0.6B (--compare-pt)
   2. Pure x86-64 assembly binary asm-llm (--compare-asm)
+The last line is the verdict, and so is the exit status: the prompt's token ids are the same, the logits of the first
+position point the same way (cosine at least --min-cosine), and the engine's first token is the one its own logits name.
+The tokens after that are printed: the reference computes in float32, so on close logits another one can be right.
+Beside the engine a matrix's input is rounded to 8 bits as the engine does; beside PyTorch it stays as it is.
 """
 
 import argparse
@@ -13,9 +17,13 @@ import os
 import re
 import struct
 import subprocess
+import sys
 import tempfile
 import time
 import numpy as np
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from eval_quant import act_q8  # noqa: E402
 
 FIB_MULT = 0x9E3779B97F4A7C15
 HT_BITS = 19
@@ -26,6 +34,8 @@ def align64(n: int) -> int:
 
 
 class AsmBinModel:
+    engines_inputs = False      # a matrix's input in blocks of 8 bits, as the engine's kernels take it
+
     def __init__(self, path: str):
         self.path = path
         self._f = open(path, "rb")
@@ -149,7 +159,7 @@ class AsmBinModel:
     def ht_lookup(self, left_id: int, right_id: int):
         key = (left_id << 32) | right_id
         slot = ((key * FIB_MULT) & 0xFFFFFFFFFFFFFFFF) >> (64 - HT_BITS)
-        while True:
+        for _ in range(self.ht_mask + 1):               # (a full table has no empty slot to stop at)
             r = int(self.ht_rank[slot])
             if r == 0xFFFFFFFF:
                 return None
@@ -213,6 +223,9 @@ class AsmBinModel:
             np.sum(dots, axis=1, dtype=np.float32, out=result[chunk])
         return result
 
+    def times(self, matrix, x: np.ndarray) -> np.ndarray:
+        return self.matvec_q8_f32(*matrix, act_q8(x[None])[0] if self.engines_inputs else x)
+
     @staticmethod
     def rmsnorm(x: np.ndarray, w: np.ndarray, eps: float) -> np.ndarray:
         ss = np.mean(x * x, axis=-1, keepdims=True, dtype=np.float32)
@@ -246,9 +259,9 @@ class AsmBinModel:
         for l in range(self.n_layers):
             L = self.layers[l]
             h = self.rmsnorm(x, L["in_norm"], self.rms_norm_eps)
-            q = self.matvec_q8_f32(*L["q_proj"], h).reshape(self.n_heads, self.head_dim)
-            k = self.matvec_q8_f32(*L["k_proj"], h).reshape(self.n_kv_heads, self.head_dim)
-            v = self.matvec_q8_f32(*L["v_proj"], h).reshape(self.n_kv_heads, self.head_dim)
+            q = self.times(L["q_proj"], h).reshape(self.n_heads, self.head_dim)
+            k = self.times(L["k_proj"], h).reshape(self.n_kv_heads, self.head_dim)
+            v = self.times(L["v_proj"], h).reshape(self.n_kv_heads, self.head_dim)
 
             # QK-Norm per head
             q = self.rmsnorm(q, L["q_norm"], self.rms_norm_eps)
@@ -273,19 +286,19 @@ class AsmBinModel:
                 probs = probs / np.sum(probs, dtype=np.float32)
                 att_out[head] = probs @ v_cache[l, : pos + 1, kv_h]
 
-            x = x + self.matvec_q8_f32(*L["o_proj"], att_out.reshape(-1))
+            x = x + self.times(L["o_proj"], att_out.reshape(-1))
 
             # SwiGLU MLP
             h2 = self.rmsnorm(x, L["post_norm"], self.rms_norm_eps)
-            gate = self.matvec_q8_f32(*L["gate_proj"], h2)
-            up = self.matvec_q8_f32(*L["up_proj"], h2)
+            gate = self.times(L["gate_proj"], h2)
+            up = self.times(L["up_proj"], h2)
             act = self.silu_mul(gate, up)
-            x = x + self.matvec_q8_f32(*L["down_proj"], act)
+            x = x + self.times(L["down_proj"], act)
 
         if not compute_logits:
             return None
         x = self.rmsnorm(x, self.final_norm, self.rms_norm_eps)
-        return self.matvec_q8_f32(self.lm_q, self.lm_s, x)
+        return self.times((self.lm_q, self.lm_s), x)
 
     def generate_greedy(self, prompt_ids: list[int], max_new_tokens: int = 64):
         max_len = len(prompt_ids) + max_new_tokens + 4
@@ -351,9 +364,19 @@ def main():
     ap.add_argument("--ref-dir", "--compare-pt", dest="compare_pt", default=None, help="Path to HuggingFace Qwen3-0.6B directory for PyTorch FP32 check")
     ap.add_argument("--compare-asm", default=None, help="Path to compiled build/asm-llm binary")
     ap.add_argument("--threads", type=int, default=16)
+    ap.add_argument("--min-cosine", type=float, default=0.999, help="the least cosine of two logit vectors that agree")
     args = ap.parse_args()
+    wrong, compared = [], []
+
+    def agree(what, same_prompt, cos):
+        compared.append(what)
+        if not same_prompt:
+            wrong.append(f"{what}: other prompt token ids")
+        if not cos >= args.min_cosine:
+            wrong.append(f"{what}: cosine {cos:.7f} of the logits, below {args.min_cosine}")
 
     model = AsmBinModel(args.asmbin)
+    model.engines_inputs = bool(args.compare_asm)
     prompt_ids = model.format_chat_prompt(args.prompt, think=args.think)
     print(f"Prompt ({len(prompt_ids)} tokens): {args.prompt!r}")
     print(f"Prompt IDs: {prompt_ids}")
@@ -402,6 +425,7 @@ def main():
             pt_gen_clean.append(t)
 
         max_d, mean_d, cos = metrics(ref_logits, pt_logits)
+        agree("the file against PyTorch", hf_ids == prompt_ids, cos)
         prefix_match = 0
         for a, b in zip(ref_gen, pt_gen_clean):
             if a == b:
@@ -436,7 +460,7 @@ def main():
             ]
             if args.think:
                 cmd.append("--think")
-            proc = subprocess.run(cmd, capture_output=True, text=True, check=True)
+            proc = subprocess.run(cmd, capture_output=True, text=True, errors="backslashreplace", check=True)
             asm_logits = read_logits(dump_path, model.vocab_size)
 
             # Parse prompt and gen token IDs from stderr
@@ -449,6 +473,10 @@ def main():
                     asm_gen_ids = [int(x) for x in line.split(":", 1)[1].strip().split(",") if x]
 
             max_d, mean_d, cos = metrics(asm_logits, ref_logits)
+            agree("the engine against the file", asm_prompt_ids == prompt_ids, cos)
+            first = int(np.argmax(asm_logits))
+            if args.max_tokens > 0 and (asm_gen_ids is None or (asm_gen_ids[0] != first if asm_gen_ids else first not in (model.eos_1, model.eos_2))):
+                wrong.append(f"the engine's tokens are {asm_gen_ids}, and its logits name {first} as the first")
             top10_asm = np.argsort(asm_logits)[-10:][::-1].tolist()
             top10_ref = np.argsort(ref_logits)[-10:][::-1].tolist()
             exact_gen = asm_gen_ids == ref_gen
@@ -462,6 +490,7 @@ def main():
             print(f"  greedy_match     : {exact_gen} ({match_cnt}/{len(ref_gen)} tokens)")
             if pt_logits is not None and pt_gen_clean is not None:
                 p_max_d, p_mean_d, p_cos = metrics(asm_logits, pt_logits)
+                agree("the engine against PyTorch", asm_prompt_ids == hf_ids, p_cos)
                 p_prefix = 0
                 for a, b in zip(asm_gen_ids or [], pt_gen_clean):
                     if a == b:
@@ -485,7 +514,11 @@ def main():
                 os.unlink(dump_path)
 
     model.close()
+    for w in wrong:
+        print(f"FAIL {w}")
+    print("RESULT: " + ("FAIL" if wrong else "PASS, " + ", ".join(compared) if compared else "nothing was compared (--compare-pt, --compare-asm)"))
+    return bool(wrong)
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

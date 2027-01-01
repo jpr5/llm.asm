@@ -2,7 +2,7 @@
 """answers.py -- exact mode's reference answers: whole requests to whole models
 (tests/exact/answers/, docs/EXACT.md "Reference answers").
 
-  answers.py run --url URL [--url URL ...] [--token T] [--model NAME] [--arithmetic V]
+  answers.py run --url URL [--url URL ...] [--model NAME] [--arithmetic V]
       sends a running server its model's requests and compares the answers;
       pass or fail per family. The server names its arithmetic version and its
       model file; for one that cannot (docs/RECEIPTS.md: the Metal engine up to v0.8.6, and
@@ -52,10 +52,13 @@ import sys
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
+sys.path.append(os.path.join(ROOT, "scripts", "gpu"))
+import cards                                        # noqa: E402
 KINDS = ("arm64", "x86-64", "nvidia", "amd", "metal")
 NUMBERS = ("embed", "rerank", "kev")        # requests whose answers are numbers, not text
 ENGINE35 = ("qwen35", "qwen35moe", "qwen3moe", "qwen3next", "qwen4", "kev")  # families of the x86 engine's Qwen3.5 build
@@ -239,12 +242,26 @@ def check(a):
     return 1 if bad else 0
 
 
+def on(text, column):
+    """in a family's words for a GPU {MODEL}, a file of tests/real-headers.json.xz, or {FAMILY TYPES}: the cards on which cards.tsv has it start in exact mode"""
+    known, asked = cards.Table(), cards.published()
+
+    def names(m):
+        family, *types = m[1].split()
+        row = known.row("start", asked[m[1]] if m[1] in asked else dict(dict.fromkeys(cards.KINDS), family=family, types=set(types)))
+        if row is None:
+            raise SystemExit("answers: families.json names a file that cards.tsv has no row for: " + m[1])
+        l = [cards.NAMES[c] for c in cards.CARDS if (c == "V710") == (column == "amd") and row.cells[c][1] in "ROS"]
+        return "on the " + " and ".join(filter(None, (", ".join(l[:-1]), l[-1]))) if l else "no"
+    return re.sub(r"\{([^}]+)\}", names, text)
+
+
 def table(families, models, markdown):
     rows = [("family", "CPU", "NVIDIA", "AMD", "Apple GPU", "references", "model: engines that gave answers; or what to record")]
     for f in families:
         ms = {n: m for n, m in models.items() if m["family"] == f["family"]}
         by = "; ".join("%s: %s" % (n, ", ".join(sorted({e["kind"] for e in m["engines"]}))) for n, m in ms.items())
-        rows.append((f["title"], f["cpu"], f["nvidia"], f["amd"], f["metal"], family_state(f["family"], models), by or f.get("next", "")))
+        rows.append((f["title"], f["cpu"], on(f["nvidia"], "nvidia"), on(f["amd"], "amd"), f["metal"], family_state(f["family"], models), by or f.get("next", "")))
     if markdown:
         rows.insert(1, ("---",) * 7)
         return "\n".join("| " + " | ".join(r) + " |" for r in rows)
@@ -272,6 +289,9 @@ urlopen = urllib.request.build_opener(NoRedirect).open
 def call(url, token, path, body=None, timeout=7200):
     h = {"Content-Type": "application/json"}
     if token:
+        u = urllib.parse.urlsplit(url)
+        if u.scheme != "https" and u.hostname not in ("localhost", "127.0.0.1", "::1"):
+            raise Refused("%s is plain HTTP, so the token could be read on the way.  It was not sent.  Use https, or a tunnel to this computer" % u.netloc)
         h["Authorization"] = "Bearer " + token
     r = urllib.request.Request(url.rstrip("/") + path, None if body is None else json.dumps(body).encode(), h)
     with urlopen(r, timeout=timeout) as f:
@@ -291,7 +311,7 @@ class Server:
             self.arithmetic = (re.search(r'^asmllm_exact_arithmetic\{version="([^"]+)"\} 1$', m, re.M) or [None, None])[1]
         except urllib.error.HTTPError as e:
             if e.code == 401:
-                raise Refused("%s: missing or wrong --token" % url)
+                raise Refused("%s: missing or wrong token (TIE_API_KEY)" % url)
         except OSError as e:
             raise Refused("%s: %s" % (url, e))
         if mode and mode != "exact":
@@ -431,16 +451,16 @@ def token_ids(path, start):
 
 class Local:
     def __init__(self, a, name, m, path, log=None):
-        with socket.socket() as k:
-            k.bind(("127.0.0.1", 0))
-            addr = "127.0.0.1:%d" % k.getsockname()[1]
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "scripts"))
+        import own_port
+        addr = "127.0.0.1:%d" % own_port.free_port()
         engine = a.engine35 if a.engine35 and m["family"] in ENGINE35 else a.engine
         run = [a.engine_run] if a.engine_run else []
         if log:
             run = ["%s %s --tee %s" % (sys.executable, os.path.abspath(__file__), log)] + run
-        env = {k: v for k, v in os.environ.items() if k not in ("API_KEY", "API_KEY_FILE", "ENGINE_ARGS")}
-        env["NO_API_KEY"] = "1"
-        env.setdefault("REQUEST_TIMEOUT", "2h")             # (a model larger than the memory reads its rows from the swap)
+        env = {k: v for k, v in os.environ.items() if k not in ("TIE_API_KEY", "TIE_API_KEY_FILE", "TIE_ENGINE_ARGS")}
+        env["TIE_NO_API_KEY"] = "1"
+        env.setdefault("TIE_REQUEST_TIMEOUT", "2h")             # (a model larger than the memory reads its rows from the swap)
         self.err = tempfile.TemporaryFile()
         self.p = subprocess.Popen([a.server, "-listen", addr, "-engine", engine, "-model", path, "-exact", "-ctx", str(a.ctx),
                                    "-engine-args", ("--exact " + a.engine_args).strip()] + (["-engine-run", " ".join(run)] if run else [])
@@ -708,7 +728,7 @@ def main(argv):
     for c in ("run", "record"):
         p = sub.add_parser(c)
         p.add_argument("--url", action="append")
-        p.add_argument("--token", default=os.environ.get("TIE_TOKEN"))
+        p.set_defaults(token=os.environ.get("TIE_API_KEY"))      # (every user of the computer can read a command line)
         p.add_argument("--model")
         p.add_argument("--arithmetic")
         p.add_argument("--server")

@@ -93,7 +93,7 @@ results="$OUT/results.tsv"
 fp_input=""
 for entry in "${PROMPTS[@]}"; do
     id=${entry%%|*}; text=${entry#*|}
-    first_sha=
+    first_sha= first_gen=
     for t in $THREADS; do
         base="$OUT/$id-t$t"
         # shellcheck disable=SC2086
@@ -107,13 +107,16 @@ for entry in "${PROMPTS[@]}"; do
         printf '%s t=%-3s stdout_sha256=%s decode=%s tok/s\n     gen_tokens=%s\n' "$id" "$t" "$sha" "$speed" "$gen"
         printf '%s\t%s\t%s\t%s\t%s\n' "$id" "$t" "$sha" "$ptok" "$gen" >> "$results"
         if [ -z "$first_sha" ]; then
-            first_sha=$sha; fp_input="$fp_input$id:$sha:$gen;"
-        elif [ "$sha" != "$first_sha" ]; then
+            first_sha=$sha first_gen=$gen; fp_input="$fp_input$id:$sha:$gen;"
+        elif [ "$sha" != "$first_sha" ] || [ "$gen" != "$first_gen" ]; then
             echo "FAIL $id: -t $t output differs from -t ${THREADS%% *}"; status=1
         fi
     done
 done
-echo "== threads agree: $([ $status = 0 ] && echo yes || echo NO)"
+case $THREADS in
+*[!\ ]\ *[!\ ]*) echo "== threads agree: $([ $status = 0 ] && echo yes || echo NO)" ;;
+*) echo "== threads agree: not looked at, -t names one count alone$([ $status = 0 ] || echo ', and a run FAILED')" ;;
+esac
 fingerprint=$(printf '%s' "$fp_input" | sha256sum | cut -d' ' -f1)
 echo "FINGERPRINT $fingerprint  (model $model_sha, $NGEN tokens, extra '${EXTRA}')"
 
@@ -130,16 +133,19 @@ for line in open(tsv):
 res = dict(model_sha256=msha, n_gen=int(ngen), extra_args=extra, fingerprint=fp, prompts=list(prompts.values()))
 json.dump(res, open(out, "w"), indent=1)
 print(f"== wrote {out}")
-bad = 0
+bad, compared = 0, []
 
-def compare(label, mine, theirs):
+def compare(label, mine, theirs, most):
+    # most: as many ids as both were asked for. One that stops before the other differs from it there
     global bad
-    n = min(ncmp, len(mine), len(theirs))
+    mine, theirs = mine[:most], theirs[:most]
+    n = max(len(mine), len(theirs))
     same = 0
-    while same < n and mine[same] == theirs[same]:
+    while same < min(len(mine), len(theirs)) and mine[same] == theirs[same]:
         same += 1
     ok = same == n and n > 0
     bad += not ok
+    compared.append(label)
     print(f"{'PASS' if ok else 'FAIL'} {label}: first {n} ids " +
           ("match" if ok else f"diverge at index {same} (engine {mine[same:same+3]} vs ref {theirs[same:same+3]})"))
 
@@ -148,7 +154,8 @@ if ref:
     rp = {p["id"]: p for p in r["prompts"]}
     for p in res["prompts"]:
         if p["id"] in rp:
-            compare(f"{p['id']} vs {ref}", p["gen_tokens"], rp[p["id"]]["gen_tokens"])
+            compare(f"{p['id']} vs {ref}", p["gen_tokens"], rp[p["id"]]["gen_tokens"],
+                    min(ncmp, res["n_gen"], r.get("n_gen") or len(rp[p["id"]]["gen_tokens"])))
             if "stdout_sha256" in rp[p["id"]] and r.get("n_gen") == res["n_gen"]:
                 a = p["stdout_sha256"].get("1"); b = rp[p["id"]]["stdout_sha256"].get("1")
                 if a and b:
@@ -160,8 +167,14 @@ if llama:
         req = urllib.request.Request(llama.rstrip("/") + "/completion", data=body,
                                      headers={"Content-Type": "application/json"})
         with urllib.request.urlopen(req, timeout=600) as f:
-            toks = json.load(f).get("tokens") or []
-        compare(f"{p['id']} vs llama.cpp", p["gen_tokens"], toks)
+            said = json.load(f)
+        toks = said.get("tokens") or []
+        if said.get("stop_type") == "eos" and len(toks) == len(p["gen_tokens"]) + 1:
+            toks.pop()                          # (the end's own token, which the engine doesn't print)
+        compare(f"{p['id']} vs llama.cpp", p["gen_tokens"], toks, min(ncmp, res["n_gen"]))
+if not prompts or (ref or llama) and not compared:
+    print("FAIL nothing to compare: %s" % ("%s has none of these prompts" % ref if prompts else "no run gave tokens"))
+    bad += 1
 sys.exit(1 if bad else 0)
 PY
 exit $status

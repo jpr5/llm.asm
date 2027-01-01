@@ -8,10 +8,10 @@
         .include "bm.inc"
 
         .text
-        .global acpi_find, acpi_google, fw_device
+        .global acpi_find, acpi_google, fw_device, fw_regs
 
 // acpi_find(w0 = signature, 4 ASCII bytes little-endian) -> x0 = table or 0.
-// A table without all the fields that every caller reads (acpi_least) is none;
+// A table without all the fields that every caller reads (acpi_least) is none, and the next of that name is taken;
 // whoever reads further looks at its length.
 // Clobbers x9-x13.
         .type acpi_find, %function
@@ -31,14 +31,15 @@ acpi_find:
         ldr     w13, [x12]
         cmp     w13, w0
         b.ne    1b
-        ADRL    x9, acpi_least
-2:      ldp     w10, w11, [x9], #8
-        cmp     w10, w0
-        ccmp    w10, #0, #4, ne
+        ADRL    x11, acpi_least
+2:      ldr     w13, [x11], #8
+        cmp     w13, w0
+        ccmp    w13, #0, #4, ne
         b.ne    2b
+        ldur    w11, [x11, #-4]
         ldr     w13, [x12, #4]
         cmp     w13, w11
-        b.lo    3f
+        b.lo    1b
         mov     x0, x12
         ret
 3:      mov     x0, #0
@@ -117,4 +118,55 @@ fw_device:
 4:      mov     x0, #0
         ret
         .size fw_device, . - fw_device
+
+// fw_regs(x0 = address, x1 = bytes) -> x0 = 1 if a device or a table may have them there: no address goes past the last
+// one, and none is in memory that is the image's or that it could get (loader and boot services, free, the firmware's
+// runtime and tables). Unlike fw_device it lets ACPI NVS pass, where some machines have a TPM's page, and kinds that only
+// the machine's maker knows. For what a PCI register, a table or a device names. Clobbers x0 alone
+        .equ    OURS, (1 << 1) | (1 << 2) | (1 << 3) | (1 << 4) | (1 << 5) | (1 << 6) | (1 << 7) | (1 << 9) | (1 << 14)
+        .type fw_regs, %function
+fw_regs:
+        stp     x1, x9, [sp, #-64]!
+        stp     x10, x11, [sp, #16]
+        stp     x14, x15, [sp, #32]
+        stp     x16, x17, [sp, #48]
+        adds    x1, x0, x1                      // end
+        b.cs    4f
+        LDG     x9, g_addr_end                  // (0 until mem_init has asked the core)
+        sub     x9, x9, #1
+        sub     x10, x1, #1
+        cmp     x10, x9
+        b.hi    4f
+        ADRL    x9, g_mmap_buf
+        LDG     x10, g_mmap_size
+        add     x10, x9, x10
+        LDG     x11, g_mmap_desc_size
+        cbz     x11, 4f
+        ldr     w17, =OURS
+1:      add     x14, x9, x11
+        cmp     x14, x10
+        b.hi    3f
+        ldr     w15, [x9]
+        cmp     w15, #14
+        b.hi    2f
+        lsr     w16, w17, w15
+        tbz     w16, #0, 2f
+        ldr     x15, [x9, #8]                   // start
+        ldr     x16, [x9, #24]
+        add     x16, x15, x16, lsl #12          // end
+        cmp     x0, x16
+        b.hs    2f
+        cmp     x1, x15
+        b.hi    4f
+2:      mov     x9, x14
+        b       1b
+3:      mov     x0, #1
+        b       5f
+4:      mov     x0, #0
+5:      ldp     x10, x11, [sp, #16]
+        ldp     x14, x15, [sp, #32]
+        ldp     x16, x17, [sp, #48]
+        ldp     x1, x9, [sp], #64
+        ret
+        .size fw_regs, . - fw_regs
         .ltorg

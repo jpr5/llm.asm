@@ -9,6 +9,8 @@ import (
 	"io"
 	"os"
 	"unicode/utf8"
+
+	"llm-asm/server/internal/once"
 )
 
 // ImageExpect is what one no-OS image has to prove, in one file (tie expect
@@ -62,6 +64,9 @@ func ParseImageExpect(b []byte) (*ImageExpect, error) {
 	}
 	if _, err := d.Token(); err != io.EOF {
 		return nil, errors.New("something follows the JSON object")
+	}
+	if err := once.Check(b, e); err != nil {
+		return nil, err
 	}
 	return e, e.check()
 }

@@ -3,22 +3,22 @@
 # Run on the workstation; talks to nothing.
 #
 # Without an argument the image is built from the checked-out tree:
-#   ENGINE=echo ./1-make-vhd.sh                    no model: platform and network only
-#   MODEL=/path/x.asmbin ./1-make-vhd.sh           the inference engine with that model
-# BUILD=make uses the local toolchain (docs/BAREMETAL.md, "Build and boot under
-# QEMU"), BUILD=docker a linux/arm64 container with that toolchain; the default
-# is docker on macOS and make elsewhere. ARCH=x64 builds the x86-64 image
+#   TIE_IMAGE_ENGINE=echo ./1-make-vhd.sh                    no model: platform and network only
+#   TIE_MODEL=/path/x.asmbin ./1-make-vhd.sh           the inference engine with that model
+# TIE_BUILD=make uses the local toolchain (docs/BAREMETAL.md, "Build and boot under
+# QEMU"), TIE_BUILD=docker a linux/arm64 container with that toolchain; the default
+# is docker on macOS and make elsewhere. TIE_ARCH=x64 builds the x86-64 image
 # (make baremetal-image-x86; with docker in a linux/amd64 container, since
 # the x86 engine's objects are built on an x86-64 host only).
 #
 # With an argument that image is used as it is; give its bearer token as
-# TOKEN= (the token= of its LLM.CFG) for 5-http-test.sh.
-# TOKEN_FROM=metadata leaves token= out of LLM.CFG; 3-launch.sh then passes
-# the token as user data (TIE_TOKEN=...).
-# CVM=1 builds the confidential VM image (make baremetal-image-x86-cvm), always
+# TIE_API_KEY= (the api_key= of its LLM.CFG) for 5-http-test.sh.
+# TIE_TOKEN_FROM=metadata leaves api_key= out of LLM.CFG; 3-launch.sh then passes
+# the token as user data (TIE_API_KEY=...).
+# TIE_CVM=1 builds the confidential VM image (make baremetal-image-x86-cvm), always
 # with the token in the user data: that image measures LLM.CFG and does not
-# start with token= in it. LICENSES_DIR=dir puts dir's files (BUILD.JSON: the
-# measured build manifest) in \LICENSES; with BUILD=docker it must be inside
+# start with api_key= in it. TIE_LICENSES_DIR=dir puts dir's files (BUILD.JSON: the
+# measured build manifest) in \LICENSES; with TIE_BUILD=docker it must be inside
 # the repository.
 RIG_FRESH=1
 . "$(dirname "$0")/config.sh"
@@ -42,19 +42,19 @@ else
 	# LLM.CFG of the image: server mode, every bring-up step on the console
 	cat > "$OUT/llm.cfg" <<CFG
 mode=server
-model=MODEL.BIN
+model_path=MODEL.BIN
 port=$HTTP_PORT
-name=$MODEL_NAME
+model_name=$MODEL_NAME
 trace=1
 CFG
-	[ "${TOKEN_FROM:-}" = metadata ] || echo "token=$TOKEN" >> "$OUT/llm.cfg"
+	[ "${TOKEN_FROM:-}" = metadata ] || echo "api_key=$TOKEN" >> "$OUT/llm.cfg"
 	CFG_REL=${OUT#"$REPO"/}/llm.cfg
 	if [ "$ENGINE" = echo ]; then
 		TAGDIR="echo"
 	else
 		[ -n "$MODEL" ] || { echo "MODEL=file.asmbin is needed (or ENGINE=echo)" >&2; exit 1; }
 		model_link "$MODEL"
-		TAGDIR=asmllm-fast
+		TAGDIR=asmllm-dual
 	fi
 	if [ "$ARCH" = x64 ]; then
 		[ "$ENGINE" = echo ] || TAGDIR=asmllm

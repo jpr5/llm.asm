@@ -43,7 +43,7 @@ type attDevice = attest.Device
 func attestFiles(cfg Config, tlsCert *x509.Certificate) []attest.File {
 	exe, err := os.Executable()
 	if err != nil {
-		exe = os.Args[0]
+		exe = "/proc/self/exe" // the kernel's own name for it; what this program was called with can be another file
 	}
 	files := []attest.File{
 		{Name: "engine", Path: cfg.EnginePath},
@@ -54,15 +54,24 @@ func attestFiles(cfg Config, tlsCert *x509.Certificate) []attest.File {
 	if cfg.PLEPath != "" {
 		files = append(files, attest.File{Name: "ple", Path: cfg.PLEPath})
 	}
+	if cfg.MTPPath != "" {
+		files = append(files, attest.File{Name: "mtp", Path: cfg.MTPPath})
+	}
 	if cfg.DraftModel != "" {
 		files = append(files, attest.File{Name: "draft", Path: cfg.DraftModel})
 	}
 	if cfg.KevHead != "" {
 		files = append(files, attest.File{Name: "kev", Path: cfg.KevHead})
 	}
-	for i := range files {
-		files[i].Digest = cfg.sums[files[i].Path] // read already, or nil
+	for i, f := range files {
+		files[i].Digest = cfg.sums[f.Path]          // read already, or nil
+		if f.Name == "model" || f.Name == "draft" { // of all its files, if it has several
+			if files[i].Digest, err = cfg.modelSum(f.Path); err != nil {
+				files[i].Path = "" // (main has stopped here; the first file alone would be a lie)
+			}
+		}
 	}
+	files = steerMeasured(&cfg, files)
 	if tlsCert != nil {
 		key := attest.TLSKeyDigest(tlsCert)
 		files = append(files, attest.File{Name: "tls", Path: cfg.TLSCert, Digest: key})
@@ -112,7 +121,7 @@ func startAttestation(cfg Config, log *slog.Logger, tlsCert *x509.Certificate) (
 
 func (s *Server) handleAttestation(w http.ResponseWriter, r *http.Request) {
 	if s.att == nil {
-		s.writeNoProof(w)
+		s.writeNoProof(w, r)
 		return
 	}
 	nonce, bad := evidenceNonce(r)
@@ -134,9 +143,10 @@ func (s *Server) handleAttestation(w http.ResponseWriter, r *http.Request) {
 	}()
 	if err != nil {
 		s.log.Error("attestation", "err", err)
-		writeError(w, http.StatusInternalServerError, "server_error", "attestation_failed", "", "the TPM did not produce evidence")
+		s.fail(w, r, &apiError{http.StatusInternalServerError, "server_error", "attestation_failed", "", "the TPM did not produce evidence"})
 		return
 	}
+	steerEvidence(&s.cfg, ev)
 	if !slices.ContainsFunc(ev.Events, func(e attest.Event) bool { return e.Name == "tls" }) {
 		ev.Note = attest.NoteWithoutTLS
 	}

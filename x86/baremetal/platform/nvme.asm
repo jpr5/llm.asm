@@ -54,7 +54,7 @@
 %define Q_SIZE          48
 %define WAIT_MS         30000           ; a command not done after this never will be
 
-extern g_efi_systab, pci_at, pci_bar, pci_enable, plat_map_mmio, plat_alloc, plat_clock_ns, kputs, kputu
+extern g_efi_systab, pci_at, pci_bar, pci_enable, pci_mute, plat_map_mmio, plat_alloc, plat_clock_ns, kputs, kputu
 
 section .text
 global nvme_efi_note, nvme_open, nvme_read, nvme_ahead, nvme_wait
@@ -177,6 +177,7 @@ nvme_open:
     call    plat_map_mmio
     test    rax, rax
     jnz     .bad
+    mov     [rel g_nv_pci], r12
     mov     rdi, r12
     call    pci_enable
     mov     [rel g_nv_reg], r13
@@ -573,7 +574,7 @@ nvme_read:
     xor     eax, eax
     jmp     .r
 .dead:
-    mov     qword [rel g_nv_open], 0    ; (it may still write where it was told to)
+    call    given_up
 .no:
     mov     rax, -1
 .r: add     rsp, 8
@@ -583,6 +584,17 @@ nvme_read:
     pop     r12
     pop     rbp
     pop     rbx
+    ret
+
+; given_up(): a command got no answer in its time, and the controller may still carry it out: into memory that has
+; other work by then. So it is cut off from memory, and stopped; nvme_open starts it anew. Clobbers rax, rdx, rdi
+given_up:
+    mov     qword [rel g_nv_open], 0
+    mov     rdi, [rel g_nv_pci]
+    call    pci_mute
+    mov     rax, [rel g_nv_reg]
+    mov     dword [rax + NR_CC], 0
+    mov     eax, [rax + NR_CSTS]        ; (what it had written comes in before the answer to this reading)
     ret
 
 nvme_ahead:
@@ -634,7 +646,9 @@ nvme_wait:
     or      rbx, -1
     cmp     eax, -1
     jne     .l
-    mov     qword [rel g_nv_open], 0    ; no answer (as above)
+    push    rax                         ; no answer (as above)
+    call    given_up
+    pop     rax
     mov     dword [rel g_nv_ahead], 0
 .r: mov     rax, rbx
     pop     rbx
@@ -663,6 +677,7 @@ asked:
     mov     rbp, rdi
     shr     rbp, cl
     add     rbp, [rel g_nv_first]       ; block (the partition's start is in the same blocks)
+    jc      .no
     mov     rax, r12
     shr     rax, cl
     add     rax, rbp
@@ -753,6 +768,7 @@ g_nv_known:     resq 1
 g_nv_open:      resq 1
 g_nv_first:     resq 1                  ; the volume's first block on the disk
 g_nv_blocks:    resq 1
+g_nv_pci:       resq 1                  ; its configuration space
 g_nv_reg:       resq 1
 g_nv_mem:       resq 1                  ; admin queues, I/O queues, page lists, answers: a page each
 g_nv_q:         resb 2 * Q_SIZE

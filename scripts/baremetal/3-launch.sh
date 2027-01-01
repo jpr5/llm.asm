@@ -3,8 +3,8 @@
 # AMI, in a security group that opens the HTTP port to this machine's public
 # address only. No key pair: the image has no SSH. A power-off inside the
 # instance terminates it.
-# User data: USERDATA=file passes that file as it is; otherwise an image built
-# with TOKEN_FROM=metadata gets TIE_TOKEN=<the run's token>. IMDS_V2_ONLY=1
+# User data: TIE_USERDATA=file passes that file as it is; otherwise an image built
+# with TIE_TOKEN_FROM=metadata gets TIE_API_KEY=<the run's token>. TIE_IMDS_V2_ONLY=1
 # launches with IMDSv1 turned off (HttpTokens=required).
 . "$(dirname "$0")/config.sh"
 need ami 2-make-ami.sh
@@ -15,7 +15,7 @@ set --
 if [ -n "${USERDATA:-}" ]; then
 	set -- --user-data "file://$USERDATA"
 elif [ "$(get token-from)" = metadata ]; then
-	printf 'TIE_TOKEN=%s\n' "$(get token)" > "$OUT/userdata.txt"
+	printf 'TIE_API_KEY=%s\n' "$(get token)" > "$OUT/userdata.txt"
 	set -- --user-data "file://$OUT/userdata.txt"
 fi
 [ -n "${IMDS_V2_ONLY:-}" ] && set -- "$@" --metadata-options HttpTokens=required,HttpEndpoint=enabled
